@@ -1181,12 +1181,12 @@ class _HomeScreenState extends State<HomeScreen> {
       child: InkWell(
         onTap: offline ? () => _remindPartner(s, who) : _openCoupleRoom,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
           child: Row(
             children: [
               Container(
-                width: 42,
-                height: 42,
+                width: 38,
+                height: 38,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: online ? P.primary : P.surfaceHigh,
@@ -1195,28 +1195,32 @@ class _HomeScreenState extends State<HomeScreen> {
                   online
                       ? Icons.favorite_rounded
                       : Icons.notifications_none_rounded,
-                  size: 20,
+                  size: 19,
                   color: online ? P.onPrimary : P.ink2,
                 ),
               ),
-              const SizedBox(width: 14),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(title,
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: T2.titleMedium.copyWith(color: titleColor)),
+                        style: T2.titleMedium.copyWith(
+                          fontSize: 15.5,
+                          height: 1.25,
+                          color: titleColor,
+                        )),
                     const SizedBox(height: 3),
                     Text(sub,
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: T2.labelMedium.copyWith(color: subColor)),
                   ],
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 8),
               if (online && s.couplePartner.isNotEmpty) ...[
                 AnimatedBuilder(
                   animation: VoiceService.I,
@@ -1241,9 +1245,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       },
                       tooltip: '前置视频通话',
                       constraints:
-                          const BoxConstraints.tightFor(width: 40, height: 40),
+                          const BoxConstraints.tightFor(width: 36, height: 36),
                       padding: EdgeInsets.zero,
                       style: IconButton.styleFrom(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         backgroundColor: inVideo
                             ? P.primary
                             : P.onPrimaryContainer.withValues(alpha: 0.12),
@@ -1254,20 +1259,21 @@ class _HomeScreenState extends State<HomeScreen> {
                         inVideo
                             ? Icons.videocam_rounded
                             : Icons.video_call_rounded,
-                        size: 20,
+                        size: 19,
                       ),
                     );
                   },
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 6),
               ],
               if (online)
                 FilledButton(
                   onPressed: _openCoupleRoom,
                   style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 40),
+                    minimumSize: const Size(0, 36),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 10),
+                        horizontal: 14, vertical: 8),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(P.rCta),
                     ),
@@ -1278,9 +1284,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 FilledButton.tonal(
                   onPressed: _reminding ? null : () => _remindPartner(s, who),
                   style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 40),
+                    minimumSize: const Size(0, 36),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 10),
+                        horizontal: 14, vertical: 8),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(P.rCta),
                     ),

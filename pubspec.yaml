@@ -1,7 +1,7 @@
 name: sw_app
 description: "SyncWatch 手机客户端 · SyncWe 风格界面"
 publish_to: 'none'
-version: 3.7.1+245
+version: 3.7.5+249
 
 environment:
   sdk: ^3.13.0

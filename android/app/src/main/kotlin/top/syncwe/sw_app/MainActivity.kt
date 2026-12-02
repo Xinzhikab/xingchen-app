@@ -27,11 +27,13 @@ class MainActivity : FlutterActivity() {
         private const val VOICE_CHANNEL = "top.syncwe.sw_app/voice_note"
         private const val DEVICE_CHANNEL = "top.syncwe.sw_app/device"
         private const val UPDATE_CHANNEL = "top.syncwe.sw_app/update"
+        private const val SCREEN_SHARE_CHANNEL = "top.syncwe.sw_app/screen_share"
         private const val REQ_AUDIO = 4102
     }
 
     private var pipChannel: MethodChannel? = null
     private var voiceChannel: MethodChannel? = null
+    private var systemAudioBridge: SystemAudioBridge? = null
 
     private var autoPipEnabled: Boolean = false
     private var autoPipW: Int = 16000
@@ -341,6 +343,57 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+
+        // 屏幕共享前台服务 & 手机内部音频采集/播放桥
+        val sysAudio = SystemAudioBridge(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        systemAudioBridge = sysAudio
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            SCREEN_SHARE_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startService" -> {
+                    val title = call.argument<String>("title") ?: ""
+                    try {
+                        val intent = Intent(this, ScreenShareService::class.java).apply {
+                            action = ScreenShareService.ACTION_START
+                            putExtra(ScreenShareService.EXTRA_TITLE, title)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(intent)
+                        } else {
+                            startService(intent)
+                        }
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
+                }
+                "stopService" -> {
+                    sysAudio.stopCapture()
+                    stopScreenShareService()
+                    result.success(true)
+                }
+                "startSystemAudio" -> {
+                    val trackId = call.argument<String>("trackId") ?: ""
+                    result.success(sysAudio.startCapture(trackId))
+                }
+                "stopSystemAudio" -> {
+                    sysAudio.stopCapture()
+                    result.success(true)
+                }
+                "stopAudioPlayback" -> {
+                    sysAudio.stopPlayback()
+                    result.success(true)
+                }
+                "setAudioPlaybackMuted" -> {
+                    val muted = call.argument<Boolean>("muted") ?: false
+                    sysAudio.setPlaybackMuted(muted)
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 
     private fun releaseRecorder(deleteFile: Boolean) {
@@ -393,6 +446,15 @@ class MainActivity : FlutterActivity() {
         } catch (_: Throwable) {}
     }
 
+    private fun stopScreenShareService() {
+        try {
+            val intent = Intent(this, ScreenShareService::class.java).apply {
+                action = ScreenShareService.ACTION_STOP
+            }
+            stopService(intent)
+        } catch (_: Throwable) {}
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (autoPipEnabled &&
@@ -406,7 +468,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        systemAudioBridge?.release()
+        systemAudioBridge = null
         stopBgAudioService()
+        stopScreenShareService()
         releaseRecorder(deleteFile = true)
         releasePlayer()
         super.onDestroy()

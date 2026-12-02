@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import '../log.dart';
 import '../session.dart';
 import '../theme.dart';
+import '../voice.dart';
 import '../widgets.dart';
 import 'hongguo.dart';
 import 'live.dart';
 import 'quark.dart';
+import 'screen_share.dart';
 
 /// 片源页：添加云端直链视频（服务端 add-remote-video，要求 https 公网直链）
 class SourceScreen extends StatefulWidget {
@@ -64,8 +66,9 @@ class _SourceScreenState extends State<SourceScreen> {
   @override
   Widget build(BuildContext context) {
     final s = AppSession.I;
+    final v = VoiceService.I;
     return ListenableBuilder(
-      listenable: s,
+      listenable: Listenable.merge([s, v]),
       builder: (context, _) {
         final inRoom = s.roomState.isNotEmpty;
         final remotes = s.remoteVideos;
@@ -164,6 +167,71 @@ class _SourceScreenState extends State<SourceScreen> {
             ),
           ),
           const SizedBox(height: 14),
+          // ---- 一起看屏幕（P2P WebRTC 实时屏幕共享）----
+          Material(
+            color: P.surface,
+            borderRadius: BorderRadius.circular(20),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const ScreenShareScreen()),
+              ),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF38BDF8).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(Icons.screen_share_rounded,
+                          size: 20, color: Color(0xFF38BDF8)),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text('一起看屏幕', style: T2.cardTitle),
+                              if (v.localScreenSharing ||
+                                  v.remoteScreenSharing) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF4ADE80)
+                                        .withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    v.localScreenSharing ? '共享中' : '对方共享中',
+                                    style: t(10.5,
+                                        w: FontWeight.w700,
+                                        color: const Color(0xFF4ADE80)),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          Text('实时共享手机屏幕给对方看，支持边看边聊',
+                              style: T2.caption),
+                        ],
+                      ),
+                    ),
+                    Icon(Icons.chevron_right_rounded, size: 22, color: P.ink3),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           // ---- 一起看直播（B站 + 抖音独立通道，不混入影视片库）----
           Material(
             color: P.surface,
