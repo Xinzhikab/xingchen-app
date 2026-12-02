@@ -1,7 +1,7 @@
 name: sw_app
 description: "SyncWatch 手机客户端 · SyncWe 风格界面"
 publish_to: 'none'
-version: 3.6.9+243
+version: 3.7.1+245
 
 environment:
   sdk: ^3.13.0
@@ -37,6 +37,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/logo.png
+    - assets/app_icon.png
     - assets/emoji/
     - assets/loading/
   fonts:

@@ -8,10 +8,13 @@ import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.util.Rational
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -23,6 +26,7 @@ class MainActivity : FlutterActivity() {
         private const val PIP_CHANNEL = "top.syncwe.sw_app/pip"
         private const val VOICE_CHANNEL = "top.syncwe.sw_app/voice_note"
         private const val DEVICE_CHANNEL = "top.syncwe.sw_app/device"
+        private const val UPDATE_CHANNEL = "top.syncwe.sw_app/update"
         private const val REQ_AUDIO = 4102
     }
 
@@ -243,6 +247,96 @@ class MainActivity : FlutterActivity() {
                             "release" to (Build.VERSION.RELEASE ?: ""),
                         ),
                     )
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 应用内更新桥：读取真实版本号、调起系统安装器安装 APK、浏览器打开链接
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            UPDATE_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getAppVersion" -> {
+                    try {
+                        val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            packageManager.getPackageInfo(
+                                packageName,
+                                PackageManager.PackageInfoFlags.of(0),
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(packageName, 0)
+                        }
+                        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            pi.longVersionCode
+                        } else {
+                            @Suppress("DEPRECATION")
+                            pi.versionCode.toLong()
+                        }
+                        result.success(
+                            mapOf(
+                                "versionName" to (pi.versionName ?: "0.0.0"),
+                                "versionCode" to code,
+                            ),
+                        )
+                    } catch (_: Throwable) {
+                        result.success(mapOf("versionName" to "0.0.0", "versionCode" to 0L))
+                    }
+                }
+                "installApk" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    val file = File(path)
+                    if (path.isEmpty() || !file.exists()) {
+                        result.success(mapOf("ok" to false, "error" to "安装包文件不存在"))
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            !packageManager.canRequestPackageInstalls()
+                        ) {
+                            val permIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName"),
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(permIntent)
+                            result.success(mapOf("ok" to false, "needPermission" to true))
+                            return@setMethodCallHandler
+                        }
+                        val uri = FileProvider.getUriForFile(
+                            this,
+                            "$packageName.fileprovider",
+                            file,
+                        )
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(mapOf("ok" to true))
+                    } catch (e: Throwable) {
+                        result.success(mapOf("ok" to false, "error" to (e.message ?: "无法调起安装器")))
+                    }
+                }
+                "openUrl" -> {
+                    val url = call.argument<String>("url") ?: ""
+                    if (url.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
                 }
                 else -> result.notImplemented()
             }

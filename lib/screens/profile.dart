@@ -12,6 +12,7 @@ import 'admin.dart';
 import 'couple_stats.dart';
 import 'media_archive.dart';
 import 'settings.dart';
+import 'update.dart';
 import 'watch_history.dart';
 
 /// 「我的」页：账号卡 + 观看历史（续播）+ 管理入口
@@ -1072,6 +1073,52 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                 '共 ${(s.me['devices'] is List) ? (s.me['devices'] as List).length : 0} 台已记录设备 · 可查看或踢出',
                                 style: T2.tabular(t(11.5,
                                     w: FontWeight.w500, color: P.ink3)),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Icon(Icons.chevron_right_rounded,
+                            size: 20, color: P.ink3),
+                      ],
+                    ),
+                  ),
+                ),
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  indent: 64,
+                  endIndent: 16,
+                  color: P.line.withValues(alpha: 0.45),
+                ),
+                InkWell(
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const UpdateScreen()),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: BoxDecoration(
+                            color: P.surfaceHigh,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(Icons.system_update_rounded,
+                              size: 20, color: P.ink2),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('检查更新', style: T2.rowTitle),
+                              const SizedBox(height: 2),
+                              Text(
+                                '查看更新日志与在线下载安装新版本',
+                                style: t(11.5,
+                                    w: FontWeight.w500, color: P.ink3),
                               ),
                             ],
                           ),

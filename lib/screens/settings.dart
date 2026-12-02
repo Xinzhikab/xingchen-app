@@ -9,7 +9,9 @@ import '../quark_cache.dart';
 import '../scraper.dart';
 import '../session.dart';
 import '../theme.dart';
+import '../update_service.dart';
 import '../widgets.dart';
+import 'update.dart';
 
 /// 应用级设置页（「我的」页进入）。
 /// 房间内的设置（同步/弹幕/房间管理）留在房间设置 tab，这里专管全局：
@@ -295,6 +297,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // ---- 关于 ----
             _groupTitle('关于'),
             _card([
+              _navTile(
+                icon: Icons.system_update_rounded,
+                title: '检查更新',
+                sub: UpdateService.I.currentVersion.isNotEmpty
+                    ? '当前版本 v${UpdateService.I.currentVersion} · 查看更新日志与在线升级'
+                    : '查看最新版本日志与在线升级',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const UpdateScreen()),
+                ),
+              ),
+              _divider(),
               _infoRow('服务器', s.baseUrl),
               _divider(),
               _infoRow('账号', (s.me['username'] ?? '未登录').toString()),
@@ -338,6 +351,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _checkWatchNotify();
     _refreshHongguoCache();
     _refreshQuarkCache();
+    UpdateService.I.ensureLoaded().then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   String _fmtBytes(int bytes) {
