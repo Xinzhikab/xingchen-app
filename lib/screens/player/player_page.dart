@@ -1,0 +1,1300 @@
+import 'dart:ui' show FontFeature;
+
+import 'package:flutter/material.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import '../../player/player_gesture_detector.dart';
+import '../../player/video_scale_mode.dart';
+import '../../theme.dart';
+import '../../player/player_tuning.dart';
+import '../../app_theme_color.dart';
+
+/// 播放页（MD3 三层架构）
+///
+/// 按 Material Design 3 播放器规范：
+///  · 第 1 层 背景层：视频渲染，铺满，只负责画面
+///  · 第 2 层 控制面板层（三个槽位）：
+///      TopControls    返回 / 标题 / 同步 / 聊天
+///      CenterControls 快退 15s / 播放暂停 / 快进 15s
+///      BottomControls ProgressSlider + 时间文本 + 全屏 + 功能开关
+///  · 第 3 层 状态提示层：缓冲 / 错误 / 手势 HUD，不干扰播放
+///
+/// 视觉：影院黑 #0A0A0A、品牌粉 #E91E63、半透明黑控件底（32%）
+class PlayerPage extends StatelessWidget {
+  const PlayerPage({
+    super.key,
+    required this.controller,
+    required this.aspectRatio,
+    required this.initialized,
+    required this.height,
+    required this.playing,
+    required this.buffering,
+    required this.controlsVisible,
+    this.lockedChipsVisible = true,
+    required this.locked,
+    required this.danmakuOn,
+    required this.muted,
+    required this.brightness,
+    required this.positionText,
+    required this.durationText,
+    required this.rateLabel,
+    required this.title,
+    required this.subtitle,
+    required this.progress,
+    required this.maxProgress,
+    required this.onSeekStart,
+    required this.onSeekUpdate,
+    required this.onSeekEnd,
+    required this.onTap,
+    required this.onDoubleTap,
+    required this.onLongPressStart,
+    required this.onLongPressEnd,
+    required this.onPlayPause,
+    required this.onSeekBackward,
+    required this.onSeekForward,
+    required this.onNext,
+    required this.onToggleFullscreen,
+    required this.onToggleLock,
+    required this.onToggleMute,
+    required this.onCycleRate,
+    this.onQualityTap,
+    this.qualityLabel = '原画',
+    this.scaleMode = VideoScaleMode.contain,
+    this.subtitleConfig = const SubtitleViewConfiguration(),
+    this.settingsPanel,
+    required this.onDanmakuToggle,
+    required this.onDanmakuSettings,
+    this.onDanmakuSend,
+    this.danmakuComposer,
+    required this.onBack,
+    required this.onSync,
+    required this.onChat,
+    required this.onPiP,
+    required this.onSettings,
+    required this.onSelect,
+    required this.onTrack,
+    required this.onSubtitle,
+    this.onInfo,
+    this.onScreenshot,
+    this.onFlag,
+    this.onJumpFlag,
+    this.fullscreen = false,
+    this.isLive = false,
+    this.onRefreshLive,
+    this.audioOnly = false,
+    this.onToggleAudioOnly,
+    this.danmakuLayer,
+    this.hudLayer,
+    this.lockLayer,
+    this.errorText,
+    this.mediaInfo = '',
+    this.statusBadges = const [],
+  });
+
+  final VideoController? controller;
+  final double aspectRatio;
+  final bool initialized;
+  final double height;
+
+  final bool playing;
+  final bool buffering;
+  final bool controlsVisible;
+
+  /// 锁定状态下左侧「解锁」和右侧「截图」两个悬浮钮是否显示。
+  /// 锁定时整套控件不出现，只有这两个钮留着；点画面可以收起/唤出它们。
+  final bool lockedChipsVisible;
+  final bool locked;
+  final bool danmakuOn;
+  final bool muted;
+  final double brightness;
+
+  final String positionText;
+  final String durationText;
+  final String rateLabel;
+  final String title;
+  final String subtitle;
+  final String mediaInfo;
+  final String? errorText;
+  final List<String> statusBadges;
+
+  final double progress;
+  final double maxProgress;
+
+  final VoidCallback onSeekStart;
+  final void Function(double) onSeekUpdate;
+  final void Function(double) onSeekEnd;
+
+  final VoidCallback onTap;
+  final VoidCallback onDoubleTap;
+  final VoidCallback onLongPressStart;
+  final VoidCallback onLongPressEnd;
+
+  final VoidCallback onPlayPause;
+  final VoidCallback onSeekBackward;
+  final VoidCallback onSeekForward;
+  final VoidCallback onNext;
+  final VoidCallback onToggleFullscreen;
+  final VoidCallback onToggleLock;
+  final VoidCallback onToggleMute;
+  final VoidCallback onCycleRate;
+  /// 清晰度按钮：为 null 时不显示
+  final VoidCallback? onQualityTap;
+  /// 清晰度按钮文案（原画 / 1080p / 720p / 360p）
+  final String qualityLabel;
+
+  /// 画面尺寸模式
+  final VideoScaleMode scaleMode;
+
+  /// 外挂/内嵌字幕样式与位置配置
+  final SubtitleViewConfiguration subtitleConfig;
+
+  /// 右侧设置面板（由外部注入，非空时覆盖在画面之上）
+  final Widget? settingsPanel;
+  final VoidCallback onDanmakuToggle;
+  final VoidCallback onDanmakuSettings;
+  /// 全屏底部常驻弹幕输入：点击后由外部弹出输入面板
+  final VoidCallback? onDanmakuSend;
+  /// 全屏时贴底的弹幕输入条（由外部注入，含颜色选择）
+  final Widget? danmakuComposer;
+  final VoidCallback onBack;
+  final VoidCallback onSync;
+  final VoidCallback onChat;
+  final VoidCallback onPiP;
+  final VoidCallback onSettings;
+  final VoidCallback onSelect;
+  final VoidCallback onTrack;
+  final VoidCallback onSubtitle;
+  final VoidCallback? onInfo;
+  final VoidCallback? onScreenshot;
+  final VoidCallback? onFlag;
+  final VoidCallback? onJumpFlag;
+  final bool fullscreen;
+  final bool isLive;
+  final VoidCallback? onRefreshLive;
+  final bool audioOnly;
+  final VoidCallback? onToggleAudioOnly;
+
+  final Widget? danmakuLayer;
+  final Widget? hudLayer;
+  final Widget? lockLayer;
+
+  Color get _pink => AppThemeColor.primary;
+
+  @override
+  Widget build(BuildContext context) {
+    final showUi = controlsVisible && !locked;
+    final inner = _buildStack(context, showUi);
+    if (fullscreen) {
+      // 全屏时系统返回 = 退出全屏，而不是退出房间
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) onToggleFullscreen();
+        },
+        child: SizedBox.expand(child: inner),
+      );
+    }
+    return SizedBox(height: height, child: inner);
+  }
+
+  String _clockNowText() {
+    final now = DateTime.now();
+    final hh = now.hour.toString().padLeft(2, '0');
+    final mm = now.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  Widget _buildStack(BuildContext context, bool showUi) {
+    final sideVisible = fullscreen &&
+        settingsPanel == null &&
+        (locked ? lockedChipsVisible : controlsVisible);
+    final pad = MediaQuery.of(context).padding;
+    final leftChip = (fullscreen ? pad.left : 0.0) + 12.0;
+    final rightChip = (fullscreen ? pad.right : 0.0) + 12.0;
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // ═══════ 第 1 层：背景层（视频）═══════
+          _mediaLayer(),
+
+          // 仅听声音遮罩层（关闭视频解码省电省流，保留触控手势与一键恢复画面）
+          if (audioOnly)
+            Positioned.fill(
+              child: Container(
+                color: const Color(0xFF0E0E13),
+                alignment: Alignment.center,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 60,
+                      height: 60,
+                      decoration: BoxDecoration(
+                        color: _pink.withValues(alpha: 0.16),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: _pink.withValues(alpha: 0.55),
+                        ),
+                      ),
+                      child: Icon(
+                        Icons.headphones_rounded,
+                        size: 30,
+                        color: _pink,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Text(
+                      '仅听声音中',
+                      style: t(14, w: FontWeight.w700, color: Colors.white),
+                    ),
+                    const SizedBox(height: 4),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 32),
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: t(11.5, color: Colors.white60),
+                      ),
+                    ),
+                    if (onToggleAudioOnly != null) ...[
+                      const SizedBox(height: 12),
+                      GestureDetector(
+                        onTap: onToggleAudioOnly,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.2),
+                            ),
+                          ),
+                          child: Text(
+                            '恢复画面',
+                            style:
+                                t(12, w: FontWeight.w700, color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+
+          // 弹幕（属于画面内容，但在控件之下）
+          if (danmakuLayer != null && danmakuOn) danmakuLayer!,
+
+          // ═══════ 第 2 层：控制面板（平滑淡入淡出）═══════
+          Positioned.fill(
+            child: IgnorePointer(
+              ignoring: !showUi,
+              child: AnimatedOpacity(
+                opacity: showUi ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _topControls(),
+                    if (initialized && controller != null) _centerControls(),
+                    _bottomControls(context),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (locked && lockLayer != null) lockLayer!,
+
+          // 右侧设置面板：盖住控件，独立关闭
+          if (settingsPanel != null) settingsPanel!,
+
+          // ═══════ 第 3 层：状态提示与侧边悬浮钮 ═══════
+          // 全屏左侧锁屏钮：贴合横屏安全区避开挖孔摄像头
+          if (fullscreen)
+            Positioned(
+              left: leftChip,
+              top: 0,
+              bottom: 0,
+              width: 40,
+              child: IgnorePointer(
+                ignoring: !sideVisible,
+                child: AnimatedOpacity(
+                  opacity: sideVisible ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: GestureDetector(
+                      onTap: onToggleLock,
+                      behavior: HitTestBehavior.opaque,
+                      child: Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: const Color(0x99121216),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: locked
+                                ? _pink.withValues(alpha: 0.7)
+                                : Colors.white.withValues(alpha: 0.16),
+                          ),
+                        ),
+                        child: Icon(
+                          locked
+                              ? Icons.lock_open_rounded
+                              : Icons.lock_outline_rounded,
+                          size: 18,
+                          color: locked ? _pink : Colors.white.withValues(alpha: 0.9),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          // 全屏右侧截图钮：与左侧锁屏钮对称并避开右安全区（直播换台统一收拢在底栏右侧与右侧滑出抽屉，避免与右边缘手势冲突）
+          if (fullscreen && onScreenshot != null)
+            Positioned(
+              right: rightChip,
+              top: 0,
+              bottom: 0,
+              width: 40,
+              child: IgnorePointer(
+                ignoring: !sideVisible,
+                child: AnimatedOpacity(
+                  opacity: sideVisible ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 200),
+                  curve: Curves.easeOutCubic,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: GestureDetector(
+                      onTap: onScreenshot!,
+                      behavior: HitTestBehavior.opaque,
+                      child: Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: const Color(0x99121216),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.16),
+                          ),
+                        ),
+                        child: Icon(
+                          Icons.photo_camera_outlined,
+                          size: 18,
+                          color: Colors.white.withValues(alpha: 0.9),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          // 缓冲提示胶囊：仅在控制栏隐藏时居中显示，控制栏显示时改为中心按钮光环+底栏提示，互不遮挡
+          if (buffering && !locked && !showUi)
+            IgnorePointer(
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 14, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: const Color(0xB3121216),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.12)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.3,
+                          color: _pink,
+                        ),
+                      ),
+                      const SizedBox(width: 9),
+                      Text(
+                        '缓冲中…',
+                        style: t(12, w: FontWeight.w600, color: Colors.white),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          // 错误提示
+          if (errorText != null && errorText!.isNotEmpty)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 96,
+              child: IgnorePointer(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1C1B1F).withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                        color: const Color(0xFFF2B8B5).withValues(alpha: 0.25)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.error_outline_rounded,
+                          size: 18, color: Color(0xFFF2B8B5)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          errorText!,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: t(12,
+                              w: FontWeight.w500,
+                              color: const Color(0xFFF2B8B5)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          // 手势 HUD（音量/亮度/快进）
+          if (hudLayer != null && !locked) hudLayer!,
+        ],
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════
+  //  第 1 层：视频
+  // ══════════════════════════════════════════
+  Widget _mediaLayer() {
+    if (!initialized || controller == null) {
+      return Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            color: const Color(0x99121216),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.3,
+                  color: _pink,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text('加载视频…',
+                  style: t(12.5, w: FontWeight.w600, color: Colors.white70)),
+            ],
+          ),
+        ),
+      );
+    }
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      onDoubleTap: locked ? null : onDoubleTap,
+      onLongPressStart: locked ? null : (_) => onLongPressStart(),
+      onLongPressEnd: locked ? null : (_) => onLongPressEnd(),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(
+            child: Video(
+              controller: controller!,
+              controls: NoVideoControls,
+              fit: scaleMode.boxFit,
+              aspectRatio: scaleMode.forcedAspectRatio ??
+                  (aspectRatio > 0 ? aspectRatio : 16 / 9),
+              fill: Colors.black,
+              subtitleViewConfiguration: subtitleConfig,
+            ),
+          ),
+          if (brightness < 1)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: Colors.black.withValues(alpha: 1 - brightness),
+                ),
+              ),
+            ),
+          if (!locked)
+            Positioned.fill(
+              child: PlayerGestureDetector(
+                onSeekStart: onSeekStart,
+                onSeekUpdate: (delta, cancelPending) {
+                  if (!cancelPending) onSeekUpdate(delta);
+                },
+                onSeekEnd: (_) => onSeekEnd(progress),
+                onVerticalDragEnd: (_) {},
+                onVerticalDragCancel: () {},
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════
+  //  第 2 层 TopControls
+  // ══════════════════════════════════════════
+  Widget _topControls() {
+    return Positioned(
+      left: 0,
+      right: 0,
+      top: 0,
+      child: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xE0000000), Color(0x66000000), Color(0x00000000)],
+            stops: [0.0, 0.52, 1.0],
+          ),
+        ),
+        child: SafeArea(
+          left: fullscreen,
+          right: fullscreen,
+          top: fullscreen,
+          bottom: false,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              fullscreen ? 10 : 6,
+              fullscreen ? 8 : 6,
+              fullscreen ? 12 : 8,
+              24,
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _pBtn(
+                  icon: Icons.arrow_back_ios_new_rounded,
+                  onTap: onBack,
+                  tooltip: '返回',
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t(
+                            fullscreen
+                                ? PlayerTuning.I.titleSize
+                                : (PlayerTuning.I.titleSize - 1.5),
+                            w: FontWeight.w800,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t(PlayerTuning.I.subtitleSize,
+                              w: FontWeight.w500, color: Colors.white60),
+                        ),
+                        if (fullscreen && statusBadges.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              for (final b in statusBadges)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2.5),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0x66000000),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                        color: _pink.withValues(alpha: 0.5)),
+                                  ),
+                                  child: Text(
+                                    b,
+                                    style: t(10,
+                                        w: FontWeight.w700,
+                                        color: Colors.white),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                if (fullscreen) ...[
+                  const SizedBox(width: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0x52000000),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14)),
+                      ),
+                      child: Text(
+                        _clockNowText(),
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.85),
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (onFlag != null) ...[
+                    const SizedBox(width: 2),
+                    _pBtn(
+                      icon: Icons.flag_outlined,
+                      onTap: onFlag!,
+                      tooltip: '打标',
+                      size: 18,
+                    ),
+                  ],
+                  if (onJumpFlag != null)
+                    _pBtn(
+                      icon: Icons.bookmark_outline,
+                      onTap: onJumpFlag!,
+                      tooltip: '标记列表',
+                      size: 18,
+                    ),
+                ],
+                const SizedBox(width: 2),
+                if (onToggleAudioOnly != null)
+                  _pBtn(
+                    icon: audioOnly
+                        ? Icons.headphones_rounded
+                        : Icons.headphones_outlined,
+                    onTap: onToggleAudioOnly!,
+                    tooltip: audioOnly ? '恢复画面' : '仅听声音',
+                    size: 19,
+                  ),
+                _pBtn(
+                  icon: Icons.picture_in_picture_alt_rounded,
+                  onTap: onPiP,
+                  tooltip: '画中画',
+                  size: 19,
+                ),
+                if (fullscreen)
+                  _pBtn(
+                    icon: Icons.tune_rounded,
+                    onTap: onSettings,
+                    tooltip: '播放设置',
+                    size: 19,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════
+  //  第 2 层 CenterControls（响应式比例：快退 / 播放 / 快进）
+  // ══════════════════════════════════════════
+  Widget _centerControls() {
+    final playSize = fullscreen
+        ? (PlayerTuning.I.centerPlaySize + 6).clamp(52.0, 58.0)
+        : PlayerTuning.I.centerPlaySize.clamp(44.0, 50.0);
+    final seekSize = fullscreen ? 44.0 : 38.0;
+    final gap = fullscreen ? 40.0 : 28.0;
+    return Center(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!isLive) ...[
+            _seekBtn(
+              icon: Icons.fast_rewind_rounded,
+              label: '15s',
+              size: seekSize,
+              onTap: onSeekBackward,
+              tooltip: '快退 15 秒',
+            ),
+            SizedBox(width: gap),
+          ],
+          GestureDetector(
+            onTap: onPlayPause,
+            behavior: HitTestBehavior.opaque,
+            child: SizedBox(
+              width: playSize + 16,
+              height: playSize + 16,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  if (buffering)
+                    SizedBox(
+                      width: playSize + 10,
+                      height: playSize + 10,
+                      child: const CircularProgressIndicator(
+                        strokeWidth: 2.6,
+                        color: Colors.white,
+                      ),
+                    ),
+                  Container(
+                    width: playSize,
+                    height: playSize,
+                    decoration: BoxDecoration(
+                      color: _pink,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.24),
+                          width: 1),
+                      boxShadow: [
+                        BoxShadow(
+                          color: _pink.withValues(alpha: 0.42),
+                          blurRadius: 18,
+                          spreadRadius: 1,
+                        ),
+                      ],
+                    ),
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 150),
+                      child: Icon(
+                        playing
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        key: ValueKey(playing),
+                        size: fullscreen ? 34 : PlayerTuning.I.centerPlayIcon,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (!isLive) ...[
+            SizedBox(width: gap),
+            _seekBtn(
+              icon: Icons.fast_forward_rounded,
+              label: '15s',
+              size: seekSize,
+              onTap: onSeekForward,
+              tooltip: '快进 15 秒',
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ══════════════════════════════════════════
+  //  第 2 层 BottomControls（双行：两侧时间+进度条 / 精简操作栏）
+  // ══════════════════════════════════════════
+  Widget _bottomControls(BuildContext context) {
+    final screenW = MediaQuery.of(context).size.width;
+    final showTrackPill = fullscreen && screenW >= 760;
+    final isRateCustom = rateLabel != '1x' && rateLabel != '1.0x';
+    final timeFont = fullscreen ? 12.5 : 11.5;
+
+    return Positioned(
+      left: 0,
+      right: 0,
+      bottom: 0,
+      child: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0x00000000), Color(0x70000000), Color(0xEB000000)],
+            stops: [0.0, 0.45, 1.0],
+          ),
+        ),
+        child: SafeArea(
+          left: fullscreen,
+          right: fullscreen,
+          top: false,
+          bottom: fullscreen,
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              fullscreen ? 16 : 12,
+              PlayerTuning.I.bottomPadTop,
+              fullscreen ? 16 : 12,
+              fullscreen ? 10 : 8,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (mediaInfo.isNotEmpty || buffering)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(2, 0, 2, 4),
+                    child: Row(
+                      children: [
+                        if (mediaInfo.isNotEmpty)
+                          Expanded(
+                            child: Text(
+                              mediaInfo,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.62),
+                                fontSize: PlayerTuning.I.timeSize * 0.80,
+                                fontWeight: FontWeight.w500,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures()
+                                ],
+                              ),
+                            ),
+                          )
+                        else
+                          const Spacer(),
+                        if (buffering) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: const Color(0x66000000),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.14)),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SizedBox(
+                                  width: 10,
+                                  height: 10,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: _pink,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  '缓冲中…',
+                                  style: t(9.5,
+                                      w: FontWeight.w600,
+                                      color: Colors.white70),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                // 第 1 行：点播显示进度条，直播显示实时 LIVE 状态条 + 重连
+                if (isLive)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: _pink.withValues(alpha: 0.22),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                                color: _pink.withValues(alpha: 0.55)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  color: _pink,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                'LIVE · 实时直播中',
+                                style: t(10.5,
+                                    w: FontWeight.w700, color: Colors.white),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Spacer(),
+                        if (onRefreshLive != null)
+                          _textPill('重连最新流', onTap: onRefreshLive!),
+                      ],
+                    ),
+                  )
+                else
+                  SizedBox(
+                    height: 26,
+                    child: Row(
+                      children: [
+                        Text(
+                          positionText,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: timeFont,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        Expanded(
+                          child: SliderTheme(
+                            data: SliderTheme.of(context).copyWith(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10),
+                              activeTrackColor: _pink,
+                              inactiveTrackColor: Colors.white24,
+                              trackShape: const RoundedRectSliderTrackShape(),
+                              thumbColor: Colors.white,
+                              overlayColor: _pink.withValues(alpha: 0.24),
+                              trackHeight: 4.0,
+                              thumbShape: const RoundSliderThumbShape(
+                                  enabledThumbRadius: 6.5),
+                              overlayShape: const RoundSliderOverlayShape(
+                                  overlayRadius: 15.0),
+                            ),
+                            child: Slider(
+                              value: maxProgress <= 0
+                                  ? 0
+                                  : progress.clamp(0, maxProgress),
+                              max: maxProgress <= 0 ? 1 : maxProgress,
+                              onChangeStart: (_) => onSeekStart(),
+                              onChanged: onSeekUpdate,
+                              onChangeEnd: onSeekEnd,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          durationText,
+                          style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: timeFont,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 4),
+                // 第 2 行：左侧播放控制 + 中间弹幕输入/留白 + 右侧可读胶囊与全屏钮
+                SizedBox(
+                  height: 38,
+                  child: Row(
+                    children: [
+                      _miniBtn(
+                        icon: playing
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        onTap: onPlayPause,
+                        tooltip: playing ? '暂停' : '播放',
+                      ),
+                      if (!isLive) ...[
+                        const SizedBox(width: 4),
+                        _miniBtn(
+                          icon: Icons.skip_next_rounded,
+                          onTap: onNext,
+                          tooltip: '下一集',
+                        ),
+                      ],
+                      const SizedBox(width: 4),
+                      GestureDetector(
+                        onLongPress: onDanmakuSettings,
+                        child: _miniBtn(
+                          icon: danmakuOn
+                              ? Icons.subtitles_rounded
+                              : Icons.subtitles_off_rounded,
+                          onTap: onDanmakuToggle,
+                          tooltip: danmakuOn ? '关闭弹幕' : '开启弹幕',
+                          active: danmakuOn,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      if (fullscreen && onDanmakuSend != null)
+                        Expanded(child: _danmakuInputBar())
+                      else
+                        const Spacer(),
+                      const SizedBox(width: 8),
+                      if (isLive) ...[
+                        if (fullscreen) ...[
+                          _textPill('换台', onTap: onSelect),
+                          const SizedBox(width: 6),
+                        ],
+                        if (onQualityTap != null) ...[
+                          _textPill(qualityLabel,
+                              active: qualityLabel != '画质',
+                              onTap: onQualityTap!),
+                          const SizedBox(width: 6),
+                        ],
+                        if (!fullscreen && onRefreshLive != null) ...[
+                          _textPill('刷新', onTap: onRefreshLive!),
+                          const SizedBox(width: 4),
+                        ],
+                      ] else if (fullscreen) ...[
+                        _textPill('选集', onTap: onSelect),
+                        const SizedBox(width: 6),
+                        _textPill(rateLabel,
+                            active: isRateCustom, onTap: onCycleRate),
+                        const SizedBox(width: 6),
+                        _textPill('字幕', onTap: onSubtitle),
+                        if (showTrackPill) ...[
+                          const SizedBox(width: 6),
+                          _textPill('音轨', onTap: onTrack),
+                        ],
+                        const SizedBox(width: 6),
+                      ] else ...[
+                        _textPill(rateLabel,
+                            active: isRateCustom, onTap: onCycleRate),
+                        const SizedBox(width: 4),
+                      ],
+                      _miniBtn(
+                        icon: muted
+                            ? Icons.volume_off_rounded
+                            : Icons.volume_up_rounded,
+                        onTap: onToggleMute,
+                        tooltip: muted ? '取消静音' : '静音',
+                      ),
+                      const SizedBox(width: 4),
+                      _miniBtn(
+                        icon: fullscreen
+                            ? Icons.fullscreen_exit_rounded
+                            : Icons.fullscreen_rounded,
+                        onTap: onToggleFullscreen,
+                        tooltip: fullscreen ? '退出全屏' : '全屏',
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _textPill(
+    String label, {
+    required VoidCallback onTap,
+    bool active = false,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        height: 30,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: active ? _pink : const Color(0x52000000),
+          borderRadius: BorderRadius.circular(999),
+          border: active
+              ? null
+              : Border.all(color: Colors.white.withValues(alpha: 0.14)),
+          boxShadow: active
+              ? [BoxShadow(color: _pink.withValues(alpha: 0.35), blurRadius: 8)]
+              : null,
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          label,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 全屏控件行内的弹幕输入条：点一下弹出发送面板（含颜色选择）
+  Widget _danmakuInputBar() {
+    const h = 34.0;
+    return GestureDetector(
+      onTap: onDanmakuSend,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        height: h,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(h / 2),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.22),
+            width: 0.8,
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.edit_rounded,
+                size: 15, color: Colors.white.withValues(alpha: 0.82)),
+            const SizedBox(width: 7),
+            Expanded(
+              child: Text(
+                '发条弹幕一起聊…',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.72),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 快退/快进：响应式磨砂玻璃圆形按钮 + 15s 标记
+  Widget _seekBtn({
+    required IconData icon,
+    required String label,
+    required double size,
+    required VoidCallback onTap,
+    String? tooltip,
+  }) {
+    final btn = GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: SizedBox(
+        width: size + 8,
+        height: size + 8,
+        child: Center(
+          child: Container(
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              color: const Color(0x80101014),
+              shape: BoxShape.circle,
+              border:
+                  Border.all(color: Colors.white.withValues(alpha: 0.16)),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: size * 0.48, color: Colors.white),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.85),
+                    fontSize: size >= 42 ? 9.5 : 8.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.0,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    return tooltip == null ? btn : Tooltip(message: tooltip, child: btn);
+  }
+
+  /// 小按钮：视觉细腻边框，激活态带主题高亮与光晕
+  Widget _miniBtn({
+    required IconData icon,
+    required VoidCallback onTap,
+    String? tooltip,
+    bool active = false,
+  }) {
+    final btn = GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: SizedBox(
+        width: 34,
+        height: 36,
+        child: Center(
+          child: Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: active ? _pink : Color(PlayerTuning.I.btnBgArgb),
+              shape: BoxShape.circle,
+              border: active
+                  ? null
+                  : Border.all(
+                      color: Colors.white.withValues(alpha: 0.12),
+                      width: 0.7,
+                    ),
+              boxShadow: active
+                  ? [
+                      BoxShadow(
+                        color: _pink.withValues(alpha: 0.35),
+                        blurRadius: 8,
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Icon(icon, size: 17, color: Colors.white),
+          ),
+        ),
+      ),
+    );
+    return tooltip == null ? btn : Tooltip(message: tooltip, child: btn);
+  }
+
+  /// 播放器顶部按钮（磨砂圆形衬底 + 44dp 触控区）
+  Widget _pBtn({
+    required IconData icon,
+    required VoidCallback onTap,
+    String? tooltip,
+    double size = 20,
+  }) {
+    final btn = GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: Center(
+          child: Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: const Color(0x40000000),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.12),
+                width: 0.7,
+              ),
+            ),
+            child: Icon(icon, size: size, color: Colors.white),
+          ),
+        ),
+      ),
+    );
+    return tooltip == null ? btn : Tooltip(message: tooltip, child: btn);
+  }
+}
+
+
+
+
+
+
+
+
+
+

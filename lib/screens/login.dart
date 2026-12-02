@@ -1,0 +1,284 @@
+import 'package:flutter/material.dart';
+
+import '../session.dart';
+import '../theme.dart';
+import '../widgets.dart';
+
+class LoginScreen extends StatefulWidget {
+  const LoginScreen({super.key, required this.onLoggedIn, required this.onChangeServer});
+  final VoidCallback onLoggedIn;
+  final VoidCallback onChangeServer;
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  late final TextEditingController _user;
+  late final TextEditingController _pass;
+  final _room = TextEditingController();
+  bool _busy = false;
+  bool _requestingClear = false;
+  bool _autoTried = false;
+  String? _err;
+
+  @override
+  void initState() {
+    super.initState();
+    final s = AppSession.I;
+    _user = TextEditingController(
+        text: s.savedUsername.isNotEmpty ? s.savedUsername : 'admin');
+    _pass = TextEditingController(text: s.savedPassword);
+    // 自动登录统一由 RootGate 在静默启动阶段完成，这里只负责把账号密码填好，
+    // 避免两处同时提交、把同一个会话顶掉。
+  }
+
+  // 连接状态切换统一走连接页（widget.onChangeServer），
+  // 这里不再单独重连，避免地址错误时无处可改。
+
+  /// 被登录限流时向内置 admin 提交解除申请
+  Future<void> _requestClear() async {
+    if (_requestingClear) return;
+    setState(() => _requestingClear = true);
+    final r = await AppSession.I.requestLoginLimitClear(
+      _user.text.trim(),
+      reason: '手机端登录被限流',
+    );
+    if (!mounted) return;
+    setState(() {
+      _requestingClear = false;
+      if (r['success'] == true) {
+        _err = '申请已提交，等待管理员解除后重新登录';
+      } else {
+        _err = (r['error'] ?? r['message'] ?? '申请提交失败').toString();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _user.dispose();
+    _pass.dispose();
+    _room.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_user.text.trim().isEmpty || _pass.text.isEmpty) {
+      setState(() => _err = '账号和密码都要填');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _err = null;
+    });
+    final resp = await AppSession.I.login(
+      username: _user.text.trim(),
+      password: _pass.text,
+      roomId: _room.text.trim(),
+    );
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _err = resp['success'] == true ? null : AppSession.I.lastError;
+    });
+    if (resp['success'] == true) widget.onLoggedIn();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppSession.I;
+    return Scaffold(
+      backgroundColor: P.bg,
+      body: SafeArea(
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(P.pageH, 22, P.pageH, 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Wordmark(size: 27),
+                  const Spacer(),
+                  Material(
+                    // 已连接 → 换服务器；未连接 / 连不上 → 也进连接页，
+                    // 否则地址写错时没有任何入口可改。
+                    color: s.connected ? P.secondaryContainer : P.errorContainer,
+                    shape: const StadiumBorder(),
+                    clipBehavior: Clip.antiAlias,
+                    child: InkWell(
+                      onTap: widget.onChangeServer,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 7),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (s.busy)
+                              SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.8,
+                                  color: s.connected
+                                      ? P.onSecondaryContainer
+                                      : P.onErrorContainer,
+                                ),
+                              )
+                            else
+                              Icon(
+                                s.connected ? Icons.wifi : Icons.wifi_off,
+                                size: 13,
+                                color: s.connected
+                                    ? P.onSecondaryContainer
+                                    : P.onErrorContainer,
+                              ),
+                            const SizedBox(width: 6),
+                            Text(
+                              s.busy
+                                  ? '连接中'
+                                  : (s.connected ? '已连接' : '未连接 · 点此换地址'),
+                              style: t(11.5,
+                                  w: FontWeight.w600,
+                                  color: s.connected
+                                      ? P.onSecondaryContainer
+                                      : P.onErrorContainer),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 40),
+              Text('登录放映厅', style: T2.pageTitle),
+              const SizedBox(height: 8),
+              Text(s.baseUrl, style: t(12.5, w: FontWeight.w500, color: P.ink3)),
+              const SizedBox(height: 28),
+              TicketField(
+                controller: _user,
+                hint: '账号或邮箱',
+                label: '账号',
+                icon: Icons.person_outline,
+              ),
+              const SizedBox(height: 14),
+              TicketField(
+                controller: _pass,
+                hint: '密码',
+                label: '密码',
+                obscure: true,
+                icon: Icons.lock_outline,
+              ),
+              const SizedBox(height: 14),
+              TicketField(
+                controller: _room,
+                hint: '留空则先列出可用房间',
+                label: '房间号（可选）',
+                icon: Icons.tag,
+              ),
+              const SizedBox(height: 22),
+              SizedBox(
+                width: double.infinity,
+                child: PillButton(
+                  label: '进入',
+                  height: 54,
+                  fontSize: 16.5,
+                  loading: _busy,
+                  onTap: _busy ? null : _submit,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                decoration: BoxDecoration(
+                  color: P.surface,
+                  borderRadius: BorderRadius.circular(P.rCard),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text('记住账号，下次自动登录',
+                          style: t(13, w: FontWeight.w600, color: P.ink2)),
+                    ),
+                    Switch(
+                      value: AppSession.I.rememberAccount,
+                      onChanged: (v) async {
+                        await AppSession.I.setRememberAccount(v);
+                        if (!mounted) return;
+                        setState(() {});
+                        if (v && _user.text.isNotEmpty && _pass.text.isNotEmpty) {
+                          await AppSession.I.saveCredentials(_user.text.trim(), _pass.text);
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              if (_err != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: P.errorContainer,
+                    borderRadius: BorderRadius.circular(P.rTile),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.error_outline,
+                          size: 16, color: P.onErrorContainer),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(_err!,
+                            style: t(12.5,
+                                w: FontWeight.w500,
+                                color: P.onErrorContainer,
+                                height: 1.4)),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              // 被登录限流：显示等待秒数 + 申请管理员解除
+              if (AppSession.I.lastLoginCode == 'LOGIN_RATE_LIMITED') ...[
+                const SizedBox(height: 10),
+                if (AppSession.I.lastRetryAfterSeconds > 0)
+                  Text('还需等待约 ${AppSession.I.lastRetryAfterSeconds} 秒',
+                      style: t(11.5, w: FontWeight.w600, color: P.ink3)),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  height: 44,
+                  child: OutlinedButton(
+                    onPressed: _requestingClear ? null : _requestClear,
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: P.primary, width: 1.4),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(999)),
+                    ),
+                    child: Text(
+                        _requestingClear ? '正在提交…' : '申请解除登录限制',
+                        style: t(13.5, w: FontWeight.w700, color: P.primary)),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 26),
+              Row(
+                children: [
+                  Expanded(child: Divider(color: P.line, height: 1)),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text('首次使用 admin / admin888',
+                        style: t(11, w: FontWeight.w500, color: P.ink3)),
+                  ),
+                  Expanded(child: Divider(color: P.line, height: 1)),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

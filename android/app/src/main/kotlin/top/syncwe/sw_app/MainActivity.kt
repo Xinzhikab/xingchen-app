@@ -1,0 +1,328 @@
+package top.syncwe.sw_app
+
+import android.Manifest
+import android.app.PictureInPictureParams
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.Build
+import android.util.Rational
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import top.syncwe.sw_app.hongguo.HongguoBridge
+import java.io.File
+
+class MainActivity : FlutterActivity() {
+    companion object {
+        private const val PIP_CHANNEL = "top.syncwe.sw_app/pip"
+        private const val VOICE_CHANNEL = "top.syncwe.sw_app/voice_note"
+        private const val DEVICE_CHANNEL = "top.syncwe.sw_app/device"
+        private const val REQ_AUDIO = 4102
+    }
+
+    private var pipChannel: MethodChannel? = null
+    private var voiceChannel: MethodChannel? = null
+
+    private var autoPipEnabled: Boolean = false
+    private var autoPipW: Int = 16000
+    private var autoPipH: Int = 9000
+
+    private var recorder: MediaRecorder? = null
+    private var recordPath: String? = null
+    private var recordStartMs: Long = 0L
+
+    private var audioPlayer: MediaPlayer? = null
+    private var playingPath: String? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        // 红果短剧桥：搜索/详情/取流都走这个 channel
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            HongguoBridge.CHANNEL,
+        ).setMethodCallHandler(HongguoBridge(applicationContext))
+
+        // Android 画中画桥
+        val channel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            PIP_CHANNEL,
+        )
+        pipChannel = channel
+        channel.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isSupported" -> {
+                    val ok = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                    result.success(ok)
+                }
+                "enter" -> {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val w = call.argument<Int>("w") ?: 16
+                        val h = call.argument<Int>("h") ?: 9
+                        val params = buildPipParams(w, h, autoPipEnabled)
+                        val entered = enterPictureInPictureMode(params)
+                        result.success(entered)
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
+                }
+                "setAutoPip" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    val w = call.argument<Int>("w") ?: 16000
+                    val h = call.argument<Int>("h") ?: 9000
+                    autoPipEnabled = enabled
+                    if (w > 0 && h > 0) {
+                        autoPipW = w
+                        autoPipH = h
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        try {
+                            setPictureInPictureParams(
+                                buildPipParams(autoPipW, autoPipH, autoPipEnabled),
+                            )
+                        } catch (_: Throwable) {}
+                    }
+                    result.success(true)
+                }
+                "startBgAudio" -> {
+                    val title = call.argument<String>("title") ?: ""
+                    try {
+                        val intent = Intent(this, MediaPlaybackService::class.java).apply {
+                            action = MediaPlaybackService.ACTION_START
+                            putExtra(MediaPlaybackService.EXTRA_TITLE, title)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(intent)
+                        } else {
+                            startService(intent)
+                        }
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        result.success(false)
+                    }
+                }
+                "stopBgAudio" -> {
+                    stopBgAudioService()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 聊天语音条录音与播放桥
+        val vCh = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            VOICE_CHANNEL,
+        )
+        voiceChannel = vCh
+        vCh.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "startRecord" -> {
+                    val granted = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.RECORD_AUDIO,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!granted) {
+                        ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(Manifest.permission.RECORD_AUDIO),
+                            REQ_AUDIO,
+                        )
+                        result.success(mapOf("ok" to false, "needPermission" to true))
+                        return@setMethodCallHandler
+                    }
+                    releaseRecorder(deleteFile = true)
+                    try {
+                        val out = File(cacheDir, "voice_rec_${System.currentTimeMillis()}.m4a")
+                        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            MediaRecorder(this)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            MediaRecorder()
+                        }
+                        mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+                        mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                        mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                        mr.setAudioSamplingRate(44100)
+                        mr.setAudioEncodingBitRate(64000)
+                        mr.setMaxDuration(60_000)
+                        mr.setOutputFile(out.absolutePath)
+                        mr.prepare()
+                        mr.start()
+                        recorder = mr
+                        recordPath = out.absolutePath
+                        recordStartMs = System.currentTimeMillis()
+                        result.success(mapOf("ok" to true, "path" to out.absolutePath))
+                    } catch (e: Throwable) {
+                        releaseRecorder(deleteFile = true)
+                        result.success(mapOf("ok" to false, "error" to (e.message ?: "录音启动失败")))
+                    }
+                }
+                "stopRecord" -> {
+                    val path = recordPath
+                    val dur = (System.currentTimeMillis() - recordStartMs).coerceAtLeast(0L)
+                    try {
+                        recorder?.stop()
+                    } catch (_: Throwable) {
+                        releaseRecorder(deleteFile = true)
+                        result.success(mapOf("ok" to false))
+                        return@setMethodCallHandler
+                    }
+                    releaseRecorder(deleteFile = false)
+                    val f = if (path != null) File(path) else null
+                    if (f != null && f.exists() && f.length() > 0L) {
+                        result.success(mapOf("ok" to true, "path" to f.absolutePath, "durationMs" to dur))
+                    } else {
+                        result.success(mapOf("ok" to false))
+                    }
+                }
+                "cancelRecord" -> {
+                    releaseRecorder(deleteFile = true)
+                    result.success(true)
+                }
+                "play" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    if (path.isEmpty() || !File(path).exists()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    releasePlayer()
+                    try {
+                        val mp = MediaPlayer()
+                        mp.setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build(),
+                        )
+                        mp.setDataSource(path)
+                        mp.setOnCompletionListener {
+                            val finished = playingPath
+                            releasePlayer()
+                            voiceChannel?.invokeMethod("playDone", finished)
+                        }
+                        mp.prepare()
+                        mp.start()
+                        audioPlayer = mp
+                        playingPath = path
+                        result.success(true)
+                    } catch (_: Throwable) {
+                        releasePlayer()
+                        result.success(false)
+                    }
+                }
+                "stopPlay" -> {
+                    releasePlayer()
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // 设备信息桥：向服务端提供稳定可辨识的型号与系统版本
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            DEVICE_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "getInfo" -> {
+                    result.success(
+                        mapOf(
+                            "brand" to (Build.BRAND ?: ""),
+                            "model" to (Build.MODEL ?: ""),
+                            "release" to (Build.VERSION.RELEASE ?: ""),
+                        ),
+                    )
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun releaseRecorder(deleteFile: Boolean) {
+        try {
+            recorder?.reset()
+        } catch (_: Throwable) {}
+        try {
+            recorder?.release()
+        } catch (_: Throwable) {}
+        recorder = null
+        if (deleteFile) {
+            recordPath?.let { p ->
+                try {
+                    File(p).delete()
+                } catch (_: Throwable) {}
+            }
+        }
+        recordPath = null
+    }
+
+    private fun releasePlayer() {
+        try {
+            audioPlayer?.stop()
+        } catch (_: Throwable) {}
+        try {
+            audioPlayer?.release()
+        } catch (_: Throwable) {}
+        audioPlayer = null
+        playingPath = null
+    }
+
+    private fun buildPipParams(w: Int, h: Int, autoEnter: Boolean): PictureInPictureParams {
+        val raw = if (w > 0 && h > 0) w.toDouble() / h.toDouble() else 16.0 / 9.0
+        val clamped = raw.coerceIn(0.45, 2.35)
+        val ratio = Rational((clamped * 1000).toInt(), 1000)
+        val b = PictureInPictureParams.Builder().setAspectRatio(ratio)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            b.setAutoEnterEnabled(autoEnter)
+            b.setSeamlessResizeEnabled(true)
+        }
+        return b.build()
+    }
+
+    private fun stopBgAudioService() {
+        try {
+            val intent = Intent(this, MediaPlaybackService::class.java).apply {
+                action = MediaPlaybackService.ACTION_STOP
+            }
+            stopService(intent)
+        } catch (_: Throwable) {}
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (autoPipEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !isInPictureInPictureMode
+        ) {
+            try {
+                enterPictureInPictureMode(buildPipParams(autoPipW, autoPipH, true))
+            } catch (_: Throwable) {}
+        }
+    }
+
+    override fun onDestroy() {
+        stopBgAudioService()
+        releaseRecorder(deleteFile = true)
+        releasePlayer()
+        super.onDestroy()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pipChannel?.invokeMethod("pipChanged", isInPictureInPictureMode)
+    }
+}
