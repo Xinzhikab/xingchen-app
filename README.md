@@ -11,7 +11,7 @@
 [![Flutter](https://img.shields.io/badge/Flutter-3.47.2-02569B?style=flat-square&logo=flutter)](https://flutter.dev)
 [![Android](https://img.shields.io/badge/Android-arm64--v8a-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Xinzhikab/xingchen-app/releases)
 
-[功能亮点](#-功能亮点) · [下载安装](#-下载与安装) · [构建教程](#️-客户端构建教程) · [云端发版](#-github-actions-自动发版) · [服务器搭建](#️-服务器搭建教程) · [常见问题](#-常见问题)
+[功能亮点](#-功能亮点) · [界面预览](#-界面预览) · [下载安装](#-下载与安装) · [构建教程](#️-客户端构建教程) · [云端发版](#-github-actions-自动发版) · [服务器搭建](#️-服务器搭建教程) · [常见问题](#-常见问题)
 
 </div>
 
@@ -26,6 +26,27 @@
 | 🎥 **高性能播放器** | 基于 `media_kit`（MPV 内核），支持画中画（PiP）、手势调亮度/音量/进度、多缩放比例与外挂字幕 |
 | 💬 **实时互动** | 内置弹幕、房间文字聊天、WebRTC 语音/视频连麦、动态表情与一键截图存相册 |
 | 🎨 **个性化界面** | 多套主题配色、伴侣在线状态卡、一起看统计与完整观影历史记录 |
+
+---
+
+## 📱 界面预览
+
+<div align="center">
+  <table>
+    <tr>
+      <td align="center"><img src="docs/screenshots/01-home.png" width="210" alt="首页 · 一起看" /></td>
+      <td align="center"><img src="docs/screenshots/02-library.png" width="210" alt="片库管理" /></td>
+      <td align="center"><img src="docs/screenshots/03-source.png" width="210" alt="多片源入口" /></td>
+      <td align="center"><img src="docs/screenshots/04-player.png" width="210" alt="同步播放与互动" /></td>
+    </tr>
+    <tr>
+      <td align="center"><b>一起看 · 首页</b></td>
+      <td align="center"><b>片库 · 剧集海报墙</b></td>
+      <td align="center"><b>片源 · 直播 / 短剧 / 夸克</b></td>
+      <td align="center"><b>播放页 · 弹幕与语音连麦</b></td>
+    </tr>
+  </table>
+</div>
 
 ---
 
