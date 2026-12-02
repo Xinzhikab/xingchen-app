@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.png" width="96" height="96" alt="星辰 Logo" />
+<img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="96" height="96" alt="星辰 Logo" />
 
 # ✨ 星辰 (XingChen)
 
