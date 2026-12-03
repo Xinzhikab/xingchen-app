@@ -51,4 +51,117 @@ void main() {
       expect(VoiceService.boostScreenShareSdp(audioOnly), equals(audioOnly));
     });
   });
+
+  group('VoiceService.mapRemoteVideoPoint', () {
+    test('Contain pillarbox excludes side black bars on down and clamps on drag', () {
+      // 9:18 (0.5 aspect) video inside 1000x500 box → drawW=250, drawH=500, offsetX=375
+      final leftBar = VoiceService.mapRemoteVideoPoint(
+        localX: 200,
+        localY: 250,
+        boxW: 1000,
+        boxH: 500,
+        videoW: 720,
+        videoH: 1440,
+        coverFit: false,
+        allowOutside: false,
+      );
+      expect(leftBar, isNull);
+
+      final leftBarDrag = VoiceService.mapRemoteVideoPoint(
+        localX: 200,
+        localY: 250,
+        boxW: 1000,
+        boxH: 500,
+        videoW: 720,
+        videoH: 1440,
+        coverFit: false,
+        allowOutside: true,
+      );
+      expect(leftBarDrag, isNotNull);
+      expect(leftBarDrag!.x, closeTo(0.0, 1e-6));
+      expect(leftBarDrag.y, closeTo(0.5, 1e-6));
+
+      final center = VoiceService.mapRemoteVideoPoint(
+        localX: 500,
+        localY: 250,
+        boxW: 1000,
+        boxH: 500,
+        videoW: 720,
+        videoH: 1440,
+        coverFit: false,
+      );
+      expect(center, isNotNull);
+      expect(center!.x, closeTo(0.5, 1e-6));
+      expect(center.y, closeTo(0.5, 1e-6));
+
+      final topLeft = VoiceService.mapRemoteVideoPoint(
+        localX: 375,
+        localY: 0,
+        boxW: 1000,
+        boxH: 500,
+        videoW: 720,
+        videoH: 1440,
+        coverFit: false,
+      );
+      expect(topLeft!.x, closeTo(0.0, 1e-6));
+      expect(topLeft.y, closeTo(0.0, 1e-6));
+    });
+
+    test('Contain letterbox excludes top/bottom bars and maps landscape accurately', () {
+      // 16:9 (1600x900) inside 400x600 box → drawW=400, drawH=225, offsetY=187.5
+      final topBar = VoiceService.mapRemoteVideoPoint(
+        localX: 200,
+        localY: 100,
+        boxW: 400,
+        boxH: 600,
+        videoW: 1600,
+        videoH: 900,
+        coverFit: false,
+      );
+      expect(topBar, isNull);
+
+      final mid = VoiceService.mapRemoteVideoPoint(
+        localX: 200,
+        localY: 300,
+        boxW: 400,
+        boxH: 600,
+        videoW: 1600,
+        videoH: 900,
+        coverFit: false,
+      );
+      expect(mid, isNotNull);
+      expect(mid!.x, closeTo(0.5, 1e-6));
+      expect(mid.y, closeTo(0.5, 1e-6));
+    });
+
+    test('Cover mode maps visible cropped window accurately', () {
+      // 9:18 video inside 500x500 square box → drawW=500, drawH=1000, offsetY=-250
+      // Visible y spans 250..750 of 1000 → normalized 0.25..0.75
+      final topEdge = VoiceService.mapRemoteVideoPoint(
+        localX: 250,
+        localY: 0,
+        boxW: 500,
+        boxH: 500,
+        videoW: 720,
+        videoH: 1440,
+        coverFit: true,
+      );
+      expect(topEdge, isNotNull);
+      expect(topEdge!.x, closeTo(0.5, 1e-6));
+      expect(topEdge.y, closeTo(0.25, 1e-6));
+
+      final bottomEdge = VoiceService.mapRemoteVideoPoint(
+        localX: 500,
+        localY: 500,
+        boxW: 500,
+        boxH: 500,
+        videoW: 720,
+        videoH: 1440,
+        coverFit: true,
+      );
+      expect(bottomEdge, isNotNull);
+      expect(bottomEdge!.x, closeTo(1.0, 1e-6));
+      expect(bottomEdge.y, closeTo(0.75, 1e-6));
+    });
+  });
 }

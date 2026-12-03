@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_input_service_label">星辰远程协助</string>
+    <string name="remote_input_service_desc">仅在你主动打开「允许对方远程操控」开关且正在共享屏幕时，代为执行伴侣发送的点击、实时拖拽、文字输入和返回/主页操作。关闭开关或停止共享后立即停用。</string>
+</resources>

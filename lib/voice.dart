@@ -139,6 +139,12 @@ class VoiceService extends ChangeNotifier {
   Timer? _fpsStatsTimer;
   /// 共享端悬浮窗弹幕提示开关（默认开启，切到其他 App 时浮窗实时显示伴侣弹幕，不归档）
   bool danmakuOverlayEnabled = true;
+  /// 远控授权开关（共享端需主动开启且已启无障碍服务，停止共享或断连即自动撤防）
+  bool localRemoteControlEnabled = false;
+  bool localRemoteServiceReady = false;
+  /// 观看端：共享方当前是否已允许远程操控
+  bool remoteControlAllowed = false;
+  bool _screenShareMethodHandlerBound = false;
   int _screenDanmakuSeq = 0;
   final StreamController<ScreenDanmakuItem> _screenDanmakuCtrl =
       StreamController<ScreenDanmakuItem>.broadcast();
@@ -187,6 +193,8 @@ class VoiceService extends ChangeNotifier {
   int get connectedCount => peers.values.where((p) => p.connected).length;
   bool get hasAnyVideo => localVideoEnabled || remoteVideoEnabled;
   bool get hasAnyScreenShare => localScreenSharing || remoteScreenSharing;
+  bool get localRemoteControlActive =>
+      localScreenSharing && localRemoteControlEnabled && localRemoteServiceReady;
 
   void _setVideoInviteOutgoing(bool value) {
     _inviteTimeout?.cancel();
@@ -255,6 +263,7 @@ class VoiceService extends ChangeNotifier {
   //  绑定 socket（登录后 / 每次重建 socket 时自动重新绑定）
   // ============================================================
   void bind() {
+    _bindScreenShareNativeCallbacks();
     if (!_listeningSession) {
       _listeningSession = true;
       AppSession.I.addListener(bind);
@@ -1024,6 +1033,8 @@ class VoiceService extends ChangeNotifier {
         await setLocalSystemAudio(true);
       }
       await _applyNativeCaptureQuality();
+      await refreshRemoteServiceState();
+      await _syncRemoteControlState();
 
       lastMessage = peers.isEmpty
           ? (localSystemAudioActive
@@ -1065,6 +1076,7 @@ class VoiceService extends ChangeNotifier {
       return;
     }
     localScreenSharing = false;
+    unawaited(_syncRemoteControlState(notifyPeer: notifyPeer));
     unawaited(_clearDanmakuOverlay());
     for (final entry in _pcs.entries) {
       try {
@@ -1480,6 +1492,201 @@ class VoiceService extends ChangeNotifier {
     try {
       await _screenShareCh.invokeMethod<bool>('clearDanmakuOverlay');
     } catch (_) {}
+  }
+
+  // ============================================================
+  //  RustDesk 级无障碍远程控制（实时续笔拖拽 / 远程打字 / 系统导航键）
+  // ============================================================
+
+  static const Set<String> _allowedRemoteKeys = {
+    'back',
+    'home',
+    'recents',
+    'notifications',
+    'power',
+    'lock_screen',
+    'vol_up',
+    'vol_down',
+    'backspace',
+    'enter',
+  };
+
+  /// 将观看端 RTCVideoView 盒内局部坐标精确映射为共享端归一化坐标 `[0.0, 1.0]`，
+  /// 自动扣除 Contain 黑边（或还原 Cover 裁切偏移）。
+  /// `allowOutside = false` 时（如按下瞬间），点在黑边内返回 `null` 予以忽略；
+  /// `allowOutside = true` 时（如拖动/抬起），钳位到 `[0.0, 1.0]` 保持拖拽连贯。
+  static ({double x, double y})? mapRemoteVideoPoint({
+    required double localX,
+    required double localY,
+    required double boxW,
+    required double boxH,
+    required double videoW,
+    required double videoH,
+    required bool coverFit,
+    bool allowOutside = false,
+  }) {
+    if (boxW <= 0 || boxH <= 0) return null;
+    final double drawW;
+    final double drawH;
+    final double offsetX;
+    final double offsetY;
+    if (videoW > 0 && videoH > 0) {
+      final videoAspect = videoW / videoH;
+      final boxAspect = boxW / boxH;
+      if (coverFit) {
+        if (boxAspect > videoAspect) {
+          drawW = boxW;
+          drawH = boxW / videoAspect;
+          offsetX = 0;
+          offsetY = (boxH - drawH) / 2;
+        } else {
+          drawH = boxH;
+          drawW = boxH * videoAspect;
+          offsetX = (boxW - drawW) / 2;
+          offsetY = 0;
+        }
+      } else {
+        if (boxAspect > videoAspect) {
+          drawH = boxH;
+          drawW = boxH * videoAspect;
+          offsetX = (boxW - drawW) / 2;
+          offsetY = 0;
+        } else {
+          drawW = boxW;
+          drawH = boxW / videoAspect;
+          offsetX = 0;
+          offsetY = (boxH - drawH) / 2;
+        }
+      }
+    } else {
+      drawW = boxW;
+      drawH = boxH;
+      offsetX = 0;
+      offsetY = 0;
+    }
+    if (drawW <= 0 || drawH <= 0) return null;
+    final nx = (localX - offsetX) / drawW;
+    final ny = (localY - offsetY) / drawH;
+    if (!allowOutside && (nx < 0.0 || nx > 1.0 || ny < 0.0 || ny > 1.0)) {
+      return null;
+    }
+    return (x: nx.clamp(0.0, 1.0), y: ny.clamp(0.0, 1.0));
+  }
+
+  void _bindScreenShareNativeCallbacks() {
+    if (_screenShareMethodHandlerBound) return;
+    _screenShareMethodHandlerBound = true;
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    _screenShareCh.setMethodCallHandler((call) async {
+      if (call.method == 'remoteServiceState') {
+        final ready = call.arguments == true;
+        if (localRemoteServiceReady != ready) {
+          localRemoteServiceReady = ready;
+          await _syncRemoteControlState();
+          notifyListeners();
+        }
+      }
+    });
+  }
+
+  /// 查询安卓无障碍远程控制服务实时运行状态
+  Future<bool> refreshRemoteServiceState() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      localRemoteServiceReady = false;
+      return false;
+    }
+    try {
+      final ready =
+          await _screenShareCh.invokeMethod<bool>('isRemoteServiceConnected') ??
+              false;
+      if (localRemoteServiceReady != ready) {
+        localRemoteServiceReady = ready;
+        await _syncRemoteControlState();
+        notifyListeners();
+      }
+      return ready;
+    } catch (_) {
+      return localRemoteServiceReady;
+    }
+  }
+
+  /// 共享端开关「允许对方远程操控」（需要无障碍服务已开启）
+  Future<bool> setLocalRemoteControlEnabled(bool enabled) async {
+    if (enabled) {
+      final ready = await refreshRemoteServiceState();
+      if (!ready) {
+        localRemoteControlEnabled = false;
+        await _syncRemoteControlState();
+        notifyListeners();
+        return false;
+      }
+    }
+    localRemoteControlEnabled = enabled;
+    await _syncRemoteControlState();
+    notifyListeners();
+    return true;
+  }
+
+  /// 跳转系统无障碍设置页开启「星辰远程协助」
+  Future<void> openAccessibilitySettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _screenShareCh.invokeMethod<bool>('openAccessibilitySettings');
+    } catch (_) {}
+  }
+
+  /// 跳转系统应用信息页（Android 13+ 侧载 APK 需在右上角点击「允许受限设置」）
+  Future<void> openAppDetailsSettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _screenShareCh.invokeMethod<bool>('openAppDetailsSettings');
+    } catch (_) {}
+  }
+
+  Future<void> _syncRemoteControlState({bool notifyPeer = true}) async {
+    final armed = localRemoteControlActive;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await _screenShareCh.invokeMethod<bool>(
+          'setRemoteControlArmed',
+          {'armed': armed},
+        );
+      } catch (_) {}
+    }
+    if (notifyPeer) {
+      for (final sid in _pcs.keys) {
+        _sendDcJson(sid, {'type': 'remote-ctrl-state', 'enabled': armed});
+      }
+    }
+  }
+
+  /// 观看端发送实时指针事件（`d` 按下 / `m` 连续续笔拖动 / `u` 抬起 / `c` 取消）
+  void sendRemotePointer(String action, double nx, double ny) {
+    if (!remoteScreenSharing || !remoteControlAllowed) return;
+    final rx = (nx.clamp(0.0, 1.0) * 10000).round() / 10000.0;
+    final ry = (ny.clamp(0.0, 1.0) * 10000).round() / 10000.0;
+    for (final sid in _pcs.keys) {
+      _sendDcJson(sid, {'type': 'rc-ptr', 'a': action, 'x': rx, 'y': ry});
+    }
+  }
+
+  /// 观看端发送系统按键/媒体音量/退格回车指令
+  void sendRemoteKey(String key) {
+    if (!remoteScreenSharing || !remoteControlAllowed) return;
+    if (!_allowedRemoteKeys.contains(key)) return;
+    for (final sid in _pcs.keys) {
+      _sendDcJson(sid, {'type': 'rc-key', 'k': key});
+    }
+  }
+
+  /// 观看端发送远程文字输入（共享端 Android 13+ 走原生输入法通道，低版本走节点注入）
+  void sendRemoteText(String rawText) {
+    if (!remoteScreenSharing || !remoteControlAllowed) return;
+    if (rawText.isEmpty) return;
+    final clean = rawText.length > 200 ? rawText.substring(0, 200) : rawText;
+    for (final sid in _pcs.keys) {
+      _sendDcJson(sid, {'type': 'rc-text', 't': clean});
+    }
   }
 
   Future<void> _applyScreenSenderParams(RTCPeerConnection pc) async {
@@ -1961,6 +2168,7 @@ class VoiceService extends ChangeNotifier {
         remoteScreenSharing = false;
         remoteScreenSharerName = '';
         remoteSystemAudioActive = false;
+        remoteControlAllowed = false;
         unawaited(_stopRemoteAudioPlayback());
         _remoteVideoStream = null;
         remoteRenderer.srcObject = null;
@@ -2066,6 +2274,10 @@ class VoiceService extends ChangeNotifier {
       _sendDcJson(socketId, {
         'type': 'screen-quality-state',
         'mode': screenQualityMode.name,
+      });
+      _sendDcJson(socketId, {
+        'type': 'remote-ctrl-state',
+        'enabled': localRemoteControlActive,
       });
     }
     if (localSystemAudioActive) {
@@ -2188,6 +2400,7 @@ class VoiceService extends ChangeNotifier {
             remoteScreenSharing = false;
             remoteScreenSharerName = '';
             remoteSystemAudioActive = false;
+            remoteControlAllowed = false;
             _stopFpsStatsMonitor();
             unawaited(_stopRemoteAudioPlayback());
             if (!remoteVideoEnabled) {
@@ -2246,6 +2459,52 @@ class VoiceService extends ChangeNotifier {
               'micGain': mg.clamp(0.0, 1.6),
               'sysGain': sg.clamp(0.0, 1.6),
             }));
+          }
+        } else if (type == 'remote-ctrl-state') {
+          final allowed = m['enabled'] == true;
+          if (remoteControlAllowed != allowed) {
+            remoteControlAllowed = allowed;
+            Log.i('voice', 'remote-ctrl-state from $socketId → $allowed');
+            notifyListeners();
+          }
+        } else if (type == 'rc-ptr') {
+          if (localRemoteControlActive &&
+              !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android) {
+            final act = _str(m['a']);
+            if (act == 'd' || act == 'm' || act == 'u' || act == 'c') {
+              final nx = ((m['x'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0);
+              final ny = ((m['y'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0);
+              unawaited(_screenShareCh.invokeMethod<bool>('remotePointer', {
+                'a': act,
+                'x': nx,
+                'y': ny,
+              }));
+            }
+          }
+        } else if (type == 'rc-key') {
+          if (localRemoteControlActive &&
+              !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android) {
+            final k = _str(m['k']);
+            if (_allowedRemoteKeys.contains(k)) {
+              unawaited(_screenShareCh.invokeMethod<bool>('remoteKey', {
+                'k': k,
+              }));
+            }
+          }
+        } else if (type == 'rc-text') {
+          if (localRemoteControlActive &&
+              !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android) {
+            final text = _str(m['t']);
+            if (text.isNotEmpty) {
+              final clean =
+                  text.length > 200 ? text.substring(0, 200) : text;
+              unawaited(_screenShareCh.invokeMethod<bool>('remoteText', {
+                't': clean,
+              }));
+            }
           }
         }
       } catch (_) {}
@@ -2473,6 +2732,7 @@ class VoiceService extends ChangeNotifier {
       remoteScreenSharing = false;
       remoteScreenSharerName = '';
       remoteSystemAudioActive = false;
+      remoteControlAllowed = false;
       unawaited(_stopRemoteAudioPlayback());
       remoteRenderer.srcObject = null;
       _remoteVideoStream = null;
@@ -2561,6 +2821,8 @@ class VoiceService extends ChangeNotifier {
     localSystemAudioActive = false;
     remoteSystemAudioActive = false;
     remoteSystemAudioMuted = false;
+    remoteControlAllowed = false;
+    unawaited(_syncRemoteControlState(notifyPeer: false));
     unawaited(_clearDanmakuOverlay());
     _screenTrackId = '';
     _localShareStartedAt = 0;

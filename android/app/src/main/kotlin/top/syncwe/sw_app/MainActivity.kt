@@ -33,6 +33,7 @@ class MainActivity : FlutterActivity() {
 
     private var pipChannel: MethodChannel? = null
     private var voiceChannel: MethodChannel? = null
+    private var screenShareChannel: MethodChannel? = null
     private var systemAudioBridge: SystemAudioBridge? = null
     private var danmakuOverlay: DanmakuOverlayManager? = null
 
@@ -367,15 +368,20 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // 屏幕共享前台服务 & 手机内部音频采集/播放桥 & 共享端悬浮弹幕提示
+        // 屏幕共享前台服务 & 手机内部音频采集/播放桥 & 共享端悬浮弹幕提示 & 无障碍远程控制桥
         val sysAudio = SystemAudioBridge(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         systemAudioBridge = sysAudio
         val overlay = DanmakuOverlayManager(applicationContext)
         danmakuOverlay = overlay
-        MethodChannel(
+        val ssCh = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             SCREEN_SHARE_CHANNEL,
-        ).setMethodCallHandler { call, result ->
+        )
+        screenShareChannel = ssCh
+        RemoteInputService.onServiceStateChanged = { connected ->
+            screenShareChannel?.invokeMethod("remoteServiceState", connected)
+        }
+        ssCh.setMethodCallHandler { call, result ->
             when (call.method) {
                 "startService" -> {
                     val title = call.argument<String>("title") ?: ""
@@ -395,6 +401,7 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 "stopService" -> {
+                    RemoteInputService.setArmed(false)
                     sysAudio.stopCapture()
                     overlay.clear()
                     stopScreenShareService()
@@ -463,6 +470,34 @@ class MainActivity : FlutterActivity() {
                 "clearDanmakuOverlay" -> {
                     overlay.clear()
                     result.success(true)
+                }
+                "isRemoteServiceConnected" -> {
+                    result.success(RemoteInputService.isConnected)
+                }
+                "setRemoteControlArmed" -> {
+                    val armed = call.argument<Boolean>("armed") ?: false
+                    RemoteInputService.setArmed(armed)
+                    result.success(RemoteInputService.isConnected)
+                }
+                "openAccessibilitySettings" -> {
+                    result.success(RemoteInputService.openAccessibilitySettings(this))
+                }
+                "openAppDetailsSettings" -> {
+                    result.success(RemoteInputService.openAppDetailsSettings(this))
+                }
+                "remotePointer" -> {
+                    val action = call.argument<String>("a") ?: ""
+                    val nx = (call.argument<Number>("x")?.toFloat()) ?: 0f
+                    val ny = (call.argument<Number>("y")?.toFloat()) ?: 0f
+                    result.success(RemoteInputService.dispatchPointer(action, nx, ny))
+                }
+                "remoteKey" -> {
+                    val key = call.argument<String>("k") ?: ""
+                    result.success(RemoteInputService.dispatchKey(key))
+                }
+                "remoteText" -> {
+                    val text = call.argument<String>("t") ?: ""
+                    result.success(RemoteInputService.dispatchText(text))
                 }
                 else -> result.notImplemented()
             }
@@ -542,6 +577,9 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         MediaPlaybackService.onControlAction = null
+        RemoteInputService.onServiceStateChanged = null
+        RemoteInputService.setArmed(false)
+        screenShareChannel = null
         danmakuOverlay?.clear()
         danmakuOverlay = null
         systemAudioBridge?.release()

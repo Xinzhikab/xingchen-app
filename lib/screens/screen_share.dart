@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -30,7 +31,10 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
   Timer? _unlockChipTimer;
   bool _danmakuVisible = true;
   bool _hasOverlayPerm = false;
+  bool _remoteCtrlMode = false;
+  bool _showRemoteNavBar = true;
   final TextEditingController _danmakuCtrl = TextEditingController();
+  final TextEditingController _remoteTextCtrl = TextEditingController();
 
   @override
   void initState() {
@@ -42,12 +46,14 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
     VoiceService.I.ensureRenderers();
     _ensureSameCoupleRoom();
     _refreshOverlayPermission();
+    unawaited(VoiceService.I.refreshRemoteServiceState());
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _refreshOverlayPermission();
+      unawaited(VoiceService.I.refreshRemoteServiceState());
     }
   }
 
@@ -62,9 +68,13 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
   void _toggleScreenLock() {
     final next = !_screenLocked;
     _unlockChipTimer?.cancel();
+    if (next && _remoteCtrlMode) {
+      VoiceService.I.sendRemotePointer('c', 0, 0);
+    }
     setState(() {
       _screenLocked = next;
       if (next) {
+        _remoteCtrlMode = false;
         _showFsHud = false;
         _showUnlockChip = true;
       } else {
@@ -78,6 +88,160 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
     } else {
       showToast(context, '已解锁画面');
     }
+  }
+
+  void _toggleRemoteCtrlMode(VoiceService v) {
+    if (!v.remoteControlAllowed) {
+      showToast(context, '请让对方在共享页开启「允许对方远程操控」');
+      return;
+    }
+    final next = !_remoteCtrlMode;
+    if (!next) {
+      v.sendRemotePointer('c', 0, 0);
+    }
+    setState(() {
+      _remoteCtrlMode = next;
+      if (next) {
+        _screenLocked = false;
+        _showUnlockChip = false;
+        _showRemoteNavBar = true;
+      } else {
+        _showFsHud = true;
+      }
+    });
+    showToast(
+      context,
+      next ? '已开启远控：可直接点击、实时拖拽对方屏幕' : '已退出远控模式（恢复双指缩放）',
+    );
+  }
+
+  void _showRemoteTextSheet(VoiceService v, Color accent) {
+    _remoteTextCtrl.clear();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: P.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) {
+        final bottomInset = MediaQuery.of(sheetCtx).viewInsets.bottom;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(16, 14, 16, bottomInset + 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.keyboard_rounded, size: 19, color: accent),
+                  const SizedBox(width: 8),
+                  Text('远程输入文字', style: t(15, w: FontWeight.w700, color: P.ink)),
+                  const Spacer(),
+                  Text('先点击对方输入框再发送', style: t(11.5, color: P.ink3)),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: P.surfaceHigh,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: TextField(
+                        controller: _remoteTextCtrl,
+                        autofocus: true,
+                        maxLength: 200,
+                        textInputAction: TextInputAction.send,
+                        style: t(14, color: P.ink),
+                        onSubmitted: (val) {
+                          if (val.isNotEmpty) {
+                            v.sendRemoteText(val);
+                            _remoteTextCtrl.clear();
+                          }
+                        },
+                        decoration: InputDecoration(
+                          counterText: '',
+                          border: InputBorder.none,
+                          hintText: '输入要发送到对方手机的文字…',
+                          hintStyle: t(13, color: P.ink3),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () {
+                      final text = _remoteTextCtrl.text;
+                      if (text.isEmpty) return;
+                      v.sendRemoteText(text);
+                      _remoteTextCtrl.clear();
+                      showToast(context, '已发送文字到对方输入框');
+                    },
+                    style: FilledButton.styleFrom(
+                      backgroundColor: accent,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(64, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    child: Text('发送', style: t(13.5, w: FontWeight.w700, color: Colors.white)),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => v.sendRemoteKey('backspace'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 38),
+                        side: BorderSide(color: P.surfaceHigh),
+                        foregroundColor: P.ink,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: const Icon(Icons.backspace_outlined, size: 16),
+                      label: Text('退格删除', style: t(12.5, w: FontWeight.w600, color: P.ink)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () {
+                        final text = _remoteTextCtrl.text;
+                        if (text.isNotEmpty) {
+                          v.sendRemoteText(text);
+                          _remoteTextCtrl.clear();
+                        }
+                        v.sendRemoteKey('enter');
+                      },
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 38),
+                        side: BorderSide(color: accent.withValues(alpha: 0.5)),
+                        foregroundColor: accent,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      icon: const Icon(Icons.keyboard_return_rounded, size: 16),
+                      label: Text('回车 / 搜索', style: t(12.5, w: FontWeight.w600, color: accent)),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   void _pokeUnlockChip() {
@@ -134,7 +298,11 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _unlockChipTimer?.cancel();
+    if (_remoteCtrlMode) {
+      VoiceService.I.sendRemotePointer('c', 0, 0);
+    }
     _danmakuCtrl.dispose();
+    _remoteTextCtrl.dispose();
     unawaited(WakelockPlus.disable().catchError((_) {}));
     if (_fullscreen) {
       _restoreSystemUi();
@@ -235,6 +403,15 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
             if (mounted && _fullscreen) _exitFullscreen();
           });
         }
+        // 若对方撤销远程操控权限或停止共享，自动退出远控模式
+        if (_remoteCtrlMode &&
+            (!v.remoteScreenSharing || !v.remoteControlAllowed)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _remoteCtrlMode) {
+              setState(() => _remoteCtrlMode = false);
+            }
+          });
+        }
 
         return Scaffold(
           backgroundColor: P.bg,
@@ -299,9 +476,19 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                 const SizedBox(height: 16),
 
                 // 主画面区域
-                if (v.remoteScreenSharing)
-                  _buildRemoteScreenCard(v, accent)
-                else if (v.localScreenSharing)
+                if (v.remoteScreenSharing) ...[
+                  _buildRemoteScreenCard(v, accent),
+                  if (v.remoteControlAllowed && _remoteCtrlMode) ...[
+                    const SizedBox(height: 10),
+                    _RemoteNavBar(
+                      accent: accent,
+                      darkOverlay: false,
+                      onKey: v.sendRemoteKey,
+                      onOpenKeyboard: () => _showRemoteTextSheet(v, accent),
+                      onExit: () => _toggleRemoteCtrlMode(v),
+                    ),
+                  ],
+                ] else if (v.localScreenSharing)
                   _buildLocalSharingCard(v, accent)
                 else
                   _buildIdleHeroCard(v, inRoom, accent),
@@ -498,6 +685,160 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                                 ),
                               ),
                             ],
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+
+                  // 共享端远程操控授权开关（RustDesk 级无障碍方案：实时续笔拖拽 / 远程输入法打字 / 熄屏唤醒）
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: P.surface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: v.localRemoteControlActive
+                          ? Border.all(
+                              color: accent.withValues(alpha: 0.45),
+                              width: 1.1,
+                            )
+                          : null,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(
+                                Icons.touch_app_rounded,
+                                size: 19,
+                                color: v.localRemoteControlEnabled &&
+                                        v.localRemoteServiceReady
+                                    ? accent
+                                    : P.ink3,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '允许对方远程操控',
+                                    style:
+                                        t(14, w: FontWeight.w700, color: P.ink),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    !v.localRemoteServiceReady
+                                        ? '需先开启「星辰远程协助」无障碍服务（支持实时拖拽与远程打字）'
+                                        : (v.localRemoteControlActive
+                                            ? '已开启 · 对方当前可点击、拖拽、打字及操作返回键'
+                                            : (v.localRemoteControlEnabled
+                                                ? '已就绪 · 开始共享屏幕后自动允许对方操控'
+                                                : '无障碍已就绪 · 打开开关即可允许对方协助操作')),
+                                    style: t(
+                                      11.5,
+                                      color: v.localRemoteControlActive
+                                          ? accent
+                                          : P.ink3,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Switch.adaptive(
+                              value: v.localRemoteControlEnabled &&
+                                  v.localRemoteServiceReady,
+                              activeTrackColor: accent,
+                              onChanged: (val) async {
+                                if (val && !v.localRemoteServiceReady) {
+                                  final ready =
+                                      await v.refreshRemoteServiceState();
+                                  if (!context.mounted) return;
+                                  if (!ready) {
+                                    showToast(
+                                      context,
+                                      '请先在系统无障碍中开启「星辰远程协助」',
+                                    );
+                                    await v.openAccessibilitySettings();
+                                    return;
+                                  }
+                                }
+                                final ok =
+                                    await v.setLocalRemoteControlEnabled(val);
+                                if (!context.mounted) return;
+                                if (ok) {
+                                  showToast(
+                                    context,
+                                    val
+                                        ? '已允许对方远程操控（随时可关闭）'
+                                        : '已关闭远程操控',
+                                  );
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                        if (!v.localRemoteServiceReady) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: () =>
+                                      v.openAccessibilitySettings(),
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(0, 34),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10),
+                                    side: BorderSide(
+                                        color: accent.withValues(alpha: 0.5)),
+                                    foregroundColor: accent,
+                                    shape: const StadiumBorder(),
+                                  ),
+                                  icon: const Icon(
+                                      Icons.accessibility_new_rounded,
+                                      size: 15),
+                                  label: Text('开启无障碍服务',
+                                      style: t(12,
+                                          w: FontWeight.w600, color: accent)),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: () => v.openAppDetailsSettings(),
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(0, 34),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10),
+                                    side: BorderSide(color: P.surfaceHigh),
+                                    foregroundColor: P.ink2,
+                                    shape: const StadiumBorder(),
+                                  ),
+                                  icon: const Icon(Icons.security_rounded,
+                                      size: 15),
+                                  label: Text('允许受限设置',
+                                      style: t(12,
+                                          w: FontWeight.w600, color: P.ink2)),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Android 13+ 侧载安装若提示受限：先点右侧「允许受限设置」→ 右上角 ⋮ 允许，再点左侧开启。',
+                            style: t(11, color: P.ink3, height: 1.35),
                           ),
                         ],
                       ],
@@ -703,6 +1044,8 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                       _tipRow('2. 开启「同时共享手机音频」后，支持同步传输手机内部媒体/游戏声音（需 Android 10+；少数受版权保护禁止内录的 App 可能无声）。'),
                       const SizedBox(height: 6),
                       _tipRow('3. 观看方点「仅加入观看」即可等待画面，收到画面后支持双指缩放、全屏观看，并可独立开关手机音频或麦克风。'),
+                      const SizedBox(height: 6),
+                      _tipRow('4. 共享端打开「允许对方远程操控」后，观看端点击顶部手势按钮即可实时点击、跟手拖拽进度条、远程打字与操作返回/主页键。'),
                     ],
                   ),
                 ),
@@ -727,12 +1070,20 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
             ? ' · ${val.width.toInt()}×${val.height.toInt()}${v.remoteVideoFps > 0 ? ' · ${v.remoteVideoFps}fps' : ''}'
             : (v.remoteVideoFps > 0 ? ' · ${v.remoteVideoFps}fps' : '');
 
+        final remoteCtrlActive =
+            !_screenLocked && v.remoteControlAllowed && _remoteCtrlMode;
+
         return Container(
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(22),
+            border: remoteCtrlActive
+                ? Border.all(color: accent, width: 1.8)
+                : null,
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.14),
+                color: remoteCtrlActive
+                    ? accent.withValues(alpha: 0.24)
+                    : Colors.black.withValues(alpha: 0.14),
                 blurRadius: 18,
                 offset: const Offset(0, 6),
               ),
@@ -754,13 +1105,21 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                       child: InteractiveViewer(
                         minScale: 1.0,
                         maxScale: 4.0,
-                        panEnabled: !_screenLocked,
-                        scaleEnabled: !_screenLocked,
-                        child: RTCVideoView(
-                          v.remoteRenderer,
-                          objectFit: _coverFit
-                              ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
-                              : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                        panEnabled: !_screenLocked && !remoteCtrlActive,
+                        scaleEnabled: !_screenLocked && !remoteCtrlActive,
+                        child: _RemoteTouchSurface(
+                          enabled: remoteCtrlActive,
+                          videoWidth: val.width,
+                          videoHeight: val.height,
+                          coverFit: _coverFit,
+                          accent: accent,
+                          onPointer: v.sendRemotePointer,
+                          child: RTCVideoView(
+                            v.remoteRenderer,
+                            objectFit: _coverFit
+                                ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+                                : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                          ),
                         ),
                       ),
                     ),
@@ -849,6 +1208,20 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                             ),
                             const SizedBox(width: 8),
                             _OverlayIconPill(
+                              icon: Icons.touch_app_rounded,
+                              color: remoteCtrlActive
+                                  ? Colors.white
+                                  : (v.remoteControlAllowed
+                                      ? Colors.white
+                                      : Colors.white.withValues(alpha: 0.45)),
+                              bgColor: remoteCtrlActive ? accent : null,
+                              tooltip: v.remoteControlAllowed
+                                  ? (remoteCtrlActive ? '退出远程操控' : '开启远程操控')
+                                  : '对方未开启远程操控',
+                              onTap: () => _toggleRemoteCtrlMode(v),
+                            ),
+                            const SizedBox(width: 6),
+                            _OverlayIconPill(
                               icon: _danmakuVisible
                                   ? Icons.subtitles_rounded
                                   : Icons.subtitles_off_rounded,
@@ -935,10 +1308,12 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
-                            '双指缩放',
+                            remoteCtrlActive ? '远控中 · 实时拖拽' : '双指缩放',
                             style: t(10.5,
-                                w: FontWeight.w500,
-                                color: Colors.white.withValues(alpha: 0.85)),
+                                w: FontWeight.w600,
+                                color: remoteCtrlActive
+                                    ? accent
+                                    : Colors.white.withValues(alpha: 0.85)),
                           ),
                         ),
                       ),
@@ -994,6 +1369,28 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                 const SizedBox(height: 12),
                 Text('正在共享你的屏幕',
                     style: t(16.5, w: FontWeight.w800, color: P.ink)),
+                if (v.localRemoteControlActive) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.touch_app_rounded, size: 13, color: accent),
+                        const SizedBox(width: 5),
+                        Text(
+                          '已允许对方远程操控',
+                          style: t(11.5, w: FontWeight.w700, color: accent),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 6),
                 Text(
                   '现在可以切到桌面或任意 App，画面会持续同步给对方。\n对方发的实时弹幕也会以悬浮气泡弹出。',
@@ -1094,6 +1491,8 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
   Widget _buildFullscreenViewer(VoiceService v, Color accent) {
     final sharer =
         v.remoteScreenSharerName.isEmpty ? '对方' : v.remoteScreenSharerName;
+    final remoteCtrlActive =
+        !_screenLocked && v.remoteControlAllowed && _remoteCtrlMode;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -1101,6 +1500,10 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
         if (_screenLocked) {
           _pokeUnlockChip();
           showToast(context, '画面已锁定，请先点击解锁');
+          return;
+        }
+        if (remoteCtrlActive) {
+          _toggleRemoteCtrlMode(v);
           return;
         }
         _exitFullscreen();
@@ -1115,13 +1518,15 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                 : (v.remoteVideoFps > 0 ? ' · ${v.remoteVideoFps}fps' : '');
             return GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: () {
-                if (_screenLocked) {
-                  _pokeUnlockChip();
-                } else {
-                  setState(() => _showFsHud = !_showFsHud);
-                }
-              },
+              onTap: remoteCtrlActive
+                  ? null
+                  : () {
+                      if (_screenLocked) {
+                        _pokeUnlockChip();
+                      } else {
+                        setState(() => _showFsHud = !_showFsHud);
+                      }
+                    },
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -1130,16 +1535,38 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                     child: InteractiveViewer(
                       minScale: 1.0,
                       maxScale: 4.0,
-                      panEnabled: !_screenLocked,
-                      scaleEnabled: !_screenLocked,
-                      child: RTCVideoView(
-                        v.remoteRenderer,
-                        objectFit: _coverFit
-                            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
-                            : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                      panEnabled: !_screenLocked && !remoteCtrlActive,
+                      scaleEnabled: !_screenLocked && !remoteCtrlActive,
+                      child: _RemoteTouchSurface(
+                        enabled: remoteCtrlActive,
+                        videoWidth: val.width,
+                        videoHeight: val.height,
+                        coverFit: _coverFit,
+                        accent: accent,
+                        onPointer: v.sendRemotePointer,
+                        child: RTCVideoView(
+                          v.remoteRenderer,
+                          objectFit: _coverFit
+                              ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+                              : RTCVideoViewObjectFit
+                                  .RTCVideoViewObjectFitContain,
+                        ),
                       ),
                     ),
                   ),
+                  if (remoteCtrlActive)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: accent.withValues(alpha: 0.72),
+                              width: 2,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   if (_danmakuVisible)
                     Positioned.fill(
                       child: IgnorePointer(
@@ -1162,7 +1589,85 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                         ),
                       ),
                     ),
-                  if (!_screenLocked && _showFsHud) ...[
+                  // 全屏远控模式：右上角轻量悬浮胶囊（随时折叠工具条或一键退出远控）+ 底部可收起导航栏
+                  if (remoteCtrlActive) ...[
+                    Positioned(
+                      top: MediaQuery.of(context).padding.top + 10,
+                      right: 12,
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(10, 5, 6, 5),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.68),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: accent.withValues(alpha: 0.7),
+                            width: 1,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                color: accent,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '远控中',
+                              style: t(12,
+                                  w: FontWeight.w700, color: Colors.white),
+                            ),
+                            const SizedBox(width: 6),
+                            InkWell(
+                              onTap: () => setState(
+                                  () => _showRemoteNavBar = !_showRemoteNavBar),
+                              borderRadius: BorderRadius.circular(999),
+                              child: Padding(
+                                padding: const EdgeInsets.all(4),
+                                child: Icon(
+                                  _showRemoteNavBar
+                                      ? Icons.keyboard_arrow_down_rounded
+                                      : Icons.keyboard_arrow_up_rounded,
+                                  size: 18,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                            InkWell(
+                              onTap: () => _toggleRemoteCtrlMode(v),
+                              borderRadius: BorderRadius.circular(999),
+                              child: Padding(
+                                padding: const EdgeInsets.all(4),
+                                child: const Icon(
+                                  Icons.close_rounded,
+                                  size: 17,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (_showRemoteNavBar)
+                      Positioned(
+                        left: 12,
+                        right: 12,
+                        bottom: MediaQuery.of(context).padding.bottom + 10,
+                        child: _RemoteNavBar(
+                          accent: accent,
+                          darkOverlay: true,
+                          onKey: v.sendRemoteKey,
+                          onOpenKeyboard: () => _showRemoteTextSheet(v, accent),
+                          onExit: () => _toggleRemoteCtrlMode(v),
+                        ),
+                      ),
+                  ],
+                  if (!_screenLocked && !remoteCtrlActive && _showFsHud) ...[
                     Positioned(
                       top: 0,
                       left: 0,
@@ -1213,6 +1718,18 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                                               .withValues(alpha: 0.72)),
                                     ),
                                 ],
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: v.remoteControlAllowed
+                                  ? '开启远程操控'
+                                  : '对方未开启远程操控',
+                              onPressed: () => _toggleRemoteCtrlMode(v),
+                              icon: Icon(
+                                Icons.touch_app_rounded,
+                                color: v.remoteControlAllowed
+                                    ? accent
+                                    : Colors.white.withValues(alpha: 0.4),
                               ),
                             ),
                             IconButton(
@@ -1360,17 +1877,19 @@ class _OverlayIconPill extends StatelessWidget {
     required this.onTap,
     this.tooltip,
     this.color = Colors.white,
+    this.bgColor,
   });
 
   final IconData icon;
   final VoidCallback onTap;
   final String? tooltip;
   final Color color;
+  final Color? bgColor;
 
   @override
   Widget build(BuildContext context) {
     final child = Material(
-      color: Colors.black.withValues(alpha: 0.42),
+      color: bgColor ?? Colors.black.withValues(alpha: 0.42),
       shape: const CircleBorder(),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -1952,6 +2471,347 @@ class _ScreenDanmakuLayerState extends State<_ScreenDanmakuLayer>
           ),
         );
       },
+    );
+  }
+}
+
+/// 立即抢占手势竞技场的单指识别器：在远控模式下阻止外层 ListView 抢走纵向滑动手势。
+class _RemoteControlGestureRecognizer extends OneSequenceGestureRecognizer {
+  void Function(PointerDownEvent event)? onDown;
+  void Function(PointerMoveEvent event)? onMove;
+  void Function(PointerUpEvent event)? onUp;
+  void Function(PointerCancelEvent event)? onCancel;
+
+  int? _activePointer;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    if (_activePointer != null) return;
+    _activePointer = event.pointer;
+    startTrackingPointer(event.pointer, event.transform);
+    resolve(GestureDisposition.accepted);
+    onDown?.call(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event.pointer != _activePointer) return;
+    if (event is PointerMoveEvent) {
+      onMove?.call(event);
+    } else if (event is PointerUpEvent) {
+      _activePointer = null;
+      stopTrackingPointer(event.pointer);
+      onUp?.call(event);
+    } else if (event is PointerCancelEvent) {
+      _activePointer = null;
+      stopTrackingPointer(event.pointer);
+      onCancel?.call(event);
+    }
+  }
+
+  @override
+  String get debugDescription => 'remote_control_pointer';
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {
+    _activePointer = null;
+  }
+}
+
+/// 观看端远程操控触控层：
+/// - 精确扣除 Contain 黑边 / 还原 Cover 裁切，零偏移映射到共享端物理屏幕；
+/// - 28ms 节流实时发送 `d/m/u` 驱动共享端 Android `continueStroke` 实时跟手拖拽；
+/// - 本地零延迟渲染发光触控光圈，手指按下/拖动即时可见。
+class _RemoteTouchSurface extends StatefulWidget {
+  const _RemoteTouchSurface({
+    required this.enabled,
+    required this.videoWidth,
+    required this.videoHeight,
+    required this.coverFit,
+    required this.accent,
+    required this.onPointer,
+    required this.child,
+  });
+
+  final bool enabled;
+  final double videoWidth;
+  final double videoHeight;
+  final bool coverFit;
+  final Color accent;
+  final void Function(String action, double nx, double ny) onPointer;
+  final Widget child;
+
+  @override
+  State<_RemoteTouchSurface> createState() => _RemoteTouchSurfaceState();
+}
+
+class _RemoteTouchSurfaceState extends State<_RemoteTouchSurface> {
+  static const int _moveThrottleMs = 28;
+
+  bool _dragging = false;
+  int _lastMoveSentMs = 0;
+  Offset? _cursorLocal;
+  bool _cursorPressed = false;
+  Timer? _fadeTimer;
+
+  @override
+  void didUpdateWidget(covariant _RemoteTouchSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.enabled && !widget.enabled && _dragging) {
+      _dragging = false;
+      _cursorPressed = false;
+      widget.onPointer('c', 0, 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _fadeTimer?.cancel();
+    super.dispose();
+  }
+
+  void _handleDown(PointerDownEvent e, Size boxSize) {
+    final mapped = VoiceService.mapRemoteVideoPoint(
+      localX: e.localPosition.dx,
+      localY: e.localPosition.dy,
+      boxW: boxSize.width,
+      boxH: boxSize.height,
+      videoW: widget.videoWidth,
+      videoH: widget.videoHeight,
+      coverFit: widget.coverFit,
+      allowOutside: false,
+    );
+    if (mapped == null) return;
+    _fadeTimer?.cancel();
+    _dragging = true;
+    _lastMoveSentMs = DateTime.now().millisecondsSinceEpoch;
+    setState(() {
+      _cursorLocal = e.localPosition;
+      _cursorPressed = true;
+    });
+    widget.onPointer('d', mapped.x, mapped.y);
+  }
+
+  void _handleMove(PointerMoveEvent e, Size boxSize) {
+    if (!_dragging) return;
+    final mapped = VoiceService.mapRemoteVideoPoint(
+      localX: e.localPosition.dx,
+      localY: e.localPosition.dy,
+      boxW: boxSize.width,
+      boxH: boxSize.height,
+      videoW: widget.videoWidth,
+      videoH: widget.videoHeight,
+      coverFit: widget.coverFit,
+      allowOutside: true,
+    );
+    if (mapped == null) return;
+    setState(() {
+      _cursorLocal = e.localPosition;
+    });
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastMoveSentMs >= _moveThrottleMs) {
+      _lastMoveSentMs = now;
+      widget.onPointer('m', mapped.x, mapped.y);
+    }
+  }
+
+  void _handleUp(PointerUpEvent e, Size boxSize) {
+    if (!_dragging) return;
+    _dragging = false;
+    final mapped = VoiceService.mapRemoteVideoPoint(
+      localX: e.localPosition.dx,
+      localY: e.localPosition.dy,
+      boxW: boxSize.width,
+      boxH: boxSize.height,
+      videoW: widget.videoWidth,
+      videoH: widget.videoHeight,
+      coverFit: widget.coverFit,
+      allowOutside: true,
+    );
+    if (mapped != null) {
+      widget.onPointer('u', mapped.x, mapped.y);
+    } else {
+      widget.onPointer('c', 0, 0);
+    }
+    setState(() {
+      _cursorLocal = e.localPosition;
+      _cursorPressed = false;
+    });
+    _fadeTimer?.cancel();
+    _fadeTimer = Timer(const Duration(milliseconds: 220), () {
+      if (mounted && !_cursorPressed) {
+        setState(() => _cursorLocal = null);
+      }
+    });
+  }
+
+  void _handleCancel(PointerCancelEvent e) {
+    if (!_dragging) return;
+    _dragging = false;
+    widget.onPointer('c', 0, 0);
+    setState(() {
+      _cursorPressed = false;
+      _cursorLocal = null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.enabled) return widget.child;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final boxSize = Size(constraints.maxWidth, constraints.maxHeight);
+        return RawGestureDetector(
+          behavior: HitTestBehavior.opaque,
+          gestures: <Type, GestureRecognizerFactory>{
+            _RemoteControlGestureRecognizer:
+                GestureRecognizerFactoryWithHandlers<
+                    _RemoteControlGestureRecognizer>(
+              () => _RemoteControlGestureRecognizer(),
+              (instance) {
+                instance.onDown = (e) => _handleDown(e, boxSize);
+                instance.onMove = (e) => _handleMove(e, boxSize);
+                instance.onUp = (e) => _handleUp(e, boxSize);
+                instance.onCancel = _handleCancel;
+              },
+            ),
+          },
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              widget.child,
+              if (_cursorLocal != null)
+                Positioned(
+                  left: _cursorLocal!.dx - 16,
+                  top: _cursorLocal!.dy - 16,
+                  child: IgnorePointer(
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 150),
+                      opacity: _cursorPressed ? 1.0 : 0.0,
+                      child: Container(
+                        width: 32,
+                        height: 32,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: widget.accent.withValues(alpha: 0.25),
+                          border: Border.all(
+                            color: widget.accent,
+                            width: 2,
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: widget.accent.withValues(alpha: 0.45),
+                              blurRadius: 10,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 远程操控快捷导航与远程打字条（支持普通卡片态 & 全屏半透明浮层态）
+class _RemoteNavBar extends StatelessWidget {
+  const _RemoteNavBar({
+    required this.accent,
+    required this.darkOverlay,
+    required this.onKey,
+    required this.onOpenKeyboard,
+    required this.onExit,
+  });
+
+  final Color accent;
+  final bool darkOverlay;
+  final ValueChanged<String> onKey;
+  final VoidCallback onOpenKeyboard;
+  final VoidCallback onExit;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = darkOverlay ? Colors.black.withValues(alpha: 0.72) : P.surface;
+    final fg = darkOverlay ? Colors.white : P.ink;
+    final items = [
+      (Icons.arrow_back_ios_new_rounded, '返回', () => onKey('back'), false),
+      (Icons.circle_outlined, '主页', () => onKey('home'), false),
+      (Icons.crop_square_rounded, '任务', () => onKey('recents'), false),
+      (Icons.keyboard_rounded, '打字', onOpenKeyboard, true),
+      (Icons.volume_down_rounded, '音量-', () => onKey('vol_down'), false),
+      (Icons.volume_up_rounded, '音量+', () => onKey('vol_up'), false),
+    ];
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: darkOverlay
+              ? Colors.white.withValues(alpha: 0.16)
+              : accent.withValues(alpha: 0.28),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        children: [
+          for (final item in items)
+            Expanded(
+              child: InkWell(
+                onTap: item.$3,
+                borderRadius: BorderRadius.circular(12),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        item.$1,
+                        size: 18,
+                        color: item.$4 ? accent : fg,
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        item.$2,
+                        style: t(
+                          10.5,
+                          w: item.$4 ? FontWeight.w700 : FontWeight.w500,
+                          color: item.$4 ? accent : fg.withValues(alpha: 0.85),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (!darkOverlay)
+            Expanded(
+              child: InkWell(
+                onTap: onExit,
+                borderRadius: BorderRadius.circular(12),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.close_rounded, size: 18, color: P.danger),
+                      const SizedBox(height: 2),
+                      Text(
+                        '退出',
+                        style: t(10.5, w: FontWeight.w600, color: P.danger),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
