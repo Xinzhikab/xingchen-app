@@ -34,6 +34,7 @@ class MainActivity : FlutterActivity() {
     private var pipChannel: MethodChannel? = null
     private var voiceChannel: MethodChannel? = null
     private var systemAudioBridge: SystemAudioBridge? = null
+    private var danmakuOverlay: DanmakuOverlayManager? = null
 
     private var autoPipEnabled: Boolean = false
     private var autoPipW: Int = 16000
@@ -100,14 +101,31 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
-                "startBgAudio" -> {
+                "startBgAudio", "updateBgAudio" -> {
+                    val isUpdate = call.method == "updateBgAudio"
                     val title = call.argument<String>("title") ?: ""
+                    val subtitle = call.argument<String>("subtitle") ?: ""
+                    val isPlaying = call.argument<Boolean>("isPlaying") ?: true
+                    val isLive = call.argument<Boolean>("isLive") ?: false
+                    val positionMs = (call.argument<Number>("positionMs")?.toLong()) ?: 0L
+                    val durationMs = (call.argument<Number>("durationMs")?.toLong()) ?: 0L
                     try {
                         val intent = Intent(this, MediaPlaybackService::class.java).apply {
-                            action = MediaPlaybackService.ACTION_START
+                            action = if (isUpdate && MediaPlaybackService.isRunning) {
+                                MediaPlaybackService.ACTION_UPDATE
+                            } else {
+                                MediaPlaybackService.ACTION_START
+                            }
                             putExtra(MediaPlaybackService.EXTRA_TITLE, title)
+                            putExtra(MediaPlaybackService.EXTRA_SUBTITLE, subtitle)
+                            putExtra(MediaPlaybackService.EXTRA_PLAYING, isPlaying)
+                            putExtra(MediaPlaybackService.EXTRA_LIVE, isLive)
+                            putExtra(MediaPlaybackService.EXTRA_POS_MS, positionMs)
+                            putExtra(MediaPlaybackService.EXTRA_DUR_MS, durationMs)
                         }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        if (isUpdate && MediaPlaybackService.isRunning) {
+                            startService(intent)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             startForegroundService(intent)
                         } else {
                             startService(intent)
@@ -123,6 +141,11 @@ class MainActivity : FlutterActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+        MediaPlaybackService.onControlAction = { action, posMs ->
+            val payload = hashMapOf<String, Any>("action" to action)
+            if (posMs != null) payload["positionMs"] = posMs
+            pipChannel?.invokeMethod("mediaAction", payload)
         }
 
         // 聊天语音条录音与播放桥
@@ -344,9 +367,11 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        // 屏幕共享前台服务 & 手机内部音频采集/播放桥
+        // 屏幕共享前台服务 & 手机内部音频采集/播放桥 & 共享端悬浮弹幕提示
         val sysAudio = SystemAudioBridge(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         systemAudioBridge = sysAudio
+        val overlay = DanmakuOverlayManager(applicationContext)
+        danmakuOverlay = overlay
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             SCREEN_SHARE_CHANNEL,
@@ -371,6 +396,7 @@ class MainActivity : FlutterActivity() {
                 }
                 "stopService" -> {
                     sysAudio.stopCapture()
+                    overlay.clear()
                     stopScreenShareService()
                     result.success(true)
                 }
@@ -389,6 +415,53 @@ class MainActivity : FlutterActivity() {
                 "setAudioPlaybackMuted" -> {
                     val muted = call.argument<Boolean>("muted") ?: false
                     sysAudio.setPlaybackMuted(muted)
+                    result.success(true)
+                }
+                "setAudioPlaybackVolume" -> {
+                    val vol = (call.argument<Number>("volume")?.toFloat()) ?: 1.0f
+                    sysAudio.setPlaybackVolume(vol)
+                    result.success(true)
+                }
+                "setMicMuted" -> {
+                    val muted = call.argument<Boolean>("muted") ?: false
+                    sysAudio.setMicMuted(muted)
+                    result.success(true)
+                }
+                "setMixGains" -> {
+                    val mic = (call.argument<Number>("micGain")?.toFloat()) ?: 1.0f
+                    val sys = (call.argument<Number>("sysGain")?.toFloat()) ?: 1.0f
+                    sysAudio.setMixGains(mic, sys)
+                    result.success(true)
+                }
+                "resetAudioMode" -> {
+                    try {
+                        val am = getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                        am?.mode = android.media.AudioManager.MODE_NORMAL
+                        @Suppress("DEPRECATION")
+                        am?.isSpeakerphoneOn = false
+                        volumeControlStream = android.media.AudioManager.USE_DEFAULT_STREAM_TYPE
+                    } catch (_: Throwable) {}
+                    result.success(true)
+                }
+                "setCaptureQuality" -> {
+                    val trackId = call.argument<String>("trackId") ?: ""
+                    val maxShortEdge = (call.argument<Number>("maxShortEdge")?.toInt()) ?: 720
+                    val fps = (call.argument<Number>("fps")?.toInt()) ?: 60
+                    result.success(sysAudio.setCaptureQuality(trackId, maxShortEdge, fps))
+                }
+                "canDrawOverlays" -> {
+                    result.success(overlay.canDrawOverlays())
+                }
+                "openOverlaySettings" -> {
+                    result.success(overlay.openOverlaySettings())
+                }
+                "showDanmakuOverlay" -> {
+                    val sender = call.argument<String>("sender") ?: ""
+                    val text = call.argument<String>("text") ?: ""
+                    result.success(overlay.showDanmaku(sender, text))
+                }
+                "clearDanmakuOverlay" -> {
+                    overlay.clear()
                     result.success(true)
                 }
                 else -> result.notImplemented()
@@ -468,6 +541,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        MediaPlaybackService.onControlAction = null
+        danmakuOverlay?.clear()
+        danmakuOverlay = null
         systemAudioBridge?.release()
         systemAudioBridge = null
         stopBgAudioService()

@@ -357,7 +357,7 @@ class _QuarkScreenState extends State<QuarkScreen> {
     final fullPath = '${_curPath == '/' ? '' : _curPath}/$name';
     final raw = await s.quarkRawUrl(fullPath);
     if (raw.isEmpty) {
-      final why = s.quarkLastError ?? '';
+      final why = s.quarkLastError;
       return (false, why.isEmpty ? '取不到直链' : why, '');
     }
     // addRemoteVideo 要求 https；raw_url 可能是 http（局域网）。

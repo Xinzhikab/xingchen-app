@@ -20,6 +20,23 @@ enum ScreenShareQualityMode {
   framerate,
 }
 
+/// 屏幕共享瞬时弹幕（纯 WebRTC DataChannel P2P 实时收发，绝不落盘、绝不归档到聊天或剧集弹幕库）
+class ScreenDanmakuItem {
+  const ScreenDanmakuItem({
+    required this.id,
+    required this.sender,
+    required this.text,
+    required this.fromMe,
+    required this.sentAtMs,
+  });
+
+  final int id;
+  final String sender;
+  final String text;
+  final bool fromMe;
+  final int sentAtMs;
+}
+
 /// 单个对端的连接状态
 class VoicePeer {
   VoicePeer({
@@ -105,10 +122,33 @@ class VoiceService extends ChangeNotifier {
   bool localSystemAudioActive = false;
   bool remoteSystemAudioActive = false;
   bool remoteSystemAudioMuted = false;
-  ScreenShareQualityMode screenQualityMode = ScreenShareQualityMode.resolution;
+  /// 本端手机内录实时信号状态：'idle' | 'streaming' | 'silent' | 'silenced'
+  String systemAudioSignalState = 'idle';
+  /// 默认「高清高帧」(720p · 60fps)，兼顾清晰度与丝滑高帧率
+  ScreenShareQualityMode screenQualityMode = ScreenShareQualityMode.balanced;
+  /// 方案 A 双独立音量控制：观看方独立调节对方人声与共享视频声音（均走媒体通道，不降蓝牙音质）
+  double remoteVoiceGain = 1.0;
+  double remoteSysAudioGain = 1.0;
+  /// 观看端实时可观测统计（借鉴 Piik Observable Truth：帧率 / 编码器 / 码率 / RTT）
+  int remoteVideoFps = 0;
+  String remoteVideoCodec = '';
+  int remoteVideoKbps = 0;
+  int remoteRttMs = 0;
+  int _lastRxVideoBytes = 0;
+  int _lastRxVideoStatsMs = 0;
+  Timer? _fpsStatsTimer;
+  /// 共享端悬浮窗弹幕提示开关（默认开启，切到其他 App 时浮窗实时显示伴侣弹幕，不归档）
+  bool danmakuOverlayEnabled = true;
+  int _screenDanmakuSeq = 0;
+  final StreamController<ScreenDanmakuItem> _screenDanmakuCtrl =
+      StreamController<ScreenDanmakuItem>.broadcast();
+  Stream<ScreenDanmakuItem> get screenDanmakuStream => _screenDanmakuCtrl.stream;
   String _screenTrackId = '';
+  int _localShareStartedAt = 0;
   StreamSubscription<dynamic>? _sysAudioSub;
   final Map<String, RTCDataChannel> _audioDcs = {};
+  final Map<String, bool> _pendingOffer = {};
+  int _remoteSysAudioPkts = 0;
   bool cameraFront = true;
   bool videoInviteOutgoing = false;
   String? incomingVideoPromptId;
@@ -139,6 +179,8 @@ class VoiceService extends ChangeNotifier {
   MediaStream? _remoteVideoStream;
   Object? _boundSocket;
   int _boundSocketGen = -1;
+  int _joinedSocketGen = -1;
+  bool _rejoining = false;
   bool _listeningSession = false;
 
   bool get hasPeers => peers.isNotEmpty;
@@ -219,7 +261,20 @@ class VoiceService extends ChangeNotifier {
     }
     final s = AppSession.I.socket;
     final gen = AppSession.I.socketGeneration;
-    if (s == null || (identical(s, _boundSocket) && _boundSocketGen == gen)) {
+    if (s == null) return;
+
+    // 若之前已加入通道，但底层 socket 因切后台/断网重建了新世代，等重登进房后自动重新加入通道
+    if (active &&
+        !_rejoining &&
+        _joinedSocketGen != -1 &&
+        _joinedSocketGen != gen &&
+        s.connected &&
+        AppSession.I.me.isNotEmpty &&
+        AppSession.I.roomState.isNotEmpty) {
+      unawaited(_rejoinAfterSocketReconnect(gen));
+    }
+
+    if (identical(s, _boundSocket) && _boundSocketGen == gen) {
       return;
     }
     _boundSocket = s;
@@ -304,6 +359,7 @@ class VoiceService extends ChangeNotifier {
       if (sid.isEmpty) return;
       _dropPeersByUsername(uname, exceptSid: sid);
       active = true;
+      _joinedSocketGen = AppSession.I.socketGeneration;
       peers[sid] = VoicePeer(
         socketId: sid,
         username: uname,
@@ -359,7 +415,7 @@ class VoiceService extends ChangeNotifier {
         lastMessage = '没有麦克风权限，无法加入语音';
         return;
       }
-      // 边看片边聊：必须外放，否则听不到影片声音
+      // 方案 B：人声走通话通道（STREAM_VOICE_CALL），开启扬声器外放避免默认走听筒
       try {
         await Helper.setSpeakerphoneOn(true);
       } catch (e) {
@@ -373,6 +429,7 @@ class VoiceService extends ChangeNotifier {
         return;
       }
       active = true;
+      _joinedSocketGen = AppSession.I.socketGeneration;
       peers.clear();
       for (final p in _list(resp['peers'])) {
         final sid = _str(p['socketId']);
@@ -393,6 +450,71 @@ class VoiceService extends ChangeNotifier {
     } finally {
       busy = false;
       notifyListeners();
+    }
+  }
+
+  /// Socket 断线重建后自动重新加入服务端语音/共享通道（保留本端麦克风与屏幕流不中断）
+  Future<void> _rejoinAfterSocketReconnect(int gen) async {
+    if (_rejoining || !active) return;
+    _rejoining = true;
+    try {
+      Log.i('voice', 'socket rebuilt (gen $_joinedSocketGen → $gen), auto-rejoining voice room');
+      for (final t in _disconnectTimers.values) {
+        t.cancel();
+      }
+      _disconnectTimers.clear();
+      _pcStates.clear();
+      _hasRemoteDesc.clear();
+      _pendingCandidates.clear();
+      for (final dc in _dcs.values) {
+        try {
+          await dc.close();
+        } catch (_) {}
+      }
+      _dcs.clear();
+      for (final dc in _audioDcs.values) {
+        try {
+          await dc.close();
+        } catch (_) {}
+      }
+      _audioDcs.clear();
+      _makingOffer.clear();
+    _pendingOffer.clear();
+    _remoteSysAudioPkts = 0;
+      for (final pc in _pcs.values) {
+        try {
+          await pc.close();
+        } catch (_) {}
+      }
+      _pcs.clear();
+      _remoteStreams.clear();
+      peers.clear();
+
+      final resp = await _ack('voice-room-join', {});
+      if (!active) return;
+      if (resp['success'] != true) {
+        Log.i('voice', 'auto-rejoin failed: ${resp['error'] ?? resp['message']}');
+        return;
+      }
+      _joinedSocketGen = gen;
+      for (final p in _list(resp['peers'])) {
+        final sid = _str(p['socketId']);
+        if (sid.isEmpty) continue;
+        peers[sid] = VoicePeer(
+          socketId: sid,
+          username: _str(p['username']),
+          name: _displayName(p),
+        );
+      }
+      Log.i('voice', 'auto-rejoined gen=$gen, peers=${peers.length}');
+      for (final sid in peers.keys.toList()) {
+        unawaited(_callPeer(sid, withDataChannel: true));
+      }
+      notifyListeners();
+    } catch (e) {
+      Log.i('voice', 'auto-rejoin exception: $e');
+    } finally {
+      _rejoining = false;
     }
   }
 
@@ -756,10 +878,16 @@ class VoiceService extends ChangeNotifier {
     }
   }
 
-  /// 开始屏幕共享（复用现有房间 P2P WebRTC 连接，Android 14+ 严格遵循「先授权→启前台服务→采集」顺序）
+  /// 开始屏幕共享（单人独占互斥；Android 14+ 严格遵循「先授权→启前台服务→采集」顺序）
   Future<bool> startScreenShare() async {
     if (screenShareBusy) return false;
     if (localScreenSharing) return true;
+    if (remoteScreenSharing) {
+      final who = remoteScreenSharerName.isEmpty ? '对方' : remoteScreenSharerName;
+      lastMessage = '$who 正在共享屏幕，同一时间仅支持一人共享';
+      notifyListeners();
+      return false;
+    }
     if (AppSession.I.roomState.isEmpty) {
       lastMessage = '请先进入房间，再开启屏幕共享';
       notifyListeners();
@@ -829,6 +957,7 @@ class VoiceService extends ChangeNotifier {
       _localVideoStream = stream;
       localRenderer.srcObject = stream;
       localScreenSharing = true;
+      _localShareStartedAt = DateTime.now().millisecondsSinceEpoch;
       final track = vTracks.first;
       _screenTrackId = track.id ?? '';
       track.onEnded = () {
@@ -843,25 +972,45 @@ class VoiceService extends ChangeNotifier {
 
       for (final entry in _pcs.entries) {
         final pc = entry.value;
-        await _ensureAudioDataChannel(entry.key, pc);
-        final senders = await pc.getSenders();
-        RTCRtpSender? existingVideoSender;
-        for (final s in senders) {
-          if (s.track?.kind == 'video') {
-            existingVideoSender = s;
-            break;
+        var attached = false;
+        try {
+          final transceivers = await pc.getTransceivers();
+          for (final t in transceivers) {
+            final isVideo = t.sender.track?.kind == 'video' ||
+                t.receiver.track?.kind == 'video';
+            if (isVideo) {
+              await t.sender.replaceTrack(track);
+              await t.setDirection(TransceiverDirection.SendRecv);
+              attached = true;
+              break;
+            }
           }
-        }
-        if (existingVideoSender != null) {
-          await existingVideoSender.replaceTrack(track);
-        } else {
-          await pc.addTrack(track, stream);
+        } catch (_) {}
+        if (!attached) {
+          final senders = await pc.getSenders();
+          RTCRtpSender? existingVideoSender;
+          for (final s in senders) {
+            if (s.track?.kind == 'video') {
+              existingVideoSender = s;
+              break;
+            }
+          }
+          if (existingVideoSender != null) {
+            await existingVideoSender.replaceTrack(track);
+          } else {
+            await pc.addTrack(track, stream);
+          }
         }
         await _applyScreenSenderParams(pc);
         _sendDcJson(entry.key, {
           'type': 'screen-state',
           'enabled': true,
           'fromName': myName,
+          'startedAt': _localShareStartedAt,
+        });
+        _sendDcJson(entry.key, {
+          'type': 'screen-quality-state',
+          'mode': screenQualityMode.name,
         });
       }
 
@@ -874,6 +1023,7 @@ class VoiceService extends ChangeNotifier {
       if (shareSystemAudio) {
         await setLocalSystemAudio(true);
       }
+      await _applyNativeCaptureQuality();
 
       lastMessage = peers.isEmpty
           ? (localSystemAudioActive
@@ -902,15 +1052,20 @@ class VoiceService extends ChangeNotifier {
     }
   }
 
-  /// 停止本端屏幕共享（保留语音通道，方便继续聊）
-  Future<void> stopScreenShare({bool renegotiate = true}) async {
-    await _stopLocalSystemAudioCapture(notifyPeer: true);
+  /// 停止本端屏幕共享（保留语音通道，方便继续聊；不触碰远端接收轨防止黑屏）
+  Future<void> stopScreenShare({
+    bool renegotiate = true,
+    bool notifyPeer = true,
+  }) async {
+    await _stopLocalSystemAudioCapture(notifyPeer: notifyPeer);
     _screenTrackId = '';
+    _localShareStartedAt = 0;
     if (!localScreenSharing && !screenShareBusy) {
       await _stopScreenShareNativeService();
       return;
     }
     localScreenSharing = false;
+    unawaited(_clearDanmakuOverlay());
     for (final entry in _pcs.entries) {
       try {
         final senders = await entry.value.getSenders();
@@ -922,7 +1077,9 @@ class VoiceService extends ChangeNotifier {
       } catch (e) {
         Log.i('voice', 'remove screen sender err: $e');
       }
-      _sendDcJson(entry.key, {'type': 'screen-state', 'enabled': false});
+      if (notifyPeer) {
+        _sendDcJson(entry.key, {'type': 'screen-state', 'enabled': false});
+      }
     }
     await _disposeLocalVideoStream();
     await _stopScreenShareNativeService();
@@ -958,11 +1115,20 @@ class VoiceService extends ChangeNotifier {
       await _sysAudioSub?.cancel();
       _sysAudioSub = _sysAudioEventCh.receiveBroadcastStream().listen(
         (event) {
+          if (event is String && event.startsWith('state:')) {
+            final st = event.substring(6);
+            if (systemAudioSignalState != st) {
+              systemAudioSignalState = st;
+              notifyListeners();
+            }
+            return;
+          }
           if (!localSystemAudioActive || event is! Uint8List || event.isEmpty) {
             return;
           }
           for (final dc in _audioDcs.values) {
             if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
+              if ((dc.bufferedAmount ?? 0) > 24576) continue;
               try {
                 dc.send(RTCDataChannelMessage.fromBinary(event));
               } catch (_) {}
@@ -984,7 +1150,7 @@ class VoiceService extends ChangeNotifier {
         for (final sid in _pcs.keys) {
           _sendDcJson(sid, {'type': 'screen-audio-state', 'enabled': true});
         }
-        Log.i('voice', 'local system audio capture active');
+        Log.i('voice', 'local system audio capture active (Plan B: Call voice + Media sys-audio)');
         notifyListeners();
         return true;
       }
@@ -1008,17 +1174,312 @@ class VoiceService extends ChangeNotifier {
     }
   }
 
-  /// 切换屏幕共享画质偏好（清晰度优先 / 均衡 / 流畅度优先），共享中即时生效无需重连
-  Future<void> setScreenQualityMode(ScreenShareQualityMode mode) async {
-    if (screenQualityMode == mode) return;
-    screenQualityMode = mode;
-    notifyListeners();
-    if (localScreenSharing) {
-      for (final pc in _pcs.values) {
-        await _applyScreenSenderParams(pc);
-      }
-      Log.i('voice', 'screen quality mode → ${mode.name}');
+  static String screenQualityLabel(ScreenShareQualityMode mode) {
+    switch (mode) {
+      case ScreenShareQualityMode.resolution:
+        return '超清 1080p';
+      case ScreenShareQualityMode.balanced:
+        return '高清 60帧';
+      case ScreenShareQualityMode.framerate:
+        return '极速 60帧';
     }
+  }
+
+  static ScreenShareQualityMode? parseScreenQualityMode(String name) {
+    for (final m in ScreenShareQualityMode.values) {
+      if (m.name == name) return m;
+    }
+    return null;
+  }
+
+  /// 切换屏幕共享画质偏好（超清原画 / 高清均衡 / 极速流畅）：
+  /// - 共享端点击：立即调整 scaleResolutionDownBy + maxBitrate + maxFramerate + degradationPreference 并通知对方；
+  /// - 观看端点击：通过 DataChannel 请求共享端即时切换清晰度，双方实时生效！
+  Future<void> setScreenQualityMode(
+    ScreenShareQualityMode mode, {
+    bool fromRemoteRequest = false,
+  }) async {
+    screenQualityMode = mode;
+    if (localScreenSharing) {
+      await _applyNativeCaptureQuality();
+      for (final entry in _pcs.entries) {
+        await _applyScreenSenderParams(entry.value);
+        _sendDcJson(entry.key, {
+          'type': 'screen-quality-state',
+          'mode': mode.name,
+        });
+      }
+      lastMessage = '清晰度已切换：${screenQualityLabel(mode)}';
+      Log.i('voice', 'screen quality mode applied → ${mode.name} (remoteReq=$fromRemoteRequest)');
+    } else if (remoteScreenSharing && !fromRemoteRequest) {
+      for (final sid in _pcs.keys) {
+        _sendDcJson(sid, {
+          'type': 'screen-quality-request',
+          'mode': mode.name,
+        });
+      }
+      lastMessage = '清晰度已切换：${screenQualityLabel(mode)}';
+      Log.i('voice', 'requested remote screen quality → ${mode.name}');
+    }
+    notifyListeners();
+  }
+
+  /// 物理调整 Android 屏幕采集分辨率（锁定 OrientationAwareScreenCapturer.width/height，防止回弹 2K 掉帧）
+  Future<void> _applyNativeCaptureQuality() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    final int maxShortEdge;
+    final int fps;
+    switch (screenQualityMode) {
+      case ScreenShareQualityMode.resolution:
+        maxShortEdge = 1080;
+        fps = 60;
+      case ScreenShareQualityMode.balanced:
+        maxShortEdge = 720;
+        fps = 60;
+      case ScreenShareQualityMode.framerate:
+        maxShortEdge = 540;
+        fps = 60;
+    }
+    try {
+      await _screenShareCh.invokeMethod<bool>('setCaptureQuality', {
+        'trackId': _screenTrackId,
+        'maxShortEdge': maxShortEdge,
+        'fps': fps,
+      });
+    } catch (_) {}
+  }
+
+  /// 方案 B：本地零延迟独立调节「对方人声（通话通道）」与「共享视频声（媒体通道）」
+  void setRemoteMixGains({double? voiceGain, double? sysGain}) {
+    if (voiceGain != null) {
+      remoteVoiceGain = voiceGain.clamp(0.0, 1.6);
+      _applyLocalRemoteVoiceGain();
+    }
+    if (sysGain != null) {
+      remoteSysAudioGain = sysGain.clamp(0.0, 1.6);
+      remoteSystemAudioMuted = remoteSysAudioGain <= 0.01;
+      _applyLocalRemoteSysAudioVolume();
+    }
+    notifyListeners();
+  }
+
+  void _applyLocalRemoteVoiceGain() {
+    for (final stream in _remoteStreams.values) {
+      for (final track in stream.getAudioTracks()) {
+        try {
+          unawaited(Helper.setVolume(remoteVoiceGain.clamp(0.0, 2.0), track));
+        } catch (_) {}
+      }
+    }
+  }
+
+  void _applyLocalRemoteSysAudioVolume() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    final effVol = remoteSystemAudioMuted ? 0.0 : remoteSysAudioGain;
+    unawaited(_screenShareCh.invokeMethod<bool>(
+      'setAudioPlaybackMuted',
+      {'muted': remoteSystemAudioMuted},
+    ).catchError((_) => false));
+    unawaited(_screenShareCh.invokeMethod<bool>(
+      'setAudioPlaybackVolume',
+      {'volume': effVol},
+    ).catchError((_) => false));
+  }
+
+  void _pushRemoteMixGains() {
+    _applyLocalRemoteVoiceGain();
+    _applyLocalRemoteSysAudioVolume();
+  }
+
+  void _startFpsStatsMonitor() {
+    _fpsStatsTimer?.cancel();
+    _lastRxVideoBytes = 0;
+    _lastRxVideoStatsMs = 0;
+    _fpsStatsTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
+      if (!remoteScreenSharing || _pcs.isEmpty) {
+        _stopFpsStatsMonitor();
+        return;
+      }
+      for (final pc in _pcs.values) {
+        try {
+          final stats = await pc.getStats();
+          final codecById = <String, String>{};
+          int? nextFps;
+          String? nextCodec;
+          int? nextKbps;
+          int? nextRtt;
+
+          for (final report in stats) {
+            if (report.type == 'codec') {
+              final mime = report.values['mimeType']?.toString() ?? '';
+              if (mime.contains('/')) {
+                codecById[report.id] = mime.split('/').last.toUpperCase();
+              }
+            }
+          }
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          for (final report in stats) {
+            if (report.type == 'inbound-rtp') {
+              final v = report.values;
+              if (v['kind'] == 'video' || v['mediaType'] == 'video') {
+                final fpsRaw = v['framesPerSecond'];
+                if (fpsRaw is num) nextFps = fpsRaw.round();
+                final cid = v['codecId']?.toString() ?? '';
+                if (cid.isNotEmpty && codecById.containsKey(cid)) {
+                  nextCodec = codecById[cid];
+                }
+                final bytesRaw = v['bytesReceived'];
+                if (bytesRaw is num) {
+                  final bytes = bytesRaw.toInt();
+                  if (_lastRxVideoStatsMs > 0 &&
+                      bytes >= _lastRxVideoBytes &&
+                      nowMs > _lastRxVideoStatsMs) {
+                    final dtSec = (nowMs - _lastRxVideoStatsMs) / 1000.0;
+                    nextKbps = (((bytes - _lastRxVideoBytes) * 8) / dtSec / 1000.0).round();
+                  }
+                  _lastRxVideoBytes = bytes;
+                  _lastRxVideoStatsMs = nowMs;
+                }
+              }
+            } else if (report.type == 'candidate-pair') {
+              final v = report.values;
+              if (v['state'] == 'succeeded' || v['nominated'] == true) {
+                final rttRaw = v['currentRoundTripTime'];
+                if (rttRaw is num && rttRaw > 0) {
+                  nextRtt = (rttRaw * 1000).round();
+                }
+              }
+            }
+          }
+
+          var changed = false;
+          if (nextFps != null && nextFps != remoteVideoFps) {
+            remoteVideoFps = nextFps;
+            changed = true;
+          }
+          if (nextCodec != null && nextCodec != remoteVideoCodec) {
+            remoteVideoCodec = nextCodec;
+            changed = true;
+          }
+          if (nextKbps != null && (nextKbps - remoteVideoKbps).abs() >= 30) {
+            remoteVideoKbps = nextKbps;
+            changed = true;
+          }
+          if (nextRtt != null && nextRtt != remoteRttMs) {
+            remoteRttMs = nextRtt;
+            changed = true;
+          }
+          if (changed) notifyListeners();
+          return;
+        } catch (_) {}
+      }
+    });
+  }
+
+  void _stopFpsStatsMonitor() {
+    _fpsStatsTimer?.cancel();
+    _fpsStatsTimer = null;
+    _lastRxVideoBytes = 0;
+    _lastRxVideoStatsMs = 0;
+    remoteVideoFps = 0;
+    remoteVideoCodec = '';
+    remoteVideoKbps = 0;
+    remoteRttMs = 0;
+  }
+
+  /// 查询系统悬浮窗权限是否已开启（共享端悬浮显示伴侣弹幕用）
+  Future<bool> canDrawOverlays() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return await _screenShareCh.invokeMethod<bool>('canDrawOverlays') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 一键跳转系统悬浮窗权限设置页
+  Future<void> openOverlaySettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _screenShareCh.invokeMethod<bool>('openOverlaySettings');
+    } catch (_) {}
+  }
+
+  /// 开关共享端悬浮窗弹幕提示（已授权走悬浮窗气泡，未授权自动降级顶部横幅通知）
+  Future<bool> setDanmakuOverlayEnabled(bool enabled) async {
+    danmakuOverlayEnabled = enabled;
+    if (!enabled) {
+      unawaited(_clearDanmakuOverlay());
+      notifyListeners();
+      return true;
+    }
+    notifyListeners();
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      return await canDrawOverlays();
+    }
+    return true;
+  }
+
+  /// 一键预览测试悬浮窗/横幅弹幕效果
+  Future<void> testDanmakuOverlay() async {
+    const sample = '这是一条测试弹幕，切去刷视频也能实时看到～';
+    _screenDanmakuCtrl.add(ScreenDanmakuItem(
+      id: ++_screenDanmakuSeq,
+      sender: '弹幕测试',
+      text: sample,
+      fromMe: false,
+      sentAtMs: DateTime.now().millisecondsSinceEpoch,
+    ));
+    await _showDanmakuOverlay('弹幕测试', sample);
+  }
+
+  /// 发送屏幕共享实时弹幕（纯 P2P DataChannel 瞬时发送，绝不入库、绝不归档）
+  void sendScreenDanmaku(String rawText) {
+    final text = rawText.trim();
+    if (text.isEmpty) return;
+    final clean = text.length > 80 ? text.substring(0, 80) : text;
+    final myName = _str(AppSession.I.me['displayName'])
+        .ifEmpty(_str(AppSession.I.me['username']))
+        .ifEmpty('我');
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    var sentPeers = 0;
+    for (final sid in _pcs.keys) {
+      final dc = _dcs[sid];
+      if (dc != null && dc.state == RTCDataChannelState.RTCDataChannelOpen) {
+        _sendDcJson(sid, {
+          'type': 'screen-danmaku',
+          'sender': myName,
+          'text': clean,
+          'ts': nowMs,
+        });
+        sentPeers++;
+      }
+    }
+    Log.i('voice', 'send screen-danmaku peers=$sentPeers text="$clean"');
+    _screenDanmakuCtrl.add(ScreenDanmakuItem(
+      id: ++_screenDanmakuSeq,
+      sender: myName,
+      text: clean,
+      fromMe: true,
+      sentAtMs: nowMs,
+    ));
+  }
+
+  Future<void> _showDanmakuOverlay(String sender, String text) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _screenShareCh.invokeMethod<bool>('showDanmakuOverlay', {
+        'sender': sender,
+        'text': text,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _clearDanmakuOverlay() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _screenShareCh.invokeMethod<bool>('clearDanmakuOverlay');
+    } catch (_) {}
   }
 
   Future<void> _applyScreenSenderParams(RTCPeerConnection pc) async {
@@ -1027,72 +1488,260 @@ class VoiceService extends ChangeNotifier {
       for (final sender in senders) {
         if (sender.track?.kind != 'video') continue;
         final params = sender.parameters;
+        final double scaleDown;
+        final int targetMaxBitrate;
+        final int targetMaxFps;
         switch (screenQualityMode) {
           case ScreenShareQualityMode.resolution:
-            params.degradationPreference =
-                RTCDegradationPreference.MAINTAIN_RESOLUTION;
-          case ScreenShareQualityMode.balanced:
             params.degradationPreference = RTCDegradationPreference.BALANCED;
+            scaleDown = 1.0;
+            targetMaxBitrate = 6000000;
+            targetMaxFps = 60;
+          case ScreenShareQualityMode.balanced:
+            params.degradationPreference =
+                RTCDegradationPreference.MAINTAIN_FRAMERATE;
+            scaleDown = 1.0;
+            targetMaxBitrate = 4000000;
+            targetMaxFps = 60;
           case ScreenShareQualityMode.framerate:
             params.degradationPreference =
                 RTCDegradationPreference.MAINTAIN_FRAMERATE;
+            scaleDown = 1.0;
+            targetMaxBitrate = 2200000;
+            targetMaxFps = 60;
         }
-        final targetMaxBitrate =
-            screenQualityMode == ScreenShareQualityMode.resolution
-                ? 3200000
-                : 2600000;
         final encodings = params.encodings;
         if (encodings != null && encodings.isNotEmpty) {
           for (final enc in encodings) {
+            enc.scaleResolutionDownBy = scaleDown;
             enc.maxBitrate = targetMaxBitrate;
+            enc.maxFramerate = targetMaxFps;
           }
         } else {
           params.encodings = [
-            RTCRtpEncoding(maxBitrate: targetMaxBitrate),
+            RTCRtpEncoding(
+              scaleResolutionDownBy: scaleDown,
+              maxBitrate: targetMaxBitrate,
+              maxFramerate: targetMaxFps,
+            ),
           ];
         }
         await sender.setParameters(params);
+        Log.i(
+          'voice',
+          'sender params applied: mode=${screenQualityMode.name} scale=$scaleDown bitrate=$targetMaxBitrate fps=$targetMaxFps',
+        );
+      }
+      // 借鉴 Piik configureAudioSender：显式拉升 Opus 音频发送码率至 128kbps，避免停留在 32kbps 电话上限
+      for (final sender in senders) {
+        if (sender.track?.kind != 'audio') continue;
+        try {
+          final aParams = sender.parameters;
+          final aEncs = aParams.encodings;
+          if (aEncs != null && aEncs.isNotEmpty) {
+            for (final enc in aEncs) {
+              enc.maxBitrate = 128000;
+            }
+          } else {
+            aParams.encodings = [RTCRtpEncoding(maxBitrate: 128000)];
+          }
+          await sender.setParameters(aParams);
+        } catch (_) {}
       }
     } catch (e) {
       Log.i('voice', 'applyScreenSenderParams failed: $e');
     }
   }
 
-  /// 屏幕共享时为视频段注入更高起步码率，避免刚连上时默认 300kbps 试探导致前几秒发糊
-  String _boostScreenShareSdp(String sdp) {
-    if (!localScreenSharing || !sdp.contains('m=video')) return sdp;
-    final lines = sdp.split('\r\n');
+  /// 为视频段注入更高起步码率，避免刚连上时默认 300kbps 试探导致前几秒发糊。
+  /// 同时兼容带 a=fmtp 的编码器（H264/VP9）和默认无 a=fmtp 的编码器（VP8）。
+  @visibleForTesting
+  static String boostScreenShareSdp(
+    String sdp, {
+    int startBitrate = 1500,
+    int minBitrate = 800,
+    int maxBitrate = 3500,
+  }) {
+    if (!sdp.contains('m=video')) return sdp;
+    final bitrateParams =
+        'x-google-start-bitrate=$startBitrate;x-google-min-bitrate=$minBitrate;x-google-max-bitrate=$maxBitrate';
+    final sep = sdp.contains('\r\n') ? '\r\n' : '\n';
+    final lines = sdp.split(sep);
+
+    // 1. 收集 m=video 段里已有 fmtp 的 payload type，以及主要视频编码器（VP8/VP9/H264/AV1）的 rtpmap 行
+    final existingFmtpPts = <String>{};
     var inVideo = false;
-    var modified = false;
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i];
+    for (final line in lines) {
       if (line.startsWith('m=')) {
         inVideo = line.startsWith('m=video');
         continue;
       }
       if (!inVideo) continue;
+      if (line.startsWith('a=fmtp:')) {
+        final spaceIdx = line.indexOf(' ');
+        if (spaceIdx > 7) {
+          existingFmtpPts.add(line.substring(7, spaceIdx));
+        }
+      }
+    }
+
+    final out = <String>[];
+    inVideo = false;
+    var modified = false;
+    for (final line in lines) {
+      if (line.startsWith('m=')) {
+        inVideo = line.startsWith('m=video');
+        out.add(line);
+        continue;
+      }
+      if (!inVideo) {
+        out.add(line);
+        continue;
+      }
       if (line.startsWith('a=fmtp:') &&
           !line.contains('apt=') &&
           !line.contains('x-google-start-bitrate')) {
-        lines[i] =
-            '$line;x-google-start-bitrate=1500;x-google-min-bitrate=800;x-google-max-bitrate=3500';
+        out.add('$line;$bitrateParams');
         modified = true;
+        continue;
+      }
+      out.add(line);
+      // 若 VP8 / VP9 / H264 / AV1 原本没有 a=fmtp 行，在 a=rtpmap 后紧跟插入一行
+      if (line.startsWith('a=rtpmap:')) {
+        final spaceIdx = line.indexOf(' ');
+        if (spaceIdx > 9) {
+          final pt = line.substring(9, spaceIdx);
+          final codec = line.substring(spaceIdx + 1).toUpperCase();
+          final isMainVideo = codec.startsWith('VP8/') ||
+              codec.startsWith('VP9/') ||
+              codec.startsWith('H264/') ||
+              codec.startsWith('AV1/');
+          if (isMainVideo && !existingFmtpPts.contains(pt)) {
+            out.add('a=fmtp:$pt $bitrateParams');
+            existingFmtpPts.add(pt);
+            modified = true;
+          }
+        }
       }
     }
-    return modified ? lines.join('\r\n') : sdp;
+    return modified ? out.join(sep) : sdp;
   }
 
-  /// 观看端静音 / 取消静音对方传来的手机音频（不影响麦克风语音）
+  /// 借鉴 Piik (`opus-receive-sdp.ts` + `media-fidelity.md`)：提升 Opus 音频码率至 128kbps、
+  /// 关闭 DTX（防止轻音乐/ASMR 尾音被误切）并开启抗丢包 FEC。
+  static String boostOpusAudioSdp(String sdp, {int maxAvgBitrate = 128000}) {
+    if (sdp.isEmpty) return sdp;
+    final sep = sdp.contains('\r\n') ? '\r\n' : '\n';
+    final lines = sdp.split(sep);
+    var inAudio = false;
+    String? opusPt;
+    for (final line in lines) {
+      if (line.startsWith('m=')) {
+        inAudio = line.startsWith('m=audio ');
+        continue;
+      }
+      if (!inAudio) continue;
+      final m = RegExp(r'^a=rtpmap:(\d+)\s+opus/', caseSensitive: false)
+          .firstMatch(line);
+      if (m != null) {
+        opusPt = m.group(1);
+        break;
+      }
+    }
+    if (opusPt == null) return sdp;
+
+    final out = <String>[];
+    inAudio = false;
+    var updated = false;
+    for (final line in lines) {
+      if (line.startsWith('m=')) {
+        inAudio = line.startsWith('m=audio ');
+      }
+      if (inAudio && line.startsWith('a=fmtp:$opusPt ')) {
+        var next = line;
+        if (!next.contains('useinbandfec=')) {
+          next = '$next;useinbandfec=1';
+        }
+        if (!next.contains('usedtx=')) {
+          next = '$next;usedtx=0';
+        }
+        if (!next.contains('maxaveragebitrate=')) {
+          next = '$next;maxaveragebitrate=$maxAvgBitrate';
+        }
+        out.add(next);
+        updated = true;
+      } else {
+        out.add(line);
+      }
+    }
+    return updated ? out.join(sep) : sdp;
+  }
+
+  /// 优先使用硬件 H.264 视频编码（高通/联发科硬编 720p@60fps 仅 <4ms/帧，
+  /// 彻底告别 Android 软件 VP8 编码掉到 10~15fps 的卡顿）。
+  static String preferH264VideoSdp(String sdp) {
+    if (sdp.isEmpty) return sdp;
+    final sep = sdp.contains('\r\n') ? '\r\n' : '\n';
+    final lines = sdp.split(sep);
+
+    var inVideo = false;
+    final h264Pts = <String>[];
+    final rtxAptMap = <String, String>{};
+    for (final line in lines) {
+      if (line.startsWith('m=')) {
+        inVideo = line.startsWith('m=video ');
+        continue;
+      }
+      if (!inVideo) continue;
+      final rm = RegExp(r'^a=rtpmap:(\d+)\s+H264/', caseSensitive: false)
+          .firstMatch(line);
+      if (rm != null) {
+        h264Pts.add(rm.group(1)!);
+        continue;
+      }
+      final fm = RegExp(r'^a=fmtp:(\d+)\s+apt=(\d+)').firstMatch(line);
+      if (fm != null) {
+        rtxAptMap[fm.group(2)!] = fm.group(1)!;
+      }
+    }
+    if (h264Pts.isEmpty) return sdp;
+
+    final preferred = <String>[];
+    for (final pt in h264Pts) {
+      preferred.add(pt);
+      final rtx = rtxAptMap[pt];
+      if (rtx != null) preferred.add(rtx);
+    }
+
+    var modified = false;
+    final out = <String>[];
+    for (final line in lines) {
+      if (line.startsWith('m=video ')) {
+        final parts = line.split(' ');
+        if (parts.length > 3) {
+          final header = parts.sublist(0, 3);
+          final payloads = parts.sublist(3);
+          final front = preferred.where(payloads.contains).toList();
+          final rest = payloads.where((p) => !front.contains(p)).toList();
+          if (front.isNotEmpty) {
+            out.add([...header, ...front, ...rest].join(' '));
+            modified = true;
+            continue;
+          }
+        }
+      }
+      out.add(line);
+    }
+    return modified ? out.join(sep) : sdp;
+  }
+
+  /// 观看端静音 / 取消静音对方传来的手机音频（不影响对方麦克风人声）
   Future<void> toggleRemoteSystemAudioMute() async {
     remoteSystemAudioMuted = !remoteSystemAudioMuted;
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      try {
-        await _screenShareCh.invokeMethod<bool>(
-          'setAudioPlaybackMuted',
-          {'muted': remoteSystemAudioMuted},
-        );
-      } catch (_) {}
+    if (!remoteSystemAudioMuted && remoteSysAudioGain <= 0.01) {
+      remoteSysAudioGain = 1.0;
     }
+    _pushRemoteMixGains();
     notifyListeners();
   }
 
@@ -1101,10 +1750,22 @@ class VoiceService extends ChangeNotifier {
     _sysAudioSub = null;
     final wasActive = localSystemAudioActive;
     localSystemAudioActive = false;
+    systemAudioSignalState = 'idle';
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       try {
         await _screenShareCh.invokeMethod<bool>('stopSystemAudio');
+        await _screenShareCh.invokeMethod<bool>('setMicMuted', {'muted': false});
+        await _screenShareCh.invokeMethod<bool>(
+          'setMixGains',
+          {'micGain': 1.0, 'sysGain': 1.0},
+        );
       } catch (_) {}
+    }
+    final stream = _localStream;
+    if (stream != null) {
+      for (final track in stream.getAudioTracks()) {
+        track.enabled = !micMuted;
+      }
     }
     if (notifyPeer && wasActive) {
       for (final sid in _pcs.keys) {
@@ -1127,7 +1788,7 @@ class VoiceService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// 本端麦克风静音（不影响听到对方）
+  /// 本端麦克风静音（方案 B 下人声与共享视频音频物理分轨，互不影响）
   Future<void> toggleMic() async {
     micMuted = !micMuted;
     final stream = _localStream;
@@ -1171,7 +1832,10 @@ class VoiceService extends ChangeNotifier {
     }
   }
 
-  Future<RTCPeerConnection> _pcFor(String socketId) async {
+  Future<RTCPeerConnection> _pcFor(
+    String socketId, {
+    bool preAddVideo = true,
+  }) async {
     final existing = _pcs[socketId];
     final st = _pcStates[socketId];
     if (existing != null &&
@@ -1207,6 +1871,19 @@ class VoiceService extends ChangeNotifier {
       for (final track in localVideo.getVideoTracks()) {
         await pc.addTrack(track, localVideo);
       }
+    } else if (preAddVideo) {
+      // 预先占位 video transceiver，锁定统一 m-line 顺序 [audio, video, application]，
+      // 彻底杜绝后续任意一方开启屏幕共享/摄像头时触发 "order of m-lines doesn't match" 导致黑屏。
+      try {
+        await pc.addTransceiver(
+          kind: RTCRtpMediaType.RTCRtpMediaTypeVideo,
+          init: RTCRtpTransceiverInit(
+            direction: TransceiverDirection.RecvOnly,
+          ),
+        );
+      } catch (e) {
+        Log.i('voice', 'pre-add video transceiver err: $e');
+      }
     }
 
     pc.onDataChannel = (dc) {
@@ -1216,6 +1893,22 @@ class VoiceService extends ChangeNotifier {
         _attachDataChannel(socketId, dc);
       }
     };
+
+    // 方案 B：双方在建连时使用固定预协商流 ID=7 建立独立媒体音频通道 sw-sys-audio，
+    // 彻底杜绝重协商时重复建通道或对端关闭通道导致无声的问题！
+    try {
+      final audioDc = await pc.createDataChannel(
+        'sw-sys-audio',
+        RTCDataChannelInit()
+          ..ordered = true
+          ..maxRetransmitTime = 120
+          ..negotiated = true
+          ..id = 7,
+      );
+      _attachAudioDataChannel(socketId, audioDc);
+    } catch (e) {
+      Log.i('voice', 'pre-negotiated sw-sys-audio err: $e');
+    }
 
     pc.onIceCandidate = (candidate) {
       if (candidate.candidate == null) return;
@@ -1232,12 +1925,15 @@ class VoiceService extends ChangeNotifier {
       final stream = event.streams.isNotEmpty ? event.streams.first : null;
       if (event.track.kind == 'video') {
         await ensureRenderers();
+        // 每次收到新视频轨都先置空再重绑，彻底避免切换共享者时纹理停留在旧已结束轨导致黑屏
+        remoteRenderer.srcObject = null;
         if (stream != null) {
           _remoteVideoStream = stream;
           remoteRenderer.srcObject = stream;
         } else {
-          final ms = _remoteVideoStream ??
-              await createLocalMediaStream('remote_video_$socketId');
+          final ms = await createLocalMediaStream(
+            'remote_video_${socketId}_${DateTime.now().millisecondsSinceEpoch}',
+          );
           await ms.addTrack(event.track);
           _remoteVideoStream = ms;
           remoteRenderer.srcObject = ms;
@@ -1252,6 +1948,7 @@ class VoiceService extends ChangeNotifier {
       }
       if (stream == null) return;
       _remoteStreams[socketId] = stream;
+      _applyLocalRemoteVoiceGain();
       final p = peers[socketId];
       if (p != null) p.connected = true;
       Log.i('voice', 'remote track from $socketId');
@@ -1263,6 +1960,9 @@ class VoiceService extends ChangeNotifier {
         remoteVideoEnabled = false;
         remoteScreenSharing = false;
         remoteScreenSharerName = '';
+        remoteSystemAudioActive = false;
+        unawaited(_stopRemoteAudioPlayback());
+        _remoteVideoStream = null;
         remoteRenderer.srcObject = null;
         notifyListeners();
       }
@@ -1315,68 +2015,76 @@ class VoiceService extends ChangeNotifier {
         Log.i('voice', 'createDataChannel failed: $e');
       }
     }
-    await _ensureAudioDataChannel(socketId, pc);
-  }
-
-  Future<void> _ensureAudioDataChannel(
-      String socketId, RTCPeerConnection pc) async {
-    if (_audioDcs[socketId] != null) return;
-    try {
-      final dc = await pc.createDataChannel(
-        'sw-sys-audio',
-        RTCDataChannelInit()
-          ..ordered = false
-          ..maxRetransmits = 0,
-      );
-      _attachAudioDataChannel(socketId, dc);
-    } catch (e) {
-      Log.i('voice', 'createAudioDataChannel failed: $e');
-    }
   }
 
   void _attachAudioDataChannel(String socketId, RTCDataChannel dc) {
     _audioDcs[socketId] = dc;
+    dc.onDataChannelState = (state) {
+      Log.i('voice', 'audio dc $socketId → $state');
+    };
     dc.onMessage = (msg) {
       if (!msg.isBinary || msg.binary.isEmpty || remoteSystemAudioMuted) return;
+      _remoteSysAudioPkts++;
+      if (_remoteSysAudioPkts == 1 || _remoteSysAudioPkts % 200 == 0) {
+        Log.i(
+          'voice',
+          'recv sys-audio pkt #$_remoteSysAudioPkts (${msg.binary.length}B)',
+        );
+      }
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         unawaited(_sysAudioPlayCh.send(ByteData.sublistView(msg.binary)));
       }
     };
+    Log.i('voice', 'attached audio dc $socketId state=${dc.state}');
+  }
+
+  void _onControlDcOpen(String socketId) {
+    if (_replyAudioOnlyOnDcOpen) {
+      _replyAudioOnlyOnDcOpen = false;
+      _sendDcJson(socketId, {
+        'type': 'video-response',
+        'accepted': false,
+        'audioOnly': true,
+      });
+    }
+    if (_pendingDcVideoRequest) {
+      _pendingDcVideoRequest = false;
+      _sendDcVideoRequest(socketId);
+    }
+    if (localVideoEnabled) {
+      _sendDcJson(socketId, {'type': 'video-state', 'enabled': true});
+    }
+    if (localScreenSharing) {
+      final myName = _str(AppSession.I.me['displayName'])
+          .ifEmpty(_str(AppSession.I.me['username']));
+      _sendDcJson(socketId, {
+        'type': 'screen-state',
+        'enabled': true,
+        'fromName': myName,
+        'startedAt': _localShareStartedAt,
+      });
+      _sendDcJson(socketId, {
+        'type': 'screen-quality-state',
+        'mode': screenQualityMode.name,
+      });
+    }
+    if (localSystemAudioActive) {
+      _sendDcJson(socketId, {'type': 'screen-audio-state', 'enabled': true});
+    }
   }
 
   void _attachDataChannel(String socketId, RTCDataChannel dc) {
     _dcs[socketId] = dc;
     dc.onDataChannelState = (state) {
       if (state == RTCDataChannelState.RTCDataChannelOpen) {
-        if (_replyAudioOnlyOnDcOpen) {
-          _replyAudioOnlyOnDcOpen = false;
-          _sendDcJson(socketId, {
-            'type': 'video-response',
-            'accepted': false,
-            'audioOnly': true,
-          });
-        }
-        if (_pendingDcVideoRequest) {
-          _pendingDcVideoRequest = false;
-          _sendDcVideoRequest(socketId);
-        }
-        if (localVideoEnabled) {
-          _sendDcJson(socketId, {'type': 'video-state', 'enabled': true});
-        }
-        if (localScreenSharing) {
-          final myName = _str(AppSession.I.me['displayName'])
-              .ifEmpty(_str(AppSession.I.me['username']));
-          _sendDcJson(socketId, {
-            'type': 'screen-state',
-            'enabled': true,
-            'fromName': myName,
-          });
-        }
-        if (localSystemAudioActive) {
-          _sendDcJson(socketId, {'type': 'screen-audio-state', 'enabled': true});
-        }
+        _onControlDcOpen(socketId);
       }
     };
+    // flutter_webrtc 收到远端 didOpenDataChannel 时，dc 初始态就已经是 Open，
+    // onDataChannelState 不会再重复触发，必须立即同步一次状态给后加入的观看方！
+    if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
+      _onControlDcOpen(socketId);
+    }
     dc.onMessage = (msg) {
       if (msg.isBinary) return;
       try {
@@ -1438,6 +2146,31 @@ class VoiceService extends ChangeNotifier {
         } else if (type == 'screen-state') {
           final enabled = m['enabled'] == true;
           if (enabled) {
+            // 单人独占互斥裁决：若双方毫秒级并发开启，先开者胜（同毫秒按 socketId 字典序）
+            if (localScreenSharing) {
+              final remoteTs = (m['startedAt'] as num?)?.toInt() ?? 0;
+              final mySid = AppSession.I.socket?.id ?? '';
+              final remoteWins = (remoteTs > 0 &&
+                      _localShareStartedAt > 0 &&
+                      remoteTs < _localShareStartedAt) ||
+                  (remoteTs == _localShareStartedAt &&
+                      socketId.compareTo(mySid) < 0);
+              if (!remoteWins) {
+                Log.i('voice', 'concurrent screen-share tie-break: local wins');
+                final myName = _str(AppSession.I.me['displayName'])
+                    .ifEmpty(_str(AppSession.I.me['username']));
+                _sendDcJson(socketId, {
+                  'type': 'screen-state',
+                  'enabled': true,
+                  'fromName': myName,
+                  'startedAt': _localShareStartedAt,
+                });
+                return;
+              }
+              Log.i('voice', 'concurrent screen-share tie-break: remote wins, yielding');
+              unawaited(stopScreenShare(notifyPeer: false));
+              lastMessage = '对方已抢先开启共享，已切换为观看模式';
+            }
             remoteScreenSharing = true;
             remoteVideoEnabled = false;
             remoteScreenSharerName = _str(m['fromName'])
@@ -1445,15 +2178,20 @@ class VoiceService extends ChangeNotifier {
             final hasLiveTrack = _remoteVideoStream != null &&
                 _remoteVideoStream!.getVideoTracks().isNotEmpty;
             if (hasLiveTrack) {
+              remoteRenderer.srcObject = null;
               remoteRenderer.srcObject = _remoteVideoStream;
             }
+            _startFpsStatsMonitor();
+            _pushRemoteMixGains();
             Log.i('voice', 'remote screen share ON from $remoteScreenSharerName');
           } else {
             remoteScreenSharing = false;
             remoteScreenSharerName = '';
             remoteSystemAudioActive = false;
+            _stopFpsStatsMonitor();
             unawaited(_stopRemoteAudioPlayback());
             if (!remoteVideoEnabled) {
+              _remoteVideoStream = null;
               remoteRenderer.srcObject = null;
             }
             Log.i('voice', 'remote screen share OFF');
@@ -1466,6 +2204,49 @@ class VoiceService extends ChangeNotifier {
             unawaited(_stopRemoteAudioPlayback());
           }
           notifyListeners();
+        } else if (type == 'screen-quality-state') {
+          final parsed = parseScreenQualityMode(_str(m['mode']));
+          if (parsed != null && screenQualityMode != parsed) {
+            screenQualityMode = parsed;
+            notifyListeners();
+          }
+        } else if (type == 'screen-quality-request') {
+          final parsed = parseScreenQualityMode(_str(m['mode']));
+          if (parsed != null && localScreenSharing) {
+            unawaited(setScreenQualityMode(parsed, fromRemoteRequest: true));
+          }
+        } else if (type == 'screen-danmaku') {
+          final text = _str(m['text']).trim();
+          if (text.isNotEmpty) {
+            final sender = _str(m['sender'])
+                .ifEmpty(peers[socketId]?.name ?? '对方');
+            final ts = (m['ts'] as num?)?.toInt() ??
+                DateTime.now().millisecondsSinceEpoch;
+            Log.i(
+              'voice',
+              'recv screen-danmaku from "$sender": "$text" (sharing=$localScreenSharing overlay=$danmakuOverlayEnabled)',
+            );
+            _screenDanmakuCtrl.add(ScreenDanmakuItem(
+              id: ++_screenDanmakuSeq,
+              sender: sender,
+              text: text,
+              fromMe: false,
+              sentAtMs: ts,
+            ));
+            // 共享端收到伴侣弹幕时，通过悬浮窗（未授权则自动降级顶部横幅）实时弹出提示，不归档
+            if (localScreenSharing && danmakuOverlayEnabled) {
+              unawaited(_showDanmakuOverlay(sender, text));
+            }
+          }
+        } else if (type == 'audio-mix-gain') {
+          if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+            final mg = (m['micGain'] as num?)?.toDouble() ?? 1.0;
+            final sg = (m['sysGain'] as num?)?.toDouble() ?? 1.0;
+            unawaited(_screenShareCh.invokeMethod<bool>('setMixGains', {
+              'micGain': mg.clamp(0.0, 1.6),
+              'sysGain': sg.clamp(0.0, 1.6),
+            }));
+          }
         }
       } catch (_) {}
     };
@@ -1493,7 +2274,10 @@ class VoiceService extends ChangeNotifier {
     bool withDataChannel = false,
     bool iceRestart = false,
   }) async {
-    if (_makingOffer[socketId] == true) return;
+    if (_makingOffer[socketId] == true) {
+      _pendingOffer[socketId] = true;
+      return;
+    }
     _makingOffer[socketId] = true;
     try {
       final pc = await _pcFor(socketId);
@@ -1506,7 +2290,16 @@ class VoiceService extends ChangeNotifier {
         if (iceRestart) 'iceRestart': true,
       });
       final offer = RTCSessionDescription(
-        _boostScreenShareSdp(rawOffer.sdp ?? ''),
+        boostOpusAudioSdp(
+          preferH264VideoSdp(
+            boostScreenShareSdp(
+              rawOffer.sdp ?? '',
+              startBitrate: 2500,
+              minBitrate: 1000,
+              maxBitrate: 5500,
+            ),
+          ),
+        ),
         rawOffer.type,
       );
       await pc.setLocalDescription(offer);
@@ -1516,18 +2309,21 @@ class VoiceService extends ChangeNotifier {
       });
       Log.i(
         'voice',
-        'offer → $socketId (video=$localVideoEnabled hasMVideo=$hasMVideo iceRestart=$iceRestart)',
+        'offer → $socketId (video=$localVideoEnabled screen=$localScreenSharing hasMVideo=$hasMVideo iceRestart=$iceRestart)',
       );
     } catch (e) {
       Log.i('voice', 'callPeer failed $socketId: $e');
     } finally {
       _makingOffer[socketId] = false;
+      if (_pendingOffer.remove(socketId) == true && peers.containsKey(socketId)) {
+        unawaited(_callPeer(socketId));
+      }
     }
   }
 
   Future<void> _onSignal(String from, Map<String, dynamic> m) async {
     try {
-      final pc = await _pcFor(from);
+      var pc = await _pcFor(from);
       final desc = _map(m['description']);
       if (desc.isNotEmpty) {
         final type = _str(desc['type']);
@@ -1557,7 +2353,29 @@ class VoiceService extends ChangeNotifier {
             }
           }
         }
-        await pc.setRemoteDescription(RTCSessionDescription(sdp, type));
+        try {
+          await pc.setRemoteDescription(RTCSessionDescription(sdp, type));
+        } catch (e) {
+          final errText = e.toString();
+          if (type == 'offer' && errText.contains('m-lines')) {
+            // 跨版本自愈：对端旧版本发来 m-line 顺序冲突的 offer 时，重建干净的 PC 立即接管，绝不黑屏
+            Log.i('voice', 'm-line mismatch from $from, rebuilding PC to self-heal');
+            final oldPc = _pcs.remove(from);
+            _pcStates.remove(from);
+            _hasRemoteDesc.remove(from);
+            _dcs.remove(from);
+            _audioDcs.remove(from);
+            if (oldPc != null) {
+              try {
+                await oldPc.close();
+              } catch (_) {}
+            }
+            pc = await _pcFor(from, preAddVideo: false);
+            await pc.setRemoteDescription(RTCSessionDescription(sdp, type));
+          } else {
+            rethrow;
+          }
+        }
         _hasRemoteDesc[from] = true;
         final queued = _pendingCandidates.remove(from);
         if (queued != null && queued.isNotEmpty) {
@@ -1574,7 +2392,16 @@ class VoiceService extends ChangeNotifier {
             'offerToReceiveVideo': true,
           });
           final answer = RTCSessionDescription(
-            _boostScreenShareSdp(rawAnswer.sdp ?? ''),
+            boostOpusAudioSdp(
+              preferH264VideoSdp(
+                boostScreenShareSdp(
+                  rawAnswer.sdp ?? '',
+                  startBitrate: 2500,
+                  minBitrate: 1000,
+                  maxBitrate: 5500,
+                ),
+              ),
+            ),
             rawAnswer.type,
           );
           await pc.setLocalDescription(answer);
@@ -1637,6 +2464,7 @@ class VoiceService extends ChangeNotifier {
     _dcs.remove(socketId)?.close();
     _audioDcs.remove(socketId)?.close();
     _makingOffer.remove(socketId);
+    _pendingOffer.remove(socketId);
     _pcs.remove(socketId)?.close();
     _remoteStreams.remove(socketId);
     peers.remove(socketId);
@@ -1679,6 +2507,8 @@ class VoiceService extends ChangeNotifier {
     }
     _audioDcs.clear();
     _makingOffer.clear();
+    _pendingOffer.clear();
+    _remoteSysAudioPkts = 0;
     for (final pc in _pcs.values) {
       try {
         await pc.close();
@@ -1705,7 +2535,22 @@ class VoiceService extends ChangeNotifier {
     try {
       await Helper.setSpeakerphoneOn(false);
     } catch (_) {}
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await Helper.clearAndroidCommunicationDevice();
+      } catch (_) {}
+      try {
+        await _screenShareCh.invokeMethod<bool>('setMicMuted', {'muted': false});
+        await _screenShareCh.invokeMethod<bool>(
+          'setMixGains',
+          {'micGain': 1.0, 'sysGain': 1.0},
+        );
+        await _screenShareCh.invokeMethod<bool>('resetAudioMode');
+      } catch (_) {}
+    }
+    _stopFpsStatsMonitor();
     active = false;
+    _joinedSocketGen = -1;
     micMuted = false;
     localVideoEnabled = false;
     remoteVideoEnabled = false;
@@ -1716,7 +2561,9 @@ class VoiceService extends ChangeNotifier {
     localSystemAudioActive = false;
     remoteSystemAudioActive = false;
     remoteSystemAudioMuted = false;
+    unawaited(_clearDanmakuOverlay());
     _screenTrackId = '';
+    _localShareStartedAt = 0;
     _pendingDcVideoRequest = false;
     _outgoingVideoOnCall = false;
     _autoStartVideoWhenConnected = false;

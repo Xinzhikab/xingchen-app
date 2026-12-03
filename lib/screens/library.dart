@@ -774,7 +774,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
     // 5. 换直链
     final url = await s.quarkRawUrl(fixed);
-    Log.i('diag', '直链=${url.isEmpty ? "(失败) ${s.quarkLastError ?? ""}" : url.substring(0, url.length.clamp(0, 100))}');
+    Log.i('diag', '直链=${url.isEmpty ? "(失败) ${s.quarkLastError}" : url.substring(0, url.length.clamp(0, 100))}');
     Log.i('diag', '===== 诊断结束 =====');
 
     if (!mounted) return;
@@ -790,7 +790,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
             '媒体前缀：\n${prefix.isEmpty ? "(未找到)" : prefix}\n\n'
             '纠正后：\n$fixed\n\n'
             '目录存在：$hit\n'
-            '直链：${url.isEmpty ? "失败 — ${s.quarkLastError ?? ""}" : "成功"}\n\n'
+            '直链：${url.isEmpty ? "失败 — ${s.quarkLastError}" : "成功"}\n\n'
             '详情见日志',
             style: t(11.5, color: P.ink2),
           ),
@@ -1095,41 +1095,6 @@ class _LibraryScreenState extends State<LibraryScreen> {
           ),
         ))
         .then((_) => _load());
-  }
-
-  /// 长按海报 → 弹确认 → 删除整部剧
-  Future<void> _deleteSeries(SeriesGroup g) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: P.bg,
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(P.rCard)),
-        title: Text('删除「${g.meta.title}」？', style: T2.cardTitle),
-        content: Text(
-          '会删除这部剧和它的 ${g.count} 集绑定。\n\n'
-          '网盘里的文件不会被删，只是从片库移除。',
-          style: t(12.5, color: P.ink2),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text('取消', style: t(13, color: P.ink3)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('删除',
-                style: t(13, w: FontWeight.w700,
-                    color: const Color(0xFF8B1A1A))),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    await LibraryStore.I.removeSeries(g.meta.id);
-    if (!mounted) return;
-    await _load();
-    if (mounted) showToast(context, '已删除「${g.meta.title}」');
   }
 }
 

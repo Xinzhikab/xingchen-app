@@ -192,62 +192,55 @@ class SubtitleService {
   ///
   /// ②③ 这种必须清洗，否则拼出来的字幕路径全是垃圾，
   /// 同目录匹配永远 0 条（日志里 `外挂=0` 就是这个原因）。
+  static final RegExp _reMultiSlash = RegExp(r'/+');
+  static final RegExp _reHttpScheme = RegExp(r'https?:/', caseSensitive: false);
+  static final RegExp _reEpSE = RegExp(r's(\d{1,2})e(\d{1,3})', caseSensitive: false);
+  static final RegExp _reEpCN =
+      RegExp(r'(?:e|ep|第)\s*(\d{1,3})\s*(?:集|话)?', caseSensitive: false);
+  static final RegExp _reEpNum =
+      RegExp(r'(?:^|[\s.\-_\[第])(\d{2,3})(?:$|[\s.\-_\]集])');
+
   static String cleanQuarkPath(String raw) {
     var p = raw.trim();
     if (p.isEmpty) return '';
 
-    // 已经是干净的 OpenList 路径（不含 http、不含 #）→ 原样返回。
-    //
-    // 这一步很关键：之前无条件走「取 /video/ 之后」的逻辑，
-    // 把 /动漫 这种正常路径清成了空串或错误路径，
-    // 导致点进子目录就列不出来、被踢回挂载点。
-    if (!p.contains('http') && !p.contains('#')) {
-      p = p.replaceAll('\\', '/').replaceAll(RegExp(r'/+'), '/');
+    // 已经是干净的 OpenList 路径（不含真正 http:/ / https:/ 网页链接）→ 原样规范化返回。
+    // 注意：不能用 p.contains('http')，否则 "/课程/http协议/01.mp4" 这类合法路径会被误杀成空串！
+    final schemeMatch = _reHttpScheme.firstMatch(p);
+    if (schemeMatch == null) {
+      p = p.replaceAll('\\', '/').replaceAll(_reMultiSlash, '/');
       if (!p.startsWith('/')) p = '/$p';
       return p;
     }
 
     // 情况 ②：/https:/... 或 /http:/...（前面多一个斜杠）
-    final protoIdx = p.indexOf('http');
-    if (protoIdx >= 0) {
-      // 从 http 开始截断，把前面的垃圾去掉
-      var url = p.substring(protoIdx);
-      // 修复 /https:/ 里的单斜杠（Dart 的 replaceFirst 第二个参数只收字符串）
-      if (url.startsWith('https:/') && !url.startsWith('https://')) {
-        url = 'https://${url.substring('https:/'.length)}';
-      } else if (url.startsWith('http:/') && !url.startsWith('http://')) {
-        url = 'http://${url.substring('http:/'.length)}';
-      }
-      // 夸克网页 URL 里真正的目录信息在 #/list/all/<id>-<name>/... 之后
-      // 但那个 <id> 是夸克的内部 id，不是 OpenList 路径，没法直接用。
-      // 这里只取 URL 里 /video/ 之后的部分（有些导入会带这个分隔）
-      final videoIdx = url.indexOf('/video/');
-      if (videoIdx >= 0) {
-        p = url.substring(videoIdx + '/video'.length);
-      } else {
-        // 提取不到就返回空，让调用方跳过
-        return '';
-      }
+    final protoIdx = schemeMatch.start;
+    var url = p.substring(protoIdx);
+    if (url.startsWith('https:/') && !url.startsWith('https://')) {
+      url = 'https://${url.substring('https:/'.length)}';
+    } else if (url.startsWith('http:/') && !url.startsWith('http://')) {
+      url = 'http://${url.substring('http:/'.length)}';
+    }
+    final videoIdx = url.indexOf('/video/');
+    if (videoIdx >= 0) {
+      p = url.substring(videoIdx + '/video'.length);
+    } else {
+      return '';
     }
 
-    // 统一分隔符、去掉重复斜杠
-    p = p.replaceAll('\\', '/').replaceAll(RegExp(r'/+'), '/');
+    p = p.replaceAll('\\', '/').replaceAll(_reMultiSlash, '/');
     if (!p.startsWith('/')) p = '/$p';
     return p;
   }
 
   static String? _episodeToken(String stem) {
-    final se = RegExp(r's(\d{1,2})e(\d{1,3})', caseSensitive: false)
-        .firstMatch(stem);
+    final se = _reEpSE.firstMatch(stem);
     if (se != null) {
       return 's${int.parse(se.group(1)!)}e${int.parse(se.group(2)!)}';
     }
-    final ep = RegExp(r'(?:e|ep|第)\s*(\d{1,3})\s*(?:集|话)?',
-            caseSensitive: false)
-        .firstMatch(stem);
+    final ep = _reEpCN.firstMatch(stem);
     if (ep != null) return 'e${int.parse(ep.group(1)!)}';
-    final numOnly = RegExp(r'(?:^|[\s.\-_\[第])(\d{2,3})(?:$|[\s.\-_\]集])')
-        .firstMatch(stem);
+    final numOnly = _reEpNum.firstMatch(stem);
     if (numOnly != null) return 'e${int.parse(numOnly.group(1)!)}';
     return null;
   }

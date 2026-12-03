@@ -329,7 +329,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// 服务端 OpenList 配置状态摘要
   String _openlistSub = '检查中…';
-  bool _openlistChecked = false;
 
   /// 观影提醒状态摘要
   String _watchNotifySub = '检查中…';
@@ -1076,7 +1075,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final r = await AppSession.I.openlistConfigGet();
       if (!mounted) return;
       setState(() {
-        _openlistChecked = true;
         if (r['success'] == true && r['configured'] == true) {
           _openlistSub = '已配置 · ${r['baseUrl']}';
         } else if (r['success'] == true) {
@@ -1088,7 +1086,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {
       if (mounted) {
         setState(() {
-          _openlistChecked = true;
           _openlistSub = '读取失败，点这里重试';
         });
       }

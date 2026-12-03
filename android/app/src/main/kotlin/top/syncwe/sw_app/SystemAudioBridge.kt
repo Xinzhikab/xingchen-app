@@ -12,6 +12,7 @@ import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin
@@ -20,19 +21,29 @@ import io.flutter.plugin.common.BasicMessageChannel
 import io.flutter.plugin.common.BinaryCodec
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
+import java.lang.reflect.Constructor
+import java.lang.reflect.Method
 import java.nio.ByteBuffer
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlin.math.max
 
 /**
- * Android 10+ 手机内部音频采集（AudioPlaybackCapture）与远端 PCM 实时播放桥。
+ * 方案 B（真·系统双通道）音频与高帧率录屏控制桥：
+ * - 人声语音：走 WebRTC 标准通话轨道（`USAGE_VOICE_COMMUNICATION` / 系统「通话音量」）。
+ * - 共享视频/App 声音：走独立预协商通道 `sw-sys-audio`（id=7, PR-SCTP 120ms 有序）→
+ *   接收端由独立 `AudioTrack(USAGE_MEDIA, CONTENT_TYPE_MUSIC)` 播放（系统「媒体音量」），
+ *   系统音量面板里通话音量与媒体音量彻底分离、各调各的！
  *
- * 采样参数：24kHz / 单声道 / 16-bit PCM，每帧 20ms = 480 samples = 960 bytes。
- * - 发送端：从当前 flutter_webrtc 屏幕共享的 OrientationAwareScreenCapturer 复用已授权的 MediaProjection，
- *   采集 USAGE_MEDIA / USAGE_GAME / USAGE_UNKNOWN 音频，经 EventChannel 推送给 Dart 层的 WebRTC DataChannel。
- * - 接收端：通过零拷贝 BinaryCodec BasicMessageChannel 接收 PCM 帧，在独立线程写入 AudioTrack（USAGE_MEDIA）播放。
+ * 流畅度保障：
+ * 1. 零主线程 / 零 Dart 跳转直发：采集线程（URGENT_AUDIO）直接通过缓存反射调用原生 WebRTC
+ *    `DataChannel.send()`，切后台刷抖音/B站/打游戏不卡音。
+ * 2. 40ms 帧长（25 pkt/s）+ 帧内自包含 4-bit IMA-ADPCM（48kHz→24kHz，484B/帧，~96.8kbps）。
+ * 3. 接收端 120ms（3 帧）自适应抖动缓冲 + 上限 8 帧防积压 + 20ms 平滑淡出/5ms 淡入 PLC。
+ * 4. 保留 Piik 60fps 硬件视频解锁（锁 capturer 尺寸 + `VideoSource.setIsScreencast(false)` + `adaptOutputFormat`）。
  */
 class SystemAudioBridge(
     private val context: Context,
@@ -43,9 +54,66 @@ class SystemAudioBridge(
         private const val TAG = "SystemAudioBridge"
         const val EVENT_CHANNEL = "top.syncwe.sw_app/screen_audio_stream"
         const val PLAY_CHANNEL = "top.syncwe.sw_app/screen_audio_play"
-        private const val SAMPLE_RATE = 24000
-        private const val FRAME_BYTES = 960 // 20ms @ 24kHz mono 16-bit
-        private const val MAX_PLAY_QUEUE = 12 // 最多缓存 240ms，防网络抖动堆积延迟
+        private const val AUDIO_DC_LABEL = "sw-sys-audio"
+
+        private const val NATIVE_RATE = 48000
+        private const val CAP_SAMPLES_40MS = 1920 // 40ms @ 48kHz mono
+        private const val CAP_BYTES_40MS = CAP_SAMPLES_40MS * 2 // 3840 bytes
+        private const val WIRE_SAMPLES_40MS = 960 // 40ms @ 24kHz mono
+        private const val ADPCM_MAGIC: Byte = 0xA1.toByte()
+
+        private const val MAX_SCTP_BUFFERED_BYTES = 24576L // 24KB 拥塞背压上限
+        private const val SILENCE_HOLDOVER_FRAMES = 38 // ~1.52s 挂起尾音
+
+        private const val PREBUFFER_FRAMES = 3 // 120ms 预缓冲起播
+        private const val MAX_PLAY_QUEUE = 8 // 320ms 队列上限，超限丢最旧保实时
+
+        private val INDEX_TABLE = intArrayOf(
+            -1, -1, -1, -1, 2, 4, 6, 8,
+            -1, -1, -1, -1, 2, 4, 6, 8,
+        )
+        private val STEP_TABLE = intArrayOf(
+            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31,
+            34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143,
+            157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
+            724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024,
+            3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+            15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+        )
+    }
+
+    /** 缓存反射句柄，避免编译期依赖 org.webrtc.DataChannel，零反射查找开销直发二进制帧 */
+    private class NativeDcHandle(
+        val dc: Any,
+        val stateMethod: Method,
+        val bufferedAmountMethod: Method,
+        val sendMethod: Method,
+        val bufferCtor: Constructor<*>,
+    ) {
+        fun isOpen(): Boolean {
+            return try {
+                stateMethod.invoke(dc)?.toString() == "OPEN"
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        fun bufferedAmount(): Long {
+            return try {
+                (bufferedAmountMethod.invoke(dc) as? Number)?.toLong() ?: 0L
+            } catch (_: Throwable) {
+                0L
+            }
+        }
+
+        fun sendBinary(payload: ByteArray): Boolean {
+            return try {
+                val buf = bufferCtor.newInstance(ByteBuffer.wrap(payload), true)
+                (sendMethod.invoke(dc, buf) as? Boolean) == true
+            } catch (_: Throwable) {
+                false
+            }
+        }
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -59,19 +127,24 @@ class SystemAudioBridge(
     private val capturing = AtomicBoolean(false)
     private var captureThread: Thread? = null
     private var audioRecord: AudioRecord? = null
+    private var encStepIndex: Int = 24
 
-    // ---- 播放端 ----
+    // ---- 播放端（独立媒体通道 AudioTrack + 120ms 抖动缓冲 + PLC）----
     private val playing = AtomicBoolean(false)
     private var playThread: Thread? = null
     private var audioTrack: AudioTrack? = null
     private val playQueue = LinkedBlockingQueue<ByteArray>(MAX_PLAY_QUEUE)
+    private val playedFrames = AtomicLong(0L)
+    private val underrunCount = AtomicLong(0L)
     @Volatile
     private var playbackMuted: Boolean = false
+    @Volatile
+    private var playbackGain: Float = 1.0f
 
     init {
         eventChannel.setStreamHandler(this)
         playChannel.setMessageHandler { message, reply ->
-            if (message != null && !playbackMuted) {
+            if (message != null && !playbackMuted && playbackGain > 0.005f) {
                 val len = message.remaining()
                 if (len > 0) {
                     val bytes = ByteArray(len)
@@ -89,6 +162,30 @@ class SystemAudioBridge(
 
     override fun onCancel(arguments: Any?) {
         eventSink = null
+    }
+
+    /** 保留空实现兼容既有 MethodChannel 调用（方案 B 下人声与视频声独立分轨） */
+    fun setMicMuted(@Suppress("UNUSED_PARAMETER") muted: Boolean) {}
+    fun setMixGains(@Suppress("UNUSED_PARAMETER") mic: Float, sys: Float) {
+        setPlaybackVolume(sys)
+    }
+
+    fun setPlaybackMuted(muted: Boolean) {
+        playbackMuted = muted
+        if (muted) {
+            playQueue.clear()
+        }
+    }
+
+    fun setPlaybackVolume(gain: Float) {
+        val g = gain.coerceIn(0f, 1.6f)
+        playbackGain = g
+        if (g <= 0.005f) {
+            playQueue.clear()
+        }
+        try {
+            audioTrack?.setVolume(g.coerceIn(0f, 1f))
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -116,47 +213,55 @@ class SystemAudioBridge(
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .excludeUid(Process.myUid())
                 .build()
 
             val audioFormat = AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(SAMPLE_RATE)
+                .setSampleRate(NATIVE_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                 .build()
 
             val minBuf = AudioRecord.getMinBufferSize(
-                SAMPLE_RATE,
+                NATIVE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(FRAME_BYTES * 2)
+            )
+            val bufBytes = max(minBuf * 2, CAP_BYTES_40MS * 4)
 
-            val record = AudioRecord.Builder()
+            val rec = AudioRecord.Builder()
                 .setAudioFormat(audioFormat)
-                .setBufferSizeInBytes((minBuf * 2).coerceAtLeast(FRAME_BYTES * 4))
+                .setBufferSizeInBytes(bufBytes)
                 .setAudioPlaybackCaptureConfig(captureConfig)
                 .build()
 
-            if (record.state != AudioRecord.STATE_INITIALIZED) {
-                record.release()
-                return mapOf("ok" to false, "error" to "系统音频采集初始化失败")
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                return mapOf("ok" to false, "error" to "系统音频采集器初始化失败")
             }
 
-            audioRecord = record
+            encStepIndex = 24
+            audioRecord = rec
             capturing.set(true)
-            record.startRecording()
+            rec.startRecording()
+            emitState("ready")
 
             captureThread = Thread({
-                runCaptureLoop(record)
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                } catch (_: Throwable) {}
+                captureLoop(rec)
             }, "sw-sys-audio-cap").apply {
-                priority = Thread.MAX_PRIORITY
+                isDaemon = true
                 start()
             }
-            Log.i(TAG, "system audio capture started (trackId=$trackId, ${SAMPLE_RATE}Hz mono)")
+
+            Log.i(TAG, "system audio capture started (dual-channel media, 48kHz→24kHz 40ms ADPCM, direct-DC)")
             mapOf("ok" to true)
-        } catch (e: Throwable) {
-            Log.w(TAG, "startCapture failed: ${e.message}", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "startCapture failed", t)
             stopCapture()
-            mapOf("ok" to false, "error" to (e.message ?: "启动手机音频采集失败"))
+            mapOf("ok" to false, "error" to (t.message ?: t.javaClass.simpleName))
         }
     }
 
@@ -164,26 +269,16 @@ class SystemAudioBridge(
         capturing.set(false)
         val rec = audioRecord
         audioRecord = null
-        try {
-            rec?.stop()
-        } catch (_: Throwable) {}
-        try {
-            rec?.release()
-        } catch (_: Throwable) {}
+        if (rec != null) {
+            try { rec.stop() } catch (_: Throwable) {}
+            try { rec.release() } catch (_: Throwable) {}
+        }
         val t = captureThread
         captureThread = null
         if (t != null && t !== Thread.currentThread()) {
-            try {
-                t.join(250)
-            } catch (_: Throwable) {}
+            try { t.join(400) } catch (_: Throwable) {}
         }
-    }
-
-    fun setPlaybackMuted(muted: Boolean) {
-        playbackMuted = muted
-        if (muted) {
-            playQueue.clear()
-        }
+        emitState("idle")
     }
 
     fun stopPlayback() {
@@ -191,193 +286,599 @@ class SystemAudioBridge(
         playQueue.clear()
         val t = playThread
         playThread = null
-        t?.interrupt()
-        val track = audioTrack
+        if (t != null && t !== Thread.currentThread()) {
+            try { t.join(400) } catch (_: Throwable) {}
+        }
+        val tr = audioTrack
         audioTrack = null
-        try {
-            track?.pause()
-            track?.flush()
-            track?.stop()
-        } catch (_: Throwable) {}
-        try {
-            track?.release()
-        } catch (_: Throwable) {}
+        if (tr != null) {
+            try { tr.pause() } catch (_: Throwable) {}
+            try { tr.flush() } catch (_: Throwable) {}
+            try { tr.stop() } catch (_: Throwable) {}
+            try { tr.release() } catch (_: Throwable) {}
+        }
     }
 
-    fun release() {
+    fun dispose() {
         stopCapture()
         stopPlayback()
         eventChannel.setStreamHandler(null)
         playChannel.setMessageHandler(null)
     }
 
-    private fun runCaptureLoop(record: AudioRecord) {
-        val buf = ByteArray(FRAME_BYTES)
-        var silentStreak = 0
-        while (capturing.get()) {
-            val read = try {
-                record.read(buf, 0, FRAME_BYTES)
-            } catch (_: Throwable) {
-                break
+    fun release() = dispose()
+
+    /**
+     * 物理切换屏幕采集分辨率（同步更新 OrientationAwareScreenCapturer 的 width/height 字段，
+     * 并通过 VideoSource.setIsScreencast(false) + adaptOutputFormat 解锁 60fps 硬件高帧管线）。
+     */
+    fun setCaptureQuality(trackId: String, maxShortEdge: Int, fps: Int): Boolean {
+        return try {
+            val plugin = FlutterWebRTCPlugin.sharedSingleton ?: return false
+            val handler = readField(plugin, "methodCallHandler") ?: return false
+            val gum = readField(handler, "getUserMediaImpl") ?: return false
+            val map = readField(gum, "mVideoCapturers") as? Map<*, *> ?: return false
+
+            val candidates = ArrayList<Any>()
+            if (trackId.isNotEmpty()) {
+                map[trackId]?.let { candidates.add(it) }
             }
-            if (read <= 0) {
-                if (read < 0) break
-                continue
-            }
-            // 静音门限：连续 15 帧（300ms）全静音时暂停发包省流量，一旦有声音立刻恢复
-            var peak = 0
-            var i = 0
-            while (i + 1 < read) {
-                val sample = (buf[i].toInt() and 0xFF) or (buf[i + 1].toInt() shl 8)
-                val signed = if (sample >= 32768) sample - 65536 else sample
-                val a = abs(signed)
-                if (a > peak) peak = a
-                i += 2
-            }
-            if (peak < 16) {
-                silentStreak++
-                if (silentStreak > 15) continue
-            } else {
-                silentStreak = 0
+            for (v in map.values) {
+                if (v != null && !candidates.contains(v)) {
+                    candidates.add(v)
+                }
             }
 
-            val sink = eventSink ?: continue
-            val chunk = buf.copyOf(read)
-            mainHandler.post {
-                try {
-                    sink.success(chunk)
-                } catch (_: Throwable) {}
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager
+            var baseW = 1080
+            var baseH = 2400
+            if (wm != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val b = wm.maximumWindowMetrics.bounds
+                    if (b.width() > 0 && b.height() > 0) {
+                        baseW = b.width()
+                        baseH = b.height()
+                    }
+                } else {
+                    val dm = android.util.DisplayMetrics()
+                    @Suppress("DEPRECATION")
+                    wm.defaultDisplay?.getRealMetrics(dm)
+                    if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                        baseW = dm.widthPixels
+                        baseH = dm.heightPixels
+                    }
+                }
+            }
+
+            val shortSide = minOf(baseW, baseH).coerceAtLeast(360)
+            val clampedEdge = maxShortEdge.coerceIn(480, 1440)
+            val scale = if (shortSide > clampedEdge) {
+                clampedEdge.toDouble() / shortSide.toDouble()
+            } else {
+                1.0
+            }
+            val targetW = (((baseW * scale).toInt() / 16) * 16).coerceAtLeast(320)
+            val targetH = (((baseH * scale).toInt() / 16) * 16).coerceAtLeast(320)
+            val targetFps = fps.coerceIn(24, 60)
+
+            for (info in candidates) {
+                val capturer = readField(info, "capturer") ?: continue
+                if (capturer is OrientationAwareScreenCapturer ||
+                    capturer.javaClass.simpleName.contains("ScreenCapturer")
+                ) {
+                    writeIntField(capturer, "width", targetW)
+                    writeIntField(capturer, "height", targetH)
+                    val m = capturer.javaClass.getMethod(
+                        "changeCaptureFormat",
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType,
+                    )
+                    m.invoke(capturer, targetW, targetH, targetFps)
+                    val unlocked = unlockVideoSourceHighFps(capturer, targetW, targetH, targetFps)
+                    Log.i(
+                        TAG,
+                        "screen capture format locked → ${targetW}x${targetH}@${targetFps}fps " +
+                            "(maxShort=$clampedEdge, fullMotionUnlocked=$unlocked)",
+                    )
+                    return true
+                }
+            }
+            false
+        } catch (t: Throwable) {
+            Log.w(TAG, "setCaptureQuality failed: $t")
+            false
+        }
+    }
+
+    private fun unlockVideoSourceHighFps(
+        capturer: Any,
+        targetW: Int,
+        targetH: Int,
+        targetFps: Int,
+    ): Boolean {
+        return try {
+            val observer = readField(capturer, "capturerObserver") ?: return false
+            val videoSource = readField(observer, "this\$0") ?: return false
+            val cls = videoSource.javaClass
+
+            try {
+                val setSc = cls.getMethod("setIsScreencast", Boolean::class.javaPrimitiveType)
+                setSc.invoke(videoSource, false)
+            } catch (t: Throwable) {
+                Log.w(TAG, "VideoSource.setIsScreencast(false) err: $t")
+            }
+
+            val shortSide = minOf(targetW, targetH)
+            val longSide = maxOf(targetW, targetH)
+            try {
+                val adapt5 = cls.getMethod(
+                    "adaptOutputFormat",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                )
+                adapt5.invoke(videoSource, longSide, shortSide, shortSide, longSide, targetFps)
+            } catch (_: Throwable) {
+                val adapt3 = cls.getMethod(
+                    "adaptOutputFormat",
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                )
+                adapt3.invoke(videoSource, targetW, targetH, targetFps)
+            }
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "unlockVideoSourceHighFps failed: $t")
+            false
+        }
+    }
+
+    private fun captureLoop(rec: AudioRecord) {
+        val pcm48 = ShortArray(CAP_SAMPLES_40MS)
+        val pcm24 = ShortArray(WIRE_SAMPLES_40MS)
+        var holdoverLeft = SILENCE_HOLDOVER_FRAMES
+        var lastState = "ready"
+        var statFrames = 0
+        var statNonZero = 0
+        var statDirect = 0
+        var statFallback = 0
+        var statBpDrop = 0
+        var statMaxPeak = 0
+        var lastStatMs = System.currentTimeMillis()
+        var cachedDcs: List<NativeDcHandle> = emptyList()
+        var lastDcRefreshMs = 0L
+
+        while (capturing.get()) {
+            val read = try {
+                rec.read(pcm48, 0, pcm48.size, AudioRecord.READ_BLOCKING)
+            } catch (t: Throwable) {
+                Log.w(TAG, "AudioRecord.read err: $t")
+                break
+            }
+            if (read <= 0) continue
+
+            var peak = 0
+            for (i in 0 until read) {
+                val a = abs(pcm48[i].toInt())
+                if (a > peak) peak = a
+            }
+            statFrames++
+            if (peak > 12) statNonZero++
+            if (peak > statMaxPeak) statMaxPeak = peak
+
+            val silenced = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try { rec.activeRecordingConfiguration?.isClientSilenced == true } catch (_: Throwable) { false }
+            } else false
+
+            val nowState = when {
+                silenced -> "silenced"
+                peak > 12 -> "streaming"
+                else -> "ready"
+            }
+            if (nowState != lastState) {
+                lastState = nowState
+                emitState(nowState)
+            }
+
+            if (peak > 12) {
+                holdoverLeft = SILENCE_HOLDOVER_FRAMES
+            } else if (holdoverLeft > 0) {
+                holdoverLeft--
+            }
+
+            val now = System.currentTimeMillis()
+            if (now - lastDcRefreshMs >= 1000L || cachedDcs.isEmpty()) {
+                cachedDcs = findOpenAudioDataChannels()
+                lastDcRefreshMs = now
+            }
+
+            if (holdoverLeft > 0 && read == CAP_SAMPLES_40MS && !silenced) {
+                // 48kHz → 24kHz 2:1 均值下采样
+                for (i in 0 until WIRE_SAMPLES_40MS) {
+                    val idx = i shl 1
+                    pcm24[i] = ((pcm48[idx].toInt() + pcm48[idx + 1].toInt()) shr 1).toShort()
+                }
+                val encoded = encodeAdpcm(pcm24)
+                var sentDirect = false
+                if (cachedDcs.isNotEmpty()) {
+                    for (handle in cachedDcs) {
+                        if (!handle.isOpen()) continue
+                        if (handle.bufferedAmount() > MAX_SCTP_BUFFERED_BYTES) {
+                            statBpDrop++
+                            sentDirect = true
+                            continue
+                        }
+                        if (handle.sendBinary(encoded)) {
+                            sentDirect = true
+                        }
+                    }
+                }
+                if (sentDirect) {
+                    statDirect++
+                } else {
+                    statFallback++
+                    mainHandler.post {
+                        try { eventSink?.success(encoded) } catch (_: Throwable) {}
+                    }
+                }
+            }
+
+            if (now - lastStatMs >= 3000L) {
+                Log.i(
+                    TAG,
+                    "cap dual(3s): frames=$statFrames nonZero=$statNonZero direct=$statDirect " +
+                        "fb=$statFallback bpDrop=$statBpDrop peak=$statMaxPeak silenced=$silenced dcs=${cachedDcs.size}",
+                )
+                statFrames = 0
+                statNonZero = 0
+                statDirect = 0
+                statFallback = 0
+                statBpDrop = 0
+                statMaxPeak = 0
+                lastStatMs = now
             }
         }
     }
 
-    private fun enqueuePlayFrame(frame: ByteArray) {
-        if (!playing.get()) {
-            ensurePlaybackStarted()
+    private fun enqueuePlayFrame(bytes: ByteArray) {
+        ensurePlaybackStarted()
+        while (playQueue.size >= MAX_PLAY_QUEUE) {
+            playQueue.poll()
         }
-        if (!playing.get()) return
-        if (!playQueue.offer(frame)) {
-            playQueue.poll() // 丢弃最旧一帧保持实时低延迟
-            playQueue.offer(frame)
-        }
+        playQueue.offer(bytes)
     }
 
     @Synchronized
     private fun ensurePlaybackStarted() {
-        if (playing.get()) return
+        if (playing.get() && audioTrack != null) return
         try {
             val minBuf = AudioTrack.getMinBufferSize(
-                SAMPLE_RATE,
+                NATIVE_RATE,
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(FRAME_BYTES * 3)
-
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build(),
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build(),
-                )
-                .setBufferSizeInBytes((minBuf * 2).coerceAtLeast(FRAME_BYTES * 6))
+            )
+            val bufBytes = max(minBuf * 3, CAP_BYTES_40MS * 6)
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val fmt = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(NATIVE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+            val tr = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(bufBytes)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
-
-            if (track.state != AudioTrack.STATE_INITIALIZED) {
-                track.release()
-                return
-            }
-            track.play()
-            audioTrack = track
+            tr.setVolume(playbackGain.coerceIn(0f, 1f))
+            tr.play()
+            audioTrack = tr
             playing.set(true)
+            playedFrames.set(0L)
+            underrunCount.set(0L)
             playThread = Thread({
-                runPlaybackLoop(track)
+                try {
+                    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+                } catch (_: Throwable) {}
+                playbackLoop(tr)
             }, "sw-sys-audio-play").apply {
-                priority = Thread.MAX_PRIORITY
+                isDaemon = true
                 start()
             }
-            Log.i(TAG, "system audio playback started (${SAMPLE_RATE}Hz mono)")
-        } catch (e: Throwable) {
-            Log.w(TAG, "ensurePlaybackStarted failed: ${e.message}")
+            Log.i(TAG, "system audio playback started (USAGE_MEDIA / STREAM_MUSIC, 48kHz, prebuf=${PREBUFFER_FRAMES}f)")
+        } catch (t: Throwable) {
+            Log.e(TAG, "ensurePlaybackStarted failed", t)
             stopPlayback()
         }
     }
 
-    private fun runPlaybackLoop(track: AudioTrack) {
+    private fun playbackLoop(tr: AudioTrack) {
+        var prebuffering = true
+        var lastSample = 0
+        var fadeInPending = false
+        val plcBuf = ShortArray(CAP_SAMPLES_40MS / 2) // 20ms 平滑淡出静音缓冲
+
         while (playing.get()) {
-            val frame = try {
-                playQueue.poll(300, TimeUnit.MILLISECONDS)
+            if (prebuffering) {
+                var waited = 0
+                while (playing.get() && playQueue.size < PREBUFFER_FRAMES && waited < 180) {
+                    try { Thread.sleep(10) } catch (_: InterruptedException) { break }
+                    waited += 10
+                }
+                if (!playing.get()) break
+                if (playQueue.isEmpty()) continue
+                prebuffering = false
+                fadeInPending = true
+            }
+
+            val pkt = try {
+                playQueue.poll(60L, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 break
-            } ?: continue
-            if (playbackMuted) continue
-            try {
-                track.write(frame, 0, frame.size)
-            } catch (_: Throwable) {
-                break
+            }
+
+            if (pkt == null) {
+                // 欠载平滑 PLC：20ms 线性淡出到 0，消除爆音咔哒声并重新预缓冲
+                if (abs(lastSample) > 8) {
+                    val n = plcBuf.size
+                    for (i in 0 until n) {
+                        plcBuf[i] = ((lastSample * (n - i)) / n).toShort()
+                    }
+                    try { tr.write(plcBuf, 0, n) } catch (_: Throwable) {}
+                    lastSample = 0
+                }
+                underrunCount.incrementAndGet()
+                prebuffering = true
+                continue
+            }
+
+            if (playbackMuted || playbackGain <= 0.005f) continue
+
+            val pcm48 = decodePacketTo48k(pkt) ?: continue
+            // 软件增益（支持滑块 100%~160% 放大）
+            val gain = playbackGain
+            if (gain > 1.01f) {
+                for (i in pcm48.indices) {
+                    pcm48[i] = (pcm48[i] * gain).toInt().coerceIn(-32768, 32767).toShort()
+                }
+            }
+            if (fadeInPending) {
+                fadeInPending = false
+                val ramp = minOf(240, pcm48.size) // 5ms 淡入防爆音
+                for (i in 0 until ramp) {
+                    pcm48[i] = ((pcm48[i].toInt() * i) / ramp).toShort()
+                }
+            }
+            if (pcm48.isNotEmpty()) {
+                lastSample = pcm48[pcm48.size - 1].toInt()
+                try {
+                    tr.write(pcm48, 0, pcm48.size)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "AudioTrack.write err: $t")
+                    break
+                }
+                val n = playedFrames.incrementAndGet()
+                if (n == 1L || n % 150L == 0L) {
+                    Log.i(
+                        TAG,
+                        "play dual(media): frames=$n queue=${playQueue.size} underruns=${underrunCount.get()} pktLen=${pkt.size}",
+                    )
+                }
             }
         }
     }
 
-    /**
-     * 从 flutter_webrtc 当前活跃的 OrientationAwareScreenCapturer 获取已授权的 MediaProjection 实例。
-     * flutter_webrtc 的 proguard-rules.pro 已完整保留 com.cloudwebrtc.webrtc.**。
-     */
-    private fun findActiveMediaProjection(trackId: String): MediaProjection? {
-        repeat(6) { attempt ->
-            try {
-                val plugin = FlutterWebRTCPlugin.sharedSingleton ?: return null
-                val mchField = plugin.javaClass.getDeclaredField("methodCallHandler")
-                mchField.isAccessible = true
-                val mch = mchField.get(plugin) ?: return null
+    private fun encodeAdpcm(pcm24: ShortArray): ByteArray {
+        val sampleCount = pcm24.size
+        val out = ByteArray(4 + (sampleCount + 1) / 2)
+        var predictor = pcm24[0].toInt()
+        var index = encStepIndex.coerceIn(0, 88)
+        out[0] = ADPCM_MAGIC
+        out[1] = (predictor and 0xFF).toByte()
+        out[2] = ((predictor shr 8) and 0xFF).toByte()
+        out[3] = index.toByte()
 
-                val gumField = mch.javaClass.getDeclaredField("getUserMediaImpl")
-                gumField.isAccessible = true
-                val gum = gumField.get(mch) ?: return null
+        var outPos = 4
+        var highNibble = false
+        var curByte = 0
 
-                val capMapField = gum.javaClass.getDeclaredField("mVideoCapturers")
-                capMapField.isAccessible = true
-                @Suppress("UNCHECKED_CAST")
-                val capMap = capMapField.get(gum) as? Map<*, *> ?: return null
-
-                // 优先按 trackId 查找，兜底遍历寻找任意活跃的 OrientationAwareScreenCapturer
-                val candidates = ArrayList<Any>()
-                if (trackId.isNotEmpty()) {
-                    capMap[trackId]?.let { candidates.add(it) }
-                }
-                for (v in capMap.values) {
-                    if (v != null && !candidates.contains(v)) {
-                        candidates.add(v)
-                    }
-                }
-
-                for (info in candidates) {
-                    val capturerField = info.javaClass.getDeclaredField("capturer")
-                    capturerField.isAccessible = true
-                    val capturer = capturerField.get(info)
-                    if (capturer is OrientationAwareScreenCapturer) {
-                        val mpField = capturer.javaClass.getDeclaredField("mediaProjection")
-                        mpField.isAccessible = true
-                        val mp = mpField.get(capturer) as? MediaProjection
-                        if (mp != null) return mp
-                    }
-                }
-            } catch (e: Throwable) {
-                Log.w(TAG, "findActiveMediaProjection attempt=$attempt err=${e.message}")
+        for (i in 0 until sampleCount) {
+            val sample = pcm24[i].toInt()
+            var diff = sample - predictor
+            var nibble = 0
+            if (diff < 0) {
+                nibble = 8
+                diff = -diff
             }
+            val step = STEP_TABLE[index]
+            var delta = step shr 3
+            if (diff >= step) {
+                nibble = nibble or 4
+                diff -= step
+                delta += step
+            }
+            if (diff >= (step shr 1)) {
+                nibble = nibble or 2
+                diff -= (step shr 1)
+                delta += (step shr 1)
+            }
+            if (diff >= (step shr 2)) {
+                nibble = nibble or 1
+                delta += (step shr 2)
+            }
+            predictor = if ((nibble and 8) != 0) predictor - delta else predictor + delta
+            predictor = predictor.coerceIn(-32768, 32767)
+            index = (index + INDEX_TABLE[nibble]).coerceIn(0, 88)
+
+            if (!highNibble) {
+                curByte = nibble and 0x0F
+                highNibble = true
+            } else {
+                out[outPos++] = (curByte or ((nibble and 0x0F) shl 4)).toByte()
+                highNibble = false
+            }
+        }
+        if (highNibble && outPos < out.size) {
+            out[outPos] = curByte.toByte()
+        }
+        encStepIndex = index
+        return out
+    }
+
+    private fun decodePacketTo48k(pkt: ByteArray): ShortArray? {
+        if (pkt.size < 6 || pkt[0] != ADPCM_MAGIC) return null
+        var predictor = (pkt[1].toInt() and 0xFF) or (pkt[2].toInt() shl 8)
+        var index = (pkt[3].toInt() and 0xFF).coerceIn(0, 88)
+        val nibbles = (pkt.size - 4) * 2
+        val pcm24 = ShortArray(nibbles)
+        var sPos = 0
+        for (bIdx in 4 until pkt.size) {
+            val b = pkt[bIdx].toInt() and 0xFF
+            for (shift in 0..4 step 4) {
+                val nibble = (b shr shift) and 0x0F
+                val step = STEP_TABLE[index]
+                var delta = step shr 3
+                if ((nibble and 4) != 0) delta += step
+                if ((nibble and 2) != 0) delta += (step shr 1)
+                if ((nibble and 1) != 0) delta += (step shr 2)
+                predictor = if ((nibble and 8) != 0) predictor - delta else predictor + delta
+                predictor = predictor.coerceIn(-32768, 32767)
+                index = (index + INDEX_TABLE[nibble]).coerceIn(0, 88)
+                pcm24[sPos++] = predictor.toShort()
+            }
+        }
+        // 24kHz → 48kHz 线性插值上采样
+        val pcm48 = ShortArray(nibbles * 2)
+        for (i in 0 until nibbles) {
+            val s0 = pcm24[i].toInt()
+            val s1 = if (i + 1 < nibbles) pcm24[i + 1].toInt() else s0
+            pcm48[i shl 1] = s0.toShort()
+            pcm48[(i shl 1) + 1] = ((s0 + s1) shr 1).toShort()
+        }
+        return pcm48
+    }
+
+    private fun findOpenAudioDataChannels(): List<NativeDcHandle> {
+        val result = ArrayList<NativeDcHandle>()
+        try {
+            val plugin = FlutterWebRTCPlugin.sharedSingleton ?: return result
+            val handler = readField(plugin, "methodCallHandler") ?: return result
+            val pcs = readField(handler, "mPeerConnectionObservers") as? Map<*, *> ?: return result
+            for (observer in pcs.values) {
+                if (observer == null) continue
+                val dcs = readField(observer, "dataChannels") as? Map<*, *> ?: continue
+                for (dc in dcs.values) {
+                    if (dc == null) continue
+                    val dcCls = dc.javaClass
+                    val label = try {
+                        dcCls.getMethod("label").invoke(dc)?.toString()
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (label != AUDIO_DC_LABEL) continue
+                    val stateMethod = dcCls.getMethod("state")
+                    val stateStr = stateMethod.invoke(dc)?.toString()
+                    if (stateStr != "OPEN") continue
+                    val bufferedAmountMethod = dcCls.getMethod("bufferedAmount")
+                    val bufCls = Class.forName("org.webrtc.DataChannel\$Buffer")
+                    val sendMethod = dcCls.getMethod("send", bufCls)
+                    val bufferCtor = bufCls.getConstructor(ByteBuffer::class.java, Boolean::class.javaPrimitiveType)
+                    result.add(
+                        NativeDcHandle(
+                            dc = dc,
+                            stateMethod = stateMethod,
+                            bufferedAmountMethod = bufferedAmountMethod,
+                            sendMethod = sendMethod,
+                            bufferCtor = bufferCtor,
+                        ),
+                    )
+                }
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "findOpenAudioDataChannels err: $t")
+        }
+        return result
+    }
+
+    private fun emitState(state: String) {
+        mainHandler.post {
+            try { eventSink?.success("state:$state") } catch (_: Throwable) {}
+        }
+    }
+
+    private fun findActiveMediaProjection(trackId: String): MediaProjection? {
+        return try {
+            val plugin = FlutterWebRTCPlugin.sharedSingleton ?: return null
+            val handler = readField(plugin, "methodCallHandler") ?: return null
+            val gum = readField(handler, "getUserMediaImpl") ?: return null
+            val map = readField(gum, "mVideoCapturers") as? Map<*, *> ?: return null
+
+            val candidates = ArrayList<Any>()
+            if (trackId.isNotEmpty()) {
+                map[trackId]?.let { candidates.add(it) }
+            }
+            for (v in map.values) {
+                if (v != null && !candidates.contains(v)) {
+                    candidates.add(v)
+                }
+            }
+
+            for (info in candidates) {
+                val capturer = readField(info, "capturer") ?: continue
+                val mp = extractProjectionFromCapturer(capturer)
+                if (mp != null) return mp
+            }
+            null
+        } catch (t: Throwable) {
+            Log.e(TAG, "findActiveMediaProjection failed", t)
+            null
+        }
+    }
+
+    private fun extractProjectionFromCapturer(capturer: Any): MediaProjection? {
+        if (capturer is OrientationAwareScreenCapturer) {
+            val inner = readField(capturer, "mediaProjection") as? MediaProjection
+            if (inner != null) return inner
+        }
+        return readField(capturer, "mediaProjection") as? MediaProjection
+    }
+
+    private fun readField(target: Any, name: String): Any? {
+        var cls: Class<*>? = target.javaClass
+        while (cls != null) {
             try {
-                Thread.sleep(80)
-            } catch (_: InterruptedException) {
+                val f = cls.getDeclaredField(name)
+                f.isAccessible = true
+                return f.get(target)
+            } catch (_: NoSuchFieldException) {
+                cls = cls.superclass
+            } catch (_: Throwable) {
                 return null
             }
         }
         return null
+    }
+
+    private fun writeIntField(target: Any, name: String, value: Int) {
+        var cls: Class<*>? = target.javaClass
+        while (cls != null) {
+            try {
+                val f = cls.getDeclaredField(name)
+                f.isAccessible = true
+                f.setInt(target, value)
+                return
+            } catch (_: NoSuchFieldException) {
+                cls = cls.superclass
+            } catch (_: Throwable) {
+                return
+            }
+        }
     }
 }

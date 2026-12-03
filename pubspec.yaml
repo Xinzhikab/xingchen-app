@@ -1,7 +1,7 @@
 name: sw_app
 description: "SyncWatch 手机客户端 · SyncWe 风格界面"
 publish_to: 'none'
-version: 3.7.5+249
+version: 3.8.11+264
 
 environment:
   sdk: ^3.13.0
@@ -27,6 +27,7 @@ dependencies:
   cached_network_image: ^3.4.1
   charset: ^2.0.1
   qr: ^4.0.1
+  wakelock_plus: ^1.5.2
 
 dev_dependencies:
   flutter_test:

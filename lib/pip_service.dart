@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Android 原生画中画（PiP）小窗管理
+/// Android 原生画中画（PiP）小窗 & 通知栏媒体控制器管理
 class PipService {
   PipService._() {
     _ch.setMethodCallHandler((call) async {
@@ -9,6 +9,13 @@ class PipService {
         final active = call.arguments == true;
         if (inPip.value != active) {
           inPip.value = active;
+        }
+      } else if (call.method == 'mediaAction') {
+        final map = call.arguments is Map ? call.arguments as Map : null;
+        final action = map?['action']?.toString() ?? '';
+        final pos = (map?['positionMs'] as num?)?.toInt();
+        if (action.isNotEmpty) {
+          onMediaAction?.call(action, pos);
         }
       }
       return null;
@@ -20,6 +27,9 @@ class PipService {
 
   /// 当前是否处于画中画小窗状态
   final ValueNotifier<bool> inPip = ValueNotifier<bool>(false);
+
+  /// 通知栏 / 锁屏 / 蓝牙耳机媒体控制回调（toggle / play / pause / prev / next / seek / close）
+  void Function(String action, int? positionMs)? onMediaAction;
 
   Future<bool> isSupported() async {
     try {
@@ -57,14 +67,49 @@ class PipService {
     } catch (_) {}
   }
 
-  /// 启动后台音频保活前台服务（仅听声音 / 后台播放期间保持音频通路不被系统杀掉）
-  Future<void> startBgAudio(String title) async {
+  /// 启动音乐播放器同款后台媒体前台服务（MediaSession + MediaStyle 通知栏控制）
+  Future<void> startBgAudio(
+    String title, {
+    String subtitle = '',
+    bool isPlaying = true,
+    bool isLive = false,
+    int positionMs = 0,
+    int durationMs = 0,
+  }) async {
     try {
-      await _ch.invokeMethod<bool>('startBgAudio', {'title': title});
+      await _ch.invokeMethod<bool>('startBgAudio', {
+        'title': title,
+        'subtitle': subtitle,
+        'isPlaying': isPlaying,
+        'isLive': isLive,
+        'positionMs': positionMs,
+        'durationMs': durationMs,
+      });
     } catch (_) {}
   }
 
-  /// 停止后台音频保活前台服务
+  /// 更新已启动的通知栏媒体控制状态（播放/暂停、标题、进度、直播态）
+  Future<void> updateBgAudio(
+    String title, {
+    String subtitle = '',
+    bool isPlaying = true,
+    bool isLive = false,
+    int positionMs = 0,
+    int durationMs = 0,
+  }) async {
+    try {
+      await _ch.invokeMethod<bool>('updateBgAudio', {
+        'title': title,
+        'subtitle': subtitle,
+        'isPlaying': isPlaying,
+        'isLive': isLive,
+        'positionMs': positionMs,
+        'durationMs': durationMs,
+      });
+    } catch (_) {}
+  }
+
+  /// 停止后台媒体前台服务并移除通知栏控制器
   Future<void> stopBgAudio() async {
     try {
       await _ch.invokeMethod<bool>('stopBgAudio');

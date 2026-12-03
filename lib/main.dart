@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'library_meta.dart';
@@ -21,6 +23,18 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // media_kit（libmpv）必须先初始化，否则播放器创建即崩
   MediaKit.ensureInitialized();
+  // 方案 B（真·系统双通道）：WebRTC 麦克风人声走系统通话通道（STREAM_VOICE_CALL / 通话音量），
+  // 共享屏幕的手机/App 声音走独立 AudioTrack(USAGE_MEDIA / 媒体音量)，系统音量面板可分开各调各的。
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    try {
+      await WebRTC.initialize(options: {
+        'androidAudioConfiguration': AndroidAudioConfiguration.communication.toMap(),
+      });
+      await Helper.setAndroidAudioConfiguration(
+        AndroidAudioConfiguration.communication,
+      );
+    } catch (_) {}
+  }
   await Log.init();
 
   FlutterError.onError = (details) {

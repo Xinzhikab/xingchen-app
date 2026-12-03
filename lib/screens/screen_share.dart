@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../app_theme_color.dart';
 import '../session.dart';
@@ -16,21 +19,123 @@ class ScreenShareScreen extends StatefulWidget {
   State<ScreenShareScreen> createState() => _ScreenShareScreenState();
 }
 
-class _ScreenShareScreenState extends State<ScreenShareScreen> {
+class _ScreenShareScreenState extends State<ScreenShareScreen>
+    with WidgetsBindingObserver {
   bool _fullscreen = false;
   bool _showLocalPreview = false;
   bool _coverFit = false;
   bool _showFsHud = true;
+  bool _screenLocked = false;
+  bool _showUnlockChip = false;
+  Timer? _unlockChipTimer;
+  bool _danmakuVisible = true;
+  bool _hasOverlayPerm = false;
+  final TextEditingController _danmakuCtrl = TextEditingController();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    // 一起看屏幕默认保持屏幕常亮，观看或共享期间不息屏
+    unawaited(WakelockPlus.enable().catchError((_) {}));
     VoiceService.I.bind();
     VoiceService.I.ensureRenderers();
+    _ensureSameCoupleRoom();
+    _refreshOverlayPermission();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshOverlayPermission();
+    }
+  }
+
+  Future<void> _refreshOverlayPermission() async {
+    final granted = await VoiceService.I.canDrawOverlays();
+    if (!mounted) return;
+    if (_hasOverlayPerm != granted) {
+      setState(() => _hasOverlayPerm = granted);
+    }
+  }
+
+  void _toggleScreenLock() {
+    final next = !_screenLocked;
+    _unlockChipTimer?.cancel();
+    setState(() {
+      _screenLocked = next;
+      if (next) {
+        _showFsHud = false;
+        _showUnlockChip = true;
+      } else {
+        _showUnlockChip = false;
+        _showFsHud = true;
+      }
+    });
+    if (next) {
+      _scheduleHideUnlockChip();
+      showToast(context, '已锁定画面防误触，轻点屏幕可解锁');
+    } else {
+      showToast(context, '已解锁画面');
+    }
+  }
+
+  void _pokeUnlockChip() {
+    setState(() => _showUnlockChip = !_showUnlockChip);
+    if (_showUnlockChip) {
+      _scheduleHideUnlockChip();
+    } else {
+      _unlockChipTimer?.cancel();
+    }
+  }
+
+  void _scheduleHideUnlockChip() {
+    _unlockChipTimer?.cancel();
+    _unlockChipTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _screenLocked) {
+        setState(() => _showUnlockChip = false);
+      }
+    });
+  }
+
+  void _sendDanmaku() {
+    final text = _danmakuCtrl.text.trim();
+    if (text.isEmpty) return;
+    VoiceService.I.sendScreenDanmaku(text);
+    _danmakuCtrl.clear();
+  }
+
+  /// 进入或开启屏幕共享前，自动对齐到伴侣所在房间 / 情侣房，避免两人各在旧房间导致 peers=0。
+  Future<bool> _ensureSameCoupleRoom() async {
+    final s = AppSession.I;
+    final target = (s.partnerRoomId.isNotEmpty
+            ? s.partnerRoomId
+            : s.coupleRoomId)
+        .trim()
+        .toUpperCase();
+    final cur = (s.roomState['id'] ?? s.roomState['roomId'] ?? '')
+        .toString()
+        .trim()
+        .toUpperCase();
+    if (target.isNotEmpty && cur != target) {
+      // 若之前已经在旧房间连了语音通道，先退出旧通道再切房
+      if (VoiceService.I.active && !VoiceService.I.localScreenSharing) {
+        await VoiceService.I.leave();
+      }
+      final resp = await s.switchRoom(target);
+      if (resp['success'] != true && s.roomState.isEmpty) {
+        return false;
+      }
+    }
+    return s.roomState.isNotEmpty;
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _unlockChipTimer?.cancel();
+    _danmakuCtrl.dispose();
+    unawaited(WakelockPlus.disable().catchError((_) {}));
     if (_fullscreen) {
       _restoreSystemUi();
     }
@@ -63,6 +168,12 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
   }
 
   Future<void> _startShare() async {
+    final ready = await _ensureSameCoupleRoom();
+    if (!ready) {
+      if (!mounted) return;
+      showToast(context, '请先去「一起看」进入房间');
+      return;
+    }
     final ok = await VoiceService.I.startScreenShare();
     if (!mounted) return;
     final msg = VoiceService.I.lastMessage;
@@ -80,7 +191,9 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
   }
 
   Future<void> _joinWatchOnly() async {
-    if (AppSession.I.roomState.isEmpty) {
+    final ready = await _ensureSameCoupleRoom();
+    if (!ready) {
+      if (!mounted) return;
       showToast(context, '请先去「一起看」进入房间');
       return;
     }
@@ -101,8 +214,15 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
       listenable: Listenable.merge([s, v]),
       builder: (context, _) {
         final inRoom = s.roomState.isNotEmpty;
+        final roomId = (s.roomState['id'] ?? s.roomState['roomId'] ?? '')
+            .toString()
+            .trim()
+            .toUpperCase();
         final roomName =
             (s.roomState['name'] ?? s.roomState['id'] ?? '').toString();
+        final roomLabel = (roomId.isNotEmpty && roomName != roomId)
+            ? '$roomName ($roomId)'
+            : roomName;
         final accent = AppThemeColor.primary;
 
         if (_fullscreen && v.remoteScreenSharing) {
@@ -168,7 +288,7 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
                       Expanded(
                         child: Text(
                           inRoom
-                              ? '当前房间：$roomName${v.peers.isNotEmpty ? ' · 对方已在通道内' : (v.active ? ' · 等待对方进入' : '')}'
+                              ? '当前房间：$roomLabel${v.peers.isNotEmpty ? ' · 对方已在通道内' : (v.active ? ' · 等待对方进入' : '')}'
                               : '还没进房间，请先去「一起看」进入房间后再共享屏幕',
                           style: t(12.5, w: FontWeight.w500, color: P.ink2),
                         ),
@@ -227,10 +347,23 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
                               Text(
                                 v.localScreenSharing
                                     ? (v.localSystemAudioActive
-                                        ? '正在同步手机媒体/游戏声音'
+                                        ? (v.systemAudioSignalState ==
+                                                'streaming'
+                                            ? '正在通过独立媒体通道传输手机声音'
+                                            : (v.systemAudioSignalState ==
+                                                    'silenced'
+                                                ? '已被系统静音（可能与通话/App 策略冲突）'
+                                                : '已就绪，播放视频或游戏时自动传输'))
                                         : '当前仅共享画面（可随时打开）')
-                                    : '同步抖音、B站、游戏等手机内部声音',
-                                style: t(11.5, color: P.ink3),
+                                    : '同步 B站、浏览器、游戏等手机内部声音',
+                                style: t(
+                                  11.5,
+                                  color: v.localScreenSharing &&
+                                          v.localSystemAudioActive &&
+                                          v.systemAudioSignalState == 'silenced'
+                                      ? P.danger
+                                      : P.ink3,
+                                ),
                               ),
                             ],
                           ),
@@ -252,19 +385,168 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
                     ),
                   ),
 
-                // 画质策略选择（清晰度优先 / 均衡 / 流畅度优先，共享中可实时切换）
+                // 共享端悬浮窗弹幕提示开关（切去刷抖音/B站/打游戏时，伴侣发的弹幕以悬浮窗弹出，不归档）
                 if (!v.remoteScreenSharing) ...[
                   const SizedBox(height: 10),
-                  _QualityModeCard(
-                    mode: v.screenQualityMode,
-                    accent: accent,
-                    onChanged: (m) => v.setScreenQualityMode(m),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: P.surface,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Column(
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(
+                                Icons.chat_bubble_outline_rounded,
+                                size: 19,
+                                color: v.danmakuOverlayEnabled
+                                    ? accent
+                                    : P.ink3,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '共享时悬浮窗提示弹幕',
+                                    style:
+                                        t(14, w: FontWeight.w700, color: P.ink),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    !v.danmakuOverlayEnabled
+                                        ? '已关闭后台弹幕提示'
+                                        : (_hasOverlayPerm
+                                            ? '悬浮窗已授权：切其他 App 时顶部毛玻璃气泡弹出'
+                                            : '未开悬浮窗权限，当前自动用顶部横幅提示（建议授权）'),
+                                    style: t(11.5, color: P.ink3),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Switch.adaptive(
+                              value: v.danmakuOverlayEnabled,
+                              activeTrackColor: accent,
+                              onChanged: (val) async {
+                                final hasOverlay =
+                                    await v.setDanmakuOverlayEnabled(val);
+                                if (!context.mounted) return;
+                                await _refreshOverlayPermission();
+                                if (val && !hasOverlay && context.mounted) {
+                                  showToast(
+                                      context, '已开启（未授悬浮窗权限将自动用顶部横幅提示）');
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                        if (v.danmakuOverlayEnabled) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              if (!_hasOverlayPerm) ...[
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed: () => v.openOverlaySettings(),
+                                    style: OutlinedButton.styleFrom(
+                                      minimumSize: const Size(0, 34),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10),
+                                      side: BorderSide(
+                                          color: accent.withValues(alpha: 0.5)),
+                                      foregroundColor: accent,
+                                      shape: const StadiumBorder(),
+                                    ),
+                                    icon: const Icon(
+                                        Icons.layers_outlined,
+                                        size: 15),
+                                    label: Text('开启系统悬浮窗',
+                                        style: t(12,
+                                            w: FontWeight.w600, color: accent)),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                              ],
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: () => v.testDanmakuOverlay(),
+                                  style: OutlinedButton.styleFrom(
+                                    minimumSize: const Size(0, 34),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 10),
+                                    side: BorderSide(color: P.surfaceHigh),
+                                    foregroundColor: P.ink2,
+                                    shape: const StadiumBorder(),
+                                  ),
+                                  icon: const Icon(Icons.play_arrow_rounded,
+                                      size: 16),
+                                  label: Text('测试弹幕弹窗',
+                                      style: t(12,
+                                          w: FontWeight.w600, color: P.ink2)),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
                 ],
 
+                // 实时弹幕输入框（纯 P2P 瞬时弹幕，不归档到聊天或剧集库）
+                if (v.remoteScreenSharing ||
+                    (v.localScreenSharing && v.peers.isNotEmpty)) ...[
+                  const SizedBox(height: 10),
+                  _DanmakuInputBar(
+                    controller: _danmakuCtrl,
+                    accent: accent,
+                    onSend: _sendDanmaku,
+                  ),
+                ],
+
+                // 方案 A：观看方双独立音量滑块（人声与共享视频声音互不干扰，全程高清媒体通道）
+                if (v.remoteScreenSharing) ...[
+                  const SizedBox(height: 10),
+                  _AudioMixCard(
+                    voiceGain: v.remoteVoiceGain,
+                    sysGain: v.remoteSystemAudioMuted ? 0.0 : v.remoteSysAudioGain,
+                    accent: accent,
+                    onVoiceChanged: (val) =>
+                        v.setRemoteMixGains(voiceGain: val),
+                    onSysChanged: (val) => v.setRemoteMixGains(sysGain: val),
+                  ),
+                ],
+
+                // 画质策略选择（超清 1080p / 高清 60帧 / 极速 60帧；共享端与观看端均可实时切换）
+                const SizedBox(height: 10),
+                _QualityModeCard(
+                  mode: v.screenQualityMode,
+                  accent: accent,
+                  isViewer: v.remoteScreenSharing,
+                  onChanged: (m) async {
+                    await v.setScreenQualityMode(m);
+                    if (!context.mounted) return;
+                    if (v.lastMessage.isNotEmpty) {
+                      showToast(context, v.lastMessage);
+                    }
+                  },
+                ),
+
                 const SizedBox(height: 14),
 
-                // 操作按钮区
+                // 操作按钮区（单人独占互斥：对方共享中时禁止另一方同时发起共享）
                 if (v.localScreenSharing) ...[
                   SizedBox(
                     width: double.infinity,
@@ -281,6 +563,32 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
                       label: Text('停止共享屏幕',
                           style: t(15.5,
                               w: FontWeight.w700, color: Colors.white)),
+                    ),
+                  ),
+                ] else if (v.remoteScreenSharing) ...[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 14),
+                    decoration: BoxDecoration(
+                      color: P.surface,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.lock_outline_rounded,
+                            size: 16, color: P.ink3),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            '${v.remoteScreenSharerName.isEmpty ? '对方' : v.remoteScreenSharerName} 正在共享屏幕（同一时间仅支持一人共享）',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t(12.5, w: FontWeight.w600, color: P.ink3),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ] else ...[
@@ -415,6 +723,9 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
         final rawRatio =
             (val.width > 0 && val.height > 0) ? (val.width / val.height) : (9 / 19.5);
         final ratio = rawRatio.clamp(9 / 21, 16 / 9).toDouble();
+        final resBadge = (val.width > 0 && val.height > 0)
+            ? ' · ${val.width.toInt()}×${val.height.toInt()}${v.remoteVideoFps > 0 ? ' · ${v.remoteVideoFps}fps' : ''}'
+            : (v.remoteVideoFps > 0 ? ' · ${v.remoteVideoFps}fps' : '');
 
         return Container(
           decoration: BoxDecoration(
@@ -435,128 +746,204 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
                 fit: StackFit.expand,
                 children: [
                   Container(color: const Color(0xFF0E0F12)),
-                  InteractiveViewer(
-                    minScale: 1.0,
-                    maxScale: 4.0,
-                    child: RTCVideoView(
-                      v.remoteRenderer,
-                      objectFit: _coverFit
-                          ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
-                          : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-                    ),
-                  ),
-                  // 顶部渐变轻遮罩 + 悬浮磨砂信息条（无多余留白、无黑边溢出）
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(12, 10, 10, 18),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.black.withValues(alpha: 0.58),
-                            Colors.transparent,
-                          ],
+                  GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    onTap: _screenLocked ? _pokeUnlockChip : null,
+                    child: IgnorePointer(
+                      ignoring: _screenLocked,
+                      child: InteractiveViewer(
+                        minScale: 1.0,
+                        maxScale: 4.0,
+                        panEnabled: !_screenLocked,
+                        scaleEnabled: !_screenLocked,
+                        child: RTCVideoView(
+                          v.remoteRenderer,
+                          objectFit: _coverFit
+                              ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+                              : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
                         ),
                       ),
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 5),
-                              decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.42),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.14),
-                                  width: 0.8,
+                    ),
+                  ),
+                  // 实时滚动弹幕覆盖层（不归档）
+                  if (_danmakuVisible)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: _ScreenDanmakuLayer(
+                          stream: v.screenDanmakuStream,
+                          accent: accent,
+                          topInset: 48,
+                        ),
+                      ),
+                    ),
+                  // 锁定态浮现「点此解锁」按钮
+                  if (_screenLocked && _showUnlockChip)
+                    Positioned(
+                      left: 12,
+                      top: 0,
+                      bottom: 0,
+                      child: Center(
+                        child: _LockPillButton(
+                          accent: accent,
+                          onTap: _toggleScreenLock,
+                        ),
+                      ),
+                    ),
+                  // 顶部渐变轻遮罩 + 悬浮磨砂信息条（锁定时自动隐藏防误触）
+                  if (!_screenLocked)
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(12, 10, 10, 18),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.black.withValues(alpha: 0.58),
+                              Colors.transparent,
+                            ],
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Flexible(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.42),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.14),
+                                    width: 0.8,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: const BoxDecoration(
+                                        color: Color(0xFF4ADE80),
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Flexible(
+                                      child: Text(
+                                        '$sharer 的屏幕$resBadge',
+                                        style: t(12,
+                                            w: FontWeight.w600,
+                                            color: Colors.white),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: const BoxDecoration(
-                                      color: Color(0xFF4ADE80),
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Flexible(
-                                    child: Text(
-                                      '$sharer 的屏幕${v.remoteSystemAudioActive ? ' · 含音频' : ''}',
-                                      style: t(12,
-                                          w: FontWeight.w600,
-                                          color: Colors.white),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ],
-                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          if (v.remoteSystemAudioActive) ...[
+                            const SizedBox(width: 8),
                             _OverlayIconPill(
-                              icon: v.remoteSystemAudioMuted
-                                  ? Icons.volume_off_rounded
-                                  : Icons.volume_up_rounded,
-                              color: v.remoteSystemAudioMuted
-                                  ? const Color(0xFFFF6B6B)
-                                  : Colors.white,
-                              tooltip: v.remoteSystemAudioMuted
-                                  ? '恢复手机音频'
-                                  : '静音手机音频',
-                              onTap: v.toggleRemoteSystemAudioMute,
+                              icon: _danmakuVisible
+                                  ? Icons.subtitles_rounded
+                                  : Icons.subtitles_off_rounded,
+                              color: _danmakuVisible
+                                  ? Colors.white
+                                  : Colors.white.withValues(alpha: 0.5),
+                              tooltip: _danmakuVisible ? '隐藏弹幕' : '显示弹幕',
+                              onTap: () => setState(
+                                  () => _danmakuVisible = !_danmakuVisible),
                             ),
                             const SizedBox(width: 6),
+                            _OverlayIconPill(
+                              icon: Icons.lock_open_rounded,
+                              tooltip: '锁定画面防误触',
+                              onTap: _toggleScreenLock,
+                            ),
+                            const SizedBox(width: 6),
+                            if (v.remoteSystemAudioActive) ...[
+                              _OverlayIconPill(
+                                icon: v.remoteSystemAudioMuted
+                                    ? Icons.volume_off_rounded
+                                    : Icons.volume_up_rounded,
+                                color: v.remoteSystemAudioMuted
+                                    ? const Color(0xFFFF6B6B)
+                                    : Colors.white,
+                                tooltip: v.remoteSystemAudioMuted
+                                    ? '恢复手机音频'
+                                    : '静音手机音频',
+                                onTap: v.toggleRemoteSystemAudioMute,
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            _OverlayIconPill(
+                              icon: _coverFit
+                                  ? Icons.fit_screen_rounded
+                                  : Icons.crop_free_rounded,
+                              tooltip: _coverFit ? '完整适应' : '铺满画面',
+                              onTap: () =>
+                                  setState(() => _coverFit = !_coverFit),
+                            ),
+                            const SizedBox(width: 6),
+                            _OverlayIconPill(
+                              icon: Icons.fullscreen_rounded,
+                              tooltip: '全屏观看',
+                              onTap: _enterFullscreen,
+                            ),
                           ],
-                          _OverlayIconPill(
-                            icon: _coverFit
-                                ? Icons.fit_screen_rounded
-                                : Icons.crop_free_rounded,
-                            tooltip: _coverFit ? '完整适应' : '铺满画面',
-                            onTap: () =>
-                                setState(() => _coverFit = !_coverFit),
-                          ),
-                          const SizedBox(width: 6),
-                          _OverlayIconPill(
-                            icon: Icons.fullscreen_rounded,
-                            tooltip: '全屏观看',
-                            onTap: _enterFullscreen,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  // 右下角轻提示：支持双指缩放
-                  Positioned(
-                    right: 10,
-                    bottom: 10,
-                    child: IgnorePointer(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.38),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          '双指缩放',
-                          style: t(10.5,
-                              w: FontWeight.w500,
-                              color: Colors.white.withValues(alpha: 0.85)),
                         ),
                       ),
                     ),
-                  ),
+                  if (!_screenLocked) ...[
+                    // 左下角实时网络与编码遥测（Piik Observable Truth：编码器 · 码率 · 延迟）
+                    if (v.remoteVideoCodec.isNotEmpty || v.remoteVideoKbps > 0)
+                      Positioned(
+                        left: 10,
+                        bottom: 10,
+                        child: IgnorePointer(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.42),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              _formatStatsTag(v),
+                              style: t(10.5,
+                                  w: FontWeight.w500,
+                                  color: Colors.white.withValues(alpha: 0.88)),
+                            ),
+                          ),
+                        ),
+                      ),
+                    // 右下角轻提示：支持双指缩放
+                    Positioned(
+                      right: 10,
+                      bottom: 10,
+                      child: IgnorePointer(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.38),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '双指缩放',
+                            style: t(10.5,
+                                w: FontWeight.w500,
+                                color: Colors.white.withValues(alpha: 0.85)),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -566,64 +953,99 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
     );
   }
 
+  String _formatStatsTag(VoiceService v) {
+    final parts = <String>[];
+    if (v.remoteVideoCodec.isNotEmpty) parts.add(v.remoteVideoCodec);
+    if (v.remoteVideoKbps > 0) {
+      parts.add(v.remoteVideoKbps >= 1000
+          ? '${(v.remoteVideoKbps / 1000).toStringAsFixed(1)}M'
+          : '${v.remoteVideoKbps}k');
+    }
+    if (v.remoteRttMs > 0) parts.add('${v.remoteRttMs}ms');
+    return parts.join(' · ');
+  }
+
   Widget _buildLocalSharingCard(VoiceService v, Color accent) {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: accent.withValues(alpha: 0.4), width: 1.2),
-      ),
-      child: Column(
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: Stack(
         children: [
           Container(
-            width: 56,
-            height: 56,
+            width: double.infinity,
+            padding: const EdgeInsets.all(18),
             decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.16),
-              shape: BoxShape.circle,
+              color: P.surface,
+              borderRadius: BorderRadius.circular(20),
+              border:
+                  Border.all(color: accent.withValues(alpha: 0.4), width: 1.2),
             ),
-            child: Icon(Icons.screen_share_rounded, size: 28, color: accent),
-          ),
-          const SizedBox(height: 12),
-          Text('正在共享你的屏幕', style: t(16.5, w: FontWeight.w800, color: P.ink)),
-          const SizedBox(height: 6),
-          Text(
-            '现在可以切到桌面或任意 App，画面会持续同步给对方。\n顶部通知栏也会保留共享提示。',
-            textAlign: TextAlign.center,
-            style: t(12.5, color: P.ink2, height: 1.45),
-          ),
-          const SizedBox(height: 12),
-          TextButton.icon(
-            onPressed: () =>
-                setState(() => _showLocalPreview = !_showLocalPreview),
-            icon: Icon(
-              _showLocalPreview
-                  ? Icons.visibility_off_outlined
-                  : Icons.visibility_outlined,
-              size: 16,
-              color: accent,
+            child: Column(
+              children: [
+                Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.16),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(Icons.screen_share_rounded,
+                      size: 28, color: accent),
+                ),
+                const SizedBox(height: 12),
+                Text('正在共享你的屏幕',
+                    style: t(16.5, w: FontWeight.w800, color: P.ink)),
+                const SizedBox(height: 6),
+                Text(
+                  '现在可以切到桌面或任意 App，画面会持续同步给对方。\n对方发的实时弹幕也会以悬浮气泡弹出。',
+                  textAlign: TextAlign.center,
+                  style: t(12.5, color: P.ink2, height: 1.45),
+                ),
+                const SizedBox(height: 12),
+                TextButton.icon(
+                  onPressed: () =>
+                      setState(() => _showLocalPreview = !_showLocalPreview),
+                  icon: Icon(
+                    _showLocalPreview
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 16,
+                    color: accent,
+                  ),
+                  label: Text(
+                    _showLocalPreview ? '收起本机预览（防套娃）' : '展开本机预览',
+                    style: t(12.5, w: FontWeight.w600, color: accent),
+                  ),
+                ),
+                if (_showLocalPreview) ...[
+                  const SizedBox(height: 8),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      color: Colors.black,
+                      height: 220,
+                      width: double.infinity,
+                      child: RTCVideoView(
+                        v.localRenderer,
+                        objectFit:
+                            RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
-            label: Text(
-              _showLocalPreview ? '收起本机预览（防套娃）' : '展开本机预览',
-              style: t(12.5, w: FontWeight.w600, color: accent),
-            ),
           ),
-          if (_showLocalPreview) ...[
-            const SizedBox(height: 8),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: Container(
-                color: Colors.black,
-                height: 220,
-                width: double.infinity,
-                child: RTCVideoView(
-                  v.localRenderer,
-                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+          // 共享端停留在 App 内时也能直接看到伴侣发来的滚动弹幕
+          if (_danmakuVisible)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: _ScreenDanmakuLayer(
+                  stream: v.screenDanmakuStream,
+                  accent: accent,
+                  topInset: 10,
                 ),
               ),
             ),
-          ],
         ],
       ),
     );
@@ -675,105 +1097,200 @@ class _ScreenShareScreenState extends State<ScreenShareScreen> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _exitFullscreen();
+        if (didPop) return;
+        if (_screenLocked) {
+          _pokeUnlockChip();
+          showToast(context, '画面已锁定，请先点击解锁');
+          return;
+        }
+        _exitFullscreen();
       },
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => setState(() => _showFsHud = !_showFsHud),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              InteractiveViewer(
-                minScale: 1.0,
-                maxScale: 4.0,
-                child: RTCVideoView(
-                  v.remoteRenderer,
-                  objectFit: _coverFit
-                      ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
-                      : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-                ),
-              ),
-              if (_showFsHud)
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  child: Container(
-                    padding: EdgeInsets.fromLTRB(
-                      12,
-                      MediaQuery.of(context).padding.top + 8,
-                      12,
-                      12,
-                    ),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Colors.black.withValues(alpha: 0.72),
-                          Colors.transparent,
-                        ],
+        body: ValueListenableBuilder<RTCVideoValue>(
+          valueListenable: v.remoteRenderer,
+          builder: (context, val, _) {
+            final resBadge = (val.width > 0 && val.height > 0)
+                ? ' · ${val.width.toInt()}×${val.height.toInt()}${v.remoteVideoFps > 0 ? ' · ${v.remoteVideoFps}fps' : ''}'
+                : (v.remoteVideoFps > 0 ? ' · ${v.remoteVideoFps}fps' : '');
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (_screenLocked) {
+                  _pokeUnlockChip();
+                } else {
+                  setState(() => _showFsHud = !_showFsHud);
+                }
+              },
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  IgnorePointer(
+                    ignoring: _screenLocked,
+                    child: InteractiveViewer(
+                      minScale: 1.0,
+                      maxScale: 4.0,
+                      panEnabled: !_screenLocked,
+                      scaleEnabled: !_screenLocked,
+                      child: RTCVideoView(
+                        v.remoteRenderer,
+                        objectFit: _coverFit
+                            ? RTCVideoViewObjectFit.RTCVideoViewObjectFitCover
+                            : RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        IconButton(
-                          onPressed: _exitFullscreen,
-                          icon: const Icon(Icons.arrow_back_rounded,
-                              color: Colors.white),
-                        ),
-                        Expanded(
-                          child: Text(
-                            '$sharer 的屏幕',
-                            style: t(15,
-                                w: FontWeight.w700, color: Colors.white),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        if (v.remoteSystemAudioActive)
-                          IconButton(
-                            tooltip:
-                                v.remoteSystemAudioMuted ? '恢复手机音频' : '静音手机音频',
-                            onPressed: v.toggleRemoteSystemAudioMute,
-                            icon: Icon(
-                              v.remoteSystemAudioMuted
-                                  ? Icons.volume_off_rounded
-                                  : Icons.volume_up_rounded,
-                              color: v.remoteSystemAudioMuted
-                                  ? P.danger
-                                  : Colors.white,
-                            ),
-                          ),
-                        IconButton(
-                          tooltip: _coverFit ? '完整适应' : '铺满画面',
-                          onPressed: () =>
-                              setState(() => _coverFit = !_coverFit),
-                          icon: Icon(
-                            _coverFit
-                                ? Icons.fit_screen_rounded
-                                : Icons.crop_free_rounded,
-                            color: Colors.white,
-                          ),
-                        ),
-                        IconButton(
-                          tooltip: v.micMuted ? '取消静音' : '静音麦克风',
-                          onPressed: v.toggleMic,
-                          icon: Icon(
-                            v.micMuted
-                                ? Icons.mic_off_rounded
-                                : Icons.mic_rounded,
-                            color: v.micMuted ? P.danger : accent,
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
-                ),
-            ],
-          ),
+                  if (_danmakuVisible)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: _ScreenDanmakuLayer(
+                          stream: v.screenDanmakuStream,
+                          accent: accent,
+                          topInset: MediaQuery.of(context).padding.top + 56,
+                        ),
+                      ),
+                    ),
+                  if (_screenLocked && _showUnlockChip)
+                    Positioned(
+                      left: 16,
+                      top: 0,
+                      bottom: 0,
+                      child: Center(
+                        child: _LockPillButton(
+                          accent: accent,
+                          onTap: _toggleScreenLock,
+                        ),
+                      ),
+                    ),
+                  if (!_screenLocked && _showFsHud) ...[
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: Container(
+                        padding: EdgeInsets.fromLTRB(
+                          12,
+                          MediaQuery.of(context).padding.top + 8,
+                          12,
+                          12,
+                        ),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.black.withValues(alpha: 0.72),
+                              Colors.transparent,
+                            ],
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              onPressed: _exitFullscreen,
+                              icon: const Icon(Icons.arrow_back_rounded,
+                                  color: Colors.white),
+                            ),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '$sharer 的屏幕$resBadge',
+                                    style: t(14.5,
+                                        w: FontWeight.w700,
+                                        color: Colors.white),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  if (v.remoteVideoCodec.isNotEmpty ||
+                                      v.remoteVideoKbps > 0)
+                                    Text(
+                                      _formatStatsTag(v),
+                                      style: t(11,
+                                          color: Colors.white
+                                              .withValues(alpha: 0.72)),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: _danmakuVisible ? '隐藏弹幕' : '显示弹幕',
+                              onPressed: () => setState(
+                                  () => _danmakuVisible = !_danmakuVisible),
+                              icon: Icon(
+                                _danmakuVisible
+                                    ? Icons.subtitles_rounded
+                                    : Icons.subtitles_off_rounded,
+                                color: _danmakuVisible
+                                    ? Colors.white
+                                    : Colors.white.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '锁定屏幕防误触',
+                              onPressed: _toggleScreenLock,
+                              icon: const Icon(Icons.lock_open_rounded,
+                                  color: Colors.white),
+                            ),
+                            if (v.remoteSystemAudioActive)
+                              IconButton(
+                                tooltip: v.remoteSystemAudioMuted
+                                    ? '恢复手机音频'
+                                    : '静音手机音频',
+                                onPressed: v.toggleRemoteSystemAudioMute,
+                                icon: Icon(
+                                  v.remoteSystemAudioMuted
+                                      ? Icons.volume_off_rounded
+                                      : Icons.volume_up_rounded,
+                                  color: v.remoteSystemAudioMuted
+                                      ? P.danger
+                                      : Colors.white,
+                                ),
+                              ),
+                            IconButton(
+                              tooltip: _coverFit ? '完整适应' : '铺满画面',
+                              onPressed: () =>
+                                  setState(() => _coverFit = !_coverFit),
+                              icon: Icon(
+                                _coverFit
+                                    ? Icons.fit_screen_rounded
+                                    : Icons.crop_free_rounded,
+                                color: Colors.white,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: v.micMuted ? '取消静音' : '静音麦克风',
+                              onPressed: v.toggleMic,
+                              icon: Icon(
+                                v.micMuted
+                                    ? Icons.mic_off_rounded
+                                    : Icons.mic_rounded,
+                                color: v.micMuted ? P.danger : accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    // 全屏底部实时弹幕发送栏（不归档）
+                    Positioned(
+                      left: 16,
+                      right: 16,
+                      bottom: MediaQuery.of(context).padding.bottom + 12,
+                      child: _DanmakuInputBar(
+                        controller: _danmakuCtrl,
+                        accent: accent,
+                        darkOverlay: true,
+                        onSend: _sendDanmaku,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
         ),
       ),
     );
@@ -878,34 +1395,157 @@ class _OverlayIconPill extends StatelessWidget {
   }
 }
 
+class _AudioMixCard extends StatelessWidget {
+  const _AudioMixCard({
+    required this.voiceGain,
+    required this.sysGain,
+    required this.accent,
+    required this.onVoiceChanged,
+    required this.onSysChanged,
+  });
+
+  final double voiceGain;
+  final double sysGain;
+  final Color accent;
+  final ValueChanged<double> onVoiceChanged;
+  final ValueChanged<double> onSysChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+      decoration: BoxDecoration(
+        color: P.surface,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.equalizer_rounded, size: 17, color: accent),
+              const SizedBox(width: 8),
+              Text('声音独立调节', style: t(14, w: FontWeight.w700, color: P.ink)),
+              const Spacer(),
+              Text('通话/媒体双通道', style: t(11, color: P.ink3)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _sliderRow(
+            icon: voiceGain <= 0.01
+                ? Icons.mic_off_rounded
+                : Icons.record_voice_over_rounded,
+            label: '对方人声',
+            value: voiceGain,
+            onToggleMute: () => onVoiceChanged(voiceGain <= 0.01 ? 1.0 : 0.0),
+            onChanged: onVoiceChanged,
+          ),
+          _sliderRow(
+            icon: sysGain <= 0.01
+                ? Icons.volume_off_rounded
+                : Icons.music_note_rounded,
+            label: '视频声音',
+            value: sysGain,
+            onToggleMute: () => onSysChanged(sysGain <= 0.01 ? 1.0 : 0.0),
+            onChanged: onSysChanged,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sliderRow({
+    required IconData icon,
+    required String label,
+    required double value,
+    required VoidCallback onToggleMute,
+    required ValueChanged<double> onChanged,
+  }) {
+    final muted = value <= 0.01;
+    final pct = (value * 100).round();
+    return Row(
+      children: [
+        InkWell(
+          onTap: onToggleMute,
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: Icon(
+              icon,
+              size: 18,
+              color: muted ? P.danger : accent,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        SizedBox(
+          width: 56,
+          child: Text(
+            label,
+            style: t(12.5, w: FontWeight.w600, color: P.ink2),
+          ),
+        ),
+        Expanded(
+          child: SliderTheme(
+            data: SliderThemeData(
+              activeTrackColor: muted ? P.ink3 : accent,
+              inactiveTrackColor: P.surfaceHigh,
+              thumbColor: muted ? P.ink3 : accent,
+              overlayShape: SliderComponentShape.noOverlay,
+              trackHeight: 3.5,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+            ),
+            child: Slider(
+              value: value.clamp(0.0, 1.6),
+              min: 0.0,
+              max: 1.6,
+              onChanged: onChanged,
+            ),
+          ),
+        ),
+        SizedBox(
+          width: 40,
+          child: Text(
+            muted ? '静音' : '$pct%',
+            textAlign: TextAlign.right,
+            style: t(11.5, w: FontWeight.w600, color: muted ? P.danger : P.ink3),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _QualityModeCard extends StatelessWidget {
   const _QualityModeCard({
     required this.mode,
     required this.accent,
     required this.onChanged,
+    this.isViewer = false,
   });
 
   final ScreenShareQualityMode mode;
   final Color accent;
   final ValueChanged<ScreenShareQualityMode> onChanged;
+  final bool isViewer;
 
   String get _hint {
     switch (mode) {
       case ScreenShareQualityMode.resolution:
-        return '优先保清晰度与文字锐利，适合刷视频、看页面、逛网店';
+        return '1080p 硬编 H.264 · 6.0 Mbps · 60fps，高帧与锐利细节兼得';
       case ScreenShareQualityMode.balanced:
-        return '清晰度与帧率自动平衡，弱网时更稳';
+        return '720p 硬编 H.264 · 4.0 Mbps · 60fps，推荐日常刷视频丝滑高帧';
       case ScreenShareQualityMode.framerate:
-        return '优先保高帧率流畅，适合游戏与快节奏画面';
+        return '540p 硬编 H.264 · 2.2 Mbps · 60fps，极低延迟抗弱网，适合游戏';
     }
   }
 
   @override
   Widget build(BuildContext context) {
     const items = [
-      (ScreenShareQualityMode.resolution, '清晰度优先'),
-      (ScreenShareQualityMode.balanced, '均衡'),
-      (ScreenShareQualityMode.framerate, '流畅度优先'),
+      (ScreenShareQualityMode.resolution, '超清 1080p'),
+      (ScreenShareQualityMode.balanced, '高清 60帧'),
+      (ScreenShareQualityMode.framerate, '极速 60帧'),
     ];
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
@@ -920,9 +1560,10 @@ class _QualityModeCard extends StatelessWidget {
             children: [
               Icon(Icons.tune_rounded, size: 17, color: accent),
               const SizedBox(width: 8),
-              Text('画质偏好', style: t(14, w: FontWeight.w700, color: P.ink)),
+              Text('清晰度档位', style: t(14, w: FontWeight.w700, color: P.ink)),
               const Spacer(),
-              Text('可实时切换', style: t(11, color: P.ink3)),
+              Text(isViewer ? '点选即时切换' : '共享中即时生效',
+                  style: t(11, color: P.ink3)),
             ],
           ),
           const SizedBox(height: 10),
@@ -1029,6 +1670,288 @@ class _QuickActionChip extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 屏幕锁定状态下的悬浮解锁按钮
+class _LockPillButton extends StatelessWidget {
+  const _LockPillButton({required this.accent, required this.onTap});
+
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black.withValues(alpha: 0.65),
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: accent.withValues(alpha: 0.75),
+              width: 1.2,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.lock_rounded, size: 17, color: accent),
+              const SizedBox(width: 6),
+              Text(
+                '点此解锁',
+                style: t(12.5, w: FontWeight.w700, color: Colors.white),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 屏幕共享瞬时弹幕输入框（纯 P2P DataChannel 发送，不归档）
+class _DanmakuInputBar extends StatelessWidget {
+  const _DanmakuInputBar({
+    required this.controller,
+    required this.accent,
+    required this.onSend,
+    this.darkOverlay = false,
+  });
+
+  final TextEditingController controller;
+  final Color accent;
+  final VoidCallback onSend;
+  final bool darkOverlay;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = darkOverlay
+        ? Colors.black.withValues(alpha: 0.58)
+        : P.surface;
+    final fg = darkOverlay ? Colors.white : P.ink;
+    final hintColor =
+        darkOverlay ? Colors.white.withValues(alpha: 0.62) : P.ink3;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 5, 6, 5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+        border: darkOverlay
+            ? Border.all(color: Colors.white.withValues(alpha: 0.16), width: 0.8)
+            : null,
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.subtitles_rounded, size: 17, color: accent),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              controller: controller,
+              style: t(13.5, color: fg),
+              maxLength: 80,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => onSend(),
+              decoration: InputDecoration(
+                isDense: true,
+                counterText: '',
+                border: InputBorder.none,
+                hintText: '发条实时弹幕（不归档）…',
+                hintStyle: t(13, color: hintColor),
+                contentPadding: const EdgeInsets.symmetric(vertical: 8),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Material(
+            color: accent,
+            borderRadius: BorderRadius.circular(999),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: onSend,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                child: Text(
+                  '发送',
+                  style: t(12.5, w: FontWeight.w700, color: Colors.white),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 屏幕共享多轨道滚动弹幕层（纯内存瞬时动画，4 轨道错峰防重叠）
+class _ScreenDanmakuLayer extends StatefulWidget {
+  const _ScreenDanmakuLayer({
+    required this.stream,
+    required this.accent,
+    this.topInset = 44,
+  });
+
+  final Stream<ScreenDanmakuItem> stream;
+  final Color accent;
+  final double topInset;
+
+  @override
+  State<_ScreenDanmakuLayer> createState() => _ScreenDanmakuLayerState();
+}
+
+class _FlyingDanmaku {
+  _FlyingDanmaku({
+    required this.item,
+    required this.lane,
+    required this.controller,
+  });
+
+  final ScreenDanmakuItem item;
+  final int lane;
+  final AnimationController controller;
+}
+
+class _ScreenDanmakuLayerState extends State<_ScreenDanmakuLayer>
+    with TickerProviderStateMixin {
+  static const int _laneCount = 4;
+  static const double _laneHeight = 32;
+
+  StreamSubscription<ScreenDanmakuItem>? _sub;
+  final List<_FlyingDanmaku> _active = [];
+  final List<int> _laneLastMs = List<int>.filled(_laneCount, 0);
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.stream.listen(_onDanmaku);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ScreenDanmakuLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.stream != widget.stream) {
+      _sub?.cancel();
+      _sub = widget.stream.listen(_onDanmaku);
+    }
+  }
+
+  void _onDanmaku(ScreenDanmakuItem item) {
+    if (!mounted) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    var bestLane = 0;
+    var oldest = _laneLastMs[0];
+    for (var i = 1; i < _laneCount; i++) {
+      if (_laneLastMs[i] < oldest) {
+        oldest = _laneLastMs[i];
+        bestLane = i;
+      }
+    }
+    _laneLastMs[bestLane] = now;
+
+    final durMs = (6200 + item.text.length * 45).clamp(5800, 9200);
+    final ctrl = AnimationController(
+      vsync: this,
+      duration: Duration(milliseconds: durMs),
+    );
+    final entry = _FlyingDanmaku(item: item, lane: bestLane, controller: ctrl);
+    ctrl.addStatusListener((st) {
+      if (st == AnimationStatus.completed) {
+        ctrl.dispose();
+        if (mounted) {
+          setState(() => _active.remove(entry));
+        }
+      }
+    });
+    setState(() => _active.add(entry));
+    ctrl.forward();
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    for (final e in _active) {
+      e.controller.dispose();
+    }
+    _active.clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        if (w <= 0 || _active.isEmpty) return const SizedBox.shrink();
+        return ClipRect(
+          child: Stack(
+            children: [
+              for (final e in _active)
+                AnimatedBuilder(
+                  animation: e.controller,
+                  builder: (context, child) {
+                    // 从右侧屏幕外滑到左侧完全滑出
+                    final estTextW =
+                        (e.item.text.length + e.item.sender.length + 3) * 14.0 +
+                            36.0;
+                    final x = w - (w + estTextW) * e.controller.value;
+                    return Positioned(
+                      left: x,
+                      top: widget.topInset + e.lane * _laneHeight,
+                      child: child!,
+                    );
+                  },
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.44),
+                      borderRadius: BorderRadius.circular(999),
+                      border: e.item.fromMe
+                          ? Border.all(
+                              color: widget.accent.withValues(alpha: 0.8),
+                              width: 1,
+                            )
+                          : null,
+                    ),
+                    child: RichText(
+                      maxLines: 1,
+                      text: TextSpan(
+                        children: [
+                          if (e.item.sender.isNotEmpty)
+                            TextSpan(
+                              text: '${e.item.sender}：',
+                              style: t(
+                                13,
+                                w: FontWeight.w700,
+                                color: e.item.fromMe
+                                    ? widget.accent
+                                    : const Color(0xFF7DD3FC),
+                              ),
+                            ),
+                          TextSpan(
+                            text: e.item.text,
+                            style: t(
+                              13.5,
+                              w: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

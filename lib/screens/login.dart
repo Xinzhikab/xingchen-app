@@ -19,7 +19,6 @@ class _LoginScreenState extends State<LoginScreen> {
   final _room = TextEditingController();
   bool _busy = false;
   bool _requestingClear = false;
-  bool _autoTried = false;
   String? _err;
 
   @override

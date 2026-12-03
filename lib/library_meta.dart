@@ -312,9 +312,8 @@ class LibraryStore extends ChangeNotifier {
     // 老数据修复：2.9.x 收藏的红果剧没有 source/vid 字段，
     // 不修的话片库里认不出来、自动连播也找不到剧。
     await repairHongguoFields();
-    // 全量导出一次片库结构：排查「播放的文件到底在不在片库里」时，
-    // 光看剧名和集数是没用的，必须看到每部剧的 id 和每集的完整路径。
-    debugDumpAll();
+    Log.i('library',
+        '片库加载完成: ${_series.length} 剧 / ${_episodes.length} 集');
   }
 
   /// 强制从服务端重拉（收到 library-updated 时调用）。
@@ -428,38 +427,43 @@ class LibraryStore extends ChangeNotifier {
   ///
   /// 批量操作时把它置 true，结束时手动调一次 `flushPush()`。
   bool _suppressPush = false;
+  bool _suppressNotify = false;
+  int _batchDepth = 0;
+  bool _diskDirty = false;
 
-  /// 批量操作期间只写本地、不推服务端、不通知 UI
+  /// 批量操作期间合并磁盘落盘、UI 通知与服务端推送（支持嵌套调用，500 集导入从 500 次写盘降为 1 次）
   void beginBatch() {
+    _batchDepth++;
     _suppressPush = true;
     _suppressNotify = true;
   }
 
-  /// 结束批量，通知一次 UI，并推一次最终结果
+  /// 结束批量：最外层批次结束时一次性落盘、通知一次 UI，并推一次最终结果
   Future<void> endBatch() async {
+    if (_batchDepth > 0) _batchDepth--;
+    if (_batchDepth > 0) return;
     _suppressPush = false;
     _suppressNotify = false;
+    if (_diskDirty) {
+      _diskDirty = false;
+      await _saveToDisk();
+    }
     notifyListeners();
     await _pushToServer();
   }
 
   Future<void> _save() async {
-    // 数据变了，groups() 缓存必须失效
+    // 数据变了，O(1) 索引与 groups() 缓存必须立刻失效
     invalidateGroupsCache();
-    // 先写本地（保证断网也不丢）
+    // 批量导入期间延迟到 endBatch 一次性序列化落盘，消除 O(N^2) 写放大
+    if (_batchDepth > 0) {
+      _diskDirty = true;
+      return;
+    }
     await _saveToDisk();
-    // 通知所有监听者（片库页、详情页）刷新。
-    //
-    // 之前这里没有 notifyListeners——只有「从服务端拉取」时才通知，
-    // 于是本地编辑/刮削后数据变了但界面纹丝不动，
-    // 表现就是「编辑剧信息保存无效」「批量刮削剧名还是旧的」。
     if (!_suppressNotify) notifyListeners();
-    // 批量期间不推，避免几百个全量推送堵死 socket
     if (!_suppressPush) unawaited(_pushToServer());
   }
-
-  /// 批量操作期间抑制 notify（避免每绑一集就重建一次列表）
-  bool _suppressNotify = false;
 
   /// 只写本地 JSON
   Future<void> _saveToDisk() async {
@@ -642,32 +646,19 @@ class LibraryStore extends ChangeNotifier {
   EpisodeMeta? episodeByHongguoVid(String seriesId, String vid) =>
       _episodes['hongguo:$seriesId/$vid'];
 
-  /// 只按 vid 反查红果集（不知道 seriesId 时用，比如观看历史里只有 vid）。
-  ///
-  /// 走 groups() 缓存 + 逐集比较，比调用方自己写双层循环好，但仍是 O(n)。
-  /// 历史最多 200 条、红果集通常几十条，实际够用；
-  /// 如果以后红果库涨到几千集，这里应该建 vid → episode 的索引表。
+  /// 按 vid 反查红果集（O(1) 哈希索引查找）
   EpisodeMeta? episodeByVid(String vid) {
     final want = vid.trim();
     if (want.isEmpty) return null;
-    for (final g in groups()) {
-      for (final e in g.episodes) {
-        if (e.vid.isNotEmpty) {
-          if (e.vid == want) return e;
-        } else if (e.quarkPath.contains('/')) {
-          if (e.quarkPath.substring(e.quarkPath.lastIndexOf('/') + 1) == want) {
-            return e;
-          }
-        }
-      }
-    }
-    return null;
+    _ensureIndex();
+    return _byVidIndex[want];
   }
 
   /// 删除一个剧，连同它的所有集绑定
   Future<void> removeSeries(String id) async {
     _series.remove(id);
     _episodes.removeWhere((_, v) => v.seriesId == id);
+    invalidateGroupsCache();
     await _save();
   }
 
@@ -681,6 +672,7 @@ class LibraryStore extends ChangeNotifier {
 
     _series.removeWhere((_, m) => !m.isHongguo);
     _episodes.removeWhere((k, v) => !v.quarkPath.startsWith('hongguo:'));
+    invalidateGroupsCache();
 
     final removedS = beforeS - _series.length;
     final removedE = beforeE - _episodes.length;
@@ -697,13 +689,7 @@ class LibraryStore extends ChangeNotifier {
 
   /// 按播放路径找那一集，容忍媒体前缀差异。
   ///
-  /// 片库存的路径和播放时的路径可能差一段挂载点前缀，实测：
-  ///   片库  …-video/动漫/蜡笔小新 剧场版/第 4部....ts
-  ///   播放  …-video/夸克自动转存测试/video/动漫/蜡笔小新 剧场版/第 4部....ts
-  /// 多出来的「夸克自动转存测试/video」是 OpenList 挂载点，播放时被补上、
-  /// 导入片库时没补。不处理的话首页永远查不到这部剧，海报和剧名全空。
-  ///
-  /// 三级回退：原样 → 去前缀 → 按文件名唯一匹配。
+  /// 三级回退：原样 O(1) → 去前缀 O(1) → 按文件名唯一匹配 O(1)。
   EpisodeMeta? episodeByPlayPath(String playPath, {String mediaPrefix = ''}) {
     if (playPath.isEmpty) return null;
     final direct = _episodes[playPath];
@@ -721,16 +707,12 @@ class LibraryStore extends ChangeNotifier {
       }
     }
 
-    // 按文件名兜底：同一部剧里文件名唯一，前缀差异不影响文件名
-    final fn = playPath.split('/').last;
+    // 按文件名兜底（O(1) 唯一文件名索引：若存在多条同名则返回 null）
+    final slash = playPath.lastIndexOf('/');
+    final fn = slash >= 0 ? playPath.substring(slash + 1) : playPath;
     if (fn.isEmpty) return null;
-    EpisodeMeta? found;
-    for (final e in _episodes.values) {
-      if (!e.quarkPath.endsWith('/$fn')) continue;
-      if (found != null) return null; // 多条同名，无法确定
-      found = e;
-    }
-    return found;
+    _ensureIndex();
+    return _uniqueEpByFileName[fn];
   }
 
   /// 把某个云盘文件绑成「某剧 第 N 季 第 M 集」。
@@ -1467,28 +1449,17 @@ class LibraryStore extends ChangeNotifier {
     return out;
   }
 
-  /// 按 quarkPath 反查：它属于哪部剧、哪一集。
-  ///
-  /// 播放页标题要用「片库刮削后的剧名」而不是原始文件名，
-  /// 所以需要从正在播的 quarkPath 找回对应的 SeriesMeta。
-  ///
-  /// 路径可能脏（旧版本把夸克网页 URL 存进了 quarkPath），
-  /// 这里同时用原始值和清洗后的值比对。
+  /// 按 quarkPath 反查：它属于哪部剧、哪一集（O(1) 两级索引：严格精确匹配优先于文件名回退）。
   ({SeriesGroup series, EpisodeMeta episode})? findByQuarkPath(String quarkPath) {
     final raw = quarkPath.trim();
     if (raw.isEmpty) return null;
-    // 只取文件名部分做宽松匹配（路径前缀可能有差异）
-    final rawName = raw.split('/').last;
-    for (final g in groups()) {
-      for (final e in g.episodes) {
-        if (e.quarkPath == raw) return (series: g, episode: e);
-        // 文件名相同也认（处理路径前缀不一致的情况）
-        if (rawName.isNotEmpty && e.quarkPath.split('/').last == rawName) {
-          return (series: g, episode: e);
-        }
-      }
-    }
-    return null;
+    _ensureIndex();
+    final exact = _byQuarkPathIndex[raw];
+    if (exact != null) return exact;
+    final slash = raw.lastIndexOf('/');
+    final rawName = slash >= 0 ? raw.substring(slash + 1) : raw;
+    if (rawName.isEmpty) return null;
+    return _byFileNameIndex[rawName];
   }
 
   /// 聚合：只返回至少有 1 集绑定的剧。
@@ -1620,16 +1591,42 @@ class LibraryStore extends ChangeNotifier {
   List<SeriesGroup>? _groupsCache;
 
   /// 清 groups 缓存（片库数据变动时调用）
-  void invalidateGroupsCache() => _groupsCache = null;
+  final Map<String, SeriesGroup> _groupByIdIndex = {};
+  final Map<String, ({SeriesGroup series, EpisodeMeta episode})> _byQuarkPathIndex = {};
+  final Map<String, ({SeriesGroup series, EpisodeMeta episode})> _byFileNameIndex = {};
+  final Map<String, EpisodeMeta?> _uniqueEpByFileName = {};
+  final Map<String, EpisodeMeta> _byVidIndex = {};
+  bool _indexDirty = true;
 
-  List<SeriesGroup> groups() {
-    final cached = _groupsCache;
-    if (cached != null) return cached;
+  void invalidateGroupsCache() {
+    _groupsCache = null;
+    _indexDirty = true;
+  }
+
+  /// 测试/基准专用：批量写入剧集并立即刷新 O(1) 索引（不触发磁盘 IO）
+  void seedForTest(List<SeriesMeta> seriesList, List<EpisodeMeta> episodeList) {
+    _series
+      ..clear()
+      ..addEntries(seriesList.map((m) => MapEntry(m.id, m)));
+    _episodes
+      ..clear()
+      ..addEntries(episodeList.map((e) => MapEntry(e.quarkPath, e)));
+    invalidateGroupsCache();
+  }
+
+  void _ensureIndex() {
+    if (!_indexDirty && _groupsCache != null) return;
     final byId = <String, List<EpisodeMeta>>{};
     for (final e in _episodes.values) {
       byId.putIfAbsent(e.seriesId, () => []).add(e);
     }
     final out = <SeriesGroup>[];
+    _groupByIdIndex.clear();
+    _byQuarkPathIndex.clear();
+    _byFileNameIndex.clear();
+    _uniqueEpByFileName.clear();
+    _byVidIndex.clear();
+
     for (final entry in byId.entries) {
       final meta = _series[entry.key];
       if (meta == null) continue; // 孤儿绑定，跳过
@@ -1645,17 +1642,53 @@ class LibraryStore extends ChangeNotifier {
       if (ay != by) return by.compareTo(ay);
       return a.meta.title.compareTo(b.meta.title);
     });
+
+    for (final g in out) {
+      _groupByIdIndex[g.meta.id] = g;
+      for (final e in g.episodes) {
+        final pair = (series: g, episode: e);
+        _byQuarkPathIndex[e.quarkPath] = pair;
+        final slash = e.quarkPath.lastIndexOf('/');
+        final fn = slash >= 0 ? e.quarkPath.substring(slash + 1) : e.quarkPath;
+        if (fn.isNotEmpty) {
+          _byFileNameIndex.putIfAbsent(fn, () => pair);
+        }
+        if (e.vid.isNotEmpty) {
+          _byVidIndex.putIfAbsent(e.vid, () => e);
+        } else if (slash >= 0 && fn.isNotEmpty) {
+          _byVidIndex.putIfAbsent(fn, () => e);
+        }
+      }
+    }
+    for (final e in _episodes.values) {
+      final slash = e.quarkPath.lastIndexOf('/');
+      if (slash >= 0) {
+        final fn = e.quarkPath.substring(slash + 1);
+        if (fn.isNotEmpty) {
+          if (_uniqueEpByFileName.containsKey(fn)) {
+            _uniqueEpByFileName[fn] = null; // 冲突哨兵：多条同名无法唯一确定
+          } else {
+            _uniqueEpByFileName[fn] = e;
+          }
+        }
+      }
+    }
+
     _groupsCache = out;
-    return out;
+    _indexDirty = false;
   }
 
-  /// 某剧的所有集，按季/集排序
+  List<SeriesGroup> groups() {
+    _ensureIndex();
+    return _groupsCache!;
+  }
+
+  /// 某剧的所有集，按季/集排序（O(1) 索引直出）
   List<EpisodeMeta> episodesOf(String seriesId) {
-    final list = _episodes.values.where((e) => e.seriesId == seriesId).toList()
-      ..sort((a, b) => a.season != b.season
-          ? a.season.compareTo(b.season)
-          : a.episode.compareTo(b.episode));
-    return list;
+    _ensureIndex();
+    final g = _groupByIdIndex[seriesId];
+    if (g != null) return List<EpisodeMeta>.of(g.episodes);
+    return const [];
   }
 
   // ------------------------------------------------------------
@@ -1679,24 +1712,34 @@ class LibraryStore extends ChangeNotifier {
   /// 目录名没有季号时才回退看文件名（扁平结构：一部剧一个文件夹，
   /// 季号只写在文件名里）。这时传 seasonFromDirOnly: true 可以强制
   /// 全部归第 1 季（「一个文件夹统一为一季」）。
+  static final RegExp _reCnSeason =
+      RegExp(r'第\s*([一二两三四五六七八九十百\d]{1,3})\s*季');
+  static final RegExp _reEnSeason =
+      RegExp(r'(?:[Ss]eason\s*|(?<![A-Za-z])[Ss])(\d{1,2})(?![Ee\d])');
+  static final RegExp _reSE = RegExp(r'[Ss](\d{1,2})[\s._-]*[Ee][Pp]?(\d{1,3})');
+  static final RegExp _reCnEp = RegExp(r'第\s*(\d{1,3})\s*[集话話期]');
+  static final RegExp _reEpTag = RegExp(r'[Ee][Pp]?\s*(\d{1,3})');
+  static final RegExp _reStandaloneNum =
+      RegExp(r'(?:^|[\s._\-\[])(\d{1,3})(?:\]|\s|$)');
+  static final RegExp _reStripSeasonEn = RegExp(r'[Ss]eason\s*\d{1,2}');
+  static final RegExp _reStripSeasonS =
+      RegExp(r'(?<![A-Za-z])[Ss]\d{1,2}(?![Ee\d])');
+  static final RegExp _reLeadSep = RegExp(r'^[\s\-–—_·.、()（）\[\]【】]+');
+  static final RegExp _reLeadDigits = RegExp(r'^(\d{1,4})');
+
   static ({int season, int episode})? guessEpisode(
     String fileName, {
     String? parentDir,
     bool seasonFromDirOnly = false,
   }) {
     int seasonOf(String s) {
-      // 第十季 / 第2季 / 第一季（中文数字只认到十）
-      final cn = RegExp(r'第\s*([一二三四五六七八九十百\d]{1,3})\s*季')
-          .firstMatch(s);
+      final cn = _reCnSeason.firstMatch(s);
       if (cn != null) {
         final raw = cn.group(1)!;
-        final n = int.tryParse(raw) ?? _cnToInt(raw);
+        final n = int.tryParse(raw) ?? cnToInt(raw);
         if (n > 0) return n;
       }
-      // Season 3 / S3（后面不跟 E，避免和 S01E05 冲突）
-      final en =
-          RegExp(r'(?:[Ss]eason\s*|(?<![A-Za-z])[Ss])(\d{1,2})(?![Ee\d])')
-              .firstMatch(s);
+      final en = _reEnSeason.firstMatch(s);
       if (en != null) {
         final n = int.tryParse(en.group(1)!) ?? 0;
         if (n > 0) return n;
@@ -1713,107 +1756,91 @@ class LibraryStore extends ChangeNotifier {
         : 0;
     int season;
     if (dirSeason > 0) {
-      // 目录名有季号 → 整个文件夹统一这一季，文件名里的季号一律忽略
       season = dirSeason;
     } else if (!seasonFromDirOnly) {
-      // 目录名没季号 → 回退看文件名
       season = seasonOf(name);
     } else {
-      // 目录名没季号，且要求强制归一 → 第 1 季
       season = 0;
     }
     final baseSeason = season > 0 ? season : 1;
 
-    // S01E05 / S1E5 / s01.e05
-    var m = RegExp(r'[Ss](\d{1,2})[\s._-]*[Ee][Pp]?(\d{1,3})').firstMatch(name);
+    var m = _reSE.firstMatch(name);
     if (m != null) {
       return (
-        // 目录名有季号时以目录为准，文件名里的 S0x 只用来取集号
         season: dirSeason > 0
             ? dirSeason
             : (int.tryParse(m.group(1)!) ?? baseSeason),
         episode: int.tryParse(m.group(2)!) ?? 0,
       );
     }
-    // 第01集 / 第1话 / 第十二集
-    m = RegExp(r'第\s*(\d{1,3})\s*[集话話期]').firstMatch(name);
+    m = _reCnEp.firstMatch(name);
     if (m != null) {
       return (season: baseSeason, episode: int.tryParse(m.group(1)!) ?? 0);
     }
-    // EP05 / E05
-    m = RegExp(r'[Ee][Pp]?\s*(\d{1,3})').firstMatch(name);
+    m = _reEpTag.firstMatch(name);
     if (m != null) {
       return (season: baseSeason, episode: int.tryParse(m.group(1)!) ?? 0);
     }
-    // 纯数字，如 "01" / "009" / "台配 009"
-    //
-    // **取第一个而不是最后一个**：中文动画的文件名里，集号通常在靠前位置，
-    // 标题末尾常带数字。比如「第二季 598 战斗吧，园长人 1」——结尾的 1 是
-    // 标题的一部分（或者分段标记），取最后一个会把 598 集错认成第 1 集。
-    final nums = RegExp(r'(?:^|[\s._\-\[])(\d{1,3})(?:\]|\s|$)')
-        .allMatches(name)
-        .toList();
-    if (nums.isNotEmpty) {
+    final firstNum = _reStandaloneNum.firstMatch(name);
+    if (firstNum != null) {
       return (
         season: baseSeason,
-        episode: int.tryParse(nums.first.group(1)!) ?? 0,
+        episode: int.tryParse(firstNum.group(1)!) ?? 0,
       );
     }
-    // 「第二季694到公寓大集合」这种：数字直接贴在季标记后面、
-    // 后面紧跟中文，上面的分隔符正则匹配不到。
-    //
-    // **只认开头**的数字（去掉季标记和分隔符之后）。不能在整串里找第一段
-    // 数字——标题里经常带数字，比如「我们全家去西班牙玩去哦1」结尾的 1
-    // 是标题的一部分，不是集号（曾经被误判成第 1 集）。
-    //
-    // 注意：这里**不要求 dirSeason > 0**。目录名叫「蜡笔小新」时季号要从
-    // 文件名里的「第二季」取，如果只在 dirSeason>0 时执行，这种目录下的
-    // 文件名就完全解析不出集号了。
     {
       var stripped = name
-          .replaceAll(RegExp(r'第\s*[一二三四五六七八九十百\d]{1,3}\s*季'), '')
-          .replaceAll(RegExp(r'[Ss]eason\s*\d{1,2}'), '')
-          .replaceAll(RegExp(r'(?<![A-Za-z])[Ss]\d{1,2}(?![Ee\d])'), '');
-      // 去掉开头的分隔符（空格、横线、下划线、点、顿号、括号）
-      stripped = stripped.replaceAll(RegExp(r'^[\s\-–—_·.、()（）\[\]【】]+'), '');
-      final head = RegExp(r'^(\d{1,4})').firstMatch(stripped);
+          .replaceAll(_reCnSeason, '')
+          .replaceAll(_reStripSeasonEn, '')
+          .replaceAll(_reStripSeasonS, '');
+      stripped = stripped.replaceAll(_reLeadSep, '');
+      final head = _reLeadDigits.firstMatch(stripped);
       if (head != null) {
         final v = int.tryParse(head.group(1)!) ?? 0;
-        // 排除像年份的（19xx/20xx）
         if (v > 0 && !(v >= 1900 && v <= 2100)) {
           return (season: baseSeason, episode: v);
         }
       }
     }
-    // 认不出集号。
-    //
-    // **关键**：如果目录名已经给出了季号，这里必须把季号带出去，
-    // 不能直接 return null —— 否则「按文件夹归一季号」拿到的
-    // 永远是 null，全部回退成第 1 季（曾经的 bug：
-    // 日志里 "S10"→S1、"S09"→S1 就是这个原因）。
-    // 集号给 0，让调用方用序号兜底。
     if (dirSeason > 0) {
       return (season: dirSeason, episode: 0);
     }
     return null;
   }
 
-  /// 中文数字转 int，只处理「一」到「九十九」这种常见季号
-  static int _cnToInt(String s) {
+  /// 中文数字转 int（严格双射「一/两」..「九十九」→ 1..99，任何畸形串均返回 0）
+  static int cnToInt(String s) {
     const digits = {
-      '一': 1, '二': 2, '三': 3, '四': 4, '五': 5,
+      '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5,
       '六': 6, '七': 7, '八': 8, '九': 9,
     };
-    if (s == '十') return 10;
-    if (s.contains('十')) {
-      final parts = s.split('十');
-      final tens = parts[0].isEmpty ? 1 : (digits[parts[0]] ?? 0);
-      final ones = parts.length > 1 && parts[1].isNotEmpty
-          ? (digits[parts[1]] ?? 0)
-          : 0;
+    final t = s.trim();
+    if (t.isEmpty) return 0;
+    if (t == '十') return 10;
+    if (t.contains('十')) {
+      final parts = t.split('十');
+      if (parts.length != 2) return 0; // 拒绝 "二十十" 等畸形串
+      final tensRaw = parts[0];
+      final onesRaw = parts[1];
+      final int tens;
+      if (tensRaw.isEmpty) {
+        tens = 1;
+      } else {
+        final d = digits[tensRaw];
+        if (d == null) return 0; // 拒绝 "a十三" 等非法前缀
+        tens = d;
+      }
+      final int ones;
+      if (onesRaw.isEmpty) {
+        ones = 0;
+      } else {
+        final d = digits[onesRaw];
+        if (d == null) return 0; // 拒绝非法后缀
+        ones = d;
+      }
       return tens * 10 + ones;
     }
-    return digits[s] ?? 0;
+    return digits[t] ?? 0;
   }
 
   /// 从路径猜剧名：取文件所在目录名，去掉常见后缀噪音。
@@ -1873,8 +1900,4 @@ class LibraryStore extends ChangeNotifier {
     s = s.replaceAll(RegExp(r'\s+'), ' ').trim();
     return s;
   }
-}
-
-extension _LastOrNull<T> on Iterable<T> {
-  T? get lastOrNull => isEmpty ? null : last;
 }

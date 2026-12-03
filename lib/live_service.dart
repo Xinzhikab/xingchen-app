@@ -1321,8 +1321,10 @@ class LiveService {
   static String _unescapeDouyinField(String raw) =>
       raw.replaceAll(r'\u0026', '&').replaceAll(r'\/', '/');
 
+  static final RegExp _reJsEscape = RegExp(r'\\(.)');
+
   static String _unescapeJsStringLayer(String raw) {
-    return raw.replaceAllMapped(RegExp(r'\\(.)'), (m) {
+    return raw.replaceAllMapped(_reJsEscape, (m) {
       final g = m.group(1)!;
       switch (g) {
         case '"':
@@ -1357,8 +1359,8 @@ class LiveService {
       final ch = text.codeUnitAt(i);
       if (escapedQuotes) {
         // Next.js Flight 字符串字面量里：
-        //   \"     -> JSON 引号边界
-        //   \\\"   -> 内嵌 JSON 字符串里的转义引号（不改变外层 inString 状态）
+        //   bsCount % 4 == 1 (如 \" 或 \\\\\") -> JSON 引号边界（反转义后前导偶数个反斜杠）
+        //   bsCount % 4 == 3 (如 \\\")       -> 内嵌 JSON 字符串里的转义引号
         if (ch == 0x5C /* \ */ && i + 1 < limit) {
           var bsCount = 1;
           while (i + bsCount < limit && text.codeUnitAt(i + bsCount) == 0x5C) {
@@ -1367,7 +1369,7 @@ class LiveService {
           final afterPos = i + bsCount;
           final afterCh = afterPos < limit ? text.codeUnitAt(afterPos) : -1;
           if (afterCh == 0x22 /* " */) {
-            if (bsCount == 1) {
+            if (bsCount % 4 == 1) {
               inString = !inString;
             }
             i = afterPos;

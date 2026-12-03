@@ -2567,7 +2567,7 @@ class AppSession extends ChangeNotifier {
   int quarkLastTotal = 0;
 
   Future<List<Map<String, dynamic>>> quarkList(String path,
-      {int page = 1, int perPage = 200}) async {
+      {int page = 1, int perPage = 200, bool retried = false}) async {
     final token = quarkToken;
     if (token == null || !_ensureQuarkDio()) {
       // 未在本地登录 OpenList 时，走 SyncWatch 服务端代查目录，
@@ -2615,11 +2615,12 @@ class AppSession extends ChangeNotifier {
       Log.i('quark',
           'list HTTP=${resp.statusCode} in ${ms}ms path=$path page=$page '
           '→ ${content.length} 项 / total=$quarkLastTotal');
-      // token 失效（401 或登录错）：自动重登一次再试
-      if (content.isEmpty && _quarkTokenInvalid(resp)) {
+      // token 失效（401 或登录错）：最多自动重登一次再试，防止无限递归
+      if (!retried && content.isEmpty && isQuarkTokenInvalidResponse(resp)) {
         Log.i('quark', 'list token invalid, re-login and retry path=$path');
         if (await quarkReconnect()) {
-          return quarkList(path, page: page, perPage: perPage);
+          return await quarkList(path,
+              page: page, perPage: perPage, retried: true);
         }
       }
       return content.cast<Map<String, dynamic>>();
@@ -2642,7 +2643,7 @@ class AppSession extends ChangeNotifier {
   }
 
   /// 取某个文件的直链（raw_url，通常指向夸克 CDN）
-  Future<String> quarkRawUrl(String path) async {
+  Future<String> quarkRawUrl(String path, {bool retried = false}) async {
     final token = quarkToken;
     if (token == null || !_ensureQuarkDio()) {
       Log.i('quark', 'raw skip: token=${token != null} base=$quarkBase');
@@ -2678,10 +2679,10 @@ class AppSession extends ChangeNotifier {
         Log.i('quark',
             'raw-url host=${ru.host} marks=[${marks.join(",")}] qkeys=[${q.join(",")}]');
       }
-      if (raw.isEmpty && _quarkTokenInvalid(resp)) {
+      if (!retried && raw.toString().isEmpty && isQuarkTokenInvalidResponse(resp)) {
         Log.i('quark', 'raw token invalid, re-login and retry path=$path');
         if (await quarkReconnect()) {
-          return quarkRawUrl(path);
+          return await quarkRawUrl(path, retried: true);
         }
       }
       return raw.toString();
@@ -2696,13 +2697,20 @@ class AppSession extends ChangeNotifier {
     }
   }
 
-  /// 判断 OpenList 响应是否表示 token 已失效（需重新登录）。
-  bool _quarkTokenInvalid(dynamic resp) {
-    final status = resp is Map ? (resp['status'] ?? -1) : -1;
-    final code = resp is Map ? (resp['code'] ?? -1) : -1;
-    final msg = resp is Map ? (resp['message'] ?? '') : '';
+  /// 判断 OpenList 响应（支持 Dio Response 或 Map）是否表示 token 已失效（需重新登录）。
+  static bool isQuarkTokenInvalidResponse(dynamic resp) {
+    int? httpStatus;
+    dynamic body = resp;
+    if (resp is Response) {
+      httpStatus = resp.statusCode;
+      body = resp.data;
+    }
+    if (httpStatus == 401) return true;
+    final status = body is Map ? (body['status'] ?? -1) : -1;
+    final code = body is Map ? (body['code'] ?? -1) : -1;
+    final msg = body is Map ? (body['message'] ?? '') : '';
     final s = msg.toString().toLowerCase();
-    // Alist 系平台失效常见：HTTP 401 / code 401 / message 含 unauthorised / not login / login failed
+    // Alist 系平台失效常见：HTTP 401 / code 401 / message 含 unauthorised / not login / token
     if (status == 401 || code == 401) return true;
     return s.contains('unauthorised') ||
         s.contains('unauthorized') ||
@@ -2999,6 +3007,8 @@ class AppSession extends ChangeNotifier {
   /// 伴侣当前是否在线（优先信任服务端 couplePartnerProfile 的精确前后台在线状态，
   /// 避免服务端已按后台超时标为 offline 后仍被陈旧 friends/房间快照覆盖成在线）
   bool get partnerOnline {
+    final target = couplePartner.trim().toLowerCase();
+    if (target.isEmpty) return false;
     if (couplePartnerProfile.containsKey('online')) {
       return couplePartnerProfile['online'] == true;
     }
@@ -3008,8 +3018,7 @@ class AppSession extends ChangeNotifier {
           (roomUser['connectionState'] ?? 'online').toString().toLowerCase();
       if (state != 'offline') return true;
     }
-    final target = couplePartner.trim().toLowerCase();
-    if (target.isNotEmpty && me['friends'] is List) {
+    if (me['friends'] is List) {
       for (final raw in me['friends'] as List) {
         final f = _asMap(raw);
         if ((f['username'] ?? '').toString().trim().toLowerCase() == target &&
@@ -3238,12 +3247,6 @@ class AppSession extends ChangeNotifier {
   /// 找到它所在的完整前缀就记住，之后所有路径都用这个前缀。
   /// 找到的结果缓存在 [quarkMediaPrefix]，不必每条都探。
   String quarkMediaPrefix = '';
-
-  /// 已知的中间层候选名（探测时优先试这些）
-  static const List<String> _mediaHints = [
-    'video', 'Video', '视频', '影视',
-    '动漫', '动画', '电影', '电视剧', '剧集', '番剧', '资源',
-  ];
 
   /// 取「挂载点之下」的第一个路径段。
   ///
@@ -4209,11 +4212,12 @@ class AppSession extends ChangeNotifier {
     bool controlLocked = false,
   }) {
     final name = (u['username'] ?? u['name'] ?? '').toString().trim();
+    final ownerNorm = owner.trim();
     if (u['isOwner'] == true ||
         u['isAdmin'] == true ||
         u['isSuperAdmin'] == true ||
         u['superAdmin'] == true ||
-        (owner.isNotEmpty && name == owner)) {
+        (ownerNorm.isNotEmpty && name == ownerNorm)) {
       return true;
     }
     if (u['control'] == true || u['canControl'] == true) return true;
