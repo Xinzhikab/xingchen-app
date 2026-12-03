@@ -297,15 +297,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
             // ---- 关于 ----
             _groupTitle('关于'),
             _card([
-              _navTile(
-                icon: Icons.system_update_rounded,
-                title: '检查更新',
-                sub: UpdateService.I.currentVersion.isNotEmpty
-                    ? '当前版本 v${UpdateService.I.currentVersion} · 查看更新日志与在线升级'
-                    : '查看最新版本日志与在线升级',
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const UpdateScreen()),
-                ),
+              ListenableBuilder(
+                listenable: UpdateService.I,
+                builder: (context, _) {
+                  final u = UpdateService.I;
+                  final latest = u.latestRelease;
+                  final hasNew = u.hasUpdate && latest != null;
+                  return _navTile(
+                    icon: Icons.system_update_rounded,
+                    title: hasNew ? '检查更新（发现 v${latest.version}）' : '检查更新',
+                    sub: hasNew
+                        ? '当前 v${u.currentVersion} → 最新 v${latest.version} · 点击在线升级'
+                        : (u.currentVersion.isNotEmpty
+                            ? '当前版本 v${u.currentVersion} · 查看更新日志与在线升级'
+                            : '查看最新版本日志与在线升级'),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const UpdateScreen()),
+                    ),
+                  );
+                },
               ),
               _divider(),
               _infoRow('服务器', s.baseUrl),

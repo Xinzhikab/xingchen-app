@@ -7,6 +7,7 @@ import '../library_meta.dart';
 import '../player/video_call_overlay.dart';
 import '../session.dart';
 import '../theme.dart';
+import '../update_service.dart';
 import '../voice.dart';
 import '../widgets.dart';
 import 'couple_stats.dart';
@@ -14,6 +15,7 @@ import 'profile.dart';
 import 'library.dart';
 import 'room.dart';
 import 'source.dart';
+import 'update.dart';
 import 'watch_history.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -480,6 +482,8 @@ class _HomeScreenState extends State<HomeScreen> {
     // 15 秒定时器 loadOnlineRooms 顺带触发重建；现在首页主体是
     // 绑定状态和续播卡，靠定时器轮询既慢又不对。
     AppSession.I.addListener(_onSessionChanged);
+    UpdateService.I.addListener(_onUpdateChanged);
+    unawaited(_checkAppUpdateOnLaunch());
     // 进首页立刻拉一次，之后每 15 秒刷新房间与伴侣在线状态（防止漏掉推送）
     AppSession.I.loadOnlineRooms();
     _roomsTimer = Timer.periodic(const Duration(seconds: 15), (_) {
@@ -512,6 +516,19 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) setState(() {});
   }
 
+  void _onUpdateChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _checkAppUpdateOnLaunch() async {
+    await Future<void>.delayed(const Duration(milliseconds: 1800));
+    if (!mounted) return;
+    final latest = await UpdateService.I.checkSilently();
+    if (!mounted || _roomOpen || latest == null) return;
+    if (!UpdateService.I.consumeStartupPrompt()) return;
+    await showUpdateAvailableDialog(context, latest);
+  }
+
   void _onHomeTabRequest() {
     final want = homeTabRequest.value;
     if (want < 0 || !mounted) return;
@@ -524,6 +541,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     VoiceService.I.removeListener(_onVoiceChanged);
     AppSession.I.removeListener(_onSessionChanged);
+    UpdateService.I.removeListener(_onUpdateChanged);
     homeTabRequest.removeListener(_onHomeTabRequest);
     _roomsTimer?.cancel();
     _code.dispose();
@@ -594,7 +612,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     ],
                   ),
                 ),
-                CapsuleTabBar(index: _tab, onChanged: (i) => setState(() => _tab = i)),
+                CapsuleTabBar(
+                  index: _tab,
+                  showProfileDot: UpdateService.I.hasUpdate,
+                  onChanged: (i) => setState(() => _tab = i),
+                ),
               ],
             ),
           ),

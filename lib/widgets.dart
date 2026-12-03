@@ -486,9 +486,15 @@ class TicketCard extends StatelessWidget {
 
 /// MD3 NavigationBar 风格底部导航
 class CapsuleTabBar extends StatelessWidget {
-  const CapsuleTabBar({super.key, required this.index, required this.onChanged});
+  const CapsuleTabBar({
+    super.key,
+    required this.index,
+    required this.onChanged,
+    this.showProfileDot = false,
+  });
   final int index;
   final ValueChanged<int> onChanged;
+  final bool showProfileDot;
 
   static const items = <(IconData, String)>[
     (Icons.monitor_outlined, '一起看'),
@@ -512,8 +518,20 @@ class CapsuleTabBar extends StatelessWidget {
       destinations: [
         for (var i = 0; i < items.length; i++)
           NavigationDestination(
-            icon: Icon(items[i].$1),
-            selectedIcon: Icon(filledItems[i]),
+            icon: i == 3 && showProfileDot
+                ? Badge(
+                    smallSize: 8,
+                    backgroundColor: const Color(0xFFEF4444),
+                    child: Icon(items[i].$1),
+                  )
+                : Icon(items[i].$1),
+            selectedIcon: i == 3 && showProfileDot
+                ? Badge(
+                    smallSize: 8,
+                    backgroundColor: const Color(0xFFEF4444),
+                    child: Icon(filledItems[i]),
+                  )
+                : Icon(filledItems[i]),
             label: items[i].$2,
           ),
       ],

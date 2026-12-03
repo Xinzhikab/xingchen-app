@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../session.dart';
 import '../theme.dart';
+import '../update_service.dart';
 import '../widgets.dart';
 import 'admin.dart';
 import 'couple_stats.dart';
@@ -1090,44 +1091,92 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   endIndent: 16,
                   color: P.line.withValues(alpha: 0.45),
                 ),
-                InkWell(
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const UpdateScreen()),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: P.surfaceHigh,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Icon(Icons.system_update_rounded,
-                              size: 20, color: P.ink2),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('检查更新', style: T2.rowTitle),
-                              const SizedBox(height: 2),
-                              Text(
-                                '查看更新日志与在线下载安装新版本',
-                                style: t(11.5,
-                                    w: FontWeight.w500, color: P.ink3),
+                ListenableBuilder(
+                  listenable: UpdateService.I,
+                  builder: (context, _) {
+                    final u = UpdateService.I;
+                    final latest = u.latestRelease;
+                    final hasNew = u.hasUpdate && latest != null;
+                    return InkWell(
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute(
+                            builder: (_) => const UpdateScreen()),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                        child: Row(
+                          children: [
+                            Badge(
+                              isLabelVisible: hasNew,
+                              smallSize: 8,
+                              backgroundColor: const Color(0xFFEF4444),
+                              child: Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: hasNew
+                                      ? P.primary.withValues(alpha: 0.14)
+                                      : P.surfaceHigh,
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  Icons.system_update_rounded,
+                                  size: 20,
+                                  color: hasNew ? P.primary : P.ink2,
+                                ),
                               ),
-                            ],
-                          ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Text('检查更新', style: T2.rowTitle),
+                                      if (hasNew) ...[
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 7, vertical: 2),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFEF4444)
+                                                .withValues(alpha: 0.14),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            'NEW v${latest.version}',
+                                            style: t(
+                                              10.5,
+                                              w: FontWeight.w800,
+                                              color: const Color(0xFFDC2626),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    hasNew
+                                        ? '发现新版本 v${latest.version} · 点击在线下载升级'
+                                        : (u.currentVersion.isNotEmpty
+                                            ? '当前 v${u.currentVersion} · 查看更新日志与在线升级'
+                                            : '查看更新日志与在线下载安装新版本'),
+                                    style: t(11.5,
+                                        w: FontWeight.w500, color: P.ink3),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(Icons.chevron_right_rounded,
+                                size: 20, color: P.ink3),
+                          ],
                         ),
-                        Icon(Icons.chevron_right_rounded,
-                            size: 20, color: P.ink3),
-                      ],
-                    ),
-                  ),
+                      ),
+                    );
+                  },
                 ),
               ],
             ),

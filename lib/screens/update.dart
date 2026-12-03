@@ -44,6 +44,9 @@ class _UpdateScreenState extends State<UpdateScreen> {
   @override
   void initState() {
     super.initState();
+    if (UpdateService.I.releases.isNotEmpty) {
+      _releases = UpdateService.I.releases;
+    }
     unawaited(_check());
   }
 
@@ -304,7 +307,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
                         TextButton(
                           onPressed: () async {
                             await svc.clearDownloadedApk(latest);
-                            if (mounted) {
+                            if (context.mounted) {
                               setState(() => _downloadedPath = null);
                               showToast(context, '已清理本地安装包缓存');
                             }
@@ -364,16 +367,32 @@ class _UpdateScreenState extends State<UpdateScreen> {
                     const SizedBox(height: 10),
                     Row(
                       children: [
-                        FilterChip(
-                          label: const Text('国内加速下载'),
-                          selected: svc.useMirror,
-                          onSelected: (v) async {
-                            await svc.setUseMirror(v);
-                            if (mounted) setState(() {});
-                          },
-                          visualDensity: VisualDensity.compact,
+                        Expanded(
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              FilterChip(
+                                label: const Text('国内加速下载'),
+                                selected: svc.useMirror,
+                                onSelected: (v) async {
+                                  await svc.setUseMirror(v);
+                                  if (mounted) setState(() {});
+                                },
+                                visualDensity: VisualDensity.compact,
+                              ),
+                              FilterChip(
+                                label: const Text('启动自动检测'),
+                                selected: svc.autoCheckEnabled,
+                                onSelected: (v) async {
+                                  await svc.setAutoCheckEnabled(v);
+                                  if (mounted) setState(() {});
+                                },
+                                visualDensity: VisualDensity.compact,
+                              ),
+                            ],
+                          ),
                         ),
-                        const Spacer(),
                         TextButton.icon(
                           onPressed: () => svc.openUrl(
                             latest?.htmlUrl.isNotEmpty == true
@@ -381,7 +400,7 @@ class _UpdateScreenState extends State<UpdateScreen> {
                                 : 'https://github.com/${UpdateService.defaultRepo}/releases',
                           ),
                           icon: const Icon(Icons.open_in_new_rounded, size: 15),
-                          label: const Text('GitHub 发布页'),
+                          label: const Text('发布页'),
                         ),
                       ],
                     ),
@@ -532,6 +551,335 @@ class _UpdateScreenState extends State<UpdateScreen> {
         text,
         textAlign: TextAlign.center,
         style: t(12, w: FontWeight.w700, color: fg),
+      ),
+    );
+  }
+}
+
+/// 启动静默检测到新版本时弹出的应用内升级弹窗（支持弹窗内一键下载进度与直接调起安装器）
+Future<void> showUpdateAvailableDialog(
+  BuildContext context,
+  AppReleaseInfo release,
+) async {
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => _UpdatePromptDialog(release: release),
+  );
+}
+
+class _UpdatePromptDialog extends StatefulWidget {
+  const _UpdatePromptDialog({required this.release});
+
+  final AppReleaseInfo release;
+
+  @override
+  State<_UpdatePromptDialog> createState() => _UpdatePromptDialogState();
+}
+
+class _UpdatePromptDialogState extends State<_UpdatePromptDialog> {
+  String? _downloadedPath;
+  bool _downloading = false;
+  int _received = 0;
+  int _total = 0;
+  double _speedBps = 0;
+  DateTime? _lastTickAt;
+  int _lastTickBytes = 0;
+  CancelToken? _cancelToken;
+
+  @override
+  void initState() {
+    super.initState();
+    _total = widget.release.apkSize;
+    unawaited(_checkLocalCache());
+  }
+
+  @override
+  void dispose() {
+    _cancelToken?.cancel('dialog_disposed');
+    super.dispose();
+  }
+
+  Future<void> _checkLocalCache() async {
+    final f = await UpdateService.I.findDownloadedApk(widget.release);
+    if (mounted && f != null) {
+      setState(() => _downloadedPath = f.path);
+    }
+  }
+
+  Future<void> _startDownload() async {
+    if (_downloading) return;
+    final token = CancelToken();
+    _cancelToken = token;
+    _lastTickAt = DateTime.now();
+    _lastTickBytes = 0;
+    setState(() {
+      _downloading = true;
+      _received = 0;
+      _total = widget.release.apkSize;
+      _speedBps = 0;
+    });
+
+    final res = await UpdateService.I.downloadApk(
+      widget.release,
+      cancelToken: token,
+      onProgress: (rec, tot) {
+        if (!mounted) return;
+        final now = DateTime.now();
+        final prev = _lastTickAt;
+        if (prev != null) {
+          final ms = now.difference(prev).inMilliseconds;
+          if (ms >= 300) {
+            final delta = rec - _lastTickBytes;
+            if (delta >= 0) _speedBps = delta * 1000.0 / ms;
+            _lastTickAt = now;
+            _lastTickBytes = rec;
+            setState(() {
+              _received = rec;
+              if (tot > 0) _total = tot;
+            });
+          }
+        }
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _downloading = false;
+      _cancelToken = null;
+      if (res.path != null) {
+        _downloadedPath = res.path;
+        _received = _total;
+      }
+    });
+
+    if (res.cancelled) {
+      showToast(context, '已取消下载');
+      return;
+    }
+    if (res.path == null) {
+      showToast(context, res.error.isEmpty ? '下载失败' : res.error);
+      return;
+    }
+    showToast(context, '下载完成，正在调起安装器');
+    await _install(res.path!);
+  }
+
+  Future<void> _install(String path) async {
+    final res = await UpdateService.I.installApk(path);
+    if (!mounted) return;
+    if (res.needPermission) {
+      showToast(context, '请允许「安装未知应用」权限后返回再点「立即安装」');
+      return;
+    }
+    if (!res.ok) {
+      showToast(context, res.error.isEmpty ? '无法调起系统安装器' : res.error);
+    }
+  }
+
+  String _fmtBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.release;
+    final svc = UpdateService.I;
+    final notes = UpdateService.formatSummaryNotes(r.body);
+    final progress = _total > 0 ? (_received / _total).clamp(0.0, 1.0) : null;
+
+    return PopScope(
+      canPop: !_downloading,
+      child: Dialog(
+        backgroundColor: P.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Image.asset(
+                      'assets/app_icon.png',
+                      width: 44,
+                      height: 44,
+                      fit: BoxFit.cover,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              '发现新版本',
+                              style: t(16.5, w: FontWeight.w800, color: P.ink),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: P.primary.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'v${r.version}',
+                                style: t(11.5,
+                                    w: FontWeight.w800, color: P.primary),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          r.apkSize > 0
+                              ? '当前 v${svc.currentVersion} → v${r.version} · ${_fmtBytes(r.apkSize)}'
+                              : '当前 v${svc.currentVersion} → v${r.version}',
+                          style: T2.tabular(
+                            t(11.5, w: FontWeight.w500, color: P.ink3),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (!_downloading)
+                    TextButton(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const UpdateScreen(),
+                          ),
+                        );
+                      },
+                      style: TextButton.styleFrom(
+                        minimumSize: Size.zero,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 6),
+                      ),
+                      child: Text('详情',
+                          style: t(12, w: FontWeight.w600, color: P.ink3)),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 220),
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: P.bg,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: SingleChildScrollView(
+                    child: Text(
+                      notes,
+                      style: t(12.5,
+                          w: FontWeight.w500, color: P.ink2, height: 1.55),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              if (_downloading) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 7,
+                    backgroundColor: P.surfaceAlt,
+                    color: P.primary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Text(
+                      _total > 0
+                          ? '${_fmtBytes(_received)} / ${_fmtBytes(_total)}'
+                          : _fmtBytes(_received),
+                      style: T2.tabular(
+                          t(11.5, w: FontWeight.w600, color: P.ink2)),
+                    ),
+                    const Spacer(),
+                    Text(
+                      _speedBps > 0
+                          ? '${_fmtBytes(_speedBps.round())}/s'
+                          : '正在加速连接…',
+                      style: T2.tabular(
+                          t(11.5, w: FontWeight.w600, color: P.primary)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                OutlinedButton(
+                  onPressed: () => _cancelToken?.cancel('user_cancel'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 44),
+                    shape: const StadiumBorder(),
+                  ),
+                  child: const Text('取消下载'),
+                ),
+              ] else ...[
+                FilledButton.icon(
+                  onPressed: _downloadedPath != null
+                      ? () => _install(_downloadedPath!)
+                      : (r.hasApk
+                          ? _startDownload
+                          : () => svc.openUrl(r.htmlUrl)),
+                  icon: Icon(
+                    _downloadedPath != null
+                        ? Icons.install_mobile_rounded
+                        : Icons.download_rounded,
+                    size: 18,
+                  ),
+                  label: Text(
+                    _downloadedPath != null
+                        ? '立即安装 v${r.version}'
+                        : '立即更新 v${r.version}',
+                  ),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(double.infinity, 46),
+                    shape: const StadiumBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextButton(
+                        onPressed: () async {
+                          await svc.ignoreVersion(r.version);
+                          if (context.mounted) Navigator.of(context).pop();
+                        },
+                        child: Text('忽略此版本',
+                            style: t(12.5, w: FontWeight.w500, color: P.ink3)),
+                      ),
+                    ),
+                    Expanded(
+                      child: TextButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: Text('稍后再说',
+                            style: t(12.5, w: FontWeight.w600, color: P.ink2)),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

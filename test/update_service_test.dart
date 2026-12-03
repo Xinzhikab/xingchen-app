@@ -54,5 +54,48 @@ void main() {
       final direct = UpdateService.buildDownloadUrls(url, mirror: false);
       expect(direct, [url]);
     });
+
+    test('parseReleasesAtomXml parses entries and synthesizes APK download URL', () {
+      const atom = '''
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <updated>2026-12-03T07:47:03Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/Xinzhikab/xingchen-app/releases/tag/v3.8.12"/>
+    <title>星辰 v3.8.12</title>
+    <content type="html">&lt;h2&gt;星辰 v3.8.12&lt;/h2&gt;
+&lt;ul&gt;&lt;li&gt;新增远程触控与打字&lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;下载下方 &lt;strong&gt;XingChen-v3.8.12-arm64.apk&lt;/strong&gt;&lt;/p&gt;</content>
+  </entry>
+</feed>''';
+
+      final list = UpdateService.parseReleasesAtomXml(atom);
+      expect(list.length, 1);
+      final r = list.first;
+      expect(r.tagName, 'v3.8.12');
+      expect(r.version, '3.8.12');
+      expect(r.name, '星辰 v3.8.12');
+      expect(r.apkName, 'XingChen-v3.8.12-arm64.apk');
+      expect(
+        r.apkUrl,
+        'https://github.com/Xinzhikab/xingchen-app/releases/download/v3.8.12/XingChen-v3.8.12-arm64.apk',
+      );
+      expect(r.body, contains('新增远程触控与打字'));
+    });
+
+    test('formatSummaryNotes cleans Markdown headers and strips Full Changelog', () {
+      const md = '''
+## 星辰 v3.8.13
+### ✨ 本次更新
+- **应用内自动更新**：启动静默检测 + 红点提醒
+- `releases.atom` 零限流兜底
+**Full Changelog**: https://github.com/Xinzhikab/xingchen-app/compare/v3.8.12...v3.8.13
+''';
+      final summary = UpdateService.formatSummaryNotes(md);
+      expect(summary, isNot(contains('Full Changelog')));
+      expect(summary, isNot(contains('## 星辰')));
+      expect(summary, contains('• 应用内自动更新：启动静默检测 + 红点提醒'));
+      expect(summary, contains('• releases.atom 零限流兜底'));
+    });
   });
 }
