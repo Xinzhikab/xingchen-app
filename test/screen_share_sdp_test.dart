@@ -50,6 +50,22 @@ void main() {
           'a=rtpmap:111 opus/48000/2\r\n';
       expect(VoiceService.boostScreenShareSdp(audioOnly), equals(audioOnly));
     });
+
+    test('preferH264VideoSdp places H264 High Profile ahead of Baseline and VP8', () {
+      const sdp = 'v=0\r\n'
+          'm=video 9 UDP/TLS/RTP/SAVPF 96 98 99 100 101\r\n'
+          'a=rtpmap:96 VP8/90000\r\n'
+          'a=rtpmap:98 H264/90000\r\n'
+          'a=fmtp:98 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n'
+          'a=rtpmap:99 rtx/90000\r\n'
+          'a=fmtp:99 apt=98\r\n'
+          'a=rtpmap:100 H264/90000\r\n'
+          'a=fmtp:100 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f\r\n'
+          'a=rtpmap:101 rtx/90000\r\n'
+          'a=fmtp:101 apt=100\r\n';
+      final out = VoiceService.preferH264VideoSdp(sdp);
+      expect(out, contains('m=video 9 UDP/TLS/RTP/SAVPF 100 101 98 99 96\r\n'));
+    });
   });
 
   group('VoiceService.mapRemoteVideoPoint', () {

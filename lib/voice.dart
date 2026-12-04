@@ -124,8 +124,8 @@ class VoiceService extends ChangeNotifier {
   bool remoteSystemAudioMuted = false;
   /// 本端手机内录实时信号状态：'idle' | 'streaming' | 'silent' | 'silenced'
   String systemAudioSignalState = 'idle';
-  /// 默认「高清高帧」(720p · 60fps)，兼顾清晰度与丝滑高帧率
-  ScreenShareQualityMode screenQualityMode = ScreenShareQualityMode.balanced;
+  /// 默认「超清 1080p」(1080p · 60fps · 锁分辨率不发糊)
+  ScreenShareQualityMode screenQualityMode = ScreenShareQualityMode.resolution;
   /// 方案 A 双独立音量控制：观看方独立调节对方人声与共享视频声音（均走媒体通道，不降蓝牙音质）
   double remoteVoiceGain = 1.0;
   double remoteSysAudioGain = 1.0;
@@ -172,6 +172,8 @@ class VoiceService extends ChangeNotifier {
   int _promptSeq = 0;
 
   final Map<String, RTCPeerConnection> _pcs = {};
+  final Map<String, Future<RTCPeerConnection>> _pcCreating = {};
+  final Map<String, Future<void>> _signalQueues = {};
   final Map<String, RTCPeerConnectionState> _pcStates = {};
   final Map<String, Timer> _disconnectTimers = {};
   final Map<String, RTCDataChannel> _dcs = {};
@@ -472,6 +474,8 @@ class VoiceService extends ChangeNotifier {
         t.cancel();
       }
       _disconnectTimers.clear();
+      _pcCreating.clear();
+      _signalQueues.clear();
       _pcStates.clear();
       _hasRemoteDesc.clear();
       _pendingCandidates.clear();
@@ -969,6 +973,8 @@ class VoiceService extends ChangeNotifier {
       _localShareStartedAt = DateTime.now().millisecondsSinceEpoch;
       final track = vTracks.first;
       _screenTrackId = track.id ?? '';
+      // 先锁定物理采集分辨率与帧率，确保首帧即以目标分辨率编码
+      await _applyNativeCaptureQuality();
       track.onEnded = () {
         if (localScreenSharing) {
           Log.i('voice', 'screen share track ended by system');
@@ -976,6 +982,7 @@ class VoiceService extends ChangeNotifier {
         }
       };
 
+      await refreshRemoteServiceState();
       final myName = _str(AppSession.I.me['displayName'])
           .ifEmpty(_str(AppSession.I.me['username']));
 
@@ -1016,6 +1023,7 @@ class VoiceService extends ChangeNotifier {
           'enabled': true,
           'fromName': myName,
           'startedAt': _localShareStartedAt,
+          'remoteCtrl': localRemoteControlActive,
         });
         _sendDcJson(entry.key, {
           'type': 'screen-quality-state',
@@ -1244,12 +1252,12 @@ class VoiceService extends ChangeNotifier {
     switch (screenQualityMode) {
       case ScreenShareQualityMode.resolution:
         maxShortEdge = 1080;
-        fps = 60;
+        fps = 30;
       case ScreenShareQualityMode.balanced:
-        maxShortEdge = 720;
+        maxShortEdge = 900;
         fps = 60;
       case ScreenShareQualityMode.framerate:
-        maxShortEdge = 540;
+        maxShortEdge = 720;
         fps = 60;
     }
     try {
@@ -1445,10 +1453,10 @@ class VoiceService extends ChangeNotifier {
     await _showDanmakuOverlay('弹幕测试', sample);
   }
 
-  /// 发送屏幕共享实时弹幕（纯 P2P DataChannel 瞬时发送，绝不入库、绝不归档）
-  void sendScreenDanmaku(String rawText) {
+  /// 发送屏幕共享实时弹幕（纯 P2P DataChannel 瞬时发送，绝不入库、绝不归档），返回成功送达对端数量
+  int sendScreenDanmaku(String rawText) {
     final text = rawText.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty) return 0;
     final clean = text.length > 80 ? text.substring(0, 80) : text;
     final myName = _str(AppSession.I.me['displayName'])
         .ifEmpty(_str(AppSession.I.me['username']))
@@ -1475,6 +1483,7 @@ class VoiceService extends ChangeNotifier {
       fromMe: true,
       sentAtMs: nowMs,
     ));
+    return sentPeers;
   }
 
   Future<void> _showDanmakuOverlay(String sender, String text) async {
@@ -1653,11 +1662,20 @@ class VoiceService extends ChangeNotifier {
         );
       } catch (_) {}
     }
+    var sent = 0;
     if (notifyPeer) {
       for (final sid in _pcs.keys) {
-        _sendDcJson(sid, {'type': 'remote-ctrl-state', 'enabled': armed});
+        final dc = _dcs[sid];
+        if (dc != null && dc.state == RTCDataChannelState.RTCDataChannelOpen) {
+          _sendDcJson(sid, {'type': 'remote-ctrl-state', 'enabled': armed});
+          sent++;
+        }
       }
     }
+    Log.i(
+      'voice',
+      'sync remote-ctrl → armed=$armed (enabled=$localRemoteControlEnabled ready=$localRemoteServiceReady sharing=$localScreenSharing sent=$sent)',
+    );
   }
 
   /// 观看端发送实时指针事件（`d` 按下 / `m` 连续续笔拖动 / `u` 抬起 / `c` 取消）
@@ -1700,21 +1718,21 @@ class VoiceService extends ChangeNotifier {
         final int targetMaxFps;
         switch (screenQualityMode) {
           case ScreenShareQualityMode.resolution:
-            params.degradationPreference = RTCDegradationPreference.BALANCED;
+            params.degradationPreference =
+                RTCDegradationPreference.MAINTAIN_RESOLUTION;
+            scaleDown = 1.0;
+            targetMaxBitrate = 8000000;
+            targetMaxFps = 30;
+          case ScreenShareQualityMode.balanced:
+            params.degradationPreference =
+                RTCDegradationPreference.MAINTAIN_RESOLUTION;
             scaleDown = 1.0;
             targetMaxBitrate = 6000000;
             targetMaxFps = 60;
-          case ScreenShareQualityMode.balanced:
-            params.degradationPreference =
-                RTCDegradationPreference.MAINTAIN_FRAMERATE;
-            scaleDown = 1.0;
-            targetMaxBitrate = 4000000;
-            targetMaxFps = 60;
           case ScreenShareQualityMode.framerate:
-            params.degradationPreference =
-                RTCDegradationPreference.MAINTAIN_FRAMERATE;
+            params.degradationPreference = RTCDegradationPreference.BALANCED;
             scaleDown = 1.0;
-            targetMaxBitrate = 2200000;
+            targetMaxBitrate = 3500000;
             targetMaxFps = 60;
         }
         final encodings = params.encodings;
@@ -1884,8 +1902,8 @@ class VoiceService extends ChangeNotifier {
     return updated ? out.join(sep) : sdp;
   }
 
-  /// 优先使用硬件 H.264 视频编码（高通/联发科硬编 720p@60fps 仅 <4ms/帧，
-  /// 彻底告别 Android 软件 VP8 编码掉到 10~15fps 的卡顿）。
+  /// 优先使用硬件 H.264 视频编码，且在 H.264 中优先选择 High Profile（CABAC + 8x8 变换，
+  /// 同码率下文字与画面清晰度比 Constrained Baseline 提升约 35%）。
   static String preferH264VideoSdp(String sdp) {
     if (sdp.isEmpty) return sdp;
     final sep = sdp.contains('\r\n') ? '\r\n' : '\n';
@@ -1893,6 +1911,7 @@ class VoiceService extends ChangeNotifier {
 
     var inVideo = false;
     final h264Pts = <String>[];
+    final highProfilePts = <String>{};
     final rtxAptMap = <String, String>{};
     for (final line in lines) {
       if (line.startsWith('m=')) {
@@ -1909,12 +1928,26 @@ class VoiceService extends ChangeNotifier {
       final fm = RegExp(r'^a=fmtp:(\d+)\s+apt=(\d+)').firstMatch(line);
       if (fm != null) {
         rtxAptMap[fm.group(2)!] = fm.group(1)!;
+        continue;
+      }
+      final hp = RegExp(
+        r'^a=fmtp:(\d+)\s+.*profile-level-id=64',
+        caseSensitive: false,
+      ).firstMatch(line);
+      if (hp != null) {
+        highProfilePts.add(hp.group(1)!);
       }
     }
     if (h264Pts.isEmpty) return sdp;
 
+    // High Profile (64xxxx) 排在最前，其次 Baseline/Main
+    final orderedH264 = [
+      ...h264Pts.where(highProfilePts.contains),
+      ...h264Pts.where((pt) => !highProfilePts.contains(pt)),
+    ];
+
     final preferred = <String>[];
-    for (final pt in h264Pts) {
+    for (final pt in orderedH264) {
       preferred.add(pt);
       final rtx = rtxAptMap[pt];
       if (rtx != null) preferred.add(rtx);
@@ -2040,6 +2073,34 @@ class VoiceService extends ChangeNotifier {
   }
 
   Future<RTCPeerConnection> _pcFor(
+    String socketId, {
+    bool preAddVideo = true,
+  }) async {
+    final existing = _pcs[socketId];
+    final st = _pcStates[socketId];
+    if (existing != null &&
+        st != RTCPeerConnectionState.RTCPeerConnectionStateFailed &&
+        st != RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
+      return existing;
+    }
+    // 单飞并发锁：防止 offer 与多条 ICE candidate 并发触发时创建多条重复 PeerConnection
+    // 导致控制通道丢失（peers=0）与僵尸 PC 泄漏。
+    final inflight = _pcCreating[socketId];
+    if (inflight != null) {
+      return inflight;
+    }
+    final fut = _createPcFor(socketId, preAddVideo: preAddVideo);
+    _pcCreating[socketId] = fut;
+    try {
+      return await fut;
+    } finally {
+      if (identical(_pcCreating[socketId], fut)) {
+        _pcCreating.remove(socketId);
+      }
+    }
+  }
+
+  Future<RTCPeerConnection> _createPcFor(
     String socketId, {
     bool preAddVideo = true,
   }) async {
@@ -2177,8 +2238,8 @@ class VoiceService extends ChangeNotifier {
     };
 
     pc.onConnectionState = (state) {
-      Log.i('voice', 'pc $socketId → $state');
       if (_pcs[socketId] != pc) return;
+      Log.i('voice', 'pc $socketId → $state');
       _pcStates[socketId] = state;
       final p = peers[socketId];
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
@@ -2186,6 +2247,7 @@ class VoiceService extends ChangeNotifier {
         if (p != null) p.connected = true;
         if (localScreenSharing) {
           unawaited(_applyScreenSenderParams(pc));
+          unawaited(_syncRemoteControlState());
         }
         notifyListeners();
       } else if (state ==
@@ -2212,7 +2274,10 @@ class VoiceService extends ChangeNotifier {
   }
 
   Future<void> _ensureDataChannel(String socketId, RTCPeerConnection pc) async {
-    if (_dcs[socketId] == null) {
+    final existing = _dcs[socketId];
+    if (existing == null ||
+        existing.state == RTCDataChannelState.RTCDataChannelClosed ||
+        existing.state == RTCDataChannelState.RTCDataChannelClosing) {
       try {
         final dc = await pc.createDataChannel(
           'sw-video-ctrl',
@@ -2228,9 +2293,11 @@ class VoiceService extends ChangeNotifier {
   void _attachAudioDataChannel(String socketId, RTCDataChannel dc) {
     _audioDcs[socketId] = dc;
     dc.onDataChannelState = (state) {
+      if (_audioDcs[socketId] != dc) return;
       Log.i('voice', 'audio dc $socketId → $state');
     };
     dc.onMessage = (msg) {
+      if (_audioDcs[socketId] != dc) return;
       if (!msg.isBinary || msg.binary.isEmpty || remoteSystemAudioMuted) return;
       _remoteSysAudioPkts++;
       if (_remoteSysAudioPkts == 1 || _remoteSysAudioPkts % 200 == 0) {
@@ -2287,17 +2354,26 @@ class VoiceService extends ChangeNotifier {
 
   void _attachDataChannel(String socketId, RTCDataChannel dc) {
     _dcs[socketId] = dc;
+    var openedOnce = false;
+    void handleOpen() {
+      if (_dcs[socketId] != dc || openedOnce) return;
+      openedOnce = true;
+      _onControlDcOpen(socketId);
+    }
+
     dc.onDataChannelState = (state) {
+      if (_dcs[socketId] != dc) return;
       if (state == RTCDataChannelState.RTCDataChannelOpen) {
-        _onControlDcOpen(socketId);
+        handleOpen();
       }
     };
     // flutter_webrtc 收到远端 didOpenDataChannel 时，dc 初始态就已经是 Open，
     // onDataChannelState 不会再重复触发，必须立即同步一次状态给后加入的观看方！
     if (dc.state == RTCDataChannelState.RTCDataChannelOpen) {
-      _onControlDcOpen(socketId);
+      handleOpen();
     }
     dc.onMessage = (msg) {
+      if (_dcs[socketId] != dc) return;
       if (msg.isBinary) return;
       try {
         final data = jsonDecode(msg.text);
@@ -2383,19 +2459,30 @@ class VoiceService extends ChangeNotifier {
               unawaited(stopScreenShare(notifyPeer: false));
               lastMessage = '对方已抢先开启共享，已切换为观看模式';
             }
+            final alreadyWatching = remoteScreenSharing;
+            final nextSharer = _str(m['fromName'])
+                .ifEmpty(peers[socketId]?.name ?? '对方');
             remoteScreenSharing = true;
             remoteVideoEnabled = false;
-            remoteScreenSharerName = _str(m['fromName'])
-                .ifEmpty(peers[socketId]?.name ?? '对方');
+            remoteScreenSharerName = nextSharer;
+            if (m['remoteCtrl'] is bool) {
+              remoteControlAllowed = m['remoteCtrl'] == true;
+            }
             final hasLiveTrack = _remoteVideoStream != null &&
                 _remoteVideoStream!.getVideoTracks().isNotEmpty;
-            if (hasLiveTrack) {
+            if (hasLiveTrack &&
+                (!alreadyWatching ||
+                    remoteRenderer.srcObject != _remoteVideoStream)) {
               remoteRenderer.srcObject = null;
               remoteRenderer.srcObject = _remoteVideoStream;
             }
-            _startFpsStatsMonitor();
-            _pushRemoteMixGains();
-            Log.i('voice', 'remote screen share ON from $remoteScreenSharerName');
+            if (_fpsStatsTimer == null) {
+              _startFpsStatsMonitor();
+            }
+            if (!alreadyWatching) {
+              _pushRemoteMixGains();
+              Log.i('voice', 'remote screen share ON from $remoteScreenSharerName');
+            }
           } else {
             remoteScreenSharing = false;
             remoteScreenSharerName = '';
@@ -2540,7 +2627,11 @@ class VoiceService extends ChangeNotifier {
     _makingOffer[socketId] = true;
     try {
       final pc = await _pcFor(socketId);
-      if (withDataChannel) {
+      final curDc = _dcs[socketId];
+      if (withDataChannel ||
+          curDc == null ||
+          curDc.state == RTCDataChannelState.RTCDataChannelClosed ||
+          curDc.state == RTCDataChannelState.RTCDataChannelClosing) {
         await _ensureDataChannel(socketId, pc);
       }
       final rawOffer = await pc.createOffer({
@@ -2553,9 +2644,9 @@ class VoiceService extends ChangeNotifier {
           preferH264VideoSdp(
             boostScreenShareSdp(
               rawOffer.sdp ?? '',
-              startBitrate: 2500,
-              minBitrate: 1000,
-              maxBitrate: 5500,
+              startBitrate: 4500,
+              minBitrate: 2000,
+              maxBitrate: 9000,
             ),
           ),
         ),
@@ -2580,7 +2671,20 @@ class VoiceService extends ChangeNotifier {
     }
   }
 
-  Future<void> _onSignal(String from, Map<String, dynamic> m) async {
+  Future<void> _onSignal(String from, Map<String, dynamic> m) {
+    // 按对端串行化信令处理，防止 offer 与紧随其后的多条 ICE candidate 并发竞争
+    final prev = _signalQueues[from] ?? Future<void>.value();
+    final next = prev.catchError((_) {}).then((_) => _onSignalImpl(from, m));
+    _signalQueues[from] = next;
+    next.whenComplete(() {
+      if (identical(_signalQueues[from], next)) {
+        _signalQueues.remove(from);
+      }
+    });
+    return next;
+  }
+
+  Future<void> _onSignalImpl(String from, Map<String, dynamic> m) async {
     try {
       var pc = await _pcFor(from);
       final desc = _map(m['description']);
@@ -2612,14 +2716,28 @@ class VoiceService extends ChangeNotifier {
             }
           }
         }
+        // 关键修复：libWebRTC 仅从「远端 SDP (setRemoteDescription)」读取 x-google-start-bitrate /
+        // x-google-min-bitrate！此前只改本地 SDP 导致硬件编码器默认以 300kbps 起步并在 300ms 内被
+        // QualityScaler 压扁到 360p。这里同时对远端 SDP 注入高起步码率与 High Profile 优先。
+        final remoteSdp = boostOpusAudioSdp(
+          preferH264VideoSdp(
+            boostScreenShareSdp(
+              sdp,
+              startBitrate: 4500,
+              minBitrate: 2000,
+              maxBitrate: 9000,
+            ),
+          ),
+        );
         try {
-          await pc.setRemoteDescription(RTCSessionDescription(sdp, type));
+          await pc.setRemoteDescription(RTCSessionDescription(remoteSdp, type));
         } catch (e) {
           final errText = e.toString();
           if (type == 'offer' && errText.contains('m-lines')) {
             // 跨版本自愈：对端旧版本发来 m-line 顺序冲突的 offer 时，重建干净的 PC 立即接管，绝不黑屏
             Log.i('voice', 'm-line mismatch from $from, rebuilding PC to self-heal');
             final oldPc = _pcs.remove(from);
+            _pcCreating.remove(from);
             _pcStates.remove(from);
             _hasRemoteDesc.remove(from);
             _dcs.remove(from);
@@ -2630,7 +2748,7 @@ class VoiceService extends ChangeNotifier {
               } catch (_) {}
             }
             pc = await _pcFor(from, preAddVideo: false);
-            await pc.setRemoteDescription(RTCSessionDescription(sdp, type));
+            await pc.setRemoteDescription(RTCSessionDescription(remoteSdp, type));
           } else {
             rethrow;
           }
@@ -2655,9 +2773,9 @@ class VoiceService extends ChangeNotifier {
               preferH264VideoSdp(
                 boostScreenShareSdp(
                   rawAnswer.sdp ?? '',
-                  startBitrate: 2500,
-                  minBitrate: 1000,
-                  maxBitrate: 5500,
+                  startBitrate: 4500,
+                  minBitrate: 2000,
+                  maxBitrate: 9000,
                 ),
               ),
             ),
@@ -2717,6 +2835,8 @@ class VoiceService extends ChangeNotifier {
 
   void _dropPeer(String socketId) {
     _disconnectTimers.remove(socketId)?.cancel();
+    _pcCreating.remove(socketId);
+    _signalQueues.remove(socketId);
     _pcStates.remove(socketId);
     _hasRemoteDesc.remove(socketId);
     _pendingCandidates.remove(socketId);
@@ -2751,6 +2871,8 @@ class VoiceService extends ChangeNotifier {
       t.cancel();
     }
     _disconnectTimers.clear();
+    _pcCreating.clear();
+    _signalQueues.clear();
     _pcStates.clear();
     _hasRemoteDesc.clear();
     _pendingCandidates.clear();

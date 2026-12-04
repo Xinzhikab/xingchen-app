@@ -404,9 +404,11 @@ class SystemAudioBridge(
 
             try {
                 val setSc = cls.getMethod("setIsScreencast", Boolean::class.javaPrimitiveType)
-                setSc.invoke(videoSource, false)
+                // 30fps 原画超清档开启 screencast 模式：关闭摄像头 QualityScaler 激进降分辨率，
+                // 专为文字与 UI 锐度优化；60fps 高帧档切换 full-motion 解锁 60fps 硬编管线。
+                setSc.invoke(videoSource, targetFps <= 30)
             } catch (t: Throwable) {
-                Log.w(TAG, "VideoSource.setIsScreencast(false) err: $t")
+                Log.w(TAG, "VideoSource.setIsScreencast err: $t")
             }
 
             val shortSide = minOf(targetW, targetH)
