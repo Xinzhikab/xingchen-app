@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sw_app/live_service.dart';
 import 'package:sw_app/player/danmaku_sticker_store.dart';
 import 'package:sw_app/player/live_danmaku_client.dart';
 
@@ -126,6 +127,59 @@ void main() {
       expect(decoded.messages, hasLength(1));
       expect(decoded.messages.first.sender, '抖音老铁');
       expect(decoded.messages.first.text, '主播真厉害');
+    });
+
+    test('computeDouyinMsStub matches SimpleLive MD5 parameter layout', () {
+      const roomId = '7300000000000000001';
+      const uniqueId = '7311111111111111111';
+      final expected = LiveDanmakuClient.md5Hex(
+        'live_id=1,aid=6383,version_code=180800,webcast_sdk_version=1.3.0,'
+        'room_id=$roomId,sub_room_id=,sub_channel_id=,did_rule=3,'
+        'user_unique_id=$uniqueId,device_platform=web,device_type=,ac=,'
+        'identity=audience',
+      );
+      expect(LiveDanmakuClient.computeDouyinMsStub(roomId, uniqueId), expected);
+    });
+  });
+
+  group('Live danmaku shield words & SimpleLive sync', () {
+    test('matches plain keywords case-insensitively and /regex/ safely', () {
+      const words = ['广告', 'BOT', r'/^6{3,}$/', '/[unclosed/'];
+      expect(LiveDanmakuPrefs.matchShieldWords('加群看广告', words), isTrue);
+      expect(LiveDanmakuPrefs.matchShieldWords('hello bot!', words), isTrue);
+      expect(LiveDanmakuPrefs.matchShieldWords('66666', words), isTrue);
+      expect(LiveDanmakuPrefs.matchShieldWords('66', words), isFalse);
+      expect(LiveDanmakuPrefs.matchShieldWords('正常弹幕', words), isFalse);
+    });
+
+    test('extractShieldWordsFromBackupBytes parses SimpleLive JSON formats', () {
+      final simpleLiveBlocked = Uint8List.fromList(
+        utf8.encode(jsonEncode({
+          'data': ['刷屏', r'/^6+$/', '  刷屏  ', ''],
+        })),
+      );
+      expect(
+        LiveService.extractShieldWordsFromBackupBytes(simpleLiveBlocked),
+        ['刷屏', r'/^6+$/'],
+      );
+
+      final profileJson = Uint8List.fromList(
+        utf8.encode(jsonEncode({
+          'shieldList': ['违禁词', '机器人'],
+        })),
+      );
+      expect(
+        LiveService.extractShieldWordsFromBackupBytes(profileJson),
+        ['违禁词', '机器人'],
+      );
+
+      final rawArray = Uint8List.fromList(
+        utf8.encode(jsonEncode(['词A', '词B'])),
+      );
+      expect(
+        LiveService.extractShieldWordsFromBackupBytes(rawArray),
+        ['词A', '词B'],
+      );
     });
   });
 }

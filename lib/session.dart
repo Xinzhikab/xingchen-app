@@ -1641,7 +1641,7 @@ class AppSession extends ChangeNotifier {
     return resp;
   }
 
-  /// 发送聊天图片 / 表情包弹幕：POST /api/chat-image（multipart 字段 chatImage）
+  /// 发送聊天图片 / 表情包弹幕：POST /api/chat-image（服务端 multer 字段名为 image）
   /// `channel == 'danmaku'` 时服务端通过 `danmaku` 事件广播图片弹幕。
   Future<Map<String, dynamic>> sendChatImage(
     String? path, {
@@ -1685,7 +1685,8 @@ class AppSession extends ChangeNotifier {
       } else {
         return {'success': false, 'error': '没有读到图片内容'};
       }
-      form.files.add(MapEntry('chatImage', file));
+      // 服务端 /api/chat-image 的 multer 字段名固定为 'image'
+      form.files.add(MapEntry('image', file));
       final resp = await d.post(
         '/api/chat-image',
         data: form,
@@ -1700,6 +1701,8 @@ class AppSession extends ChangeNotifier {
       if (map['success'] != true) {
         lastError = (map['error'] ?? '图片发送失败（HTTP ${resp.statusCode}）')
             .toString();
+        Log.i('chat',
+            'sendChatImage 失败 HTTP=${resp.statusCode} channel=$channel name=$name err=$lastError');
         notifyListeners();
       }
       return map;
@@ -1709,6 +1712,7 @@ class AppSession extends ChangeNotifier {
           ? (data['error'] ?? data['message'] ?? '图片发送失败')
           : (e.message ?? '图片发送失败');
       lastError = msg.toString();
+      Log.i('chat', 'sendChatImage 异常 channel=$channel name=$name err=$lastError');
       notifyListeners();
       return {'success': false, 'error': lastError};
     }

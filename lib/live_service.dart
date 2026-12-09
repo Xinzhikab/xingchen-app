@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'log.dart';
+import 'player/live_danmaku_client.dart';
 
 /// 支持的直播平台（独立于影视点播通道）
 enum LivePlatform {
@@ -147,6 +148,8 @@ class LiveImportSummary {
     required this.douyinCount,
     required this.skippedOther,
     this.cookiesImported = false,
+    this.shieldWordsAdded = 0,
+    this.shieldWordsTotal = 0,
     this.sourceName = '',
   });
 
@@ -156,6 +159,8 @@ class LiveImportSummary {
   final int douyinCount;
   final int skippedOther;
   final bool cookiesImported;
+  final int shieldWordsAdded;
+  final int shieldWordsTotal;
   final String sourceName;
 
   int get totalImported => biliCount + douyinCount;
@@ -1695,6 +1700,8 @@ class LiveService {
             if (lower.endsWith('follow.json') ||
                 lower.endsWith('simple_live_profile.json') ||
                 lower.endsWith('simple_live_config.json') ||
+                lower.endsWith('blocked_word.json') ||
+                lower.endsWith('shield_list.json') ||
                 lower.endsWith('.zip')) {
               if (!discoveredFiles.contains(h)) discoveredFiles.add(h);
             }
@@ -1706,6 +1713,7 @@ class LiveService {
           'simple_live_backup.zip',
           'simple_live_profile.json',
           'follow.json',
+          'SimpleLive_blocked_word.json',
         ]) {
           final u = '$baseDir/$name';
           if (!discoveredFiles.contains(u)) discoveredFiles.add(u);
@@ -1716,9 +1724,10 @@ class LiveService {
         return (summary: null, error: lastAuthErr);
       }
 
-      // 优先尝试最可能包含 Simple Live 关注的备份文件
+      // 优先尝试最可能包含完整数据（关注+屏蔽词）的备份文件
       discoveredFiles.sort((a, b) => _davPriority(a).compareTo(_davPriority(b)));
 
+      LiveImportSummary? primary;
       for (final fileUrl in discoveredFiles) {
         final got = await _downloadWebDavBytes(fileUrl, headers);
         if (got.bytes == null || got.bytes!.isEmpty) continue;
@@ -1727,8 +1736,43 @@ class LiveService {
           filename: fileUrl.split('/').last,
         );
         if (res.summary != null) {
-          return res;
+          primary = res.summary;
+          break;
         }
+      }
+
+      // 若主文件未含屏蔽词（如单独的 follow.json），顺带再拉一次独立的 SimpleLive_blocked_word.json
+      if (primary != null && primary.shieldWordsTotal == 0) {
+        final base = primary;
+        for (final fileUrl in discoveredFiles) {
+          final low = fileUrl.toLowerCase();
+          if (!low.endsWith('blocked_word.json') &&
+              !low.endsWith('shield_list.json')) {
+            continue;
+          }
+          final got = await _downloadWebDavBytes(fileUrl, headers);
+          if (got.bytes == null || got.bytes!.isEmpty) continue;
+          final extraWords = extractShieldWordsFromBackupBytes(got.bytes!);
+          if (extraWords.isNotEmpty) {
+            final addedW = await LiveDanmakuPrefs.I.addShieldWords(extraWords);
+            primary = LiveImportSummary(
+              added: base.added,
+              updated: base.updated,
+              biliCount: base.biliCount,
+              douyinCount: base.douyinCount,
+              skippedOther: base.skippedOther,
+              cookiesImported: base.cookiesImported,
+              shieldWordsAdded: addedW,
+              shieldWordsTotal: extraWords.length,
+              sourceName: base.sourceName,
+            );
+            break;
+          }
+        }
+      }
+
+      if (primary != null) {
+        return (summary: primary, error: '');
       }
 
       return (
@@ -1807,12 +1851,14 @@ class LiveService {
     String filename = '',
   }) async {
     await ensureLoaded();
-    final parsed = parseSimpleLiveFollowBytes(bytes);
-    if (parsed.error.isNotEmpty) {
-      return (summary: null, error: parsed.error);
-    }
-    if (parsed.rooms.isEmpty && parsed.skippedOther == 0) {
-      return (summary: null, error: '备份文件中没有发现任何关注主播');
+    await LiveDanmakuPrefs.I.ensureLoaded();
+
+    final foundShields = extractShieldWordsFromBackupBytes(bytes);
+    var shieldWordsAdded = 0;
+    if (foundShields.isNotEmpty) {
+      shieldWordsAdded = await LiveDanmakuPrefs.I.addShieldWords(foundShields);
+      Log.i('live',
+          '从 Simple Live 备份同步屏蔽词 total=${foundShields.length} added=$shieldWordsAdded');
     }
 
     var cookiesImported = false;
@@ -1827,15 +1873,109 @@ class LiveService {
           '从备份包顺带导入了 Cookie（bili=${foundCookies.bili.isNotEmpty} douyin=${foundCookies.douyin.isNotEmpty}）');
     }
 
+    final parsed = parseSimpleLiveFollowBytes(bytes);
+    final hasFollows = parsed.rooms.isNotEmpty || parsed.skippedOther > 0;
+    if (!hasFollows) {
+      // 允许单独导入 SimpleLive_blocked_word.json（只有屏蔽词、无关注列表）
+      if (foundShields.isNotEmpty) {
+        return (
+          summary: LiveImportSummary(
+            added: 0,
+            updated: 0,
+            biliCount: 0,
+            douyinCount: 0,
+            skippedOther: 0,
+            cookiesImported: cookiesImported,
+            shieldWordsAdded: shieldWordsAdded,
+            shieldWordsTotal: foundShields.length,
+            sourceName: filename,
+          ),
+          error: '',
+        );
+      }
+      if (parsed.error.isNotEmpty) {
+        return (summary: null, error: parsed.error);
+      }
+      return (summary: null, error: '备份文件中没有发现任何关注主播或屏蔽词');
+    }
+
     final merged = await _mergeImportedFavorites(
       parsed.rooms,
       biliCount: parsed.biliCount,
       douyinCount: parsed.douyinCount,
       skippedOther: parsed.skippedOther,
       cookiesImported: cookiesImported,
+      shieldWordsAdded: shieldWordsAdded,
+      shieldWordsTotal: foundShields.length,
       sourceName: filename,
     );
     return (summary: merged, error: '');
+  }
+
+  /// 从 Simple Live 的 JSON 或 ZIP 备份中提取弹幕屏蔽词列表。
+  ///
+  /// 兼容格式：
+  ///   · `backup.zip` 中的 `SimpleLive_blocked_word.json`（`{"data": ["词1", "/regex/"]}`）；
+  ///   · 独立的 `SimpleLive_blocked_word.json` 或纯字符串数组 `["词1", "词2"]`；
+  ///   · 含 `shieldList` / `shieldWords` / `blockedWords` / `blocked_word` 字段的配置 JSON。
+  static List<String> extractShieldWordsFromBackupBytes(Uint8List bytes) {
+    final entries = <({String name, String content})>[];
+    if (bytes.length >= 4 && bytes[0] == 0x50 && bytes[1] == 0x4B) {
+      entries.addAll(_extractAllJsonEntriesFromZip(bytes));
+    } else {
+      try {
+        entries.add((name: '', content: utf8.decode(bytes)));
+      } catch (_) {}
+    }
+
+    final result = <String>[];
+    void addAllStrings(dynamic raw) {
+      if (raw is! List) return;
+      for (final item in raw) {
+        if (item is String) {
+          final w = item.trim();
+          if (w.isNotEmpty && !result.contains(w)) result.add(w);
+        }
+      }
+    }
+
+    for (final entry in entries) {
+      try {
+        final dec = jsonDecode(entry.content);
+        if (dec is List) {
+          if (dec.isNotEmpty && dec.every((e) => e is String)) {
+            addAllStrings(dec);
+          }
+          continue;
+        }
+        if (dec is! Map) continue;
+        final m = Map<String, dynamic>.from(dec);
+        final lowerName = entry.name.toLowerCase();
+        // SimpleLive_blocked_word.json 标准结构：{"data": ["词1", "/regex/"]}
+        if (m['data'] is List) {
+          final dataList = m['data'] as List;
+          final isShieldFile = lowerName.contains('blocked_word') ||
+              lowerName.contains('shield');
+          final allStrings =
+              dataList.isNotEmpty && dataList.every((e) => e is String);
+          if (isShieldFile || allStrings) {
+            addAllStrings(dataList);
+          }
+        }
+        for (final key in const [
+          'shieldList',
+          'shield_list',
+          'shieldWords',
+          'shield_words',
+          'blockedWords',
+          'blocked_words',
+          'blocked_word',
+        ]) {
+          addAllStrings(m[key]);
+        }
+      } catch (_) {}
+    }
+    return result;
   }
 
   /// 检查备份 JSON/ZIP 是否恰好带有 B站/抖音 Cookie 字段（official Simple Live 默认不写 Cookie）。
@@ -1895,7 +2035,12 @@ class LiveService {
     return '';
   }
 
-  static List<String> _extractAllJsonTextsFromZip(Uint8List bytes) {
+  static List<String> _extractAllJsonTextsFromZip(Uint8List bytes) =>
+      _extractAllJsonEntriesFromZip(bytes).map((e) => e.content).toList();
+
+  static List<({String name, String content})> _extractAllJsonEntriesFromZip(
+    Uint8List bytes,
+  ) {
     final bd = ByteData.sublistView(bytes);
     var eocdOffset = -1;
     final minStart = (bytes.length - 65557).clamp(0, bytes.length);
@@ -1910,7 +2055,7 @@ class LiveService {
     final cdOffset = bd.getUint32(eocdOffset + 16, Endian.little);
     var ptr = cdOffset;
     final end = (cdOffset + cdSize).clamp(0, bytes.length);
-    final out = <String>[];
+    final out = <({String name, String content})>[];
     while (ptr + 46 <= end &&
         bd.getUint32(ptr, Endian.little) == 0x02014b50) {
       final method = bd.getUint16(ptr + 10, Endian.little);
@@ -1937,7 +2082,9 @@ class LiveService {
             final plain = method == 0
                 ? slice
                 : (method == 8 ? ZLibCodec(raw: true).decode(slice) : null);
-            if (plain != null) out.add(utf8.decode(plain));
+            if (plain != null) {
+              out.add((name: name, content: utf8.decode(plain)));
+            }
           } catch (_) {}
         }
       }
@@ -2201,6 +2348,8 @@ class LiveService {
     required int douyinCount,
     required int skippedOther,
     bool cookiesImported = false,
+    int shieldWordsAdded = 0,
+    int shieldWordsTotal = 0,
     required String sourceName,
   }) async {
     var added = 0;
@@ -2240,6 +2389,8 @@ class LiveService {
       douyinCount: douyinCount,
       skippedOther: skippedOther,
       cookiesImported: cookiesImported,
+      shieldWordsAdded: shieldWordsAdded,
+      shieldWordsTotal: shieldWordsTotal,
       sourceName: sourceName,
     );
   }
@@ -2329,8 +2480,11 @@ class LiveService {
     bool includeFavorites = true,
     bool includeWebDav = true,
     bool includeCookies = true,
+    bool includeShieldWords = true,
   }) async {
     await ensureLoaded();
+    await LiveDanmakuPrefs.I.ensureLoaded();
+    final shields = LiveDanmakuPrefs.I.shieldWords;
     final payload = <String, dynamic>{
       'v': 1,
       if (includeFavorites)
@@ -2347,6 +2501,7 @@ class LiveService {
           if (biliCookie.isNotEmpty) 'bilibili': biliCookie,
           if (douyinCookie.isNotEmpty) 'douyin': douyinCookie,
         },
+      if (includeShieldWords && shields.isNotEmpty) 'shieldWords': shields,
     };
     final compressed = zlib.encode(utf8.encode(jsonEncode(payload)));
     return '$shareCodePrefix${base64UrlEncode(compressed)}';
@@ -2369,15 +2524,23 @@ class LiveService {
   }
 
   /// 一键导入伴侣发来的 `SWLIVE1:...` 配置口令。
-  Future<({LiveImportSummary? summary, bool hasWebDav, bool hasCookies, String error})>
-      importShareCode(String raw) async {
+  Future<
+      ({
+        LiveImportSummary? summary,
+        bool hasWebDav,
+        bool hasCookies,
+        int shieldWordsAdded,
+        String error,
+      })> importShareCode(String raw) async {
     await ensureLoaded();
+    await LiveDanmakuPrefs.I.ensureLoaded();
     final data = previewShareCode(raw);
     if (data == null) {
       return (
         summary: null,
         hasWebDav: false,
         hasCookies: false,
+        shieldWordsAdded: 0,
         error: '口令格式无效或已损坏',
       );
     }
@@ -2406,6 +2569,16 @@ class LiveService {
       hasCookies = true;
     }
 
+    var shieldWordsAdded = 0;
+    final rawShields = data['shieldWords'];
+    if (rawShields is List && rawShields.isNotEmpty) {
+      final words = rawShields
+          .whereType<String>()
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty);
+      shieldWordsAdded = await LiveDanmakuPrefs.I.addShieldWords(words);
+    }
+
     LiveImportSummary? summary;
     final favList = data['favorites'];
     if (favList is List && favList.isNotEmpty) {
@@ -2428,6 +2601,8 @@ class LiveService {
         biliCount: bili,
         douyinCount: douyin,
         skippedOther: 0,
+        shieldWordsAdded: shieldWordsAdded,
+        shieldWordsTotal: rawShields is List ? rawShields.length : 0,
         sourceName: '伴侣分享',
       );
     }
@@ -2436,6 +2611,7 @@ class LiveService {
       summary: summary,
       hasWebDav: hasDav,
       hasCookies: hasCookies,
+      shieldWordsAdded: shieldWordsAdded,
       error: '',
     );
   }

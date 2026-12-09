@@ -5,18 +5,25 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../live_service.dart';
 import '../log.dart';
 
-/// 直播间实时弹幕开关偏好（持久化，不侵入 AppSession 公共枢纽）
+/// 直播间实时弹幕开关与屏蔽词偏好（持久化，不侵入 AppSession 公共枢纽）。
+///
+/// 屏蔽规则完全对齐 SimpleLive：
+///   · 普通关键词：忽略大小写包含即屏蔽；
+///   · 正则表达式：`/pattern/` 形式（首尾 `/` 且长度 > 2），忽略大小写正则匹配；
+///   · 支持从 SimpleLive WebDAV (`SimpleLive_blocked_word.json`)、本地备份与伴侣口令同步。
 class LiveDanmakuPrefs extends ChangeNotifier {
   LiveDanmakuPrefs._();
   static final LiveDanmakuPrefs I = LiveDanmakuPrefs._();
 
   static const _prefEnabled = 'live_room_danmaku_enabled_v1';
   static const _prefFlyOnScreen = 'live_room_danmaku_fly_v1';
+  static const _prefShieldWords = 'live_danmaku_shield_words_v1';
 
   bool _loaded = false;
 
@@ -26,14 +33,92 @@ class LiveDanmakuPrefs extends ChangeNotifier {
   /// 收到直播间弹幕时是否同步飘屏到视频画面上（默认开启）
   bool flyOnScreen = true;
 
+  final List<String> _shieldWords = [];
+  final List<Pattern> _compiledShields = [];
+
+  List<String> get shieldWords => List.unmodifiable(_shieldWords);
+  int get shieldCount => _shieldWords.length;
+
+  /// 判断单条关键词是否符合 SimpleLive 的 `/regex/` 写法
+  static bool isRegexWord(String word) =>
+      word.length > 2 && word.startsWith('/') && word.endsWith('/');
+
+  static Pattern? _compileWord(String raw) {
+    final kw = raw.trim();
+    if (kw.isEmpty) return null;
+    if (isRegexWord(kw)) {
+      final body = kw.substring(1, kw.length - 1);
+      if (body.isEmpty) return null;
+      try {
+        return RegExp(body, caseSensitive: false);
+      } catch (_) {
+        return null;
+      }
+    }
+    return kw.toLowerCase();
+  }
+
+  /// 纯函数匹配（供单元测试和无状态校验使用）
+  static bool matchShieldWords(String text, Iterable<String> words) {
+    final clean = text.trim();
+    if (clean.isEmpty) return false;
+    final lower = clean.toLowerCase();
+    for (final raw in words) {
+      final p = _compileWord(raw);
+      if (p == null) continue;
+      if (p is RegExp) {
+        if (p.hasMatch(clean)) return true;
+      } else if (p is String) {
+        if (lower.contains(p)) return true;
+      }
+    }
+    return false;
+  }
+
+  /// 检查一条直播弹幕是否命中当前屏蔽词表
+  bool isShielded(String text) {
+    if (_compiledShields.isEmpty) return false;
+    final clean = text.trim();
+    if (clean.isEmpty) return false;
+    final lower = clean.toLowerCase();
+    for (final p in _compiledShields) {
+      if (p is RegExp) {
+        if (p.hasMatch(clean)) return true;
+      } else if (p is String) {
+        if (lower.contains(p)) return true;
+      }
+    }
+    return false;
+  }
+
+  void _rebuildCompiled() {
+    _compiledShields.clear();
+    for (final w in _shieldWords) {
+      final p = _compileWord(w);
+      if (p != null) _compiledShields.add(p);
+    }
+  }
+
   Future<void> ensureLoaded() async {
     if (_loaded) return;
     try {
       final p = await SharedPreferences.getInstance();
       enabled = p.getBool(_prefEnabled) ?? true;
       flyOnScreen = p.getBool(_prefFlyOnScreen) ?? true;
+      final saved = p.getStringList(_prefShieldWords) ?? const <String>[];
+      _shieldWords
+        ..clear()
+        ..addAll(saved.map((e) => e.trim()).where((e) => e.isNotEmpty).toSet());
+      _rebuildCompiled();
       _loaded = true;
       notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> _saveShieldWords() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setStringList(_prefShieldWords, _shieldWords);
     } catch (_) {}
   }
 
@@ -55,6 +140,55 @@ class LiveDanmakuPrefs extends ChangeNotifier {
       final p = await SharedPreferences.getInstance();
       await p.setBool(_prefFlyOnScreen, v);
     } catch (_) {}
+  }
+
+  Future<bool> addShieldWord(String word) async {
+    final added = await addShieldWords([word]);
+    return added > 0;
+  }
+
+  /// 批量合并添加屏蔽词（去重，返回实际新增条数）
+  Future<int> addShieldWords(Iterable<String> words) async {
+    await ensureLoaded();
+    var added = 0;
+    for (final raw in words) {
+      final kw = raw.trim();
+      if (kw.isEmpty) continue;
+      if (isRegexWord(kw)) {
+        // 拒绝非法正则，避免写入无效规则
+        if (_compileWord(kw) == null) continue;
+      }
+      if (!_shieldWords.contains(kw)) {
+        _shieldWords.add(kw);
+        added++;
+      }
+    }
+    if (added > 0) {
+      _rebuildCompiled();
+      notifyListeners();
+      await _saveShieldWords();
+    }
+    return added;
+  }
+
+  Future<bool> removeShieldWord(String word) async {
+    await ensureLoaded();
+    final removed = _shieldWords.remove(word.trim());
+    if (removed) {
+      _rebuildCompiled();
+      notifyListeners();
+      await _saveShieldWords();
+    }
+    return removed;
+  }
+
+  Future<void> clearShieldWords() async {
+    await ensureLoaded();
+    if (_shieldWords.isEmpty) return;
+    _shieldWords.clear();
+    _compiledShields.clear();
+    notifyListeners();
+    await _saveShieldWords();
   }
 }
 
@@ -91,6 +225,18 @@ class LiveDanmakuClient {
   static const _ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  /// 对齐 SimpleLive（DouyinSite.kDefaultUserAgent），需与 webmssdk 签名 UA 严格一致
+  static const douyinUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/116.0.5845.97 Safari/537.36 '
+      'Core/1.116.567.400 QQBrowser/19.7.6764.400';
+
+  /// 对齐 SimpleLive（DouyinSite.kDefaultCookie），访客取不到 ttwid 时的兜底票据
+  static const _douyinDefaultCookie =
+      'ttwid=1%7CB1qls3GdnZhUov9o2NxOMxxYS2ff6OSvEWbv0ytbES4%7C1680522049%7C280d802d6d478e3e78d0c807f7c487e7ffec0ae4e5fdd6a0fe74c3c6af149511';
+
+  static const _douyinSignChannel = MethodChannel('top.syncwe.sw_app/douyin_sign');
 
   static const _wbiMixinTab = [
     46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
@@ -168,6 +314,7 @@ class LiveDanmakuClient {
 
   void _enqueue(LiveDanmakuMessage msg) {
     if (msg.text.trim().isEmpty) return;
+    if (LiveDanmakuPrefs.I.isShielded(msg.text)) return;
     if (_pending.length >= 40) {
       // 队列拥挤时保留最新弹幕，丢弃积压旧条
       _pending.removeAt(0);
@@ -398,36 +545,117 @@ class LiveDanmakuClient {
   }
 
   // ============================================================
-  //  抖音直播弹幕（WebSocket push/v2 + Protobuf + gzip）
+  //  抖音直播弹幕（对齐 SimpleLive：webmssdk 真签名 + WS push/v2 + Protobuf + gzip）
   // ============================================================
+
+  /// 对齐 SimpleLive `DouyinSign.getMsStub`：拼固定参数串并求 MD5
+  static String computeDouyinMsStub(String roomId, String uniqueId) {
+    final sigParams = [
+      'live_id=1',
+      'aid=6383',
+      'version_code=180800',
+      'webcast_sdk_version=1.3.0',
+      'room_id=$roomId',
+      'sub_room_id=',
+      'sub_channel_id=',
+      'did_rule=3',
+      'user_unique_id=$uniqueId',
+      'device_platform=web',
+      'device_type=',
+      'ac=',
+      'identity=audience',
+    ].join(',');
+    return md5Hex(sigParams);
+  }
+
+  /// 调用 Android 原生 WebView 签名桥执行 SimpleLive 同款 `getMSSDKSignature`
+  Future<String> _signDouyinWs(String roomId, String uniqueId) async {
+    final msStub = computeDouyinMsStub(roomId, uniqueId);
+    try {
+      final sig = await _douyinSignChannel.invokeMethod<String>('sign', {
+        'msStub': msStub,
+        'userAgent': douyinUserAgent,
+      });
+      final clean = (sig ?? '').trim();
+      if (clean.isNotEmpty) return clean;
+    } catch (e) {
+      Log.i('live_dm', '抖音弹幕原生签名失败: $e');
+    }
+    return '';
+  }
+
+  static String _randomDouyinUserId() {
+    final rnd = math.Random.secure();
+    final buf = StringBuffer('73');
+    for (var i = 0; i < 17; i++) {
+      buf.write(rnd.nextInt(10));
+    }
+    return buf.toString();
+  }
 
   Future<void> _connectDouyin(LiveRoomInfo room, String realId, int gen) async {
     await LiveService.I.ensureLoaded();
+    await LiveDanmakuPrefs.I.ensureLoaded();
+    if (gen != _gen) return;
+
+    // 抖音弹幕 push/v2 必须使用 19 位长 room_id（id_str），若传入的是短 web_rid 则先换算
+    var targetRoomId = realId.trim();
+    if (targetRoomId.length < 15) {
+      try {
+        final detail =
+            await LiveService.I.fetchRoomInfo(LivePlatform.douyin, targetRoomId);
+        final resolved = (detail?.realRoomId ?? '').trim();
+        if (resolved.length >= 15) targetRoomId = resolved;
+      } catch (_) {}
+    }
+    if (gen != _gen) return;
+
     var cookie = LiveService.I.douyinCookie.trim();
     if (cookie.isEmpty) {
       cookie = await _fetchDouyinGuestCookie();
     }
+    if (cookie.isEmpty) {
+      cookie = _douyinDefaultCookie;
+    }
     if (gen != _gen) return;
 
-    final userUniqueId =
-        '73${(DateTime.now().millisecondsSinceEpoch % 10000000000000000).toString().padLeft(17, '1')}';
+    final userUniqueId = _randomDouyinUserId();
+    final sign = await _signDouyinWs(targetRoomId, userUniqueId);
+    if (gen != _gen) return;
+    if (sign.isEmpty) {
+      throw StateError('抖音弹幕签名生成失败');
+    }
+
+    final ts = DateTime.now().millisecondsSinceEpoch;
+    final browserVersion = douyinUserAgent.replaceFirst('Mozilla/', '');
     final hosts = [
-      'webcast5-ws-web-lf.douyin.com',
       'webcast3-ws-web-lq.douyin.com',
+      'webcast5-ws-web-lf.douyin.com',
     ];
     WebSocket? ws;
     Object? lastErr;
     for (final host in hosts) {
-      final uri = Uri(
+      final baseUri = Uri(
         scheme: 'wss',
         host: host,
         path: '/webcast/im/push/v2/',
         queryParameters: {
           'app_name': 'douyin_web',
           'version_code': '180800',
-          'webcast_sdk_version': '1.0.14-beta.0',
-          'update_version_code': '1.0.14-beta.0',
+          'webcast_sdk_version': '1.3.0',
+          'update_version_code': '1.3.0',
           'compress': 'gzip',
+          'cursor': 'h-1_t-${ts}_r-1_d-1_u-1',
+          'host': 'https://live.douyin.com',
+          'aid': '6383',
+          'live_id': '1',
+          'did_rule': '3',
+          'debug': 'false',
+          'maxCacheMessageNumber': '20',
+          'endpoint': 'live_pc',
+          'support_wrds': '1',
+          'im_path': '/webcast/im/fetch/',
+          'user_unique_id': userUniqueId,
           'device_platform': 'web',
           'cookie_enabled': 'true',
           'screen_width': '1920',
@@ -435,39 +663,28 @@ class LiveDanmakuClient {
           'browser_language': 'zh-CN',
           'browser_platform': 'Win32',
           'browser_name': 'Mozilla',
-          'browser_version': '5.0',
+          'browser_version': browserVersion,
           'browser_online': 'true',
           'tz_name': 'Asia/Shanghai',
-          'cursor': '',
-          'internal_ext': '',
-          'host': 'https://live.douyin.com',
-          'aid': '6383',
-          'live_id': '1',
-          'did_rule': '3',
-          'endpoint': 'live_pc',
-          'support_wrds': '1',
-          'user_unique_id': userUniqueId,
-          'im_path': '/webcast/im/fetch/',
           'identity': 'audience',
-          'need_persist_msg_count': '15',
-          'insert_task_id': '',
-          'live_reason': '',
-          'room_id': realId,
+          'room_id': targetRoomId,
           'heartbeatDuration': '0',
-          'signature': '00000000',
         },
       );
+      final url = '$baseUri&signature=$sign';
       try {
         ws = await WebSocket.connect(
-          uri.toString(),
+          url,
           headers: {
-            'User-Agent': _ua,
-            if (cookie.isNotEmpty) 'Cookie': cookie,
+            'User-Agent': douyinUserAgent,
+            'Cookie': cookie,
+            'Origin': 'https://live.douyin.com',
           },
         );
         break;
       } catch (e) {
         lastErr = e;
+        Log.i('live_dm', '抖音弹幕节点 $host 连接失败: $e');
       }
     }
     if (ws == null) {
@@ -480,7 +697,12 @@ class LiveDanmakuClient {
     _ws = ws;
     _retryCount = 0;
     onStatusChanged?.call('已连接');
-    Log.i('live_dm', '抖音弹幕已连接 room=$realId');
+    Log.i('live_dm', '抖音弹幕已连接 room=$targetRoomId');
+
+    // 对齐 SimpleLive joinRoom：连上立刻发首帧心跳触发下发
+    try {
+      ws.add(encodeDouyinPushFrame(payloadType: 'hb'));
+    } catch (_) {}
 
     _hbTimer?.cancel();
     _hbTimer = Timer.periodic(const Duration(seconds: 10), (_) {
@@ -786,9 +1008,9 @@ class LiveDanmakuClient {
 
   static void _pbWriteVarint(BytesBuilder buf, int value) {
     var v = value;
-    while (v >= 0x80) {
+    while (v < 0 || v >= 0x80) {
       buf.addByte((v & 0x7F) | 0x80);
-      v >>= 7;
+      v = v >>> 7;
     }
     buf.addByte(v & 0x7F);
   }

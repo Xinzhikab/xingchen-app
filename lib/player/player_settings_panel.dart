@@ -75,6 +75,8 @@ class PlayerSettingsPanel extends StatefulWidget {
     this.onToggleLiveDanmaku,
     this.liveDanmakuFlyOn = true,
     this.onToggleLiveDanmakuFly,
+    this.liveShieldCount = 0,
+    this.onOpenLiveShieldWords,
     this.audioOnly = false,
     this.onToggleAudioOnly,
     this.backgroundAudioOnly = false,
@@ -139,6 +141,8 @@ class PlayerSettingsPanel extends StatefulWidget {
   final VoidCallback? onToggleLiveDanmaku;
   final bool liveDanmakuFlyOn;
   final VoidCallback? onToggleLiveDanmakuFly;
+  final int liveShieldCount;
+  final VoidCallback? onOpenLiveShieldWords;
   final bool audioOnly;
   final VoidCallback? onToggleAudioOnly;
   final bool backgroundAudioOnly;
@@ -250,6 +254,13 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
           label: '直播弹幕飘屏',
           value: widget.liveDanmakuFlyOn,
           onToggle: widget.onToggleLiveDanmakuFly!,
+        ),
+      if (widget.isLive && widget.onOpenLiveShieldWords != null)
+        _row(
+          icon: Icons.block_rounded,
+          label: '直播屏蔽词',
+          value: '${widget.liveShieldCount} 条',
+          onTap: widget.onOpenLiveShieldWords!,
         ),
       _row(
         icon: Icons.tune_rounded,

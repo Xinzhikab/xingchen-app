@@ -13,6 +13,7 @@ import '../log.dart';
 import '../voice.dart';
 import '../player/danmaku_sticker_store.dart';
 import '../player/live_danmaku_client.dart';
+import '../player/live_shield_sheet.dart';
 import '../player/player_adjustment_hud.dart';
 import 'player/player_page.dart';
 import '../player/player_settings_panel.dart';
@@ -3481,6 +3482,13 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
               liveDanmakuFlyOn: LiveDanmakuPrefs.I.flyOnScreen,
               onToggleLiveDanmakuFly: _isLivePlaying
                   ? () => unawaited(_toggleLiveDanmakuFly())
+                  : null,
+              liveShieldCount: LiveDanmakuPrefs.I.shieldCount,
+              onOpenLiveShieldWords: _isLivePlaying
+                  ? () {
+                      setState(() => _settingsPanelOpen = false);
+                      unawaited(showLiveShieldWordsSheet(context));
+                    }
                   : null,
               audioOnly: _audioOnly,
               onToggleAudioOnly: _toggleAudioOnly,
@@ -9016,6 +9024,19 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
               value: LiveDanmakuPrefs.I.flyOnScreen,
               onChanged: (v) => unawaited(LiveDanmakuPrefs.I.setFlyOnScreen(v)),
             ),
+            _divider(),
+            ListTile(
+              dense: true,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+              leading: Icon(Icons.block_rounded, size: 19, color: P.ink2),
+              title: Text('直播弹幕屏蔽词', style: t(13.5, w: FontWeight.w600, color: P.ink)),
+              subtitle: Text(
+                '当前 ${LiveDanmakuPrefs.I.shieldCount} 条（支持 Simple Live 同步）',
+                style: t(11, color: P.ink3),
+              ),
+              trailing: Icon(Icons.chevron_right_rounded, size: 18, color: P.ink3),
+              onTap: () => unawaited(showLiveShieldWordsSheet(context)),
+            ),
           ],
           _divider(),
           _switchTile(
@@ -10006,7 +10027,9 @@ class _DanmakuComposeSheetState extends State<_DanmakuComposeSheet> {
         'color': _color,
         'imagePath': saved?.path ?? (hasPath ? f.path! : ''),
         'imageBytes': saved == null ? f.bytes : null,
-        'imageName': f.name,
+        'imageName': saved != null
+            ? saved.path.split(RegExp(r'[\\/]')).last
+            : f.name,
       });
     } finally {
       if (mounted) setState(() => _pickingSticker = false);
@@ -10618,6 +10641,7 @@ class _FlyingTextState extends State<_FlyingText> {
     } else {
       img = Image.network(
         widget.imageUrl!,
+        headers: AppSession.I.mediaHeaders,
         fit: BoxFit.contain,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) => const SizedBox.shrink(),

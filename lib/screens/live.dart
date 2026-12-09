@@ -10,6 +10,8 @@ import 'package:qr/qr.dart';
 
 import '../live_service.dart';
 import '../log.dart';
+import '../player/live_danmaku_client.dart';
+import '../player/live_shield_sheet.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
@@ -81,6 +83,10 @@ class _LiveScreenState extends State<LiveScreen> {
       if (preview['webdav'] is Map) parts.add('WebDAV 同步配置');
       if (preview['cookies'] is Map && (preview['cookies'] as Map).isNotEmpty) {
         parts.add('平台 Cookie');
+      }
+      final shields = preview['shieldWords'];
+      if (shields is List && shields.isNotEmpty) {
+        parts.add('${shields.length} 条屏蔽词');
       }
       if (parts.isEmpty) return;
       setState(() {
@@ -440,11 +446,17 @@ class _LiveScreenState extends State<LiveScreen> {
 
   static String _formatImportMsg(LiveImportSummary sm) {
     final skipTxt = sm.skippedOther > 0 ? '，跳过其他平台 ${sm.skippedOther} 位' : '';
+    final shieldTxt = sm.shieldWordsTotal > 0
+        ? '；同步屏蔽词 ${sm.shieldWordsTotal} 条（新增 ${sm.shieldWordsAdded}）'
+        : '';
+    if (sm.totalImported == 0 && sm.skippedOther == 0 && sm.shieldWordsTotal > 0) {
+      return '已同步弹幕屏蔽词 ${sm.shieldWordsTotal} 条（新增 ${sm.shieldWordsAdded}）';
+    }
     final ckTxt = sm.cookiesImported
         ? '；同时已从备份恢复 Cookie'
         : '（Simple Live WebDAV 默认不带 Cookie；B站如需原画点右上角扫码登录）';
     return '已导入 B站 ${sm.biliCount} 位、抖音 ${sm.douyinCount} 位主播'
-        '（新增 ${sm.added}、更新 ${sm.updated}$skipTxt）$ckTxt';
+        '（新增 ${sm.added}、更新 ${sm.updated}$skipTxt）$shieldTxt$ckTxt';
   }
 
   // ============================================================
@@ -453,6 +465,7 @@ class _LiveScreenState extends State<LiveScreen> {
 
   Future<void> _openAccountAndShareSheet() async {
     await LiveService.I.ensureLoaded();
+    await LiveDanmakuPrefs.I.ensureLoaded();
     if (!mounted) return;
     final biliCtrl = TextEditingController(text: LiveService.I.biliCookie);
     final douyinCtrl = TextEditingController(text: LiveService.I.douyinCookie);
@@ -461,6 +474,7 @@ class _LiveScreenState extends State<LiveScreen> {
     var incDav = LiveService.I.webdavUrl.isNotEmpty;
     var incCookie = LiveService.I.biliCookie.isNotEmpty ||
         LiveService.I.douyinCookie.isNotEmpty;
+    var incShield = LiveDanmakuPrefs.I.shieldCount > 0;
 
     await showModalBottomSheet<void>(
       context: context,
@@ -602,6 +616,14 @@ class _LiveScreenState extends State<LiveScreen> {
                                 onSelected: (v) =>
                                     setSheet(() => incCookie = v),
                               ),
+                              FilterChip(
+                                label: Text(
+                                  '屏蔽词 (${LiveDanmakuPrefs.I.shieldCount})',
+                                ),
+                                selected: incShield,
+                                onSelected: (v) =>
+                                    setSheet(() => incShield = v),
+                              ),
                             ],
                           ),
                           const SizedBox(height: 10),
@@ -615,6 +637,7 @@ class _LiveScreenState extends State<LiveScreen> {
                                       includeFavorites: incFavs,
                                       includeWebDav: incDav,
                                       includeCookies: incCookie,
+                                      includeShieldWords: incShield,
                                     );
                                     await Clipboard.setData(
                                         ClipboardData(text: code));
@@ -949,6 +972,8 @@ class _LiveScreenState extends State<LiveScreen> {
       if (res.summary != null) _formatImportMsg(res.summary!),
       if (res.hasWebDav) 'WebDAV 已配置',
       if (res.hasCookies) 'Cookie 已导入',
+      if (res.summary == null && res.shieldWordsAdded > 0)
+        '新增 ${res.shieldWordsAdded} 条屏蔽词',
     ];
     showToast(context, pieces.isEmpty ? '已导入配置' : pieces.join('；'));
     unawaited(_refreshFavs());
@@ -1021,6 +1046,12 @@ class _LiveScreenState extends State<LiveScreen> {
                     ),
                   )
                 : Icon(Icons.refresh_rounded, color: P.ink2),
+          ),
+          IconButton(
+            tooltip: '弹幕屏蔽词',
+            onPressed: () => showLiveShieldWordsSheet(context),
+            visualDensity: VisualDensity.compact,
+            icon: Icon(Icons.block_rounded, color: P.ink2),
           ),
           IconButton(
             tooltip: 'Simple Live WebDAV 同步',
