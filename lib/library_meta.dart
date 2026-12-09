@@ -20,6 +20,7 @@ class SeriesMeta {
     this.source = 'quark',
     this.sourceId = '',
     this.kind = 'series',
+    this.bookmarked = true,
   });
 
   /// 稳定 id，由标题+年份生成，用于聚合集数
@@ -50,6 +51,13 @@ class SeriesMeta {
   /// 一个格子的分集面板，体验很怪（用户反馈「导入电影时很麻烦」）。
   String kind;
 
+  /// 是否手动收藏展示在「片库」主列表。
+  ///
+  /// 夸克剧默认 true；红果剧从搜索页直接点播试看时以 false 写入索引，
+  /// 保证首页「继续看 / 最近看的」与房间 6×9 选集/自动连播正常生效，
+  /// 但不堆满片库主列表；用户点「收藏」后升级为 true。
+  bool bookmarked;
+
   bool get isHongguo => source == 'hongguo';
   bool get isMovie => kind == 'movie';
 
@@ -63,6 +71,7 @@ class SeriesMeta {
         'source': source,
         'sourceId': sourceId,
         'kind': kind,
+        'bookmarked': bookmarked,
       };
 
   factory SeriesMeta.fromJson(Map<String, dynamic> j) => SeriesMeta(
@@ -77,6 +86,8 @@ class SeriesMeta {
         source: (j['source'] ?? 'quark').toString(),
         sourceId: (j['sourceId'] ?? '').toString(),
         kind: (j['kind'] ?? 'series').toString(),
+        // 兼容老版本无此字段的数据：默认视为已收藏
+        bookmarked: j['bookmarked'] != false,
       );
 }
 
@@ -582,6 +593,7 @@ class LibraryStore extends ChangeNotifier {
     String cover = '',
     String abstract = '',
     List<Map<String, dynamic>> episodes = const [],
+    bool? bookmarked,
   }) async {
     final id = 'hg_$seriesId';
     final existing = _series[id];
@@ -591,6 +603,10 @@ class LibraryStore extends ChangeNotifier {
       if (abstract.trim().isNotEmpty) existing.overview = abstract.trim();
       existing.source = 'hongguo';
       existing.sourceId = seriesId;
+      // 显式收藏时升级为 true；试看点播（false）或房间自动补全（null）保留原收藏状态
+      if (bookmarked == true) {
+        existing.bookmarked = true;
+      }
     } else {
       _series[id] = SeriesMeta(
         id: id,
@@ -599,6 +615,7 @@ class LibraryStore extends ChangeNotifier {
         overview: abstract.trim(),
         source: 'hongguo',
         sourceId: seriesId,
+        bookmarked: bookmarked ?? false,
       );
     }
 
@@ -634,10 +651,22 @@ class LibraryStore extends ChangeNotifier {
     return id;
   }
 
-  /// 这部剧是否已收藏
-  bool isHongguoFaved(String seriesId) => _series.containsKey('hg_$seriesId');
+  /// 这部剧是否已手动收藏进片库主列表
+  bool isHongguoFaved(String seriesId) {
+    final m = _series['hg_$seriesId'];
+    return m != null && m.bookmarked;
+  }
 
-  /// 取消收藏（连同分集一起删）
+  /// 取消红果收藏：从片库主列表隐藏，但保留元数据索引，
+  /// 避免首页「继续看 / 最近看的」和房间选集面板因取消收藏而丢海报或集数。
+  Future<void> unbookmarkHongguoSeries(String seriesId) async {
+    final m = _series['hg_$seriesId'];
+    if (m == null || !m.bookmarked) return;
+    m.bookmarked = false;
+    await _save();
+  }
+
+  /// 彻底删除一部红果剧（连同分集一起删）
   Future<void> removeHongguoSeries(String seriesId) async {
     await removeSeries('hg_$seriesId');
   }
@@ -1682,6 +1711,11 @@ class LibraryStore extends ChangeNotifier {
     _ensureIndex();
     return _groupsCache!;
   }
+
+  /// 片库主列表可见的剧：过滤掉未手动收藏的红果试看元数据
+  /// （试看剧仍留在 groups() / episodeByVid() 索引中，供首页历史与房间选集使用）。
+  List<SeriesGroup> bookmarkedGroups() =>
+      groups().where((g) => g.meta.bookmarked).toList();
 
   /// 某剧的所有集，按季/集排序（O(1) 索引直出）
   List<EpisodeMeta> episodesOf(String seriesId) {

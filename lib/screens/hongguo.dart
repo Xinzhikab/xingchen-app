@@ -1,17 +1,22 @@
 import 'package:flutter/material.dart';
 
 import '../hongguo_api.dart';
+import '../hongguo_prefetch.dart';
 import '../library_meta.dart';
 import '../log.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'room.dart';
 
-/// 红果短剧：搜索 + 详情（第一阶段只验证取数，暂不播放）。
+/// 红果短剧：搜索 + 详情 + 免上传本机解密同步播放。
 ///
-/// 为什么先做这一步：红果的取流要过签名（SM3+PureSign）和视频解密（AES-V3），
-/// 是最不确定的环节。先把「能不能搜到剧、能不能拿到集数」验证通，
-/// 再谈播放和一起看同步。
+/// 方案 B 架构：
+///   · 点任意一集即写入未收藏索引（`bookmarked: false`），不污染片库主列表，
+///     但首页「继续看 / 最近看的」与房间 6×9 选集/自动连播立即生效；
+///   · 走 `playRemote(https://hongguo.cdn/<sid>/<vid>)` 虚拟地址同步房间，
+///     本机解密后直接推入 `RoomScreen` 开播，并后台预取后 3 集；
+///   · 点「收藏」后升级为 `bookmarked: true`，固定显示在「片库」主列表。
 class HongguoScreen extends StatefulWidget {
   const HongguoScreen({super.key});
 
@@ -22,6 +27,7 @@ class HongguoScreen extends StatefulWidget {
 class _HongguoScreenState extends State<HongguoScreen> {
   final _q = TextEditingController();
   bool _busy = false;
+  bool _playInFlight = false;
   String _err = '';
   List<Map<String, dynamic>> _results = const [];
 
@@ -58,12 +64,8 @@ class _HongguoScreenState extends State<HongguoScreen> {
       barrierDismissible: false,
       builder: (_) => const LoadingBlock(),
     );
-    // 优先走官网分集（免签、快），拿不到再退回 AppSource
-    var d = await HongguoApi.I.webEpisodes(sid);
-    var fromWeb = d != null;
-    if (d == null) {
-      d = await HongguoApi.I.detail(sid);
-    }
+    // 直接走 App 接口获取完整分集（上游已移除失效的官网 SSR 分集）
+    final d = await HongguoApi.I.detail(sid);
     if (!mounted) return;
     Navigator.of(context).pop();
     if (d == null) {
@@ -73,6 +75,13 @@ class _HongguoScreenState extends State<HongguoScreen> {
     if (!mounted) return;
     // 提成 final 局部变量：后面 builder 闭包里要用，var 会被推断成可空
     final Map<String, dynamic> info = d;
+    final effectiveTitle = (info['title'] ?? '').toString().trim().isNotEmpty
+        ? (info['title'] ?? '').toString().trim()
+        : title;
+    final effectiveCover = (info['cover'] ?? '').toString().trim().isNotEmpty
+        ? (info['cover'] ?? '').toString().trim()
+        : (item['cover'] ?? '').toString().trim();
+    final effectiveAbstract = (info['abstract'] ?? '').toString();
     // 单集列表（带 vid，取流要用）
     final eps = (info['episodes'] is List)
         ? (info['episodes'] as List)
@@ -116,116 +125,116 @@ class _HongguoScreenState extends State<HongguoScreen> {
               Row(
                 children: [
                   Expanded(
-                    child: Text((info['title'] ?? title).toString(),
-                        style: T2.cardTitle),
+                    child: Text(effectiveTitle, style: T2.cardTitle),
                   ),
-                  // 收藏：写进片库，之后能在「片库」页直接找到
-                  _favBtn(sid, info, eps, setSheet),
+                  // 收藏：固定展示在「片库」主列表
+                  _favBtn(
+                    sid,
+                    effectiveTitle,
+                    effectiveCover,
+                    effectiveAbstract,
+                    eps,
+                    setSheet,
+                  ),
                 ],
               ),
-            const SizedBox(height: 4),
-            Text(
-              '共 ${info['total'] ?? 0} 集',
-              style: T2.caption,
-            ),
-            if ((info['abstract'] ?? '').toString().isNotEmpty) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 4),
               Text(
-                (info['abstract'] ?? '').toString(),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-                style: t(11.5, color: P.ink3, height: 1.5),
+                '共 ${info['total'] ?? eps.length} 集',
+                style: T2.caption,
               ),
-            ],
-            const SizedBox(height: 12),
-            Divider(height: 1, color: P.line),
-            const SizedBox(height: 12),
-            Flexible(
-              child: GridView.builder(
-                shrinkWrap: true,
-                gridDelegate:
-                    const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 6,
-                  crossAxisSpacing: 8,
-                  mainAxisSpacing: 8,
-                  childAspectRatio: 1.5,
+              if (effectiveAbstract.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  effectiveAbstract,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: t(11.5, color: P.ink3, height: 1.5),
                 ),
-                itemCount: eps.length,
-                itemBuilder: (_, i) {
-                  final e = eps[i];
-                  final vid = (e['vid'] ?? '').toString();
-                  final epNo = e['episode'] ?? (i + 1);
-                  // 官网标记这集不可用（付费集）→ 灰掉
-                  final webOk = e['webAvailable'] != false;
-                  final usable = vid.isNotEmpty && (!fromWeb || webOk);
-                  return Material(
-                    color: usable ? P.surfaceHigh : P.surfaceAlt,
-                    borderRadius: BorderRadius.circular(10),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: usable
-                          ? () => _prepareAndPlay(
-                                sid,
-                                (info['title'] ?? title).toString(),
-                                vid,
-                                '$epNo',
-                                fromWeb,
-                                // 整季列表：服务端存下来供「下一集」用
-                                [
-                                  for (var k = 0; k < eps.length; k++)
-                                    {
-                                      'quarkPath':
-                                          'hongguo:$sid/${(eps[k]['vid'] ?? '').toString()}',
-                                      'name':
-                                          '${(info['title'] ?? title).toString()} · 第${eps[k]['episode'] ?? (k + 1)}集',
-                                      'episode': eps[k]['episode'] ?? (k + 1),
-                                    },
-                                ],
-                              )
-                          : null,
-                      child: Center(
-                        child: Text(
-                          '$epNo',
-                          style: t(13,
-                              w: FontWeight.w700,
-                              color: usable ? P.ink : P.ink3),
+              ],
+              const SizedBox(height: 12),
+              Divider(height: 1, color: P.line),
+              const SizedBox(height: 12),
+              Flexible(
+                child: GridView.builder(
+                  shrinkWrap: true,
+                  gridDelegate:
+                      const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 6,
+                    crossAxisSpacing: 8,
+                    mainAxisSpacing: 8,
+                    childAspectRatio: 1.5,
+                  ),
+                  itemCount: eps.length,
+                  itemBuilder: (_, i) {
+                    final e = eps[i];
+                    final vid = (e['vid'] ?? '').toString();
+                    final epNo = (e['episode'] as num?)?.toInt() ?? (i + 1);
+                    final usable = vid.isNotEmpty;
+                    return Material(
+                      color: usable ? P.surfaceHigh : P.surfaceAlt,
+                      borderRadius: BorderRadius.circular(10),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: usable
+                            ? () => _prepareAndPlay(
+                                  sheetCtx: ctx,
+                                  seriesId: sid,
+                                  seriesTitle: effectiveTitle,
+                                  cover: effectiveCover,
+                                  abstract: effectiveAbstract,
+                                  episodes: eps,
+                                  vid: vid,
+                                  epNo: epNo,
+                                )
+                            : null,
+                        child: Center(
+                          child: Text(
+                            '$epNo',
+                            style: t(13,
+                                w: FontWeight.w700,
+                                color: usable ? P.ink : P.ink3),
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              eps.isEmpty
-                  ? '没取到单集 vid，无法播放'
-                  : '点集号验证取流（下载+解密，约 3-10 秒）',
-              style: t(11, color: P.ink3),
-            ),
-          ],
+              const SizedBox(height: 10),
+              Text(
+                eps.isEmpty
+                    ? '没取到单集 vid，无法播放'
+                    : '点集号直接开播（本机解密同步看，首页自动记录续播）',
+                style: t(11, color: P.ink3),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  /// 收藏按钮：把这部剧（连同全部分集）写进片库。
+  /// 收藏按钮：把这部剧（连同全部分集）固定展示到「片库」主列表。
   ///
-  /// 为什么要存分集而不是只存剧：
-  ///   红果的集是 vid，取流时必须有它。只存剧名的话，
-  ///   下次从片库点进去还得重新搜一遍、拿一遍详情，很慢。
-  Widget _favBtn(String seriesId, Map<String, dynamic> info,
-      List<Map<String, dynamic>> eps,
-      void Function(void Function()) setSheet) {
+  /// 取消收藏仅把 `bookmarked` 置为 false，保留元数据索引，
+  /// 避免首页「继续看 / 最近看的」与房间选集丢失海报和分集。
+  Widget _favBtn(
+    String seriesId,
+    String seriesTitle,
+    String cover,
+    String abstract,
+    List<Map<String, dynamic>> eps,
+    void Function(void Function()) setSheet,
+  ) {
     final faved = LibraryStore.I.isHongguoFaved(seriesId);
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () async {
         Log.i('hongguo', '收藏点击 seriesId=$seriesId 已收藏=$faved 分集=${eps.length}');
         if (faved) {
-          await LibraryStore.I.removeHongguoSeries(seriesId);
-          Log.i('hongguo', '已取消收藏');
+          await LibraryStore.I.unbookmarkHongguoSeries(seriesId);
+          Log.i('hongguo', '已取消收藏（保留试看索引）');
           if (!mounted) return;
           setSheet(() {});
           showToast(context, '已取消收藏');
@@ -234,12 +243,14 @@ class _HongguoScreenState extends State<HongguoScreen> {
         try {
           await LibraryStore.I.saveHongguoSeries(
             seriesId: seriesId,
-            title: (info['title'] ?? '').toString(),
-            cover: (info['cover'] ?? '').toString(),
-            abstract: (info['abstract'] ?? '').toString(),
+            title: seriesTitle,
+            cover: cover,
+            abstract: abstract,
             episodes: eps,
+            bookmarked: true,
           );
-          Log.i('hongguo', '收藏成功 片库共 ${LibraryStore.I.seriesCount} 部');
+          Log.i('hongguo',
+              '收藏成功 片库展示 ${LibraryStore.I.bookmarkedGroups().length} 部');
           if (!mounted) return;
           setSheet(() {});
           showToast(context, '已收藏到片库');
@@ -277,90 +288,145 @@ class _HongguoScreenState extends State<HongguoScreen> {
     );
   }
 
-  /// 点某一集：本地取流 → 上传到服务器 → 切播（一起看同步自动生效）。
-  ///
-  /// 为什么这么设计（「服务器只存不管」）：
-  ///   · 红果的完整集要签名 + AES 解密，这套逻辑在 App 里（内嵌的 Java 包），
-  ///     NAS 上跑 Java 麻烦且容易崩；
-  ///   · 服务器只需要**存文件 + 发 Range 流**，这两件事它已经做得很好
-  ///     （/host-media/:roomId/:fileId 用的就是 serveMediaRange）；
-  ///   · 所以让房主手机在本地解密，再把普通 mp4 传上去，
-  ///     服务器零改动，两台手机拉同一个地址就能一起看。
-  ///
-  /// 代价：房主点播要等上传（4MB/集，取决于 NAS 上行）。
-  Future<void> _prepareAndPlay(
-    String seriesId,
-    String seriesTitle,
-    String vid,
-    String epNo,
-    bool preferWeb,
-    List<Map<String, dynamic>> playlist,
-  ) async {
+  /// 点某一集：自动就位房间 → 写未收藏试看索引 → 本地解密 →
+  /// 发 `hongguo.cdn` 虚拟地址同步房间 → 后台预取后 3 集 → 直达 `RoomScreen` 开播。
+  Future<void> _prepareAndPlay({
+    required BuildContext sheetCtx,
+    required String seriesId,
+    required String seriesTitle,
+    required String cover,
+    required String abstract,
+    required List<Map<String, dynamic>> episodes,
+    required String vid,
+    required int epNo,
+  }) async {
+    if (_playInFlight) return;
+    _playInFlight = true;
     final s = AppSession.I;
-    if (s.roomState.isEmpty) {
-      showToast(context, '先去「一起看」进一个房间，再回来点播');
-      return;
+    final nav = Navigator.of(context);
+    var dialogOpen = false;
+
+    void closeDialog() {
+      if (dialogOpen && mounted) {
+        dialogOpen = false;
+        nav.pop();
+      }
     }
 
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => Center(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
-          decoration: BoxDecoration(
-            color: P.surface,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const CircularProgressIndicator(),
-              const SizedBox(height: 12),
-              Text('第 $epNo 集 准备中…', style: t(12.5, color: P.ink2)),
-              const SizedBox(height: 4),
-              Text('下载解密 → 上传到服务器', style: t(11, color: P.ink3)),
-            ],
+    try {
+      dialogOpen = true;
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
+            decoration: BoxDecoration(
+              color: P.surface,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(height: 12),
+                Text('第 $epNo 集 准备中…', style: t(12.5, color: P.ink2)),
+                const SizedBox(height: 4),
+                Text('本机解密中，就绪后自动进入播放', style: t(11, color: P.ink3)),
+              ],
+            ),
           ),
         ),
-      ),
-    );
+      );
 
-    // ---- 1. 本地取流（Java 解密，产出标准 mp4）----
-    final r = await HongguoApi.I.play(vid);
-    final localPath = (r?['path'] ?? '').toString();
-    if (localPath.isEmpty) {
+      // ---- 1. 自动确保已在房间里（未进房时自动进入情侣房）----
+      if (s.roomState.isEmpty) {
+        final ensured = await s.ensureCoupleRoom();
+        final rid = (ensured['roomId'] ?? '').toString();
+        if (ensured['success'] == true && rid.isNotEmpty) {
+          await s.switchRoom(rid);
+        }
+        if (s.roomState.isEmpty) {
+          closeDialog();
+          if (!mounted) return;
+          showToast(context, '暂未连接到房间，请检查网络后重试');
+          return;
+        }
+      }
+
+      // ---- 2. 写入试看索引（bookmarked=false 不占片库主列表；已收藏的保持 true）----
+      await LibraryStore.I.saveHongguoSeries(
+        seriesId: seriesId,
+        title: seriesTitle,
+        cover: cover,
+        abstract: abstract,
+        episodes: episodes,
+        bookmarked: false,
+      );
+      await LibraryStore.I.markWatched('hongguo:$seriesId/$vid');
+
+      // ---- 3. 本地取流并解密（命中原生缓存时秒返，避免把坏集广播给房间）----
+      final r = await HongguoApi.I.play(vid, seriesId: seriesId);
+      final localPath = (r?['path'] ?? '').toString();
+      if (localPath.isEmpty) {
+        closeDialog();
+        if (!mounted) return;
+        showToast(context, '第 $epNo 集解密失败，看日志 hongguo');
+        return;
+      }
+      HongguoPrefetch.remember(vid, localPath);
+      Log.i('hongguo', '第 $epNo 集解密完成: $localPath');
+
+      // ---- 4. 走虚拟地址同步房间（免上传，两台手机各自本地解密同步进度）----
+      final fake = HongguoApi.fakeUrl(seriesId, vid);
+      final resp = await s.playRemote(
+        url: fake,
+        name: '$seriesTitle 第$epNo集',
+      );
       if (!mounted) return;
-      Navigator.of(context).pop();
-      showToast(context, '第 $epNo 集解密失败，看日志 hongguo');
-      return;
-    }
-    Log.i('hongguo', '第 $epNo 集解密完成: $localPath');
+      if (resp['success'] != true) {
+        closeDialog();
+        final detail = (resp['error'] ?? resp['message'] ?? '').toString();
+        showToast(context, detail.isNotEmpty ? detail : '切播失败');
+        Log.i('hongguo', '红果 play-remote 失败 resp=$resp');
+        return;
+      }
 
-    // ---- 2. 上传到服务器（走现有 /api/upload）----
-    final uploadName = '$seriesTitle 第$epNo集.mp4';
-    final up = await s.uploadFile(localPath, displayName: uploadName);
-    if (!mounted) return;
-    Navigator.of(context).pop();
+      // ---- 5. 后台预取后面 3 集 ----
+      final group = LibraryStore.I
+          .groups()
+          .where((g) => g.meta.id == 'hg_$seriesId' || g.meta.sourceId == seriesId)
+          .firstOrNull;
+      if (group != null) {
+        HongguoPrefetch.I.schedule(
+          seriesTitle: group.meta.title,
+          seriesId: seriesId,
+          episodes: [...group.episodes]
+            ..sort((a, b) => a.episode.compareTo(b.episode)),
+          currentEpisode: epNo,
+        );
+      }
 
-    final fileId = (up['file']?['id'] ?? up['id'] ?? '').toString();
-    if (up['success'] != true || fileId.isEmpty) {
-      showToast(
-          context, '上传失败：${up['error'] ?? up['message'] ?? '未知原因'}');
-      return;
+      // ---- 6. 关掉弹窗与详情面板，直接进入播放页 ----
+      closeDialog();
+      if (sheetCtx.mounted) {
+        Navigator.of(sheetCtx).pop();
+      }
+      if (!mounted) return;
+      await nav.push(MaterialPageRoute(
+        builder: (_) => RoomScreen(
+          entry: 'hongguo',
+          resumeKey: 'hongguo:$vid',
+        ),
+      ));
+    } catch (e) {
+      Log.i('hongguo', '点播异常: $e');
+      closeDialog();
+      if (mounted) showToast(context, '播放失败：$e');
+    } finally {
+      closeDialog();
+      _playInFlight = false;
     }
-    Log.i('hongguo', '第 $epNo 集已上传 fileId=$fileId');
-
-    // ---- 3. 切播（服务器广播，对方自动拉同一个 /host-media 地址）----
-    final resp = await s.selectFile(fileId);
-    if (!mounted) return;
-    if (resp['success'] == false) {
-      showToast(context, (resp['error'] ?? '切播失败').toString());
-      return;
-    }
-    if (!mounted) return;
-    showToast(context, '第 $epNo 集已就绪，回「一起看」观看');
-    Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
   @override

@@ -159,7 +159,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   void _onStore() {
     if (!mounted) return;
-    final next = LibraryStore.I.groups();
+    final next = LibraryStore.I.bookmarkedGroups();
     setState(() {
       _groups = next;
       if (_selectedTag.isNotEmpty &&
@@ -172,7 +172,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   Future<void> _load() async {
     await LibraryStore.I.load();
     if (!mounted) return;
-    final next = LibraryStore.I.groups();
+    final next = LibraryStore.I.bookmarkedGroups();
     setState(() {
       _groups = next;
       if (_selectedTag.isNotEmpty &&
@@ -383,7 +383,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _batchScraping = false;
       _selectMode = false;
       _selectedIds.clear();
-      _groups = LibraryStore.I.groups();
+      _groups = LibraryStore.I.bookmarkedGroups();
     });
     showToast(context, '刮削完成：$ok 成功，$fail 没找到');
   }

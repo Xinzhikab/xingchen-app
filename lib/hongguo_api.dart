@@ -127,13 +127,22 @@ class HongguoApi {
   /// 但付费集也能拿到，画质可选。返回的 url 是 `file://` 形式。
   ///
   /// 同一集重复调用会命中本地缓存（Stream.cachedPath），秒返回。
-  Future<Map<String, dynamic>?> play(String vid, {String quality = 'best'}) async {
+  /// 传入 [seriesId] 时，若 App 取源连续空响应会自动回退到官网访客片源（PublicEpisodeSource）。
+  Future<Map<String, dynamic>?> play(
+    String vid, {
+    String quality = 'best',
+    String seriesId = '',
+  }) async {
     if (vid.trim().isEmpty) return null;
     try {
-      final raw = await _ch.invokeMethod<Map<dynamic, dynamic>>('play', {
+      final args = <String, dynamic>{
         'vid': vid.trim(),
         'quality': quality,
-      });
+      };
+      if (seriesId.trim().isNotEmpty) {
+        args['seriesId'] = seriesId.trim();
+      }
+      final raw = await _ch.invokeMethod<Map<dynamic, dynamic>>('play', args);
       if (raw == null) return null;
       final m = Map<String, dynamic>.from(raw);
       Log.i('hongguo', 'play 就绪 ${m['path']}');
@@ -147,51 +156,13 @@ class HongguoApi {
     }
   }
 
-  /// 官网分集（免签，快）
-  /// 直接从 hongguoduanju.com 的 SSR 页面抓 vid 列表，不需要签名。
-  /// 返回：{seriesId, title, cover, total, webAccessible, episodes}
-  /// episodes 每项：{index, episode, vid, webAvailable}
-  ///
-  /// webAvailable=false 表示这集在官网拿不到直链（付费集）。
-  Future<Map<String, dynamic>?> webEpisodes(String seriesId) async {
-    if (seriesId.trim().isEmpty) return null;
-    try {
-      final raw =
-          await _ch.invokeMethod<Map<dynamic, dynamic>>('webEpisodes', {
-        'seriesId': seriesId.trim(),
-      });
-      return raw == null ? null : Map<String, dynamic>.from(raw);
-    } on PlatformException catch (e) {
-      Log.i('hongguo', 'webEpisodes 失败 ${e.code}: ${e.message}');
-      return null;
-    } catch (e) {
-      Log.i('hongguo', 'webEpisodes 异常: $e');
-      return null;
-    }
-  }
+  /// 官网分集接口已随上游 hongguo-android v0.8.7（同步 hongguo-web v1.4.0）下线。
+  /// 保留空实现兼容旧调用方（如 room.dart 的 `webEpisodes ?? detail`），避免无效网络请求。
+  Future<Map<String, dynamic>?> webEpisodes(String seriesId) async => null;
 
-  /// 官网单集直链（免签，明文 mp4，无需解密）
-  ///
-  /// 返回 {url, quality}。付费集返回 null（官网只给免费集 360p）。
-  Future<Map<String, dynamic>?> webUrl(String seriesId, String vid) async {
-    if (seriesId.trim().isEmpty || vid.trim().isEmpty) return null;
-    try {
-      final raw = await _ch.invokeMethod<Map<dynamic, dynamic>>('webUrl', {
-        'seriesId': seriesId.trim(),
-        'vid': vid.trim(),
-      });
-      if (raw == null) return null;
-      final m = Map<String, dynamic>.from(raw);
-      Log.i('hongguo', 'webUrl 命中 ${m['url']}');
-      return m;
-    } on PlatformException catch (e) {
-      Log.i('hongguo', 'webUrl 失败 ${e.code}: ${e.message}');
-      return null;
-    } catch (e) {
-      Log.i('hongguo', 'webUrl 异常: $e');
-      return null;
-    }
-  }
+  /// 官网单集直链接口已随上游移除；访客兜底已内置在 [play]（AppSource + PublicEpisodeSource）中。
+  Future<Map<String, dynamic>?> webUrl(String seriesId, String vid) async =>
+      null;
 
   /// NAS 上的红果代理服务地址（含端口）。
   ///
@@ -247,8 +218,8 @@ class HongguoApi {
       Log.i('hongguo', 'NAS 代理不可达 $srv，退回本地解密');
     }
 
-    // ② 本地解密
-    final local = await play(vid, quality: quality);
+    // ② 本地解密（附带 seriesId 供官网访客片源自动兜底）
+    final local = await play(vid, quality: quality, seriesId: seriesId);
     if (local != null) {
       return {
         'url': (local['url'] ?? '').toString(),

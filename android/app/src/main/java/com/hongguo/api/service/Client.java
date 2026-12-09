@@ -27,12 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * 移植自 server/src/client.js。保留原有语义：设备身份池、_rticket 时间戳、
  * x-ss-stub MD5、列表类接口免签、剧集详情缓存、风控/登录态退避重试。
  *
- * 与 Node 版的两处架构变化：
- *  - 签名不再走外部 unidbg 服务，而是本进程内 PureSign 纯代码计算
- *    （branch==1 时抖动 _rticket 规避，实测服务端返回 code=0）；
- *  - 搜索与分集详情在 App 接口之外增加官网数据源（WebSource）：
- *    搜索与分集详情均为 App 优先，失败或空结果时、
- *    失败回落官网。
+ * 搜索和分集使用 App 目录接口。官网播放页仅提供预览集，不能作为完整选集。
  */
 public final class Client {
 
@@ -394,6 +389,16 @@ public final class Client {
         return m == null ? 0 : Json.optLong(m.get(k), 0);
     }
 
+    /** 官方详情把热度文案放在 series_sub_title_list，例如「红果热度值8480万」。 */
+    private static String heatText(Map<String, Object> vd) {
+        for (Object item : Json.optArr(vd == null ? null : vd.get("series_sub_title_list"))) {
+            if (!(item instanceof String)) continue;
+            String text = ((String) item).trim();
+            if (text.contains("热度")) return text;
+        }
+        return "";
+    }
+
     /** 剥 HTML 标签并截断。 */
     private static String strip(String s, int max) {
         String t = s == null ? "" : s.replaceAll("<[^>]+>", "");
@@ -457,69 +462,7 @@ public final class Client {
         return out;
     }
 
-    /** 官网搜索结果转为与 {@link #parseSearchCell} 相同的条目结构（未知字段留空）。 */
-    private static List<Object> webSearchItems(List<Map<String, Object>> web) {
-        List<Object> out = new ArrayList<>();
-        for (Map<String, Object> w : web) {
-            Map<String, Object> row = Json.obj();
-            row.put("series_id", Json.optStr(w.get("series_id"), ""));
-            row.put("title", Json.optStr(w.get("series_title"), ""));
-            row.put("episode_cnt", Json.optLong(w.get("episode_cnt"), 0));
-            row.put("score", "");
-            row.put("play_cnt", 0);
-            row.put("hot", "");
-            row.put("copyright", "");
-            row.put("cover", Json.optStr(w.get("cover"), ""));
-            row.put("tags", new ArrayList<>());
-            row.put("abstract", strip(Json.optStr(w.get("series_intro"), ""), 60));
-            row.put("vid", "");
-            row.put("duration", 0);
-            row.put("horiz_cover", "");
-            out.add(row);
-        }
-        return out;
-    }
-
-    /** 官网分集结果转为与 {@link #parseEpisodeDetail} 相同的结构（官网无简介/演员等字段）。 */
-    private static Map<String, Object> webEpisodesToDetail(Map<String, Object> web) {
-        String sid = Json.optStr(web.get("series_id"), "");
-        List<Object> eps = new ArrayList<>();
-        for (Object eObj : Json.optArr(web.get("episodes"))) {
-            Map<String, Object> e = Json.optObj(eObj);
-            if (e == null) continue;
-            String vid = Json.optStr(e.get("vid"), "");
-            Map<String, Object> row = Json.obj();
-            row.put("index", Json.optLong(e.get("vid_index"), 0));
-            row.put("vid", vid);
-            row.put("title", Json.optStr(e.get("title"), ""));
-            row.put("duration", 0);
-            row.put("cover", Json.optStr(e.get("cover"), ""));
-            row.put("comment_count", 0);
-            row.put("digged_count", 0);
-            // 官网侧标注：该集是否落在网页版限免集数内（仅作展示，
-            // 播放取址已统一走 AppSource，不再据此探测官网直链）
-            row.put("web_available", e.get("web_available"));
-            eps.add(row);
-        }
-        Map<String, Object> meta = Json.obj();
-        meta.put("series_id", sid);
-        String title = Json.optStr(web.get("series_title"), "");
-        meta.put("title", title.isEmpty() ? sid : title);
-        meta.put("abstract", "");
-        meta.put("episode_cnt", Json.optLong(web.get("total"), eps.size()));
-        meta.put("status", "");
-        meta.put("play_cnt", 0);
-        meta.put("followed_cnt", 0);
-        meta.put("create_time", 0);
-        meta.put("cover", Json.optStr(web.get("cover"), ""));
-        meta.put("category", new ArrayList<>());
-        meta.put("tags", new ArrayList<>());
-        meta.put("celebrities", new ArrayList<>());
-        Map<String, Object> out = Json.obj();
-        out.put("meta", meta);
-        out.put("episodes", eps);
-        return out;
-    }
+    private static final String DETAIL_PATH = "/novel/player/multi_video_detail/v1";
 
     /** 剧集详情请求体（image_shrink 为抓包中的固定值）。 */
     private static final String IMAGE_SHRINK = "W3siaW1hZ2VfdHlwZSI6MywiaW1hZ2Vfd2lkdGgiOjkwMCwic2hyaW5rX3R5cGUiOjN9LHsiaW1hZ2VfdHlwZSI6NCwiaW1hZ2Vfd2lkdGgiOjU0LCJzaHJpbmtfdHlwZSI6NH1d";
@@ -613,6 +556,8 @@ public final class Client {
         meta.put("status", Json.optLong(vd.get("series_status"), 0) == 1 ? "完结" : "连载中");
         meta.put("play_cnt", num(vd, "series_play_cnt"));
         meta.put("followed_cnt", num(vd, "followed_cnt"));
+        meta.put("hot_score", num(vd, "hot_score"));
+        meta.put("heat_text", heatText(vd));
         meta.put("create_time", num(vd, "create_time"));
         String cover = str(vd, "series_cover");
         meta.put("cover", cover.isEmpty() ? firstEpCover : cover);
@@ -636,31 +581,13 @@ public final class Client {
         return searchPage(query, maxItemsArg, 0).items;
     }
 
-    /** App signed search first; official HTML is a metadata fallback. */
     public static Page searchPage(String query, int maxItemsArg, int skip) throws Exception {
         String keyword = query == null ? "" : query.trim();
         int limit = Math.max(1, Math.min(maxItemsArg > 0 ? maxItemsArg : 20, 40));
         int skipN = Math.max(0, Math.min(skip, 10000));
         if (keyword.isEmpty()) return Page.slice(new ArrayList<>(), skipN, limit, false);
         if (keyword.length() > 200) throw new IllegalArgumentException("搜索词过长");
-        Exception appError = null;
-        try {
-            Page page = appSearchPage(keyword, limit, skipN);
-            if (!page.items.isEmpty()) return page;
-        } catch (Exception error) {
-            if (Thread.currentThread().isInterrupted()) throw error;
-            appError = error;
-        }
-        String cacheKey = Safeguards.cacheKey("websearch", keyword);
-        Object cached = Safeguards.cacheGet(cacheKey);
-        List<Object> webItems = cached instanceof List ? castList(cached) : null;
-        if (webItems == null) {
-            webItems = webSearchItems(WebSource.search(keyword));
-            if (!webItems.isEmpty()) Safeguards.cacheSet(cacheKey, webItems, 600);
-        }
-        if (!webItems.isEmpty()) return Page.slice(webItems, skipN, limit, false);
-        if (appError != null) throw appError;
-        return Page.slice(new ArrayList<>(), skipN, limit, false);
+        return appSearchPage(keyword, limit, skipN);
     }
 
     private static Page appSearchPage(String query, int limit, int skipN) throws Exception {
@@ -769,7 +696,6 @@ public final class Client {
         return (List<Object>) o;
     }
 
-    /** Only complete nonempty details enter the cache; empty App data triggers HTML fallback. */
     /**
      * 待上线作品的预计上线信息。相关作品接口只给「预告」与预约人数；按完整标题搜索时，综合结果里的预约卡片
      * （{@code subscribe_items}）带官方文案 {@code sub_info}（如「预计11月21日上线」）与秒级
@@ -830,26 +756,16 @@ public final class Client {
         String cacheKey = Safeguards.cacheKey("episodes", sid);
         Map<String, Object> cached = Json.optObj(Safeguards.cacheGet(cacheKey));
         if (cached != null && !Json.optArr(cached.get("episodes")).isEmpty()) return cached;
-        try {
-            Map<String, Object> response = api("POST", "/novel/player/multi_video_detail/preload/v1",
-                    episodesBody(sid), null, 2, true);
+        // A successful catalogue response can temporarily omit the series. Retry only that case.
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) Safeguards.sleep(400);
+            Map<String, Object> response = api("POST", DETAIL_PATH, episodesBody(sid), null, 2, true);
             Map<String, Object> result = parseEpisodeResponse(sid, response);
-            if (Json.optArr(result.get("episodes")).isEmpty())
-                throw new Safeguards.UpstreamResponseError("App 未返回剧集列表");
+            if (Json.optArr(result.get("episodes")).isEmpty()) continue;
             Safeguards.cacheSet(cacheKey, result, 21600);
             return result;
-        } catch (Exception error) {
-            if (Thread.currentThread().isInterrupted()) throw error;
-            Map<String, Object> web = WebSource.episodes(sid);
-            if (web != null) {
-                Map<String, Object> result = webEpisodesToDetail(web);
-                if (!Json.optArr(result.get("episodes")).isEmpty()) {
-                    Safeguards.cacheSet(cacheKey, result, 21600);
-                    return result;
-                }
-            }
-            throw error;
         }
+        throw new Safeguards.UpstreamResponseError("App 未返回剧集列表");
     }
 
     /** Null-safe parsing shared with offline protocol fixtures. IDs stay decimal strings. */
@@ -885,7 +801,7 @@ public final class Client {
         for (int i = 0; i < todo.size(); i += bs) {
             List<String> batch = todo.subList(i, Math.min(i + bs, todo.size()));
             try {
-                Map<String, Object> j = api("POST", "/novel/player/multi_video_detail/preload/v1",
+                Map<String, Object> j = api("POST", DETAIL_PATH,
                         episodesBody(String.join(",", batch)), null, 3, true);
                 Map<String, Object> data = Json.optObj(j.get("data"));
                 for (String sid : batch) {
@@ -1043,11 +959,17 @@ public final class Client {
         public final List<Object> items;
         public final boolean hasMore;
         public final int nextSkip;
+        public final boolean retryNeeded;
 
         Page(List<Object> items, boolean hasMore, int nextSkip) {
+            this(items, hasMore, nextSkip, false);
+        }
+
+        Page(List<Object> items, boolean hasMore, int nextSkip, boolean retryNeeded) {
             this.items = items;
             this.hasMore = hasMore;
             this.nextSkip = nextSkip;
+            this.retryNeeded = retryNeeded;
         }
 
         /**
@@ -1101,7 +1023,7 @@ public final class Client {
         Map<String, String> options = new LinkedHashMap<>();
         options.put("sort", "online_time");
         if (!genre.equals("short_play")) options.put("days", "days_7");
-        Page result = discoveryPage(genre, options, seenIds, start, limit, onlyToday && genre.equals("short_play"));
+        Page result = discoveryPage(genre, options, seenIds, start, limit, onlyToday && genre.equals("short_play"), false);
         if (firstPage && !result.items.isEmpty()) {
             Safeguards.cacheSet(cacheKey, new Object[]{new ArrayList<>(result.items), result.hasMore, result.nextSkip}, 600);
         }
@@ -1210,12 +1132,24 @@ public final class Client {
                                   List<String> seenIds, int skip) throws Exception {
         Map<String, String> options = opts == null ? java.util.Collections.emptyMap() : opts;
         int limit = Math.max(1, Math.min(Json.optInt(options.get("limit"), 60), 120));
-        return discoveryPage(genre, options, seenIds, Math.max(0, skip), limit, false);
+        return discoveryPage(genre, options, seenIds, Math.max(0, skip), limit, false, false);
+    }
+
+    /** The calendar exposes a retry when a response cannot establish a valid next page or end. */
+    public static Page calendarPage(String genre, boolean recent14, int maxItems, List<String> seenIds, int skip)
+            throws Exception {
+        boolean onlyToday = !recent14 && "short_play".equals(genre);
+        int limit = Math.max(1, Math.min(maxItems, 120));
+        Map<String, String> options = new LinkedHashMap<>();
+        options.put("sort", "online_time");
+        if (recent14) options.put("days", "days_14");
+        else if (!onlyToday) options.put("days", "days_7");
+        return discoveryPage(genre, options, seenIds, Math.max(0, skip), limit, onlyToday, true);
     }
 
     /** A single bounded native-page request. Offset counts consumed upstream records, not visible cards. */
     private static Page discoveryPage(String genre, Map<String, String> opts, List<String> seenIds,
-                                      int skip, int limit, boolean onlyToday) throws Exception {
+                                      int skip, int limit, boolean onlyToday, boolean calendar) throws Exception {
         String[] gv = GENRES.get(genre);
         if (gv == null) throw new IllegalArgumentException("无效的内容分类");
         Map<String, Object> select = Json.obj();
@@ -1228,7 +1162,7 @@ public final class Client {
         select.put("gender", toIds(opts.get("gender"), FILTER_GENDER));
         select.put("creation_status", toIds(opts.get("status"), FILTER_STATUS));
         select.put("online_time", toIds(opts.get("days"), FILTER_DAYS));
-        DiscoveryAccumulator page = new DiscoveryAccumulator(skip, limit, seenIds, onlyToday);
+        DiscoveryAccumulator page = new DiscoveryAccumulator(skip, limit, seenIds, onlyToday, calendar);
         for (int requests = 0; requests < 4; requests++) {
             if (Thread.currentThread().isInterrupted()) throw new java.io.InterruptedIOException("请求已取消");
             Map<String, Object> body = Json.obj();
@@ -1257,13 +1191,20 @@ public final class Client {
         final int start;
         final int limit;
         final boolean onlyToday;
+        final boolean calendar;
         int cursor;
         boolean hasMore;
+        boolean retryNeeded;
 
         DiscoveryAccumulator(int offset, int limit, List<String> seenIds, boolean onlyToday) {
+            this(offset, limit, seenIds, onlyToday, false);
+        }
+
+        DiscoveryAccumulator(int offset, int limit, List<String> seenIds, boolean onlyToday, boolean calendar) {
             this.start = this.cursor = Math.max(0, offset);
             this.limit = Math.max(1, Math.min(limit, 120));
             this.onlyToday = onlyToday;
+            this.calendar = calendar;
             if (seenIds != null) {
                 // Retain the newest occurrence and bound the upstream filter_ids payload.
                 LinkedHashSet<String> tail = new LinkedHashSet<>();
@@ -1274,23 +1215,30 @@ public final class Client {
                 shown.addAll(tail);
                 java.util.Collections.reverse(shown);
                 seen.addAll(shown);
+                if (calendar) seen.addAll(seenIds);
             }
         }
 
         boolean consume(Map<String, Object> data) {
             List<Object> raw = data == null ? java.util.Collections.emptyList() : Json.optArr(data.get("video_data"));
-            if (raw.isEmpty()) { hasMore = false; return false; }
+            boolean upstreamMore = data == null || Json.optBool(data.get("has_more"), true);
+            if (raw.isEmpty()) {
+                hasMore = calendar && upstreamMore && takeDeclaredCursor(data);
+                retryNeeded = calendar && upstreamMore && !hasMore;
+                return hasMore;
+            }
             int consumed = 0;
             int todayCount = 0;
+            int newRecords = 0;
             for (Object value : raw) {
                 if (items.size() >= limit) break;
                 consumed++;
                 Map<String, Object> item = Json.optObj(value);
                 if (item == null) continue;
                 String id = Json.optStr(firstNonNull(item, "series_id", "book_id"), "");
-                if (!validSeriesId(id) || !seen.add(id)) continue;
-                shown.add(id);
-                if (shown.size() > 180) shown.remove(0);
+                if (!validSeriesId(id)) continue;
+                boolean added = seen.add(id);
+                if (!added && !(calendar && onlyToday)) continue;
                 List<String> subtitles = new ArrayList<>();
                 for (Object subtitle : Json.optArr(item.get("sub_title_list"))) {
                     Map<String, Object> row = Json.optObj(subtitle);
@@ -1298,6 +1246,10 @@ public final class Client {
                 }
                 boolean today = subtitles.contains("今日上新");
                 if (today) todayCount++;
+                if (!added) continue;
+                newRecords++;
+                shown.add(id);
+                if (shown.size() > 180) shown.remove(0);
                 if (onlyToday && !today) continue;
                 List<String> categories = parseCategories(item.get("category_schema"));
                 if (categories.isEmpty()) {
@@ -1330,15 +1282,29 @@ public final class Client {
                 items.add(row);
             }
             boolean partial = consumed < raw.size();
+            if (calendar && newRecords == 0) {
+                hasMore = upstreamMore && takeDeclaredCursor(data);
+                retryNeeded = upstreamMore && !hasMore;
+                return hasMore;
+            }
             int next = discoveryNextCursor(cursor, consumed, partial ? null : data.get("next_offset"));
-            hasMore = (partial || Json.optBool(data.get("has_more"), true)) && next > cursor;
+            boolean more = (partial || upstreamMore) && (!onlyToday || todayCount > 0);
+            hasMore = more && next > cursor;
+            retryNeeded = calendar && more && !hasMore;
             cursor = next;
-            if (onlyToday && todayCount == 0) hasMore = false;
             return hasMore && items.size() < limit;
         }
 
+        private boolean takeDeclaredCursor(Map<String, Object> data) {
+            long next = Json.optLong(data == null ? null : data.get("next_offset"), -1);
+            if (next <= cursor || next > Integer.MAX_VALUE) return false;
+            cursor = (int) next;
+            return true;
+        }
+
         Page result() {
-            return new Page(new ArrayList<>(items), hasMore && !items.isEmpty() && cursor > start, cursor);
+            boolean more = hasMore && !items.isEmpty() && cursor > start;
+            return new Page(new ArrayList<>(items), more, cursor, retryNeeded || (calendar && hasMore && !more));
         }
     }
 

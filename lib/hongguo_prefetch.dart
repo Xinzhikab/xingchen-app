@@ -59,18 +59,18 @@ class HongguoPrefetch {
       if (e.vid.isEmpty) continue;
       if (_paths.containsKey(e.vid)) continue;
       if (_inFlight.contains(e.vid)) continue;
-      _enqueue(e);
+      _enqueue(e, seriesId);
     }
   }
 
-  void _enqueue(EpisodeMeta e) {
+  void _enqueue(EpisodeMeta e, String seriesId) {
     _inFlight.add(e.vid);
     _queue = _queue.then((_) async {
       try {
         Log.i('hg-cache', '预取 第${e.episode}集 开始');
         // 带重试：红果 CDN 偶发 Connection reset
         for (var attempt = 0; attempt < 2; attempt++) {
-          final r = await HongguoApi.I.play(e.vid);
+          final r = await HongguoApi.I.play(e.vid, seriesId: seriesId);
           final p = (r?['path'] ?? '').toString();
           if (p.isNotEmpty) {
             _paths[e.vid] = p;

@@ -1,26 +1,38 @@
 package com.hongguo.api.service;
 
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
+import android.os.Build;
+import androidx.annotation.RequiresApi;
+import com.hongguo.api.playback.AndroidPlaybackProfile;
 import com.hongguo.api.core.PlayerSign;
 import com.hongguo.api.core.PureSign;
 import com.hongguo.api.core.Spade;
+import com.hongguo.api.playback.MobilePlayerV5;
 import com.hongguo.api.util.Crypto;
 import com.hongguo.api.util.Http;
 import com.hongguo.api.util.Json;
-import com.hongguo.api.util.Log;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 
 /**
  * App 取直链，移植自 jackotom/hongguo-drama 的 src/native/app-source.js。
@@ -65,9 +77,17 @@ public final class AppSource {
     private AppSource() {}
 
     // Successful anonymous playback identities only; unrelated to recommendation and account devices.
-    private static final java.util.concurrent.atomic.AtomicReference<PlaybackDevice.Identity> PLAYBACK_IDENTITY =
-            new java.util.concurrent.atomic.AtomicReference<>();
-    static final int SINGLE_ATTEMPTS = 5;
+    private static volatile PlaybackIdentityCache playbackIdentities =
+            new PlaybackIdentityCache(null, AndroidPlaybackProfile.DEFAULT_HARDWARE);
+
+    /** Configure the app-private store; it is read lazily on the first native playback request. */
+    public static void initializePlaybackIdentityStorage(File noBackupDirectory) {
+        initializePlaybackIdentityStorage(noBackupDirectory, AndroidPlaybackProfile.DEFAULT_HARDWARE);
+    }
+
+    public static void initializePlaybackIdentityStorage(File noBackupDirectory, AndroidPlaybackProfile.Hardware hardware) {
+        playbackIdentities = new PlaybackIdentityCache(noBackupDirectory, hardware);
+    }
 
     /** 接口地址（尾斜杠照抄原实现，签名与路由都以它为准）。 */
     private static final String VIDEO_API =
@@ -79,21 +99,9 @@ public final class AppSource {
     /** 空响应后重试用的备用主机（hongguo-drama 5.4）。 */
     static final String RETRY_HOST = "api5-normal-hl.fqnovel.com";
 
-    private static final String VIDEO_UA =
-            "com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; "
-            + "Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 "
-            + "QuicVersion:c67e9834 2025-09-08)";
-
-    /** 官方播放器 UA。 */
-    static final String PLAYBACK_UA =
-            "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; "
-            + "Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)";
-
-    private static final String VERSION_NAME = "7.1.3.32";
-
-    /** 官方播放器版本：query 与签名里保持一致。 */
-    private static final String PLAYBACK_VERSION_CODE = "73932";
-    private static final String PLAYBACK_VERSION_NAME = "7.3.9.32";
+    static final String PLAYBACK_UA = AndroidPlaybackProfile.USER_AGENT;
+    private static final String PLAYBACK_VERSION_CODE = AndroidPlaybackProfile.VERSION_CODE;
+    private static final String PLAYBACK_VERSION_NAME = AndroidPlaybackProfile.VERSION_NAME;
 
     /** 请求域名白名单（他的 checkedUrl 域名表，防签名 body 被带往第三方）。 */
     private static final String[] API_DOMAINS = {"fqnovel.com", "snssdk.com"};
@@ -110,149 +118,186 @@ public final class AppSource {
     // ==================== 入口 ====================
 
     /**
-     * 取某集的 App 直链。quality 为空 / best / auto 时按「H.264 优先、清晰度优先」
-     * 自动选流；指定数值（如 1080p）时按短边尺寸升序偏好。
+     * 取某集的 App 直链。quality 为空 / best / auto 时优先选择清晰度最高的档位，同档优先 H.264。
+     * 有 H.264 时，HEVC 只有在本机硬件解码器报告支持片源尺寸的情况下才可能排在前面。
+     * 指定数值（如 1080p）时优先匹配该清晰度，缺档时选择最接近的可播放档位。
      *
      * @return 可播放轨道；任何一步失败都抛异常，由调用方决定是否回落老路
      */
     public static Stream.VideoTrack fetch(String vid, String quality) throws Exception {
-        return fetch(vid, quality, PLAYBACK_BUDGET_MS);
+        return fetch(vid, quality, null);
+    }
+
+    public static Stream.VideoTrack fetch(String vid, String quality, String seriesId) throws Exception {
+        return fetch(vid, quality, seriesId, PLAYBACK_BUDGET_MS);
     }
 
     static Stream.VideoTrack fetch(String vid, String quality, long budgetMs) throws Exception {
-        if (vid == null || !vid.matches("\\d{1,30}")) {
-            throw new IllegalArgumentException("分集编号无效");
-        }
-        long started = System.nanoTime();
-        checkPlaybackCancellation();
-        if (!hasPlaybackTime(started, budgetMs)) throw new IOException("播放取流超时，请稍后重试");
-        byte[] body = Json.stringify(payload(vid)).getBytes(StandardCharsets.UTF_8);
-        PlaybackDevice.Identity identity = PLAYBACK_IDENTITY.get();
-        if (identity == null) identity = PlaybackDevice.fresh();
-        Exception failure = null;
-        Exception modelFailure = null;
-        IOException renewal = null;
-        // N3urda/hongguoTV 6672b55: v5 mobile endpoint first; bounded recovery from LiuWQ0809 89169c0.
-        // Retain our route order, model-error precedence, cancellation and overall request budget.
-        try {
-            for (int attempt = 0; attempt < SINGLE_ATTEMPTS && hasPlaybackTime(started, budgetMs); attempt++) {
-                checkPlaybackCancellation();
-                try {
-                    Stream.VideoTrack track = singlePlayback.get(vid, quality, identity);
-                    checkPlaybackCancellation();
-                    if (track != null) {
-                        PLAYBACK_IDENTITY.compareAndSet(null, identity);
-                        return track;
-                    }
-                    break; // No usable model; compatibility routes may still supply one.
-                } catch (EmptyPlaybackResponseException empty) {
-                    PLAYBACK_IDENTITY.compareAndSet(identity, null);
-                    if (attempt == SINGLE_ATTEMPTS - 1 || !hasPlaybackTime(started, budgetMs)) throw empty;
-                    try { Thread.sleep(300); }
-                    catch (InterruptedException cancelled) {
-                        Thread.currentThread().interrupt();
-                        throw new InterruptedIOException("播放请求已取消");
-                    }
-                    checkPlaybackCancellation();
-                    if (!hasPlaybackTime(started, budgetMs)) throw empty;
-                    try { identity = PlaybackDevice.fresh(); }
-                    catch (IOException error) {
-                        checkPlaybackCancellation();
-                        renewal = error;
-                        throw empty;
-                    }
-                }
-            }
-        } catch (PlaybackRejectedException e) {
-            PLAYBACK_IDENTITY.compareAndSet(identity, null);
-            throw e;
-        } catch (InterruptedIOException e) {
-            throw e;
-        } catch (EmptyPlaybackResponseException e) {
-            // Only the finite single-endpoint recovery has been exhausted; then try compatibility routes.
-        } catch (PlaybackHttpException | IOException e) {
-            stopIfPlaybackRejected(e, identity);
-            if (Thread.currentThread().isInterrupted()) throw e;
-            failure = e;
-        } catch (Exception e) {
-            if (Thread.currentThread().isInterrupted()) throw e;
-            modelFailure = e;
-        }
-        if (useLegacySingle && hasPlaybackTime(started, budgetMs)) {
-            checkPlaybackCancellation();
-            try {
-                Stream.VideoTrack track = fetchSingle(vid, quality, identity);
-                checkPlaybackCancellation();
-                if (track != null) { PLAYBACK_IDENTITY.compareAndSet(null, identity); return track; }
-            } catch (PlaybackRejectedException error) {
-                PLAYBACK_IDENTITY.compareAndSet(identity, null); throw error;
-            } catch (InterruptedIOException error) { throw error;
-            } catch (PlaybackHttpException | IOException error) {
-                stopIfPlaybackRejected(error, identity);
-                if (Thread.currentThread().isInterrupted()) throw error;
-                failure = error;
-            } catch (Exception error) {
-                if (Thread.currentThread().isInterrupted()) throw error;
-                if (modelFailure == null) modelFailure = error;
-            }
-        }
-        for (PlaybackRoute route : PLAYBACK_ROUTES) {
-            checkPlaybackCancellation();
-            if (!hasPlaybackTime(started, budgetMs)) break;
-            if (route.renewsIdentity) {
-                try {
-                    identity = PlaybackDevice.fresh();
-                } catch (IOException e) {
-                    // 换身份失败（冷却或离线）时仍用原身份试完剩余路径。
-                    if (Thread.currentThread().isInterrupted()) throw e;
-                    renewal = e;
-                }
-            }
-            checkPlaybackCancellation();
-            if (!hasPlaybackTime(started, budgetMs)) break;
-            Map<String, Object> j;
-            try {
-                j = route.post ? playbackPost.post(body, identity, route.host) : playbackTab.get(vid, identity);
-            } catch (PlaybackRejectedException e) {
-                PLAYBACK_IDENTITY.compareAndSet(identity, null);
-                throw e;
-            } catch (EmptyPlaybackResponseException e) {
-                PLAYBACK_IDENTITY.compareAndSet(identity, null);
-                continue;
-            } catch (PlaybackHttpException | IOException e) {
-                stopIfPlaybackRejected(e, identity);
-                if (Thread.currentThread().isInterrupted()) throw e;
-                failure = e;
-                continue;
-            }
-            if (j == null) continue;
-            try {
-                checkPlaybackCancellation();
-                Stream.VideoTrack track = parseModel(vid, j, quality);
-                checkPlaybackCancellation();
-                PLAYBACK_IDENTITY.compareAndSet(null, identity);
-                return track;
-            } catch (PlaybackRejectedException e) {
-                PLAYBACK_IDENTITY.compareAndSet(identity, null);
-                throw e;
-            } catch (InterruptedIOException e) {
-                throw e;
-            } catch (Exception e) {
-                if (Thread.currentThread().isInterrupted()) throw e;
-                if (modelFailure == null) modelFailure = e;
-                else modelFailure.addSuppressed(e);
-            }
-        }
-        // 模型错误比 HTTP/空响应更能说明本集的情况（如仅有 ByteVC2），优先报告。
-        if (modelFailure != null) throw modelFailure;
-        if (failure != null) throw failure;
-        EmptyPlaybackResponseException empty = new EmptyPlaybackResponseException();
-        if (renewal != null) empty.addSuppressed(renewal);
-        throw empty;
+        return fetch(vid, quality, null, budgetMs);
     }
 
-    private static boolean hasPlaybackTime(long started, long budgetMs) {
-        return budgetMs > 0 && (System.nanoTime() - started) / 1_000_000L < budgetMs;
+    static Stream.VideoTrack fetch(String vid, String quality, String seriesId, long budgetMs) throws Exception {
+        if (vid == null || !vid.matches("\\d{1,30}")) throw new IllegalArgumentException("分集编号无效");
+        PublicPlayback guest = seriesId != null && seriesId.matches("\\d{1,30}") ? publicPlayback : null;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
+        checkPlaybackCancellation();
+        if (System.nanoTime() >= deadline) throw new SocketTimeoutException("播放取流超时，请稍后重试");
+        PlaybackAttempts attempts = new PlaybackAttempts(guest != null, deadline, budgetMs);
+        byte[] body = Json.stringify(payload(vid)).getBytes(StandardCharsets.UTF_8);
+        PlaybackIdentityCache playbackIdentity = playbackIdentities;
+        PlaybackIdentityCache.Snapshot cached = playbackIdentity.snapshot();
+        PlaybackDevice.Identity identity = cached.identity;
+        if (identity == null) identity = PlaybackDevice.freshWithHardware(playbackIdentity.hardware);
+
+        // Core 1.1.9 and iOS 0.1.36: try each model endpoint once with the same identity.
+        for (ModelRoute route : ModelRoute.values()) {
+            SinglePlayback reader = route.reader;
+            if (reader == null) continue;
+            checkPlaybackCancellation();
+            long nativeDeadline = attempts.nativeDeadline();
+            if (System.nanoTime() >= nativeDeadline) break;
+            try {
+                Stream.VideoTrack track = reader.get(vid, quality, identity, nativeDeadline);
+                checkPlaybackCancellation();
+                if (track != null) {
+                    android.util.Log.d("PlaybackSource", "Resolved " + route.name());
+                    return nativeResult(track, identity, cached, deadline);
+                }
+                attempts.invalidModel = true;
+            } catch (Exception error) {
+                attempts.record(error, identity, cached);
+                if (route == ModelRoute.TAB_V5 && guest == null && error instanceof SocketTimeoutException)
+                    throw attempts.finishFailure(identity, cached);
+            }
+        }
+
+        for (PlaybackRoute route : PLAYBACK_ROUTES) {
+            checkPlaybackCancellation();
+            long nativeDeadline = attempts.nativeDeadline();
+            if (System.nanoTime() >= nativeDeadline) break;
+            Map<String, Object> model;
+            try {
+                model = route.post ? playbackPost.post(body, identity, route.host, nativeDeadline)
+                        : playbackTab.get(vid, identity, nativeDeadline);
+            } catch (PlaybackRejectedException | EmptyPlaybackResponseException | PlaybackHttpException | IOException error) {
+                attempts.record(error, identity, cached);
+                continue;
+            } catch (InvalidPlaybackResponseException error) {
+                checkPlaybackCancellation();
+                cached.forget(identity);
+                throw error;
+            }
+            if (model == null) {
+                attempts.invalidModel = true;
+                continue;
+            }
+            try {
+                Stream.VideoTrack track = resolveReceivedModel(vid, model, quality, nativeDeadline, identity.hardware);
+                return nativeResult(track, identity, cached, deadline);
+            } catch (Exception error) {
+                attempts.record(error, identity, cached);
+            }
+        }
+        checkPlaybackCancellation();
+        if (attempts.canUseGuest()) {
+            if (System.nanoTime() >= deadline) throw new SocketTimeoutException("播放取流超时");
+            Stream.VideoTrack track = guest.get(seriesId, vid, deadline);
+            checkPlaybackCancellation();
+            if (System.nanoTime() >= deadline) throw new SocketTimeoutException("播放取流超时");
+            return track;
+        }
+        throw attempts.finishFailure(identity, cached);
+    }
+
+    private static Stream.VideoTrack nativeResult(Stream.VideoTrack track, PlaybackDevice.Identity identity,
+            PlaybackIdentityCache.Snapshot cached, long deadline) throws IOException {
+        checkPlaybackCancellation();
+        if (System.nanoTime() >= deadline) throw new SocketTimeoutException("播放取流超时");
+        if (track != null) cached.remember(identity);
+        return track;
+    }
+
+    private static final class PlaybackAttempts {
+        final boolean hasGuest;
+        final long deadline;
+        final long compatibilityDeadline;
+        boolean empty;
+        boolean invalidModel;
+        Exception modelError;
+        Exception hardError;
+        Exception transientError;
+
+        PlaybackAttempts(boolean hasGuest, long deadline, long budgetMs) {
+            this.hasGuest = hasGuest;
+            this.deadline = deadline;
+            compatibilityDeadline = deadline - TimeUnit.MILLISECONDS.toNanos(Math.min(6_000, budgetMs / 3));
+        }
+
+        boolean canUseGuest() {
+            return hasGuest && empty && !invalidModel && modelError == null && hardError == null;
+        }
+
+        long nativeDeadline() {
+            return canUseGuest() ? compatibilityDeadline : deadline;
+        }
+
+        void record(Exception error, PlaybackDevice.Identity identity, PlaybackIdentityCache.Snapshot cached) throws Exception {
+            boolean receivedModel = error instanceof ReceivedModelFailure;
+            if (receivedModel) error = ((ReceivedModelFailure) error).error;
+            stopIfPlaybackTerminal(error, identity, cached);
+            if (receivedModel || !(error instanceof EmptyPlaybackResponseException
+                    || error instanceof IOException || error instanceof PlaybackHttpException)) {
+                if (modelError == null) modelError = error;
+                else if (error != modelError) modelError.addSuppressed(error);
+            } else if (error instanceof EmptyPlaybackResponseException) {
+                empty = true;
+            } else if (isTransientPlaybackError(error)) {
+                transientError = error;
+            } else if (hardError == null) {
+                hardError = error;
+            }
+        }
+
+        Exception finishFailure(PlaybackDevice.Identity identity, PlaybackIdentityCache.Snapshot cached)
+                throws InterruptedIOException {
+            checkPlaybackCancellation();
+            // The next fetch can register again once all eligible native routes have failed.
+            if (modelError != null) {
+                if (modelError instanceof IllegalStateException && !(modelError instanceof PlaybackHttpException
+                        || modelError instanceof UnsupportedPlaybackFormatException)) cached.forget(identity);
+                return modelError;
+            }
+            if (hardError != null) return hardError;
+            if (hasGuest && invalidModel) {
+                cached.forget(identity);
+                return new IllegalStateException("App 接口未返回本集播放模型");
+            }
+            if (transientError != null) return transientError;
+            if (empty || invalidModel) cached.forget(identity);
+            return new EmptyPlaybackResponseException();
+        }
+    }
+
+    private static boolean isTransientPlaybackError(Exception error) {
+        if (error instanceof SocketTimeoutException || error instanceof java.net.ConnectException) return true;
+        if (!(error instanceof java.net.SocketException)) return false;
+        String message = error.getMessage();
+        return "网络连接中断".equals(message) || "Connection reset".equalsIgnoreCase(message)
+                || "Connection reset by peer".equalsIgnoreCase(message) || "Broken pipe".equalsIgnoreCase(message);
+    }
+
+    private static final class ReceivedModelFailure extends Exception {
+        final Exception error;
+        ReceivedModelFailure(Exception error) { super(error); this.error = error; }
+    }
+
+    private static Stream.VideoTrack resolveReceivedModel(String vid, Map<String, Object> model, String quality,
+            long deadline, AndroidPlaybackProfile.Hardware hardware) throws ReceivedModelFailure {
+        try {
+            return parseModel(vid, model, quality, deadline, hardware);
+        } catch (Exception error) {
+            throw new ReceivedModelFailure(error);
+        }
     }
 
     private static void checkPlaybackCancellation() throws InterruptedIOException {
@@ -260,48 +305,78 @@ public final class AppSource {
     }
 
     public static final class PlaybackRejectedException extends IllegalStateException {
-        PlaybackRejectedException(String message) { super(message); }
+        private final boolean backoff;
+
+        PlaybackRejectedException(String message) { this(message, false); }
+        PlaybackRejectedException(String message, boolean backoff) { super(message); this.backoff = backoff; }
+
     }
 
     private static void checkPlaybackRejection(int status) {
-        if (status == 403 || status == 429)
-            throw new PlaybackRejectedException("播放服务拒绝请求（HTTP " + status + "）");
+        if (status == 401 || status == 403 || status == 429)
+            throw new PlaybackRejectedException("播放服务拒绝请求（HTTP " + status + "）", status == 429);
     }
 
-    private static void stopIfPlaybackRejected(Exception error, PlaybackDevice.Identity identity) {
-        if (error instanceof PlaybackHttpException) {
-            int status = ((PlaybackHttpException) error).status;
-            if (status == 403 || status == 429) {
-                PLAYBACK_IDENTITY.compareAndSet(identity, null);
-                checkPlaybackRejection(status);
-            }
+    static void checkPlaybackResponse(Http.Resp response) {
+        checkPlaybackRejection(response.status);
+        String wait = response.header("Retry-After");
+        if (wait != null && !wait.trim().isEmpty()) {
+            throw new PlaybackRejectedException("播放服务要求稍后重试（HTTP " + response.status + "）", true);
         }
     }
 
-    private static void checkPlaybackBusinessRejection(Map<String, Object> reply) {
-        int code = Json.optInt(reply.containsKey("code") ? reply.get("code") : reply.get("Code"), 0);
-        if (code == 1003 || code == 101144 || code == 110001 || code == 110002)
-            throw new PlaybackRejectedException("播放服务拒绝请求（错误码 " + code + "），请稍后重试");
+    private static void stopIfPlaybackTerminal(Exception error, PlaybackDevice.Identity identity,
+            PlaybackIdentityCache.Snapshot cached) throws InterruptedIOException {
+        checkPlaybackCancellation();
+        if (error instanceof PlaybackRejectedException) {
+            PlaybackRejectedException rejected = (PlaybackRejectedException) error;
+            if (!rejected.backoff) cached.forget(identity);
+            throw rejected;
+        }
+        if (error instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("播放请求已取消");
+        }
+        if (error instanceof java.util.concurrent.CancellationException) {
+            throw (java.util.concurrent.CancellationException) error;
+        }
+        if (error instanceof InterruptedIOException && !(error instanceof SocketTimeoutException)) {
+            throw (InterruptedIOException) error;
+        }
+        if (error instanceof PlaybackHttpException) {
+            int status = ((PlaybackHttpException) error).status;
+            if (status == 401 || status == 403) cached.forget(identity);
+            checkPlaybackRejection(status);
+        }
     }
 
-    /** 一条候选路径：GET 或 POST、主机、是否先换新身份。 */
+    static void checkPlaybackBusinessRejection(Map<String, Object> reply) {
+        for (String key : new String[]{"code", "Code"}) {
+            int code = Json.optInt(reply.get(key), 0);
+            if (code == 1003 || code == 101144 || code == 110001 || code == 110002)
+                throw new PlaybackRejectedException("播放服务拒绝请求（错误码 " + code + "），请稍后重试");
+        }
+        for (String key : new String[]{"can_play", "has_permission"}) {
+            String flag = Json.optStr(reply.get(key)).trim();
+            if ("false".equalsIgnoreCase(flag) || "0".equals(flag))
+                throw new PlaybackRejectedException("播放服务未授予本集播放权限");
+        }
+    }
+
     static final class PlaybackRoute {
         final boolean post;
         final String host;
-        final boolean renewsIdentity;
 
-        PlaybackRoute(boolean post, String host, boolean renewsIdentity) {
+        PlaybackRoute(boolean post, String host) {
             this.post = post;
             this.host = host;
-            this.renewsIdentity = renewsIdentity;
         }
     }
 
     static final PlaybackRoute[] PLAYBACK_ROUTES = {
-            new PlaybackRoute(false, VIDEO_API_HOST, false),
-            new PlaybackRoute(true, VIDEO_API_HOST, false),
-            new PlaybackRoute(false, VIDEO_API_HOST, true),
-            new PlaybackRoute(true, RETRY_HOST, false),
+            new PlaybackRoute(false, VIDEO_API_HOST),
+            new PlaybackRoute(true, VIDEO_API_HOST),
+            new PlaybackRoute(true, RETRY_HOST),
     };
 
     /** 一次取片源的总时限；单次请求另有 {@link #PLAYBACK_TIMEOUT_MS}。 */
@@ -312,7 +387,10 @@ public final class AppSource {
     static final class PlaybackHttpException extends IllegalStateException {
         final int status;
         PlaybackHttpException(int status) {
-            super("App 接口 HTTP " + status);
+            this(status, "App 接口 HTTP " + status);
+        }
+        private PlaybackHttpException(int status, String message) {
+            super(message);
             this.status = status;
         }
     }
@@ -324,9 +402,13 @@ public final class AppSource {
         }
     }
 
+    private static final class InvalidPlaybackResponseException extends IllegalStateException {
+        InvalidPlaybackResponseException(String message) { super(message); }
+    }
+
     /** 可替换的播放请求（JVM 测试注入）；生产实现见 {@link #postPlayback}. */
     interface PlaybackPost {
-        Map<String, Object> post(byte[] body, PlaybackDevice.Identity identity, String host)
+        Map<String, Object> post(byte[] body, PlaybackDevice.Identity identity, String host, long deadline)
                 throws Exception;
     }
 
@@ -336,23 +418,62 @@ public final class AppSource {
         playbackPost = post == null ? AppSource::postPlayback : post;
     }
 
-    /** 可替换的优先取流（JVM 测试注入）；生产实现见 {@link #fetchPrimary}。 */
+    /** 为指定分集读取轨道，各线路共用同一播放时限。 */
     interface SinglePlayback {
-        Stream.VideoTrack get(String vid, String quality, PlaybackDevice.Identity identity) throws Exception;
+        Stream.VideoTrack get(String vid, String quality, PlaybackDevice.Identity identity, long deadline) throws Exception;
     }
 
-    private static SinglePlayback singlePlayback = AppSource::fetchPrimary;
-    private static boolean useLegacySingle = true;
+    private enum ModelRoute {
+        SINGLE_TAB((v, q, i, d) -> fetchTabV5(v, q, i, d, true)),
+        SINGLE_V5(AppSource::fetchSingleV5),
+        MOBILE_V5((v, q, i, d) -> fetchMobileV5(v, q, i, d, false)),
+        LEGACY_MULTI((v, q, i, d) -> fetchMobileV5(v, q, i, d, true)),
+        TAB_V5((v, q, i, d) -> fetchTabV5(v, q, i, d, false)),
+        LEGACY_SINGLE(AppSource::fetchSingle);
 
+        final SinglePlayback defaultReader;
+        SinglePlayback reader;
+
+        ModelRoute(SinglePlayback reader) {
+            this.defaultReader = reader;
+            this.reader = reader;
+        }
+    }
+
+    interface PublicPlayback {
+        Stream.VideoTrack get(String seriesId, String vid, long deadlineNanos) throws Exception;
+    }
+
+    private static PublicPlayback publicPlayback = PublicEpisodeSource::fetch;
+
+    /** 隔离旧测试使用的 mobile reader，避免未注入的线路发起实网请求。传 null 恢复生产配置。 */
     static void setSinglePlaybackForTest(SinglePlayback playback) {
-        PLAYBACK_IDENTITY.set(null);
-        singlePlayback = playback == null ? AppSource::fetchPrimary : playback;
-        useLegacySingle = playback == null;
+        initializePlaybackIdentityStorage(null);
+        for (ModelRoute route : ModelRoute.values()) {
+            route.reader = playback == null ? route.defaultReader : null;
+        }
+        if (playback != null) ModelRoute.MOBILE_V5.reader = playback;
+        publicPlayback = playback == null ? PublicEpisodeSource::fetch : null;
+    }
+
+    static void setAdditionalPlaybackForTest(SinglePlayback tab, SinglePlayback single, PublicPlayback guest) {
+        ModelRoute.TAB_V5.reader = tab;
+        ModelRoute.SINGLE_V5.reader = single;
+        publicPlayback = guest;
+    }
+
+    static void setLegacySingleForTest(SinglePlayback reader) {
+        ModelRoute.LEGACY_SINGLE.reader = reader;
+    }
+
+    static void setCorePlaybackForTest(SinglePlayback first, SinglePlayback legacyMulti) {
+        ModelRoute.SINGLE_TAB.reader = first;
+        ModelRoute.LEGACY_MULTI.reader = legacyMulti;
     }
 
     /** 可替换的 video_tab 请求（JVM 测试注入）；返回 null 表示该接口不可用、应回退旧流程。 */
     interface PlaybackTab {
-        Map<String, Object> get(String vid, PlaybackDevice.Identity identity) throws Exception;
+        Map<String, Object> get(String vid, PlaybackDevice.Identity identity, long deadline) throws Exception;
     }
 
     private static PlaybackTab playbackTab = AppSource::getTabModel;
@@ -363,31 +484,36 @@ public final class AppSource {
 
     /** 可替换的 fallback_api 请求（JVM 测试注入）。 */
     interface PlaybackFallback {
-        Map<String, Object> get(String url) throws Exception;
+        Map<String, Object> get(String url, long deadline) throws Exception;
     }
 
-    private static PlaybackFallback playbackFallback = AppSource::getPlain;
+    private static PlaybackFallback playbackFallback;
 
     static void setPlaybackFallbackForTest(PlaybackFallback fallback) {
-        playbackFallback = fallback == null ? AppSource::getPlain : fallback;
+        playbackFallback = fallback;
     }
 
     /**
      * 从播放接口响应解析出可播放轨道（包内可见，便于用离线响应做 JVM 测试）。
      * 只取所请求的分集，不借用响应里其他分集的模型。
      */
-    static Stream.VideoTrack parseModel(String vid, Map<String, Object> j, String quality)
+    static Stream.VideoTrack parseModel(String vid, Map<String, Object> j, String quality, long deadline)
             throws Exception {
-        checkPlaybackBusinessRejection(j);
-        if (Json.optInt(j.get("Code"), 0) != 0 || Json.optInt(j.get("code"), 0) != 0) {
-            throw new IllegalStateException("App 接口暂未提供本集播放信息");
-        }
+        return parseModel(vid, j, quality, deadline, AndroidPlaybackProfile.DEFAULT_HARDWARE);
+    }
+
+    private static Stream.VideoTrack parseModel(String vid, Map<String, Object> j, String quality, long deadline,
+            AndroidPlaybackProfile.Hardware hardware) throws Exception {
+        checkEpisodeRow(vid, j);
         Map<String, Object> data = Json.optObj(j.get("data"));
+        if (data != null) checkEpisodeRow(vid, data);
         Map<String, Object> entry = data == null ? null : Json.optObj(data.get(vid));
         if (entry == null || entry.isEmpty()) {
             throw new IllegalStateException("App 接口未返回所选分集");
         }
+        checkEpisodeRow(vid, entry);
         Map<String, Object> model = asObject(entry.get("video_model"));
+        checkEpisodeRow(vid, model);
         if (model.isEmpty()) {
             throw new IllegalStateException("App 接口未返回 video_model");
         }
@@ -397,23 +523,26 @@ public final class AppSource {
         boolean inline = inlineList instanceof List && !((List<?>) inlineList).isEmpty()
                 || inlineList instanceof Map && !((Map<?, ?>) inlineList).isEmpty();
         if (!inline) {
-            return fallbackTrack(readFallback(model), parseFallback(model.get("fallback_api")), quality);
+            String fallback = parseFallback(model.get("fallback_api"));
+            return fallbackTrack(readFallback(fallback, deadline, hardware), fallback, quality, deadline, hardware);
         }
         try {
             return selectTrack(model, quality, true, 0);
         } catch (ByteVc2Only onlyByteVc2) {
             // 内联全是 ByteVC2：备用接口及其兼容请求仍可能给出 HEVC。
             String fallback = parseFallback(model.get("fallback_api"));
-            if (fallback == null || fallback.isEmpty()) throw onlyByteVc2;
-            Map<String, Object> info = readFallback(fallback);
+            if (fallback == null || fallback.isEmpty()) {
+                throw onlyByteVc2;
+            }
+            Map<String, Object> info = readFallback(fallback, deadline, hardware);
             confirmSameVideo(model, info);
-            return fallbackTrack(info, fallback, quality);
+            return fallbackTrack(info, fallback, quality, deadline, hardware);
         } catch (IncompleteEncryption incomplete) {
             // 内联片源既无密钥也未声明加密状态时才尝试备用接口；备用片源须独立通过编号、
             // 完整时长、清晰度与加密信息校验（同步自 hongguo-drama 5.5）。
             try {
-                return verifiedFallback(model, quality, incomplete);
-            } catch (InterruptedIOException e) {
+                return verifiedFallback(model, quality, incomplete, deadline, hardware);
+            } catch (InterruptedIOException | PlaybackRejectedException e) {
                 throw e;
             } catch (Exception fallbackFailure) {
                 if (Thread.currentThread().isInterrupted()) throw fallbackFailure;
@@ -433,7 +562,7 @@ public final class AppSource {
 
     /** 内联片源缺加密信息时，使用编号、完整时长与清晰度都对得上的备用片源。 */
     private static Stream.VideoTrack verifiedFallback(Map<String, Object> model, String quality,
-            IncompleteEncryption incomplete) throws Exception {
+            IncompleteEncryption incomplete, long deadline, AndroidPlaybackProfile.Hardware hardware) throws Exception {
         String id = Json.optStr(model.get("video_id"), "").trim();
         double duration = seconds(model.get("video_duration"));
         String fallback = parseFallback(model.get("fallback_api"));
@@ -441,7 +570,7 @@ public final class AppSource {
                 || fallback == null || fallback.isEmpty()) {
             throw incomplete;
         }
-        Map<String, Object> info = readFallback(model);
+        Map<String, Object> info = readFallback(fallback, deadline, hardware);
         double other = seconds(info.get("video_duration"));
         if (!id.equals(Json.optStr(info.get("video_id"), "")) || other <= 0
                 || Math.abs(other - duration) > 0.5) {
@@ -465,18 +594,18 @@ public final class AppSource {
      * 从备用模型选档。全档 ByteVC2 时，在同一地址依次换兼容编码参数再读。参数名不保证编码，
      * 返回结果仍按实际编码过滤，并须与原模型是同一视频、同一时长。
      */
-    private static Stream.VideoTrack fallbackTrack(Map<String, Object> info, String fallback, String quality)
-            throws Exception {
+    private static Stream.VideoTrack fallbackTrack(Map<String, Object> info, String fallback, String quality, long deadline,
+            AndroidPlaybackProfile.Hardware hardware) throws Exception {
         try {
             return selectTrack(info, quality, false, 0);
         } catch (ByteVc2Only onlyByteVc2) {
             if (fallback == null || fallback.isEmpty()) throw onlyByteVc2;
             for (String codecQuery : COMPATIBLE_CODEC_QUERIES) {
                 try {
-                    Map<String, Object> other = readFallback(compatibleFallback(fallback, codecQuery));
+                    Map<String, Object> other = readFallback(compatibleFallback(fallback, codecQuery), deadline, hardware);
                     confirmSameVideo(info, other);
                     return selectTrack(other, quality, false, 0);
-                } catch (InterruptedIOException e) {
+                } catch (InterruptedIOException | PlaybackRejectedException e) {
                     throw e;
                 } catch (Exception e) {
                     if (Thread.currentThread().isInterrupted()) throw e;
@@ -515,16 +644,17 @@ public final class AppSource {
     }
 
     /** 请求 fallback_api 并取出其中的片源模型。 */
-    private static Map<String, Object> readFallback(Map<String, Object> model) throws Exception {
-        return readFallback(parseFallback(model.get("fallback_api")));
-    }
-
-    private static Map<String, Object> readFallback(String fallback) throws Exception {
+    private static Map<String, Object> readFallback(String fallback, long deadline, AndroidPlaybackProfile.Hardware hardware)
+            throws Exception {
         if (fallback == null || fallback.isEmpty()) {
             throw new IllegalStateException("App 接口未返回本集片源地址");
         }
-        Map<String, Object> outer = playbackFallback.get(checkedUrl(fallback, API_DOMAINS));
+        String url = checkedUrl(fallback, API_DOMAINS);
+        PlaybackFallback testFallback = playbackFallback;
+        Map<String, Object> outer = testFallback == null ? getPlain(url, deadline, hardware) : testFallback.get(url, deadline);
+        checkPlaybackBusinessRejection(outer);
         Map<String, Object> outerInfo = Json.optObj(outer.get("video_info"));
+        if (outerInfo != null) checkPlaybackBusinessRejection(outerInfo);
         if (Json.optInt(outer.get("Code"), 0) != 0
                 || Json.optInt(outer.get("code"), 0) != 0
                 || Json.optInt(outerInfo == null ? null : outerInfo.get("Code"), 0) != 0) {
@@ -573,7 +703,7 @@ public final class AppSource {
             seed = Crypto.base64Decode(seedStr);
         }
 
-        // ---- 3. 选流（H.264 优先，其次清晰度）----
+        // ---- 3. 按实际画面短边或标注清晰度选流 ----
         List<Row> rows = new ArrayList<>();
         if (videoItems.isEmpty()) throw new IllegalStateException("本集未返回可用片源列表");
         for (Object item : videoItems) {
@@ -587,15 +717,12 @@ public final class AppSource {
         for (Row r : rows) {
             if (r.codecRank >= 2) continue;               // 只要 H.264 / HEVC
             if (minimumPixels > 0 && r.shortSide < minimumPixels) continue;
-            if (!auto && wantPx > 0 && r.shortSide < wantPx) continue;
             ok.add(r);
         }
         if (auto) {
-            ok.sort((a, b) -> a.codecRank != b.codecRank
-                    ? a.codecRank - b.codecRank : b.pixels - a.pixels);
+            sortAutomaticTracks(ok);
         } else {
-            ok.sort((a, b) -> a.shortSide != b.shortSide
-                    ? a.shortSide - b.shortSide : a.codecRank - b.codecRank);
+            ok.sort((a, b) -> compareManualQuality(a, b, wantPx));
         }
         if (ok.isEmpty()) {
             boolean compatible = false, byteVc2 = false;
@@ -605,7 +732,7 @@ public final class AppSource {
             }
             // 目前只见到备用接口的兼容请求能换编码（见 fallbackTrack）。
             if (!compatible && byteVc2) throw new ByteVc2Only();
-            throw new IllegalStateException("本集暂未提供兼容的 H.264/HEVC 片源");
+            throw new UnsupportedPlaybackFormatException("本集暂未提供兼容的 H.264/HEVC 片源");
         }
 
         // ---- 4. 逐候选解 URL 与密钥，取第一个可用的 ----
@@ -629,35 +756,49 @@ public final class AppSource {
                 keyOk = Spade.isValidKey(Spade.unwrapV1(Crypto.base64Decode(spade), 0));
             }
             if (!keyOk) continue; // spade_a 解不出合法 key 的候选不可用
+            Stream.VideoTrack selected = null;
             for (String candidate : urlCandidates(r.item)) {
                 try {
                     String media = seed != null
                             ? decryptSpadeUrl(candidate, seed) : cleanUrl(candidate);
                     String url = checkedUrl(media, VOD_DOMAINS);
+                    if (selected != null) {
+                        if (URI.create(url).getFragment() == null && !url.equals(selected.url)
+                                && !selected.backupUrls.contains(url)) selected.backupUrls.add(url);
+                        continue;
+                    }
                     Stream.VideoTrack t = new Stream.VideoTrack();
                     t.url = url;
                     t.spadeA = spade;
                     t.encrypt = !spade.isEmpty();
                     t.definition = r.quality.isEmpty() ? "?" : r.quality;
                     t.size = r.size;
-                    return t;
+                    if (seed != null || t.encrypt || !declaredPlain(r.item)) return t;
+                    selected = t;
                 } catch (Exception ex) {
                     last = ex;
                 }
             }
+            if (selected != null) return selected;
         }
-        if (incomplete) throw new IncompleteEncryption(ok.get(0).shortSide);
+        if (incomplete) {
+            throw new IncompleteEncryption(ok.get(0).shortSide);
+        }
         throw new IllegalStateException("本集片源地址或密钥无法解析");
     }
 
-    /** 选中的内联候选缺少加密信息；调用方可据此尝试受校验的备用片源。 */
+    private static class UnsupportedPlaybackFormatException extends IllegalStateException {
+        UnsupportedPlaybackFormatException(String message) { super(message); }
+    }
+
     /** 所有档位都是播放器无法解码的 ByteVC2。 */
-    private static final class ByteVc2Only extends IllegalStateException {
+    private static final class ByteVc2Only extends UnsupportedPlaybackFormatException {
         ByteVc2Only() {
             super("本集仅提供播放器不支持的 ByteVC2 编码，当前无法播放，请在官方 App 观看");
         }
     }
 
+    /** 选中的内联候选缺少加密信息；调用方可据此尝试受校验的备用片源。 */
     private static final class IncompleteEncryption extends IllegalStateException {
         final int minimumPixels;
 
@@ -698,32 +839,7 @@ public final class AppSource {
      * （2026-10-27 起随机合成的身份会被上游软拦截）。
      */
     public static Map<String, Object> deviceBase() {
-        Map<String, Object> d = new LinkedHashMap<>();
-        d.put("ac", "wifi");
-        d.put("channel", "update_64");
-        d.put("aid", "8662");
-        d.put("app_name", "novelread");
-        d.put("version_code", "71332");
-        d.put("version_name", VERSION_NAME);
-        d.put("device_platform", "android");
-        d.put("os", "android");
-        d.put("ssmix", "a");
-        d.put("device_type", "25053RT47C");
-        d.put("device_brand", "Redmi");
-        d.put("language", "zh");
-        d.put("os_api", "36");
-        d.put("os_version", "16");
-        d.put("manifest_version_code", "71332");
-        d.put("resolution", "1280*2772");
-        d.put("dpi", "520");
-        d.put("update_version_code", "71332");
-        d.put("host_abi", "arm64-v8a");
-        d.put("dragon_device_type", "phone");
-        d.put("pv_player", "71332");
-        d.put("compliance_status", "0");
-        d.put("need_personal_recommend", "1");
-        d.put("player_so_load", "1");
-        d.put("is_android_pad_screen", "0");
+        Map<String, Object> d = new LinkedHashMap<>(AndroidPlaybackProfile.query());
         return d;
     }
 
@@ -744,43 +860,52 @@ public final class AppSource {
      */
     static SignedPlayback signPlayback(String base, PlaybackDevice.Identity identity, Map<String, String> extra,
             byte[] body, long nowMs) {
-        Map<String, String> q = identityQuery(identity);
+        Map<String, String> q = identityQuery(identity, identity.hardware);
         for (String name : new String[]{"version_code", "manifest_version_code", "update_version_code", "pv_player"}) {
             q.put(name, PLAYBACK_VERSION_CODE);
         }
         q.put("version_name", PLAYBACK_VERSION_NAME);
         q.put("cdid", identity.cdid);
         q.putAll(extra);
-        return signQuery(base, q, body, nowMs, PLAYBACK_UA, identity.cookie);
+        return signQuery(base, q, body, nowMs, identity.hardware.userAgent(), identity.cookie);
     }
 
     /** 推荐流使用的官方 App 版本（hongguoTV 0.1.26 依官方 7.4.3.32 APK 调用链统一）。 */
-    public static final String RECOMMENDATION_VERSION_CODE = "74332";
-    public static final String RECOMMENDATION_VERSION_NAME = "7.4.3.32";
-    static final String RECOMMENDATION_UA =
-            "com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
+    public static final String RECOMMENDATION_VERSION_CODE = AndroidPlaybackProfile.VERSION_CODE;
+    public static final String RECOMMENDATION_VERSION_NAME = AndroidPlaybackProfile.VERSION_NAME;
+    static final String RECOMMENDATION_UA = AndroidPlaybackProfile.USER_AGENT;
 
     /**
      * 推荐流的完整签名请求（同步自 hongguoTV 0.1.26 {@code RecommendationFeed}，commit {@code 62910e0}）：
-     * 注册身份与设备参数在前，调用方参数覆盖同名字段，pv_player 跟随推荐版本。cookie 为空时用注册下发的
+     * 注册身份与统一设备画像优先，调用方仅补充非画像业务参数，pv_player 跟随推荐版本。cookie 为空时用注册下发的
      * 匿名 Cookie；登录态由调用方传入账号自己的 Cookie。
      */
     public static SignedPlayback signRecommendation(String base, PlaybackDevice.Identity identity,
             Map<String, String> params, String cookie, long nowMs) {
-        Map<String, String> q = identityQuery(identity);
+        return signRecommendation(base, identity, params, null, cookie, nowMs);
+    }
+
+    public static SignedPlayback signRecommendation(String base, PlaybackDevice.Identity identity,
+            Map<String, String> params, byte[] body, String cookie, long nowMs) {
+        AndroidPlaybackProfile.Hardware hardware =
+                identity.hardware != null ? identity.hardware : AndroidPlaybackProfile.DEFAULT_HARDWARE;
+        Map<String, String> q = identityQuery(identity, hardware);
         q.put("cdid", identity.cdid);
-        q.putAll(params);
+        // Anonymous registration owns the hardware/version profile; account defaults must not overwrite it.
+        for (Map.Entry<String, String> entry : params.entrySet()) {
+            if (!q.containsKey(entry.getKey())) q.put(entry.getKey(), entry.getValue());
+        }
         q.remove("_rticket");
         q.put("pv_player", RECOMMENDATION_VERSION_CODE);
         String sent = cookie == null || cookie.isEmpty() ? identity.cookie : cookie;
-        return signQuery(base, q, null, nowMs, RECOMMENDATION_UA, sent);
+        return signQuery(base, q, body, nowMs, hardware.userAgent(), sent);
     }
 
-    private static Map<String, String> identityQuery(PlaybackDevice.Identity identity) {
+    private static Map<String, String> identityQuery(PlaybackDevice.Identity identity, AndroidPlaybackProfile.Hardware hardware) {
         Map<String, String> q = new LinkedHashMap<>();
         q.put("iid", identity.iid);
         q.put("device_id", identity.deviceId);
-        for (Map.Entry<String, Object> e : deviceBase().entrySet()) q.put(e.getKey(), String.valueOf(e.getValue()));
+        q.putAll(AndroidPlaybackProfile.query(hardware));
         return q;
     }
 
@@ -807,7 +932,9 @@ public final class AppSource {
                 headers.put("Content-Type", "application/json; charset=utf-8");
                 headers.put("x-ss-stub", Crypto.md5HexUpper(body));
             }
-            if (cookie != null && !cookie.isEmpty()) headers.put("Cookie", cookie);
+            if (cookie != null && !cookie.isEmpty()) {
+                headers.put("Cookie", cookie);
+            }
             return new SignedPlayback(url, headers);
         }
         throw new IllegalStateException("无法生成播放签名");
@@ -823,16 +950,14 @@ public final class AppSource {
 
     /** 单集接口地址。 */
     private static final String SINGLE_API = "https://" + VIDEO_API_HOST + "/novel/player/video_model/v1/";
-    private static final String SINGLE_VERSION_CODE = "73532";
-    private static final String SINGLE_VERSION_NAME = "7.3.5.32";
+    private static final String SINGLE_VERSION_CODE = AndroidPlaybackProfile.VERSION_CODE;
+    private static final String SINGLE_VERSION_NAME = AndroidPlaybackProfile.VERSION_NAME;
 
-    /** 单集接口使用 7.3.5.32 播放器身份；query 按键名排序，签名就对这串最终发送的 query 计算。 */
+    /** 单集沿用完整注册画像；query 按键名排序，签名对最终发送的 query 计算。 */
     static String singleUrl(PlaybackDevice.Identity identity, long now) {
-        Map<String, Object> q = new TreeMap<>(deviceBase());
-        for (String name : new String[]{"host_abi", "dragon_device_type", "pv_player", "compliance_status",
-                "need_personal_recommend", "player_so_load", "is_android_pad_screen"}) {
-            q.remove(name);
-        }
+        Map<String, Object> q = new TreeMap<>(AndroidPlaybackProfile.query(identity.hardware));
+        q.put("cdid", identity.cdid);
+        if (!identity.egdi.isEmpty()) q.put("klink_egdi", identity.egdi);
         for (String name : new String[]{"version_code", "manifest_version_code", "update_version_code"}) {
             q.put(name, SINGLE_VERSION_CODE);
         }
@@ -860,43 +985,114 @@ public final class AppSource {
         return Json.stringify(payload).getBytes(StandardCharsets.UTF_8);
     }
 
-    /** v5 gzip 模型 POST；精确选择本集，沿用 parseModel 的编码与加密规则。 */
-    private static Stream.VideoTrack fetchPrimary(String vid, String quality, PlaybackDevice.Identity identity) throws Exception {
+    /**
+     * 单集不可用时使用 video_tab 的 v5 无正文 GET。响应格式为
+     * {@code data.video_model_data[vid].video_model}，复用 {@link #parseTabResponse}。
+     */
+    private static Stream.VideoTrack fetchTabV5(String vid, String quality, PlaybackDevice.Identity identity, long deadline, boolean single)
+            throws Exception {
+        MobilePlayerV5.TabRequest signed = MobilePlayerV5.requestVideoTab(
+                vid, identity.deviceId, identity.iid, identity.cdid, System.currentTimeMillis(), identity.egdi, single, identity.hardware);
+        Http.Req req = new Http.Req(signed.getUrl()).method("GET").timeout(PLAYBACK_TIMEOUT_MS);
+        req.followRedirect = false;
+        for (Map.Entry<String, String> header : signed.getHeaders().entrySet()) {
+            req.header(header.getKey(), header.getValue());
+        }
+        Http.Resp response = Http.sendPlaybackMetadata(req, deadline);
         checkPlaybackCancellation();
-        com.hongguo.api.playback.MobilePlayerV5.Request signed =
-                com.hongguo.api.playback.MobilePlayerV5.request(vid, identity.deviceId, identity.iid, identity.cdid, System.currentTimeMillis());
+        checkPlaybackResponse(response);
+        if (response.status != 200) throw new PlaybackHttpException(response.status);
+        if (response.body.length == 0) throw new EmptyPlaybackResponseException();
+        if (response.body.length > 2 * 1024 * 1024) throw new IOException("播放信息过大");
+        Map<String, Object> model = single ? parseSingleTabResponse(vid, response.text()) : parseTabResponse(vid, response.text());
+        if (model == null) throw new IllegalStateException("播放接口未返回本集片源");
+        return resolveReceivedModel(vid, model, quality, deadline, identity.hardware);
+    }
+
+    /** v5 gzip 模型 POST；精确选择本集，沿用 parseModel 的编码与加密规则。 */
+    private static Stream.VideoTrack fetchMobileV5(String vid, String quality, PlaybackDevice.Identity identity,
+            long deadline, boolean legacy) throws Exception {
+        checkPlaybackCancellation();
+        MobilePlayerV5.Request signed = MobilePlayerV5.request(vid, identity.deviceId, identity.iid,
+                identity.cdid, System.currentTimeMillis(), identity.egdi, legacy, identity.hardware);
+        return resolveReceivedModel(vid, parseMobileResponse(vid, postModel(signed, deadline)), quality, deadline, identity.hardware);
+    }
+
+    private static Stream.VideoTrack fetchSingleV5(String vid, String quality, PlaybackDevice.Identity identity,
+            long deadline) throws Exception {
+        MobilePlayerV5.Request signed = MobilePlayerV5.requestSingle(vid, identity.deviceId, identity.iid,
+                identity.cdid, System.currentTimeMillis(), identity.egdi, identity.hardware);
+        return resolveReceivedModel(vid, parseSingleResponse(vid, postModel(signed, deadline)), quality, deadline, identity.hardware);
+    }
+
+    private static String postModel(MobilePlayerV5.Request signed, long deadline) throws Exception {
         Http.Req req = new Http.Req(signed.getUrl()).method("POST").timeout(PLAYBACK_TIMEOUT_MS);
         req.followRedirect = false;
         for (Map.Entry<String, String> header : signed.getHeaders().entrySet()) req.header(header.getKey(), header.getValue());
         req.body(signed.getBody());
-        Http.Resp response = Http.send(req);
+        Http.Resp response = Http.sendPlaybackMetadata(req, deadline);
         checkPlaybackCancellation();
-        checkPlaybackRejection(response.status);
+        checkPlaybackResponse(response);
         if (response.status != 200) throw new PlaybackHttpException(response.status);
         if (response.body.length > 2 * 1024 * 1024) throw new IOException("播放信息过大");
-        return parseModel(vid, parseMobileResponse(vid, response.text()), quality);
+        return response.text();
+    }
+
+    private static void checkEpisodeRow(String vid, Map<String, Object> row) {
+        checkPlaybackBusinessRejection(row);
+        for (String key : new String[]{"code", "Code"}) {
+            if (row.containsKey(key) && !"0".equals(Json.optStr(row.get(key))))
+                throw new IllegalStateException("App 接口暂未提供本集播放信息");
+        }
+        for (String key : new String[]{"vid", "episode_id"}) {
+            if (row.containsKey(key) && !vid.equals(Json.optStr(row.get(key))))
+                throw new IllegalStateException("返回的分集编号与请求不符");
+        }
+        // video_id 也可能是非数字媒体标识。数字编号必须与请求一致。
+        if (row.containsKey("video_id")) {
+            Object value = row.get("video_id");
+            String id = Json.optStr(value).trim();
+            if (id.isEmpty() || (!(value instanceof String) || id.matches("[0-9]+")) && !vid.equals(id))
+                throw new IllegalStateException("返回的分集编号与请求不符");
+        }
+    }
+
+    private static Map<String, Object> episodePayload(String vid, String text) {
+        if (vid == null || !vid.matches("[0-9]{1,30}") || vid.matches("0+"))
+            throw new IllegalArgumentException("分集编号无效");
+        int limit = 2 * 1024 * 1024;
+        if (text != null && (text.length() > limit ||
+                text.length() > limit / 3 && text.getBytes(StandardCharsets.UTF_8).length > limit))
+            throw new IllegalStateException("播放信息过大");
+        Map<String, Object> root = parsePlaybackResponse(text);
+        checkEpisodeRow(vid, root);
+        if (!root.containsKey("code") && !root.containsKey("Code"))
+            throw new IllegalStateException("播放接口暂未提供播放信息");
+        Map<String, Object> data = Json.optObj(root.get("data"));
+        checkEpisodeRow(vid, data);
+        return data;
     }
 
     static Map<String, Object> parseMobileResponse(String vid, String text) {
-        Map<String, Object> root = parsePlaybackResponse(text);
-        Object code = root.containsKey("code") ? root.get("code") : root.get("Code");
-        if (code == null || Json.optInt(code, -1) != 0) throw new IllegalStateException("播放接口暂未提供播放信息");
-        Map<String, Object> data = Json.optObj(root.get("data"));
-        Map<String, Object> nested = data == null ? null : Json.optObj(data.get("1004"));
-        Map<String, Object> entries = nested == null ? data : nested;
-        if (entries == null || !entries.containsKey(vid)) throw new IllegalStateException("当前分集未返回播放信息");
-        Map<String, Object> result = Json.obj(); result.put("code", 0L); result.put("data", entries);
-        return result;
+        Map<String, Object> data = episodePayload(vid, text);
+        Map<String, Object> entries = asObject(data.get("1"));
+        if (!entries.containsKey(vid)) entries = asObject(data.get("1004"));
+        if (!entries.containsKey(vid)) entries = data;
+        checkEpisodeRow(vid, entries);
+        if (!entries.containsKey(vid)) throw new IllegalStateException("当前分集未返回播放信息");
+        Map<String, Object> row = asObject(entries.get(vid));
+        checkEpisodeRow(vid, row);
+        return modelResponse(vid, asObject(row.get("video_model")));
     }
 
-    private static Stream.VideoTrack fetchSingle(String vid, String quality, PlaybackDevice.Identity identity)
+    private static Stream.VideoTrack fetchSingle(String vid, String quality, PlaybackDevice.Identity identity, long deadline)
             throws Exception {
         byte[] body = singleBody(vid);
         long now = System.currentTimeMillis();
         String url = singleUrl(identity, now);
         Http.Req req = new Http.Req(url).method("POST").timeout(PLAYBACK_TIMEOUT_MS);
         req.followRedirect = false;
-        req.header("User-Agent", VIDEO_UA.replace("71332", SINGLE_VERSION_CODE));
+        req.header("User-Agent", identity.hardware.userAgent());
         req.header("Accept", "application/json");
         req.header("Content-Type", "application/json; charset=utf-8");
         req.header("x-xs-from-web", "0");
@@ -906,20 +1102,45 @@ public final class AppSource {
             req.header(e.getKey(), e.getValue());
         }
         req.body(body);
-        Http.Resp res = Http.send(req);
-        checkPlaybackRejection(res.status);
+        Http.Resp res = Http.sendPlaybackMetadata(req, deadline);
+        checkPlaybackCancellation();
+        checkPlaybackResponse(res);
         if (res.status != 200) throw new PlaybackHttpException(res.status);
-        return parseModel(vid, parseSingleResponse(vid, res.text()), quality);
+        if (res.body.length > 2 * 1024 * 1024) throw new IOException("播放信息过大");
+        return resolveReceivedModel(vid, parseSingleResponse(vid, res.text()), quality, deadline, identity.hardware);
     }
 
-    /** 单集接口把模型放在 {@code data.video_model}（对象、JSON 字符串或 Base64）；整理成 parseModel 的形态。 */
+    /**
+     * 有分集索引时只读取匹配的条目，其余响应接受嵌套模型或直接返回的 video_list。
+     * 保留片源列表及同级元数据，交给 parseModel 校验。
+     */
     static Map<String, Object> parseSingleResponse(String vid, String text) {
-        if (vid == null || !vid.matches("\\d{1,30}")) throw new IllegalArgumentException("分集编号无效");
-        Map<String, Object> root = parsePlaybackResponse(text);
-        Object code = root.containsKey("code") ? root.get("code") : root.get("Code");
-        if (code == null || Json.optInt(code, -1) != 0) throw new IllegalStateException("单集接口暂未提供播放信息");
-        Map<String, Object> data = Json.optObj(root.get("data"));
-        Object raw = data == null ? null : data.get("video_model");
+        return modelResponse(vid, singleModel(vid, episodePayload(vid, text)));
+    }
+
+    static Map<String, Object> parseSingleTabResponse(String vid, String text) {
+        Map<String, Object> model = singleModel(vid, episodePayload(vid, text));
+        Map<String, Object> response = modelResponse(vid, model);
+        Object tracks = model.get("video_list");
+        if (!(tracks instanceof List && !((List<?>) tracks).isEmpty())
+                && !(tracks instanceof Map && !((Map<?, ?>) tracks).isEmpty())
+                && Json.optStr(model.get("fallback_api")).trim().isEmpty())
+            throw new IllegalStateException("单集接口未返回片源");
+        return response;
+    }
+
+    private static Map<String, Object> singleModel(String vid, Map<String, Object> data) {
+        if (data.get("video_model_data") != null) {
+            Map<String, Object> rows = asObject(data.get("video_model_data"));
+            checkEpisodeRow(vid, rows);
+            data = asObject(rows.get(vid));
+            checkEpisodeRow(vid, data);
+        }
+        Object raw = data.get("video_model");
+        if (raw == null) {
+            Object tracks = data.get("video_list");
+            if (tracks instanceof List || tracks instanceof Map) raw = data;
+        }
         if (raw instanceof String && !((String) raw).trim().startsWith("{")) {
             try {
                 raw = new String(Crypto.base64Decode(((String) raw).trim()), StandardCharsets.UTF_8);
@@ -927,8 +1148,12 @@ public final class AppSource {
                 throw new IllegalStateException("单集播放信息格式无效");
             }
         }
-        Map<String, Object> model = asObject(raw);
-        if (model.isEmpty()) throw new IllegalStateException("单集接口未返回播放模型");
+        return asObject(raw);
+    }
+
+    private static Map<String, Object> modelResponse(String vid, Map<String, Object> model) {
+        checkEpisodeRow(vid, model);
+        if (model.isEmpty()) throw new IllegalStateException("当前分集未返回播放模型");
         Map<String, Object> entry = Json.obj();
         entry.put("video_model", model);
         Map<String, Object> episodes = Json.obj();
@@ -958,22 +1183,18 @@ public final class AppSource {
         return q;
     }
 
-    /** 单次签名 GET video_tab；空响应、网络、HTTP 或结构问题一律返回 null，由 fetch 换下一条路径。 */
-    private static Map<String, Object> getTabModel(String vid, PlaybackDevice.Identity identity)
+    /** 兼容 GET 在原请求和整次取流的时限内处理短暂连接故障。 */
+    private static Map<String, Object> getTabModel(String vid, PlaybackDevice.Identity identity, long deadline)
             throws Exception {
         SignedPlayback signed = signPlayback(TAB_API, identity, tabQuery(vid), null, System.currentTimeMillis());
         Http.Req req = new Http.Req(signed.url).method("GET").timeout(PLAYBACK_TIMEOUT_MS);
         req.followRedirect = false;
         for (Map.Entry<String, String> e : signed.headers.entrySet()) req.header(e.getKey(), e.getValue());
-        Http.Resp res;
-        try {
-            res = Http.send(req);
-        } catch (IOException e) {
-            if (Thread.currentThread().isInterrupted()) throw e;
-            return null;
-        }
-        checkPlaybackRejection(res.status);
-        return res.status == 200 ? parseTabResponse(vid, res.text()) : null;
+        Http.Resp res = Http.sendPlaybackMetadata(req, deadline);
+        checkPlaybackResponse(res);
+        if (res.status != 200) throw new PlaybackHttpException(res.status);
+        if (res.body.length == 0) throw new EmptyPlaybackResponseException();
+        return parseTabResponse(vid, res.text());
     }
 
     /**
@@ -981,67 +1202,58 @@ public final class AppSource {
      * 认识的 {@code {code:0, data:{vid:{video_model}}}}；非 0 code、缺分集或 video_list 为空返回 null。
      */
     static Map<String, Object> parseTabResponse(String vid, String text) {
-        Map<String, Object> root;
-        try { root = Json.parseObject(text); } catch (Exception ignored) { return null; }
-        if (root == null) return null;
-        checkPlaybackBusinessRejection(root);
-        Object code = root.containsKey("code") ? root.get("code") : root.get("Code");
-        if (code == null || Json.optInt(code, -1) != 0) return null;
-        Map<String, Object> data = Json.optObj(root.get("data"));
-        Map<String, Object> rows = data == null ? null : Json.optObj(data.get("video_model_data"));
-        Map<String, Object> row = rows == null ? null : Json.optObj(rows.get(vid));
-        if (row == null) return null;
-        Map<String, Object> model = asObject(row.get("video_model"));
-        if (model == null || Json.optArr(model.get("video_list")).isEmpty()) return null;
-        Map<String, Object> entry = Json.obj();
-        entry.put("video_model", model);
-        Map<String, Object> episodes = Json.obj();
-        episodes.put(vid, entry);
-        Map<String, Object> j = Json.obj();
-        j.put("code", 0L);
-        j.put("data", episodes);
-        return j;
+        try {
+            Map<String, Object> data = episodePayload(vid, text);
+            if (data.get("video_model_data") == null) return null;
+            Map<String, Object> model = singleModel(vid, data);
+            Map<String, Object> response = modelResponse(vid, model);
+            return Json.optArr(model.get("video_list")).isEmpty() ? null : response;
+        } catch (PlaybackRejectedException refused) {
+            throw refused;
+        } catch (IllegalStateException | IllegalArgumentException invalid) {
+            return null;
+        }
     }
 
     /** 单次签名 POST。 */
     private static Map<String, Object> postPlayback(byte[] body, PlaybackDevice.Identity identity,
-            String host) throws Exception {
+            String host, long deadline) throws Exception {
         SignedPlayback signed = signPlayback(VIDEO_API.replace(VIDEO_API_HOST, host), identity,
                 new LinkedHashMap<>(), body, System.currentTimeMillis());
         Http.Req req = new Http.Req(signed.url).method("POST").timeout(PLAYBACK_TIMEOUT_MS);
         req.followRedirect = false;
         for (Map.Entry<String, String> e : signed.headers.entrySet()) req.header(e.getKey(), e.getValue());
         req.body(body);
-        Http.Resp res = Http.send(req);
-        checkPlaybackRejection(res.status);
+        Http.Resp res = Http.sendPlaybackMetadata(req, deadline);
+        checkPlaybackResponse(res);
         if (res.status != 200) throw new PlaybackHttpException(res.status);
         return parsePlaybackResponse(res.text());
     }
 
-    /** 区分空响应（疑似设备身份被拒）与其他无效响应。空响应不值得用同一身份重试。 */
+    /** 区分可短暂重试的空正文、业务拒绝和格式错误。 */
     static Map<String, Object> parsePlaybackResponse(String text) {
-        if (text == null || text.trim().isEmpty()) {
-            throw new EmptyPlaybackResponseException();
-        }
+        if ("".equals(text)) throw new EmptyPlaybackResponseException();
+        if (text == null || text.trim().isEmpty())
+            throw new InvalidPlaybackResponseException("空响应格式无效，正文仅含空白或缺失");
         Map<String, Object> j;
         try { j = Json.parseObject(text); }
-        catch (Exception ignored) { throw new IllegalStateException("播放信息格式无效"); }
+        catch (Exception ignored) { throw new InvalidPlaybackResponseException("播放信息格式无效"); }
         if (j != null) checkPlaybackBusinessRejection(j);
         if (j == null || Json.optObj(j.get("data")) == null) {
             // data 缺失：接口变更或 IP 风控。
-            throw new IllegalStateException("App 接口未返回播放数据");
+            throw new InvalidPlaybackResponseException("App 接口未返回播放数据");
         }
         return j;
     }
 
     /** fallback_api 的普通 GET：不带签名，只带 UA（与原实现一致）。 */
-    private static Map<String, Object> getPlain(String url) throws Exception {
+    private static Map<String, Object> getPlain(String url, long deadline, AndroidPlaybackProfile.Hardware hardware)
+            throws Exception {
         Http.Req req = new Http.Req(url).method("GET").timeout(15000);
-        req.header("User-Agent", VIDEO_UA);
-        Http.Resp res = Http.send(req);
-        if (res.status != 200) {
-            throw new IllegalStateException("fallback HTTP " + res.status);
-        }
+        req.header("User-Agent", hardware.userAgent());
+        Http.Resp res = Http.sendPlaybackMetadataOnce(req, deadline);
+        checkPlaybackResponse(res);
+        if (res.status != 200) throw new PlaybackHttpException(res.status, "fallback HTTP " + res.status);
         try { return Json.parseObject(res.text()); }
         catch (Exception ignored) { throw new IllegalStateException("播放信息格式无效"); }
     }
@@ -1119,20 +1331,98 @@ public final class AppSource {
         final String codec;
         final int codecRank;
         final String quality;
-        final int pixels;
+        final int width;
+        final int height;
         final int shortSide;
         final long size;
 
         Row(Map<String, Object> item, String codec, int codecRank, String quality,
-                int pixels, int shortSide, long size) {
+                int width, int height, long size) {
             this.item = item;
             this.codec = codec;
             this.codecRank = codecRank;
             this.quality = quality;
-            this.pixels = pixels;
-            this.shortSide = shortSide;
+            this.width = width;
+            this.height = height;
+            this.shortSide = Math.min(width, height);
             this.size = size;
         }
+
+        int qualityPixels() {
+            if (shortSide > 0) return shortSide;
+            String definition = firstNonEmpty(item.get("definition"), child(item, "video_meta").get("definition"),
+                    item.get("quality_desc"));
+            return definition.matches("(?i)[0-9]{2,5}p?") ? pixelsOf(definition) : 0;
+        }
+    }
+
+    private static void sortAutomaticTracks(List<Row> candidates) {
+        Comparator<Row> byQuality = Comparator.comparingInt(Row::qualityPixels).reversed()
+                .thenComparingInt(row -> row.codecRank);
+        Set<Row> fallbackHevc = new HashSet<>();
+        if (candidates.stream().anyMatch(row -> row.codecRank == 0)) {
+            for (Row row : candidates) {
+                if (row.codecRank == 1 && (row.width <= 0 || row.height <= 0
+                        || !hardwareHevcSizeSupport.supports(row.width, row.height))) {
+                    fallbackHevc.add(row);
+                }
+            }
+        }
+        candidates.sort(Comparator.comparing((Row row) -> fallbackHevc.contains(row)).thenComparing(byQuality));
+    }
+
+    interface HardwareHevcSizeSupport {
+        boolean supports(int width, int height);
+    }
+
+    private static HardwareHevcSizeSupport hardwareHevcSizeSupport = AppSource::supportsHardwareHevcSize;
+
+    static void setHardwareHevcSizeSupportForTest(HardwareHevcSizeSupport support) {
+        hardwareHevcSizeSupport = support == null ? AppSource::supportsHardwareHevcSize : support;
+    }
+
+    private static boolean supportsHardwareHevcSize(int width, int height) {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && HardwareHevcDecoders.supports(width, height);
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private static final class HardwareHevcDecoders {
+        private static final List<MediaCodecInfo.VideoCapabilities> capabilities = readCapabilities();
+
+        static boolean supports(int width, int height) {
+            for (MediaCodecInfo.VideoCapabilities decoder : capabilities) {
+                if (decoder.isSizeSupported(width, height)) return true;
+            }
+            return false;
+        }
+
+        private static List<MediaCodecInfo.VideoCapabilities> readCapabilities() {
+            List<MediaCodecInfo.VideoCapabilities> result = new ArrayList<>();
+            try {
+                for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                    if (codec.isEncoder() || !codec.isHardwareAccelerated()) continue;
+                    for (String type : codec.getSupportedTypes()) {
+                        if (!MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(type)) continue;
+                        MediaCodecInfo.VideoCapabilities video = codec.getCapabilitiesForType(type).getVideoCapabilities();
+                        if (video != null) result.add(video);
+                    }
+                }
+            } catch (RuntimeException ignored) {
+                // If the codec list is unavailable, keep using the AVC fallback.
+            }
+            return result;
+        }
+    }
+
+    /** 优先精确或最接近目标短边像素；等距时选更清晰档位，同清晰度按 H.264 优先于 HEVC。 */
+    private static int compareManualQuality(Row a, Row b, int wantPx) {
+        int aPx = a.qualityPixels();
+        int bPx = b.qualityPixels();
+        int aDist = aPx > 0 ? Math.abs(aPx - wantPx) : Integer.MAX_VALUE;
+        int bDist = bPx > 0 ? Math.abs(bPx - wantPx) : Integer.MAX_VALUE;
+        if (aDist != bDist) return Integer.compare(aDist, bDist);
+        if (aPx != bPx) return Integer.compare(bPx, aPx);
+        return Integer.compare(a.codecRank, b.codecRank);
     }
 
     private static Row toRow(Map<String, Object> item) {
@@ -1147,7 +1437,6 @@ public final class AppSource {
                 Json.optStr(meta.get("definition"), ""),
                 Json.optStr(item.get("height"), ""),
                 Json.optStr(item.get("vheight"), ""));
-        int px = pixelsOf(quality);
         int w = 0, h = 0;
         int[][] pairs = {
                 {Json.optInt(item.get("vwidth"), 0), Json.optInt(item.get("vheight"), 0)},
@@ -1160,7 +1449,7 @@ public final class AppSource {
         }
         long size = Json.optLong(meta.get("size"), 0);
         if (size == 0) size = Json.optLong(item.get("size"), 0);
-        return new Row(item, codec, rank, quality, px, Math.min(w, h), size);
+        return new Row(item, codec, rank, quality, w, h, size);
     }
 
     private static int rank(String codec) {

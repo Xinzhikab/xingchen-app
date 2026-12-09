@@ -3,10 +3,9 @@ package top.syncwe.sw_app.hongguo
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import com.hongguo.api.core.Safeguards
+import com.hongguo.api.service.AppSource
 import com.hongguo.api.service.Client
 import com.hongguo.api.service.Stream
-import com.hongguo.api.service.WebSource
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -101,32 +100,16 @@ class HongguoBridge(private val context: Context) : MethodChannel.MethodCallHand
         }
         worker.execute {
             try {
-                // getEpisodesBatch 返回 Object[]{out, failed}
-                //   out = { seriesId -> meta }   ← meta 里没有 episodes
-                //
-                // 但它在内部把 parseEpisodeDetail 的**完整结果**
-                // （{meta, episodes}，episodes 里带 vid）写进了 Safeguards 缓存
-                // （Client.java:909）。所以调完之后从缓存读回完整结构，
-                // 就能拿到每一集的 vid —— 取流要用它。
-                val batch = Client.getEpisodesBatch(listOf(seriesId), 1)
-                val okMap = batch.getOrNull(0)
+                // 上游 v0.8.7+ 新增 Client.getEpisodes(seriesId)，走 multi_video_detail/v1，
+                // 内置 3 次空列表重试与 6 小时缓存，直接返回 {meta, episodes}。
+                val detail = Client.getEpisodes(seriesId)
                 @Suppress("UNCHECKED_CAST")
-                val out = okMap as? Map<String, Any?>
-                val meta = out?.get(seriesId)
+                val m = detail["meta"] as? Map<String, Any?>
                 @Suppress("UNCHECKED_CAST")
-                val m = meta as? Map<String, Any?>
-
-                // 从缓存取回 {meta, episodes}
-                val cached = Safeguards.cacheGet(
-                    Safeguards.cacheKey("episodes", seriesId)
-                )
-                @Suppress("UNCHECKED_CAST")
-                val cachedMap = cached as? Map<String, Any?>
-                @Suppress("UNCHECKED_CAST")
-                val eps = (cachedMap?.get("episodes") as? List<Any?>).orEmpty()
+                val eps = (detail["episodes"] as? List<Any?>).orEmpty()
 
                 main.post {
-                    if (m == null) {
+                    if (m == null || eps.isEmpty()) {
                         result.error("DETAIL_EMPTY", "这部剧没有取到集数", null)
                         return@post
                     }
@@ -137,7 +120,7 @@ class HongguoBridge(private val context: Context) : MethodChannel.MethodCallHand
                             "cover" to str(m["cover"]),
                             "abstract" to str(m["abstract"]),
                             "status" to str(m["status"]),
-                            "total" to num(m["episode_cnt"]),
+                            "total" to num(m["episode_cnt"]).let { if (it > 0) it else eps.size },
                             "episodes" to eps.mapIndexed { i, raw ->
                                 @Suppress("UNCHECKED_CAST")
                                 val e = raw as? Map<String, Any?>
@@ -155,6 +138,7 @@ class HongguoBridge(private val context: Context) : MethodChannel.MethodCallHand
                     )
                 }
             } catch (e: Exception) {
+                android.util.Log.w("hongguo", "detail failed seriesId=$seriesId", e)
                 main.post { result.error("DETAIL_FAILED", e.message ?: e.javaClass.simpleName, null) }
             }
         }
@@ -168,18 +152,32 @@ class HongguoBridge(private val context: Context) : MethodChannel.MethodCallHand
      *   · 返回的是普通 mp4，libmpv 直接能播，播放页/进度条/倍速/字幕全部复用
      *   · 缺点是要等整集下完（红果单集 2-5 分钟，约 3-10 秒）
      *
-     * 调用是阻塞的（下载+解密），必须放后台线程，同时通过 EventChannel
-     * 或轮询把进度报给 Flutter。
+     * 若调用方传入了 seriesId，会先用 AppSource.fetch(vid, quality, seriesId) 解析轨道
+     * （当 App 接口返回空响应时可自动回退到 PublicEpisodeSource 官网访客片源）。
      */
     private fun handlePlay(call: MethodCall, result: MethodChannel.Result) {
         val vid = call.argument<String>("vid")?.trim().orEmpty()
         val quality = call.argument<String>("quality") ?: "best"
+        val seriesId = call.argument<String>("seriesId")?.trim().orEmpty()
         if (vid.isEmpty()) {
             result.error("BAD_ARGS", "vid 不能为空", null)
             return
         }
         worker.execute {
             try {
+                // 先查本地原生解密缓存，命中直接秒返
+                Stream.cachedPath(vid, quality)?.let { cached ->
+                    main.post {
+                        result.success(
+                            mapOf(
+                                "path" to cached,
+                                "url" to "file://$cached",
+                            )
+                        )
+                    }
+                    return@execute
+                }
+
                 // Stream.Progress 是 Java 接口（两个方法：update + isCancelled），
                 // 不是 Kotlin 的 fun interface，所以不能直接传 lambda，
                 // 必须写 object 实现。
@@ -190,7 +188,13 @@ class HongguoBridge(private val context: Context) : MethodChannel.MethodCallHand
 
                     override fun isCancelled(): Boolean = false
                 }
-                val path = Stream.prepare(vid, quality, progress)
+
+                val path = if (seriesId.matches(Regex("[0-9]{1,30}"))) {
+                    val track = AppSource.fetch(vid, quality, seriesId)
+                    Stream.prepare(vid, quality, track, progress)
+                } else {
+                    Stream.prepare(vid, quality, progress)
+                }
                 main.post {
                     result.success(mapOf(
                         "path" to path,
@@ -198,104 +202,25 @@ class HongguoBridge(private val context: Context) : MethodChannel.MethodCallHand
                     ))
                 }
             } catch (e: Exception) {
+                android.util.Log.w("hongguo", "play failed vid=$vid sid=$seriesId", e)
                 main.post { result.error("PLAY_FAILED", e.message ?: e.javaClass.simpleName, null) }
             }
         }
     }
 
     /**
-     * 官网分集（免签）：直接从 hongguoduanju.com 的 SSR 页面抓 vid 列表。
-     *
-     * 为什么先用这条路：
-     *   · 官网页面是服务端渲染的，`vid_list` 明文内嵌在 HTML 里，**完全免签**
-     *   · 不需要 SM3/PureSign，也不需要 AES 解密
-     *   · 拿到的是标准 mp4 直链，能立刻验证「红果房间 + 一起看同步」这套架子
-     *
-     * 局限（WebSource.java 头部注释写明）：
-     *   官网改版后 SSR 不再输出 main_url，只剩 360p 预览 contentUrl，
-     *   付费集下载即 404。所以这条路只适合**验证链路**和**看免费集**，
-     *   要高画质/付费集还是得走 AppSource（Stream.prepare）。
+     * 官网分集接口已随上游 hongguo-android v0.8.7（同步 hongguo-web v1.4.0）移除，
+     * 保留方法名做兼容兜底，由调用方直接走 detail（App multi_video_detail/v1）。
      */
     private fun handleWebEpisodes(call: MethodCall, result: MethodChannel.Result) {
-        val seriesId = call.argument<String>("seriesId")?.trim().orEmpty()
-        if (seriesId.isEmpty()) {
-            result.error("BAD_ARGS", "seriesId 不能为空", null)
-            return
-        }
-        worker.execute {
-            try {
-                val w = WebSource.episodes(seriesId)
-                if (w == null) {
-                    main.post {
-                        result.error("WEB_EMPTY", "官网没有这部剧的分集", null)
-                    }
-                    return@execute
-                }
-                @Suppress("UNCHECKED_CAST")
-                val eps = (w["episodes"] as? List<Any?>).orEmpty()
-                main.post {
-                    result.success(
-                        mapOf(
-                            "seriesId" to seriesId,
-                            "title" to str(w["series_title"]),
-                            "cover" to str(w["cover"]),
-                            "total" to num(w["total"]),
-                            "webAccessible" to num(w["web_accessible_episodes"]),
-                            "episodes" to eps.mapIndexed { i, raw ->
-                                @Suppress("UNCHECKED_CAST")
-                                val e = raw as? Map<String, Any?>
-                                mapOf(
-                                    "index" to (num(e?.get("vid_index")).let {
-                                        if (it > 0) it - 1 else i
-                                    }),
-                                    "episode" to (num(e?.get("vid_index")).let {
-                                        if (it > 0) it else i + 1
-                                    }),
-                                    "vid" to str(e?.get("vid")),
-                                    "webAvailable" to (e?.get("web_available") == true),
-                                )
-                            },
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                main.post {
-                    result.error("WEB_FAILED", e.message ?: e.javaClass.simpleName, null)
-                }
-            }
-        }
+        result.error("WEB_REMOVED", "官网分集接口已下线，请走 detail 接口", null)
     }
 
     /**
-     * 官网单集直链（免签）：从 /player/{sid}/{vid} 页面抓 contentUrl。
-     *
-     * 返回明文 mp4 地址，不需要解密。付费集可能 404（官网只给 360p 预览）。
+     * 官网单集直链接口已随上游移除；访客兜底已内置于 AppSource.fetch(vid, quality, seriesId)。
      */
     private fun handleWebUrl(call: MethodCall, result: MethodChannel.Result) {
-        val seriesId = call.argument<String>("seriesId")?.trim().orEmpty()
-        val vid = call.argument<String>("vid")?.trim().orEmpty()
-        if (seriesId.isEmpty() || vid.isEmpty()) {
-            result.error("BAD_ARGS", "seriesId / vid 不能为空", null)
-            return
-        }
-        worker.execute {
-            try {
-                val url = WebSource.playUrl(seriesId, vid)
-                if (url.isNullOrEmpty()) {
-                    main.post {
-                        result.error("WEB_NO_URL", "官网这集没有直链（可能是付费集）", null)
-                    }
-                } else {
-                    main.post {
-                        result.success(mapOf("url" to url, "quality" to "360p"))
-                    }
-                }
-            } catch (e: Exception) {
-                main.post {
-                    result.error("WEB_URL_FAILED", e.message ?: e.javaClass.simpleName, null)
-                }
-            }
-        }
+        result.error("WEB_REMOVED", "官网直链接口已下线，请走 play 接口", null)
     }
 
     private fun handleCacheStats(result: MethodChannel.Result) {

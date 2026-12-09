@@ -2,25 +2,32 @@
 package com.hongguo.api.service;
 
 import com.hongguo.api.util.Crypto;
+import com.hongguo.api.playback.AndroidPlaybackProfile;
 import com.hongguo.api.util.Http;
 import com.hongguo.api.util.Json;
+import com.hongguo.api.util.Log;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.math.BigInteger;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPOutputStream;
 
@@ -43,10 +50,7 @@ import java.util.zip.GZIPOutputStream;
  *
  * <p>本地取舍：
  * <ul>
- *   <li>只保留 device_id / iid / cdid 和注册响应下发的四个匿名 Cookie，仅存进程内存；不保存设备令牌或
- *       完整响应，与账号模块的注册设备完全隔离（不读取、不复用账号 Cookie）。播放模型的 POST 缺 Cookie 会被拒
- *       （hongguoTV 2026-11-06 复测）。</li>
- *   <li>每次取播放信息都注册新身份，播放、预加载与重试之间不共享。</li>
+ *   <li>播放和推荐分别保存注册身份，与账号模块的注册设备独立。凭据仅存应用私有目录。</li>
  *   <li>上游三个实现对失败的处理不同（两个 JS 实现缓存失败直到重启，Kotlin 实现每次重试）。
  *       Android 进程可能在离线时首次播放、随后长期驻留，因此这里只在 {@link #FAILURE_COOLDOWN_MS}
  *       内复用失败结果：既避免预加载与重试造成注册风暴，又不需要用户杀进程才能恢复。</li>
@@ -64,9 +68,9 @@ public final class PlaybackDevice {
     /** 注册请求固定主机（自检与排障用）。 */
     public static final String REGISTER_HOST = "log5-applog-lf.fqnovel.com";
 
-    private static final String REGISTER_UA =
-            "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; "
-            + "Build/BP2A.250605.031.A3)";
+    /** 匿名设备激活（{@code app_alert_check}，官方客户端注册后必走一次）。 */
+    static final String ACTIVATE_URL =
+            "https://log5-applog-lf.fqnovel.com/service/2/app_alert_check/";
 
     /** ttEncrypt 固定盐；与 AppSource 解密媒体 URL 的常量段相同。 */
     private static final byte[] KDF_SALT = Crypto.unhex(
@@ -79,6 +83,8 @@ public final class PlaybackDevice {
     static final long FAILURE_COOLDOWN_MS = 10_000L;
 
     private static final int TIMEOUT_MS = 8_000;
+    /** 激活是尽力而为的旁路请求，超时要比注册短，避免拖慢起播。 */
+    private static final int ACTIVATE_TIMEOUT_MS = 3_000;
 
     private static final Set<String> ALLOWED_COOKIES =
             new java.util.HashSet<>(Arrays.asList("install_id", "ttreq", "store-region", "store-region-src"));
@@ -94,12 +100,32 @@ public final class PlaybackDevice {
         public final String cdid;
         /** 注册响应下发的匿名 Cookie；可能为空。 */
         public final String cookie;
+        /** 注册下发的不透明设备标识（klink_egdi），官方播放 query 会带；可能为空。 */
+        public final String egdi;
+        public final AndroidPlaybackProfile.Hardware hardware;
 
         public Identity(String deviceId, String iid, String cdid, String cookie) {
+            this(deviceId, iid, cdid, cookie, "");
+        }
+
+        public Identity(String deviceId, String iid, String cdid, String cookie, String egdi) {
+            this(deviceId, iid, cdid, cookie, egdi, AndroidPlaybackProfile.DEFAULT_HARDWARE);
+        }
+
+        public Identity(String deviceId, String iid, String cdid, String cookie, String egdi,
+                AndroidPlaybackProfile.Hardware hardware) {
             this.deviceId = deviceId;
             this.iid = iid;
             this.cdid = cdid;
             this.cookie = cookie;
+            this.egdi = egdi == null ? "" : egdi;
+            this.hardware = hardware == null ? AndroidPlaybackProfile.DEFAULT_HARDWARE : hardware;
+        }
+
+        /** A renewal can update credentials without changing the device bound to a recommendation cursor. */
+        public boolean sameDevice(Identity other) {
+            return other != null && deviceId.equals(other.deviceId) && iid.equals(other.iid)
+                    && cdid.equals(other.cdid);
         }
 
         @Override
@@ -110,8 +136,19 @@ public final class PlaybackDevice {
 
     /** 注册失败；消息可直接展示给用户。 */
     public static final class RegistrationException extends IOException {
-        RegistrationException(Throwable cause) {
-            super("匿名播放设备注册失败，请检查网络后重试", cause);
+        private final long retryAt;
+
+        private RegistrationException(String message) { this(message, null, 0); }
+
+        private RegistrationException(String message, Throwable cause, long retryAt) {
+            super(message, cause);
+            this.retryAt = retryAt;
+        }
+
+        private RegistrationException forPlayback() {
+            if (getCause() instanceof AppSource.PlaybackRejectedException)
+                throw (AppSource.PlaybackRejectedException) getCause();
+            return this;
         }
     }
 
@@ -120,26 +157,51 @@ public final class PlaybackDevice {
         final int status;
         final String text;
         final List<String> setCookies;
+        final String retryAfter;
 
         Reply(int status, String text) {
             this(status, text, Collections.emptyList());
         }
 
         Reply(int status, String text, List<String> setCookies) {
+            this(status, text, setCookies, null);
+        }
+
+        Reply(int status, String text, List<String> setCookies, String retryAfter) {
             this.status = status;
             this.text = text;
             this.setCookies = setCookies;
+            this.retryAfter = retryAfter == null ? "" : retryAfter.trim();
         }
     }
 
-    /** 可替换的注册传输（JVM 测试注入）；生产实现见 {@link #httpRegister}. */
+    /** 可替换的注册传输（JVM 测试注入）；生产实现见 {@link #httpRegister}。 */
     interface Transport {
         Reply post(String url, Map<String, String> headers, byte[] body) throws IOException;
+
+        /**
+         * 设备激活用的无正文 GET（{@code app_alert_check}）。
+         * 测试注入的传输默认不实现，返回 null 即跳过激活，不影响既有用例。
+         */
+        default Reply get(String url, Map<String, String> headers) throws IOException {
+            return null;
+        }
     }
 
-    private static Transport transport = PlaybackDevice::httpRegister;
+    private static final Transport HTTP_TRANSPORT = new Transport() {
+        @Override
+        public Reply post(String url, Map<String, String> headers, byte[] body) throws IOException {
+            return httpRegister(url, headers, body);
+        }
+
+        @Override
+        public Reply get(String url, Map<String, String> headers) throws IOException {
+            return httpGet(url, headers);
+        }
+    };
+    private static Transport transport = HTTP_TRANSPORT;
     private static RegistrationException lastFailure;
-    private static long lastFailureAt;
+    private static long retryAt;
     private static long clockOffsetForTest;
 
     // ==================== 入口 ====================
@@ -149,83 +211,157 @@ public final class PlaybackDevice {
      * 重新注册，并发调用各注册各的，注册期间不持锁。失败在冷却期内直接复用，避免预加载与重试造成注册风暴。
      */
     public static Identity fresh() throws IOException {
+        return freshWithHardware(AndroidPlaybackProfile.DEFAULT_HARDWARE);
+    }
+
+    static Identity freshWithHardware(AndroidPlaybackProfile.Hardware hardware) throws IOException {
+        return registerDevice(hardware, null);
+    }
+
+    private static Identity registerDevice(AndroidPlaybackProfile.Hardware hardware, Identity existing) throws IOException {
+        checkCancellation();
         long now;
         synchronized (PlaybackDevice.class) {
             now = now();
-            if (lastFailure != null && now - lastFailureAt < FAILURE_COOLDOWN_MS) {
-                throw lastFailure;
-            }
-        }
-        if (Thread.currentThread().isInterrupted()) {
-            throw new InterruptedIOException("播放请求已取消");
+            if (lastFailure != null && now < retryAt) throw lastFailure.forPlayback();
+            lastFailure = null;
         }
         try {
-            Identity identity = register(now);
-            synchronized (PlaybackDevice.class) {
-                lastFailure = null;
-            }
+            Identity identity = register(now, hardware, existing);
+            checkCancellation();
             return identity;
-        } catch (InterruptedIOException e) {
-            // 线程被取消（离开播放页、切集）不是注册失败：不进入冷却，下次播放立即重试。
-            // 超时也是 InterruptedIOException 的子类，但线程未被中断，按失败处理。
-            if (Thread.currentThread().isInterrupted()) throw e;
-            throw recordFailure(new RegistrationException(e), now);
         } catch (Exception e) {
-            throw recordFailure(e instanceof RegistrationException
-                    ? (RegistrationException) e : new RegistrationException(e), now);
+            checkCancellation();
+            if (e instanceof java.util.concurrent.CancellationException) throw (java.util.concurrent.CancellationException) e;
+            if (e instanceof InterruptedIOException && !(e instanceof SocketTimeoutException))
+                throw (InterruptedIOException) e;
+            RegistrationException failure = e instanceof RegistrationException ? (RegistrationException) e
+                    : new RegistrationException("匿名播放设备注册失败，请检查网络后重试。", e, 0);
+            recordFailure(failure);
+            throw failure.forPlayback();
         }
     }
 
-    private static Identity recommendationIdentity;
+    private static void checkCancellation() throws InterruptedIOException {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedIOException("播放请求已取消");
+    }
 
-    /**
-     * 推荐流复用的匿名身份（同步自 hongguoTV 0.1.26 {@code 62910e0}）：服务端的推荐分页会话随注册身份使用，
-     * 所以推荐不像播放那样逐次注册，而是本进程内复用同一个身份；注册失败时返回 null，由调用方退回原无签名请求。
-     * 与播放身份分开保存，播放的单次身份不会打断推荐分页。
-     */
+    private static volatile RecommendationDevice recommendationDevice =
+            newRecommendationDevice(null, AndroidPlaybackProfile.DEFAULT_HARDWARE);
+
+    private static RecommendationDevice newRecommendationDevice(File directory,
+            AndroidPlaybackProfile.Hardware hardware) {
+        AndroidPlaybackProfile.Hardware targetHardware =
+                hardware == null ? AndroidPlaybackProfile.DEFAULT_HARDWARE : hardware;
+        ScheduledThreadPoolExecutor worker = directory == null ? null : new ScheduledThreadPoolExecutor(1, runnable -> {
+            Thread thread = new Thread(runnable, "RecommendationDevice");
+            thread.setDaemon(true);
+            return thread;
+        });
+        if (worker != null) worker.setRemoveOnCancelPolicy(true);
+        return new RecommendationDevice(directory, targetHardware, PlaybackDevice::now,
+                previous -> registerDevice(
+                        previous != null && previous.hardware != null ? previous.hardware : targetHardware,
+                        previous), worker);
+    }
+
+    public static void initializeRecommendationIdentityStorage(File directory) {
+        initializeRecommendationIdentityStorage(directory, AndroidPlaybackProfile.DEFAULT_HARDWARE);
+    }
+
+    public static void initializeRecommendationIdentityStorage(File directory,
+            AndroidPlaybackProfile.Hardware hardware) {
+        recommendationDevice = newRecommendationDevice(directory, hardware);
+    }
+
+    public static void setRecommendationForeground(boolean foreground) {
+        recommendationDevice.setForeground(foreground);
+    }
+
     public static Identity recommendation() throws InterruptedIOException {
-        synchronized (PlaybackDevice.class) {
-            if (recommendationIdentity != null) return recommendationIdentity;
-        }
-        try {
-            Identity identity = fresh();
-            synchronized (PlaybackDevice.class) {
-                if (recommendationIdentity == null) recommendationIdentity = identity;
-                return recommendationIdentity;
-            }
-        } catch (InterruptedIOException e) {
-            if (Thread.currentThread().isInterrupted()) throw e;
-            return null;
-        } catch (IOException e) {
-            return null;
-        }
+        return recommendationDevice.get();
     }
 
-    /** 推荐身份被服务端拒绝时丢弃，下次重新注册；其他线程已替换时不动。 */
-    public static synchronized void forgetRecommendation(Identity identity) {
-        if (recommendationIdentity == identity) recommendationIdentity = null;
+    public static void forgetRecommendation(Identity identity) {
+        recommendationDevice.forget(identity);
     }
 
-    private static synchronized RegistrationException recordFailure(RegistrationException failure, long now) {
+    private static synchronized void recordFailure(RegistrationException failure) {
+        long now = now();
+        long until = Math.max(now + FAILURE_COOLDOWN_MS, failure.retryAt);
+        // Concurrent failures must not clear a refusal or shorten the server's delay.
+        if (lastFailure != null && retryAt > now && lastFailure.getCause() instanceof AppSource.PlaybackRejectedException
+                && (!(failure.getCause() instanceof AppSource.PlaybackRejectedException) || until <= retryAt)) return;
         lastFailure = failure;
-        lastFailureAt = now;
-        return failure;
+        retryAt = until;
     }
 
-    private static Identity register(long now) throws Exception {
-        String cdid = UUID.randomUUID().toString();
+    private static long retryDate(String value) {
+        try {
+            if (value.matches("[0-9]{1,10}")) return now() + Long.parseLong(value) * 1_000L;
+            return ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli();
+        } catch (java.time.DateTimeException | ArithmeticException ignored) {
+            return 0;
+        }
+    }
+
+    private static Identity register(long now, AndroidPlaybackProfile.Hardware hardware, Identity existing) throws Exception {
+        String cdid = existing == null ? UUID.randomUUID().toString() : existing.cdid;
         byte[] random = new byte[32];
         RND.nextBytes(random);
-        byte[] body = buildBody(now, cdid, random);
-        Reply res = transport.post(REGISTER_URL, headers(body, now), body);
-        if (res.status != 200) throw new IOException("register HTTP " + res.status);
+        byte[] body = buildBody(now, cdid, random, hardware, existing);
+        Reply res = transport.post(REGISTER_URL, headers(body, now, hardware), body);
+        checkCancellation();
+        boolean refused = res.status == 401 || res.status == 403;
+        if (refused || res.status == 429 || !res.retryAfter.isEmpty()) {
+            String reason = refused ? "请求被拒绝" : res.status == 429 ? "请求过于频繁" : "服务要求稍后重试";
+            String message = "匿名设备注册" + reason + "（HTTP " + res.status + "）";
+            throw new RegistrationException(message, new AppSource.PlaybackRejectedException(message, !refused),
+                    res.retryAfter.isEmpty() ? 0 : retryDate(res.retryAfter));
+        }
+        if (res.status != 200)
+            throw new RegistrationException("匿名设备注册服务暂时不可用（HTTP " + res.status + "），请稍后重试。");
+        if (res.text == null || res.text.isEmpty()) throw new RegistrationException("匿名设备注册服务返回空响应，请稍后重试。");
         Map<String, Object> j;
         try {
             j = Json.parseObject(res.text);
         } catch (Exception e) {
-            throw new IOException("register response is not JSON");
+            throw new RegistrationException("匿名设备注册响应格式无效，请稍后重试。");
         }
-        return parse(j, cdid, cookieHeader(res.setCookies));
+        Identity identity = parse(j, cdid, cookieHeader(res.setCookies), hardware);
+        if (identity.cookie.isEmpty() && identity.sameDevice(existing)) {
+            identity = new Identity(identity.deviceId, identity.iid, cdid,
+                    existing.cookie, identity.egdi, hardware);
+        }
+        activate(identity);
+        return identity;
+    }
+
+    /**
+     * 注册后立刻做一次 {@code app_alert_check} 激活（官方客户端流程，2026-11-24 对齐 lvguo-tv）。
+     *
+     * 未激活的匿名设备在播放接口上会被当成低质量设备，返回 HTTP 200 + 0 字节。
+     * 激活失败不阻断取流：只记一行诊断，签名照常进行。
+     */
+    static void activate(Identity identity) {
+        if (identity == null || identity.deviceId.isEmpty() || identity.iid.isEmpty()) return;
+        try {
+            String url = ACTIVATE_URL
+                    + "?aid=8662&app_name=novelread&channel=" + AndroidPlaybackProfile.CHANNEL
+                    + "&device_id=" + identity.deviceId
+                    + "&iid=" + identity.iid
+                    + "&device_platform=android&os=android"
+                    + "&version_code=" + AndroidPlaybackProfile.VERSION_CODE
+                    + "&version_name=" + AndroidPlaybackProfile.VERSION_NAME
+                    + "&_rticket=" + now();
+            Map<String, String> h = new java.util.LinkedHashMap<>();
+            h.put("User-Agent", identity.hardware.userAgent());
+            h.put("Accept", "application/json");
+            Reply res = transport.get(url, h);
+            Log.info("app_alert_check -> " + (res == null ? "skipped" : res.status));
+        } catch (Exception e) {
+            Log.info("app_alert_check -> failed " + e.getClass().getSimpleName());
+        }
     }
 
     /** 只留匿名注册下发的四个 Cookie，其他一律丢弃。 */
@@ -249,8 +385,12 @@ public final class PlaybackDevice {
     // ==================== 请求构造 ====================
 
     static Map<String, String> headers(byte[] body, long now) throws Exception {
+        return headers(body, now, AndroidPlaybackProfile.DEFAULT_HARDWARE);
+    }
+
+    private static Map<String, String> headers(byte[] body, long now, AndroidPlaybackProfile.Hardware hardware) throws Exception {
         Map<String, String> h = new java.util.LinkedHashMap<>();
-        h.put("User-Agent", REGISTER_UA);
+        h.put("User-Agent", hardware.userAgent());
         h.put("Accept", "application/json");
         h.put("Content-Type", "application/octet-stream;tt-data=a");
         h.put("log-encode-type", "gzip");
@@ -265,40 +405,49 @@ public final class PlaybackDevice {
         return h;
     }
 
-    /** 注册 JSON（固定的匿名安卓机型参数，不含任何账号或真实设备信息）。 */
+    /** 注册 JSON 使用机型标签，不含账号或设备序列号。 */
     static Map<String, Object> payload(long now, String cdid) {
+        return payload(now, cdid, AndroidPlaybackProfile.DEFAULT_HARDWARE, null);
+    }
+
+    private static Map<String, Object> payload(long now, String cdid, AndroidPlaybackProfile.Hardware hardware,
+            Identity existing) {
         Map<String, Object> header = Json.obj();
+        if (existing != null) {
+            header.put("device_id", existing.deviceId);
+            header.put("install_id", existing.iid);
+        }
         header.put("display_name", "红果免费短剧");
-        header.put("update_version_code", 73932);
-        header.put("manifest_version_code", 73932);
-        header.put("app_version_minor", "7.3.9.32");
+        header.put("update_version_code", Integer.parseInt(AndroidPlaybackProfile.VERSION_CODE));
+        header.put("manifest_version_code", Integer.parseInt(AndroidPlaybackProfile.VERSION_CODE));
+        header.put("app_version_minor", AndroidPlaybackProfile.VERSION_NAME);
         header.put("aid", 8662);
-        header.put("channel", "update_64");
+        header.put("channel", AndroidPlaybackProfile.CHANNEL);
         header.put("package", "com.phoenix.read");
-        header.put("app_version", "7.3.9.32");
-        header.put("version_code", 73932);
+        header.put("app_version", AndroidPlaybackProfile.VERSION_NAME);
+        header.put("version_code", Integer.parseInt(AndroidPlaybackProfile.VERSION_CODE));
         header.put("sdk_version", "3.7.0-rc.34-fanqie-xiaoshuo");
         header.put("sdk_target_version", 29);
         header.put("git_hash", "3a88f4e");
         header.put("os", "Android");
-        header.put("os_version", "16");
-        header.put("os_api", 36);
-        header.put("device_model", "25053RT47C");
-        header.put("device_brand", "Redmi");
-        header.put("device_manufacturer", "Redmi");
+        header.put("os_version", AndroidPlaybackProfile.OS_VERSION);
+        header.put("os_api", AndroidPlaybackProfile.OS_API);
+        header.put("device_model", hardware.model);
+        header.put("device_brand", hardware.brand);
+        header.put("device_manufacturer", hardware.manufacturer);
         header.put("cpu_abi", "arm64-v8a");
         header.put("release_build", "b5e187f");
-        header.put("density_dpi", 520);
+        header.put("density_dpi", AndroidPlaybackProfile.DPI);
         header.put("display_density", "mdpi");
-        header.put("resolution", "1280x2772");
+        header.put("resolution", AndroidPlaybackProfile.query().get("resolution").replace("*", "x"));
         header.put("language", "zh");
         header.put("timezone", 8);
         header.put("access", "wifi");
         header.put("not_request_sender", 0);
         header.put("carrier", "CHINA MOBILE");
         header.put("mcc_mnc", "46000");
-        header.put("rom", "eng.root.20231116.160340");
-        header.put("rom_version", "W528JS release-keys");
+        header.put("rom", AndroidPlaybackProfile.BUILD);
+        header.put("rom_version", AndroidPlaybackProfile.ROM_VERSION);
         header.put("cdid", cdid);
         header.put("sig_hash", "56a962410c494bbaf0b58dba20cae56f");
         byte[] openudid = new byte[8];
@@ -335,8 +484,13 @@ public final class PlaybackDevice {
 
     /** ttEncrypt(gzip(payload))。random 由调用方提供，便于测试解密往返。 */
     static byte[] buildBody(long now, String cdid, byte[] random) throws Exception {
+        return buildBody(now, cdid, random, AndroidPlaybackProfile.DEFAULT_HARDWARE, null);
+    }
+
+    private static byte[] buildBody(long now, String cdid, byte[] random, AndroidPlaybackProfile.Hardware hardware,
+            Identity existing) throws Exception {
         if (random.length != 32) throw new IllegalArgumentException("random must be 32 bytes");
-        byte[] json = Json.stringify(payload(now, cdid)).getBytes(StandardCharsets.UTF_8);
+        byte[] json = Json.stringify(payload(now, cdid, hardware, existing)).getBytes(StandardCharsets.UTF_8);
         byte[] compressed = gzip(json);
         byte[] derived = deriveKeyIv(random);
         byte[] plaintext = concat(MessageDigest.getInstance("SHA-512").digest(compressed), compressed);
@@ -358,13 +512,34 @@ public final class PlaybackDevice {
     // ==================== 响应解析 ====================
 
     static Identity parse(Map<String, Object> j, String cdid, String cookie) throws IOException {
-        if (j == null) throw new IOException("register response is empty");
+        return parse(j, cdid, cookie, AndroidPlaybackProfile.DEFAULT_HARDWARE);
+    }
+
+    private static Identity parse(Map<String, Object> j, String cdid, String cookie, AndroidPlaybackProfile.Hardware hardware)
+            throws IOException {
+        if (j == null) throw new RegistrationException("匿名设备注册响应格式无效，请稍后重试。");
+        try {
+            AppSource.checkPlaybackBusinessRejection(j);
+        } catch (AppSource.PlaybackRejectedException rejected) {
+            String message = "匿名设备注册失败，" + rejected.getMessage();
+            throw new RegistrationException(message, new AppSource.PlaybackRejectedException(message), 0);
+        }
         Object code = j.containsKey("code") ? j.get("code") : j.get("Code");
-        if (Json.optLong(code, 0) != 0) throw new IOException("register rejected");
+        if (code != null && !"0".equals(code.toString())) throw new RegistrationException("匿名设备注册未成功，请稍后重试。");
         String deviceId = responseId(j, "device_id");
         String iid = responseId(j, "install_id");
-        if (deviceId.isEmpty() || iid.isEmpty()) throw new IOException("register response has no ids");
-        return new Identity(deviceId, iid, cdid, cookie);
+        if (deviceId.isEmpty() || iid.isEmpty()) throw new RegistrationException("匿名设备注册服务未返回有效设备信息，请稍后重试。");
+        return new Identity(deviceId, iid, cdid, cookie, responseEgdi(j), hardware);
+    }
+
+    /** 注册响应里的 {@code klink_egdi}（不透明字符串，可能直接给也可能包一层 data）。 */
+    static String responseEgdi(Map<String, Object> j) {
+        Object v = j.get("klink_egdi");
+        if (v == null || "".equals(v)) {
+            Object data = j.get("data");
+            if (data instanceof Map) v = ((Map<?, ?>) data).get("klink_egdi");
+        }
+        return v instanceof String ? ((String) v).trim() : "";
     }
 
     /**
@@ -399,7 +574,15 @@ public final class PlaybackDevice {
         for (Map.Entry<String, List<String>> e : res.headers.entrySet()) {
             if ("Set-Cookie".equalsIgnoreCase(e.getKey())) setCookies.addAll(e.getValue());
         }
-        return new Reply(res.status, res.text(), setCookies);
+        return new Reply(res.status, res.text(), setCookies, res.header("Retry-After"));
+    }
+
+    private static Reply httpGet(String url, Map<String, String> headers) throws IOException {
+        Http.Req req = new Http.Req(url).method("GET").timeout(ACTIVATE_TIMEOUT_MS);
+        req.followRedirect = false;
+        for (Map.Entry<String, String> e : headers.entrySet()) req.header(e.getKey(), e.getValue());
+        Http.Resp res = Http.send(req);
+        return new Reply(res.status, res.text(), Collections.emptyList());
     }
 
     private static byte[] gzip(byte[] data) throws IOException {
@@ -429,11 +612,11 @@ public final class PlaybackDevice {
     // ==================== 测试钩子（包内可见） ====================
 
     static synchronized void resetForTest(Transport t) {
-        transport = t == null ? PlaybackDevice::httpRegister : t;
+        transport = t == null ? HTTP_TRANSPORT : t;
         lastFailure = null;
-        lastFailureAt = 0;
+        retryAt = 0;
         clockOffsetForTest = 0;
-        recommendationIdentity = null;
+        recommendationDevice = newRecommendationDevice(null, AndroidPlaybackProfile.DEFAULT_HARDWARE);
     }
 
     static synchronized void advanceClockForTest(long ms) {
