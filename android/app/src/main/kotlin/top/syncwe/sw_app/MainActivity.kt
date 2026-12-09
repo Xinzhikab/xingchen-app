@@ -36,6 +36,7 @@ class MainActivity : FlutterActivity() {
     private var screenShareChannel: MethodChannel? = null
     private var systemAudioBridge: SystemAudioBridge? = null
     private var danmakuOverlay: DanmakuOverlayManager? = null
+    private var douyinSignBridge: DouyinSignBridge? = null
 
     private var autoPipEnabled: Boolean = false
     private var autoPipW: Int = 16000
@@ -55,6 +56,14 @@ class MainActivity : FlutterActivity() {
             flutterEngine.dartExecutor.binaryMessenger,
             HongguoBridge.CHANNEL,
         ).setMethodCallHandler(HongguoBridge(applicationContext))
+
+        // 抖音直播弹幕签名桥（复用系统 WebView 执行 webmssdk）
+        val dySign = DouyinSignBridge(applicationContext)
+        douyinSignBridge = dySign
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            DouyinSignBridge.CHANNEL,
+        ).setMethodCallHandler(dySign)
 
         // Android 画中画桥
         val channel = MethodChannel(
@@ -584,6 +593,8 @@ class MainActivity : FlutterActivity() {
         danmakuOverlay = null
         systemAudioBridge?.release()
         systemAudioBridge = null
+        douyinSignBridge?.dispose()
+        douyinSignBridge = null
         stopBgAudioService()
         stopScreenShareService()
         releaseRecorder(deleteFile = true)
