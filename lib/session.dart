@@ -13,6 +13,7 @@ import 'live_service.dart';
 import 'log.dart';
 import 'player/video_scale_mode.dart';
 import 'scraper.dart';
+import 'update_service.dart';
 
 /// 片库反查结果：剧名 + 集号
 typedef LibraryLookup = ({String seriesTitle, int episode})? Function(
@@ -1152,7 +1153,8 @@ class AppSession extends ChangeNotifier {
       if (m.isNotEmpty) {
         danmaku = [...danmaku, m];
         final text = (m['text'] ?? '').toString().trim();
-        if (text.isNotEmpty) {
+        final imageUrl = (m['imageUrl'] ?? '').toString().trim();
+        if (text.isNotEmpty || imageUrl.isNotEmpty) {
           // 系统公告（如「超级管理员已进入当前房间」）不进聊天流：
           // 服务端每次重连都重发，会在聊天栏里堆一堆重复提示。
           final kind = (m['type'] ?? m['channel'] ?? '').toString().toLowerCase();
@@ -1164,7 +1166,7 @@ class AppSession extends ChangeNotifier {
           if (!isSystem) {
             // 镜像去重：竖屏聊天栏发送会同时走 chat-message 和 danmaku，
             // 服务端给两条消息各生成一个 UUID，所以 id 判重挡不住。
-            // 这里按「文本 + 发送者 + 3 秒内」判重：
+            // 这里按「文本 + 图片 + 发送者 + 3 秒内」判重：
             //   - 竖屏双发：chat-message 先到并已入列 → 跳过镜像，不重复
             //   - 全屏单发弹幕：chat 里没有对应项 → 正常镜像
             // 3 秒窗口足够窄，不会误吞用户正常重复发送的内容。
@@ -1172,8 +1174,11 @@ class AppSession extends ChangeNotifier {
             final now = DateTime.now();
             final dup = chat.any((c) {
               final cText = (c['text'] ?? '').toString().trim();
+              final cImg = (c['imageUrl'] ?? '').toString().trim();
               final cFrom = (c['from'] ?? c['username'] ?? '').toString();
-              if (cText != text || cFrom != from) return false;
+              if (cText != text || cImg != imageUrl || cFrom != from) {
+                return false;
+              }
               final at = DateTime.tryParse(
                   (c['timestamp'] ?? c['createdAt'] ?? '').toString());
               if (at == null) return true; // 无时间戳，按重复处理
@@ -1636,12 +1641,15 @@ class AppSession extends ChangeNotifier {
     return resp;
   }
 
-  /// 发送聊天图片：POST /api/chat-image（multipart 字段 chatImage）
-  /// 服务端创建消息并通过 chat-message 广播，无需手动追加。
+  /// 发送聊天图片 / 表情包弹幕：POST /api/chat-image（multipart 字段 chatImage）
+  /// `channel == 'danmaku'` 时服务端通过 `danmaku` 事件广播图片弹幕。
   Future<Map<String, dynamic>> sendChatImage(
     String? path, {
     Uint8List? bytes,
     String? filename,
+    String channel = 'public',
+    String text = '',
+    String color = '',
     void Function(int sent, int total)? onProgress,
   }) async {
     final d = dio;
@@ -1658,6 +1666,15 @@ class AppSession extends ChangeNotifier {
     final type = _imageMediaType(name);
     try {
       final form = FormData();
+      if (channel.isNotEmpty && channel != 'public') {
+        form.fields.add(MapEntry('channel', channel));
+      }
+      if (text.trim().isNotEmpty) {
+        form.fields.add(MapEntry('text', text.trim()));
+      }
+      if (color.trim().isNotEmpty) {
+        form.fields.add(MapEntry('color', color.trim()));
+      }
       MultipartFile file;
       if (bytes != null && bytes.isNotEmpty) {
         file = MultipartFile.fromBytes(bytes,
@@ -4699,6 +4716,265 @@ class AppSession extends ChangeNotifier {
       out[part.substring(0, idx).trim()] = part.substring(idx + 1).trim();
     }
     return out;
+  }
+
+  // ============================================================
+  //  客户端诊断日志上传与管理（对接服务端 /api/client-logs）
+  // ============================================================
+
+  /// 上传当前会话诊断日志（可选附带上次会话 `sw.prev.log`），走 gzip + multipart/form-data。
+  /// 成功返回 `{success: true, id, code, uploadedAt, originalBytes, compressedBytes, ...}`；
+  /// 失败返回 `{success: false, error, statusCode, retryAfter}`。
+  Future<Map<String, dynamic>> uploadClientLog({
+    String note = '',
+    bool includePrev = true,
+    String source = 'settings',
+    List<String> tags = const [],
+  }) async {
+    final d = dio;
+    if (d == null || baseUrl.isEmpty) {
+      return {'success': false, 'error': '尚未连接服务器'};
+    }
+    if (sessionToken == null || sessionToken!.isEmpty) {
+      return {'success': false, 'error': '请先登录后再上传日志', 'statusCode': 401};
+    }
+
+    final curGz = await Log.readGzippedCurrent();
+    if (curGz == null || curGz.isEmpty) {
+      return {'success': false, 'error': '当前暂无可上传的日志内容'};
+    }
+    final prevGz = includePrev ? await Log.readGzippedPrev() : null;
+
+    await UpdateService.I.ensureLoaded();
+    var deviceStr = defaultTargetPlatform.name;
+    try {
+      const devCh = MethodChannel('top.syncwe.sw_app/device');
+      final info = await devCh.invokeMapMethod<String, dynamic>('getInfo');
+      if (info != null) {
+        final brand = (info['brand'] ?? '').toString().trim();
+        final model = (info['model'] ?? '').toString().trim();
+        final rel = (info['release'] ?? '').toString().trim();
+        final parts = <String>[
+          if (brand.isNotEmpty) brand,
+          if (model.isNotEmpty) model,
+          if (rel.isNotEmpty) 'Android $rel',
+        ];
+        if (parts.isNotEmpty) deviceStr = parts.join(' ');
+      }
+    } catch (_) {}
+
+    final appVer = UpdateService.I.currentBuild > 0
+        ? '${UpdateService.I.currentVersion}+${UpdateService.I.currentBuild}'
+        : UpdateService.I.currentVersion;
+    final meta = <String, dynamic>{
+      'appVersion': appVer,
+      'platform': defaultTargetPlatform.name,
+      'device': deviceStr,
+      'source': source,
+      if (note.trim().isNotEmpty) 'note': note.trim(),
+      if (tags.isNotEmpty) 'tags': tags,
+      'clientTime': DateTime.now().toIso8601String(),
+    };
+
+    try {
+      final form = FormData.fromMap({
+        'file': MultipartFile.fromBytes(curGz, filename: 'sw.log.gz'),
+        if (prevGz != null && prevGz.isNotEmpty)
+          'prevFile': MultipartFile.fromBytes(prevGz, filename: 'sw.prev.log.gz'),
+        'meta': jsonEncode(meta),
+      });
+      final resp = await d.post<dynamic>(
+        '/api/client-logs',
+        data: form,
+        options: Options(
+          sendTimeout: const Duration(seconds: 30),
+          receiveTimeout: const Duration(seconds: 30),
+        ),
+      );
+      final code = resp.statusCode ?? 0;
+      final body = resp.data is Map
+          ? Map<String, dynamic>.from(resp.data as Map)
+          : <String, dynamic>{};
+      if (code == 200 || code == 201 || body['success'] == true) {
+        Log.i('log', 'uploadClientLog ok code=${body['code']} id=${body['id']}');
+        return {'success': true, ...body};
+      }
+      final retryAfter = resp.headers.value('retry-after') ?? '';
+      final errMsg = (body['error'] ?? body['message'] ?? '').toString().trim();
+      String friendly;
+      if (code == 401) {
+        friendly = '登录状态已过期，请重新登录后再试';
+      } else if (code == 413) {
+        friendly = '日志文件体积超出上限（2MB）';
+      } else if (code == 429) {
+        friendly = retryAfter.isNotEmpty
+            ? '上传过于频繁，请 $retryAfter 秒后再试'
+            : '上传过于频繁，请稍后再试（10 分钟最多 5 次）';
+      } else {
+        friendly = errMsg.isNotEmpty ? errMsg : '上传失败（HTTP $code）';
+      }
+      return {
+        'success': false,
+        'error': friendly,
+        'statusCode': code,
+        if (retryAfter.isNotEmpty) 'retryAfter': retryAfter,
+      };
+    } catch (e) {
+      Log.i('log', 'uploadClientLog exception: $e');
+      return {'success': false, 'error': '网络异常，上传失败：$e'};
+    }
+  }
+
+  /// 查询当前用户最近上传的诊断日志回执列表（`GET /api/client-logs/mine`）
+  Future<List<Map<String, dynamic>>> fetchMyClientLogs({int limit = 10}) async {
+    final d = dio;
+    if (d == null || sessionToken == null || sessionToken!.isEmpty) {
+      return const [];
+    }
+    try {
+      final r = await d.get<dynamic>(
+        '/api/client-logs/mine',
+        queryParameters: {'limit': limit},
+      );
+      if ((r.statusCode ?? 0) >= 400) return const [];
+      final body = r.data;
+      if (body is Map) {
+        final list = body['logs'] ?? body['items'] ?? body['list'] ?? body['data'];
+        if (list is List) return _asList(list);
+      } else if (body is List) {
+        return _asList(body);
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  /// 管理员：分页查询客户端诊断日志列表与存储统计（`GET /api/admin/client-logs`）
+  Future<Map<String, dynamic>> fetchAdminClientLogs({
+    int limit = 50,
+    int offset = 0,
+    String username = '',
+    String q = '',
+  }) async {
+    final d = dio;
+    if (d == null) return {'success': false, 'error': '尚未连接服务器'};
+    try {
+      final r = await d.get<dynamic>(
+        '/api/admin/client-logs',
+        queryParameters: {
+          'limit': limit,
+          'offset': offset,
+          if (username.trim().isNotEmpty) 'username': username.trim(),
+          if (q.trim().isNotEmpty) 'q': q.trim(),
+        },
+      );
+      final body = r.data is Map
+          ? Map<String, dynamic>.from(r.data as Map)
+          : <String, dynamic>{};
+      if ((r.statusCode ?? 0) >= 400) {
+        return {
+          'success': false,
+          'error': (body['error'] ?? body['message'] ?? 'HTTP ${r.statusCode}')
+              .toString(),
+        };
+      }
+      return {'success': true, ...body};
+    } catch (e) {
+      return {'success': false, 'error': '获取日志列表失败：$e'};
+    }
+  }
+
+  /// 管理员：查询单条诊断日志详情与尾部内容（`idOrCode` 支持完整 id 或 6 位短回执码）
+  Future<Map<String, dynamic>> fetchAdminClientLogDetail(
+    String idOrCode, {
+    int tail = 500,
+    String q = '',
+  }) async {
+    final d = dio;
+    if (d == null) return {'success': false, 'error': '尚未连接服务器'};
+    final clean = idOrCode.trim().replaceFirst('#', '');
+    if (clean.isEmpty) return {'success': false, 'error': '缺少日志标识'};
+    try {
+      final r = await d.get<dynamic>(
+        '/api/admin/client-logs/${Uri.encodeComponent(clean)}',
+        queryParameters: {
+          'tail': tail,
+          if (q.trim().isNotEmpty) 'q': q.trim(),
+        },
+      );
+      final body = r.data is Map
+          ? Map<String, dynamic>.from(r.data as Map)
+          : <String, dynamic>{};
+      if ((r.statusCode ?? 0) >= 400) {
+        return {
+          'success': false,
+          'error': (body['error'] ?? body['message'] ?? 'HTTP ${r.statusCode}')
+              .toString(),
+        };
+      }
+      return {'success': true, ...body};
+    } catch (e) {
+      return {'success': false, 'error': '读取日志详情失败：$e'};
+    }
+  }
+
+  /// 管理员：删除单条诊断日志（`DELETE /api/admin/client-logs/:id`）
+  Future<Map<String, dynamic>> deleteAdminClientLog(String idOrCode) async {
+    final d = dio;
+    if (d == null) return {'success': false, 'error': '尚未连接服务器'};
+    final clean = idOrCode.trim().replaceFirst('#', '');
+    if (clean.isEmpty) return {'success': false, 'error': '缺少日志标识'};
+    try {
+      final r = await d.delete<dynamic>(
+        '/api/admin/client-logs/${Uri.encodeComponent(clean)}',
+      );
+      final body = r.data is Map
+          ? Map<String, dynamic>.from(r.data as Map)
+          : <String, dynamic>{};
+      if ((r.statusCode ?? 0) >= 400) {
+        return {
+          'success': false,
+          'error': (body['error'] ?? body['message'] ?? 'HTTP ${r.statusCode}')
+              .toString(),
+        };
+      }
+      return {'success': true, ...body};
+    } catch (e) {
+      return {'success': false, 'error': '删除失败：$e'};
+    }
+  }
+
+  /// 管理员：手动清理旧日志（`POST /api/admin/client-logs/cleanup`）
+  Future<Map<String, dynamic>> cleanupAdminClientLogs({
+    int? olderThanDays,
+    bool all = false,
+  }) async {
+    final d = dio;
+    if (d == null) return {'success': false, 'error': '尚未连接服务器'};
+    try {
+      final payload = <String, dynamic>{};
+      if (all) {
+        payload['all'] = true;
+      } else if (olderThanDays != null) {
+        payload['olderThanDays'] = olderThanDays;
+      }
+      final r = await d.post<dynamic>(
+        '/api/admin/client-logs/cleanup',
+        data: payload,
+      );
+      final body = r.data is Map
+          ? Map<String, dynamic>.from(r.data as Map)
+          : <String, dynamic>{};
+      if ((r.statusCode ?? 0) >= 400) {
+        return {
+          'success': false,
+          'error': (body['error'] ?? body['message'] ?? 'HTTP ${r.statusCode}')
+              .toString(),
+        };
+      }
+      return {'success': true, ...body};
+    } catch (e) {
+      return {'success': false, 'error': '清理失败：$e'};
+    }
   }
 }
 

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_theme_color.dart';
 import '../hongguo_api.dart';
@@ -318,6 +319,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 },
               ),
               _divider(),
+              _navTile(
+                icon: Icons.bug_report_outlined,
+                title: '上传诊断日志',
+                sub: _logSub,
+                onTap: _showClientLogSheet,
+              ),
+              _divider(),
               _infoRow('服务器', s.baseUrl),
               _divider(),
               _infoRow('账号', (s.me['username'] ?? '未登录').toString()),
@@ -353,6 +361,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _quarkCacheBytes = 0;
   int _quarkCacheCount = 0;
 
+  /// 诊断日志体积摘要
+  String _logSub = '计算中…';
+
   @override
   void initState() {
     super.initState();
@@ -360,6 +371,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _checkWatchNotify();
     _refreshHongguoCache();
     _refreshQuarkCache();
+    _refreshLogSizes();
     UpdateService.I.ensureLoaded().then((_) {
       if (mounted) setState(() {});
     });
@@ -594,6 +606,596 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _refreshQuarkCache();
     if (!mounted) return;
     _toast('已清理 $count 个离线文件，释放 ${_fmtBytes(freed)}');
+  }
+
+  String _fmtLogBytes(int bytes) {
+    if (bytes <= 0) return '0 B';
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+  }
+
+  String _fmtLogCode(dynamic raw) {
+    final c = (raw ?? '').toString().trim().replaceFirst('#', '');
+    return c.isEmpty ? '------' : '#$c';
+  }
+
+  String _fmtLogTime(dynamic raw) {
+    final s = (raw ?? '').toString().trim();
+    if (s.isEmpty) return '';
+    final dt = DateTime.tryParse(s)?.toLocal();
+    if (dt == null) return s.length >= 16 ? s.substring(0, 16) : s;
+    String two(int n) => n.toString().padLeft(2, '0');
+    final now = DateTime.now();
+    final hm = '${two(dt.hour)}:${two(dt.minute)}';
+    if (dt.year == now.year) {
+      return '${two(dt.month)}-${two(dt.day)} $hm';
+    }
+    return '${dt.year}-${two(dt.month)}-${two(dt.day)} $hm';
+  }
+
+  Future<void> _refreshLogSizes() async {
+    final sz = await Log.fileSizes();
+    if (!mounted) return;
+    setState(() {
+      if (sz.currentBytes <= 0 && sz.prevBytes <= 0) {
+        _logSub = '当前暂无日志 · 遇到异常可随时上传或复制';
+      } else if (sz.prevBytes > 0) {
+        _logSub =
+            '当前 ${_fmtLogBytes(sz.currentBytes)} · 上次会话 ${_fmtLogBytes(sz.prevBytes)}';
+      } else {
+        _logSub = '当前 ${_fmtLogBytes(sz.currentBytes)} · 遇到问题可一键上传排查';
+      }
+    });
+  }
+
+  Widget _buildLogReceiptCard(
+    Map<String, dynamic> receipt,
+    ValueChanged<String> onCopyCode,
+  ) {
+    final codeText = _fmtLogCode(receipt['code']);
+    final orig = (num.tryParse('${receipt['originalBytes'] ?? 0}') ?? 0).toInt();
+    final comp =
+        (num.tryParse('${receipt['compressedBytes'] ?? 0}') ?? 0).toInt();
+    final timeStr = _fmtLogTime(receipt['uploadedAt']);
+    final metaParts = <String>[
+      if (orig > 0 && comp > 0)
+        '${_fmtLogBytes(orig)} → ${_fmtLogBytes(comp)}'
+      else if (comp > 0)
+        _fmtLogBytes(comp),
+      if (timeStr.isNotEmpty) timeStr,
+    ];
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: P.primaryContainer,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.check_circle_rounded,
+                  size: 18, color: P.onPrimaryContainer),
+              const SizedBox(width: 6),
+              Text(
+                '上传成功 · 把回执码发给管理员即可',
+                style: t(12.5, w: FontWeight.w700, color: P.onPrimaryContainer),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              SelectableText(
+                codeText,
+                style: T2.tabular(t(
+                  24,
+                  w: FontWeight.w800,
+                  color: P.onPrimaryContainer,
+                  ls: 2.0,
+                )),
+              ),
+              const Spacer(),
+              FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: P.primary,
+                  foregroundColor: P.onPrimary,
+                  minimumSize: const Size(0, 38),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                ),
+                onPressed: () => onCopyCode(codeText),
+                icon: const Icon(Icons.content_copy_rounded, size: 16),
+                label: const Text('一键复制回执码'),
+              ),
+            ],
+          ),
+          if (metaParts.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              metaParts.join(' · '),
+              style: t(11,
+                  w: FontWeight.w500,
+                  color: P.onPrimaryContainer.withValues(alpha: 0.8)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLogHistorySection({
+    required bool isLoggedIn,
+    required bool loading,
+    required List<Map<String, dynamic>> items,
+    required VoidCallback onRefresh,
+    required ValueChanged<String> onCopyCode,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text('最近上传记录', style: T2.titleSmall.copyWith(color: P.ink)),
+            const Spacer(),
+            if (isLoggedIn)
+              IconButton(
+                onPressed: loading ? null : onRefresh,
+                icon: Icon(Icons.refresh_rounded, size: 18, color: P.ink2),
+                tooltip: '刷新记录',
+                visualDensity: VisualDensity.compact,
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        if (!isLoggedIn)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            decoration: BoxDecoration(
+              color: P.surface,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text('登录后可查看最近上传回执记录', style: T2.caption),
+          )
+        else if (loading)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(vertical: 20),
+            decoration: BoxDecoration(
+              color: P.surface,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Center(
+              child: SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                    strokeWidth: 2, color: P.primary),
+              ),
+            ),
+          )
+        else if (items.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            decoration: BoxDecoration(
+              color: P.surface,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text('暂无上传记录', style: T2.caption),
+          )
+        else
+          Material(
+            color: P.surface,
+            borderRadius: BorderRadius.circular(16),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                for (var i = 0; i < items.length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      indent: 14,
+                      endIndent: 14,
+                      color: P.line.withValues(alpha: 0.4),
+                    ),
+                  Builder(builder: (_) {
+                    final item = items[i];
+                    final codeText = _fmtLogCode(item['code']);
+                    final timeStr = _fmtLogTime(item['uploadedAt']);
+                    final note = (item['note'] ?? '').toString().trim();
+                    final comp =
+                        (num.tryParse('${item['compressedBytes'] ?? 0}') ?? 0)
+                            .toInt();
+                    return InkWell(
+                      onTap: () => onCopyCode(codeText),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 8, vertical: 3),
+                                        decoration: BoxDecoration(
+                                          color: P.primaryContainer,
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          codeText,
+                                          style: T2.tabular(t(
+                                            12,
+                                            w: FontWeight.w700,
+                                            color: P.onPrimaryContainer,
+                                          )),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          [
+                                            if (timeStr.isNotEmpty) timeStr,
+                                            if (comp > 0) _fmtLogBytes(comp),
+                                          ].join(' · '),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: T2.caption,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  if (note.isNotEmpty) ...[
+                                    const SizedBox(height: 5),
+                                    Text(
+                                      note,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t(12,
+                                          w: FontWeight.w500, color: P.ink),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Icon(Icons.content_copy_rounded,
+                                size: 17, color: P.ink3),
+                          ],
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 诊断日志上传面板
+  Future<void> _showClientLogSheet() async {
+    final sz = await Log.fileSizes();
+    if (!mounted) return;
+
+    var curBytes = sz.currentBytes;
+    var prevBytes = sz.prevBytes;
+    final noteCtrl = TextEditingController();
+    var includePrev = prevBytes > 0;
+    var uploading = false;
+    var copyingTail = false;
+    var uploadError = '';
+    var copiedTip = '';
+    Map<String, dynamic>? lastReceipt;
+
+    final isLoggedIn = (AppSession.I.sessionToken ?? '').isNotEmpty;
+    var historyLoading = isLoggedIn;
+    var history = <Map<String, dynamic>>[];
+    var historyStarted = false;
+    var sheetOpen = true;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+        child: Container(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(ctx).size.height * 0.86,
+          ),
+          decoration: BoxDecoration(
+            color: P.bg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: StatefulBuilder(
+              builder: (ctx2, setSheet) {
+                void loadHistory() {
+                  if (!isLoggedIn) return;
+                  setSheet(() => historyLoading = true);
+                  AppSession.I.fetchMyClientLogs(limit: 10).then((items) {
+                    if (!sheetOpen) return;
+                    setSheet(() {
+                      history = items;
+                      historyLoading = false;
+                    });
+                  });
+                }
+
+                if (!historyStarted && isLoggedIn) {
+                  historyStarted = true;
+                  AppSession.I.fetchMyClientLogs(limit: 10).then((items) {
+                    if (!sheetOpen) return;
+                    setSheet(() {
+                      history = items;
+                      historyLoading = false;
+                    });
+                  });
+                }
+
+                Future<void> copyCode(String codeText) async {
+                  await Clipboard.setData(ClipboardData(text: codeText));
+                  if (!sheetOpen) return;
+                  setSheet(() => copiedTip = '已复制回执码 $codeText');
+                  if (mounted) _toast('已复制回执码 $codeText');
+                }
+
+                Future<void> copyTail() async {
+                  if (copyingTail) return;
+                  setSheet(() {
+                    copyingTail = true;
+                    copiedTip = '';
+                  });
+                  final tail = await Log.readCurrentTextTail();
+                  if (!sheetOpen) return;
+                  if (tail.trim().isEmpty) {
+                    setSheet(() {
+                      copyingTail = false;
+                      copiedTip = '当前暂无可复制的日志内容';
+                    });
+                    return;
+                  }
+                  await Clipboard.setData(ClipboardData(text: tail));
+                  if (!sheetOpen) return;
+                  setSheet(() {
+                    copyingTail = false;
+                    copiedTip = '已复制最近日志片段（${_fmtLogBytes(tail.length)}）';
+                  });
+                  if (mounted) _toast('已复制最近日志片段');
+                }
+
+                Future<void> doUpload() async {
+                  if (uploading) return;
+                  setSheet(() {
+                    uploading = true;
+                    uploadError = '';
+                    copiedTip = '';
+                  });
+                  final res = await AppSession.I.uploadClientLog(
+                    note: noteCtrl.text.trim(),
+                    includePrev: prevBytes > 0 && includePrev,
+                    source: 'settings',
+                  );
+                  if (!sheetOpen) return;
+                  if (res['success'] == true) {
+                    noteCtrl.clear();
+                    setSheet(() {
+                      uploading = false;
+                      uploadError = '';
+                      lastReceipt = res;
+                    });
+                    Log.fileSizes().then((fresh) {
+                      if (!sheetOpen) return;
+                      setSheet(() {
+                        curBytes = fresh.currentBytes;
+                        prevBytes = fresh.prevBytes;
+                      });
+                    });
+                    loadHistory();
+                  } else {
+                    setSheet(() {
+                      uploading = false;
+                      uploadError =
+                          (res['error'] ?? '上传失败，请稍后重试').toString();
+                    });
+                  }
+                }
+
+                final showFallback = !isLoggedIn || uploadError.isNotEmpty;
+
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 38,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: P.line,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Text('上传诊断日志', style: T2.sheetTitle),
+                      const SizedBox(height: 4),
+                      Text(
+                        prevBytes > 0
+                            ? '当前日志 ${_fmtLogBytes(curBytes)} · 上次会话 ${_fmtLogBytes(prevBytes)} · 仅用于定位故障'
+                            : '当前日志 ${_fmtLogBytes(curBytes)} · 仅用于定位故障',
+                        style: T2.caption,
+                      ),
+                      const SizedBox(height: 14),
+                      if (lastReceipt != null) ...[
+                        _buildLogReceiptCard(lastReceipt!, copyCode),
+                        const SizedBox(height: 14),
+                      ],
+                      TextField(
+                        controller: noteCtrl,
+                        maxLength: 200,
+                        minLines: 1,
+                        maxLines: 2,
+                        style: t(13.5, color: P.ink),
+                        cursorColor: P.primary,
+                        decoration: InputDecoration(
+                          hintText: '可选：一句话描述遇到的问题（如：点播卡住、画面黑屏）',
+                          hintStyle: t(12.5, color: P.ink3),
+                          filled: true,
+                          fillColor: P.surfaceAlt,
+                          contentPadding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 12),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                      if (prevBytes > 0) ...[
+                        const SizedBox(height: 6),
+                        Container(
+                          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+                          decoration: BoxDecoration(
+                            color: P.surface,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '附带上次会话日志（sw.prev.log）',
+                                      style: T2.rowTitle,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '体积 ${_fmtLogBytes(prevBytes)} · 适合排查闪退或重启前问题',
+                                      style: t(11,
+                                          w: FontWeight.w500, color: P.ink3),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Switch(
+                                value: includePrev,
+                                onChanged: uploading
+                                    ? null
+                                    : (v) => setSheet(() => includePrev = v),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      if (showFallback) ...[
+                        const SizedBox(height: 12),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: P.errorContainer.withValues(alpha: 0.7),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(Icons.info_outline_rounded,
+                                      size: 16, color: P.onErrorContainer),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      uploadError.isNotEmpty
+                                          ? uploadError
+                                          : '当前未登录账号，暂无法上传到服务器；你可以先复制最近日志片段发给管理员。',
+                                      style: t(12,
+                                          w: FontWeight.w600,
+                                          color: P.onErrorContainer,
+                                          height: 1.4),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              PillButton(
+                                label: copyingTail
+                                    ? '正在读取日志…'
+                                    : '复制最近日志片段',
+                                kind: PillKind.soft,
+                                icon: Icons.content_copy_rounded,
+                                height: 42,
+                                fontSize: 13,
+                                expand: true,
+                                loading: copyingTail,
+                                onTap: copyingTail ? null : copyTail,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      PillButton(
+                        label: uploading ? '正在上传…' : '上传日志',
+                        icon: Icons.cloud_upload_outlined,
+                        expand: true,
+                        loading: uploading,
+                        onTap: uploading ? null : doUpload,
+                      ),
+                      if (copiedTip.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Icon(Icons.check_circle_outline_rounded,
+                                size: 15, color: P.primary),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                copiedTip,
+                                style: t(12, w: FontWeight.w600, color: P.primary),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 18),
+                      _buildLogHistorySection(
+                        isLoggedIn: isLoggedIn,
+                        loading: historyLoading,
+                        items: history,
+                        onRefresh: loadHistory,
+                        onCopyCode: copyCode,
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+
+    sheetOpen = false;
+    noteCtrl.dispose();
+    if (mounted) _refreshLogSizes();
   }
 
   Future<void> _checkWatchNotify() async {
