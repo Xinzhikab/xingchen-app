@@ -81,6 +81,8 @@ class PlayerPage extends StatelessWidget {
     this.fullscreen = false,
     this.isLive = false,
     this.onRefreshLive,
+    this.liveDanmakuOn = true,
+    this.onToggleLiveDanmaku,
     this.audioOnly = false,
     this.onToggleAudioOnly,
     this.danmakuLayer,
@@ -171,6 +173,8 @@ class PlayerPage extends StatelessWidget {
   final bool fullscreen;
   final bool isLive;
   final VoidCallback? onRefreshLive;
+  final bool liveDanmakuOn;
+  final VoidCallback? onToggleLiveDanmaku;
   final bool audioOnly;
   final VoidCallback? onToggleAudioOnly;
 
@@ -516,6 +520,9 @@ class PlayerPage extends StatelessWidget {
             child: Video(
               controller: controller!,
               controls: NoVideoControls,
+              // 后台播放/听视频的生命周期由 RoomScreen.didChangeAppLifecycleState 统一接管，
+              // 必须关闭 media_kit_video 默认的后台自动暂停，否则直播/点播开启听视频回桌面会被强行 pause。
+              pauseUponEnteringBackgroundMode: false,
               fit: scaleMode.boxFit,
               aspectRatio: scaleMode.forcedAspectRatio ??
                   (aspectRatio > 0 ? aspectRatio : 16 / 9),
@@ -1030,11 +1037,24 @@ class PlayerPage extends StatelessWidget {
                       const SizedBox(width: 8),
                       if (fullscreen && onDanmakuSend != null)
                         Expanded(child: _danmakuInputBar())
-                      else
+                      else ...[
+                        if (onDanmakuSend != null)
+                          _miniBtn(
+                            icon: Icons.add_comment_outlined,
+                            onTap: onDanmakuSend!,
+                            tooltip: '发弹幕 / 表情包',
+                          ),
                         const Spacer(),
+                      ],
                       const SizedBox(width: 8),
                       if (isLive) ...[
                         if (fullscreen) ...[
+                          if (onToggleLiveDanmaku != null) ...[
+                            _textPill('直播弹幕',
+                                active: liveDanmakuOn,
+                                onTap: onToggleLiveDanmaku!),
+                            const SizedBox(width: 6),
+                          ],
                           _textPill('换台', onTap: onSelect),
                           const SizedBox(width: 6),
                         ],

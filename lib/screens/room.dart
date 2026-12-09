@@ -11,6 +11,8 @@ import 'package:path_provider/path_provider.dart';
 
 import '../log.dart';
 import '../voice.dart';
+import '../player/danmaku_sticker_store.dart';
+import '../player/live_danmaku_client.dart';
 import '../player/player_adjustment_hud.dart';
 import 'player/player_page.dart';
 import '../player/player_settings_panel.dart';
@@ -111,6 +113,11 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   LiveRoomInfo? _liveRoom;
   LivePlayResult? _livePlay;
   String _liveQualityKey = '';
+  LiveDanmakuClient? _liveDanmakuClient;
+  final List<LiveDanmakuMessage> _liveDanmakuFeed = [];
+  final ScrollController _liveDanmakuScroll = ScrollController();
+  bool _liveDanmakuTab = false;
+  String _liveDanmakuStatus = '';
   bool get _isLivePlaying =>
       _loadedSourceKey.startsWith('live:') || AppSession.I.isLivePlayback;
 
@@ -219,6 +226,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   // 必须是队列而不是单槽：连点 4 个表情时单槽会被后一次覆盖，
   // 前 3 个回推挡不住，表现为「表情重复飘」。
   final List<_LocalEcho> _localEchoes = [];
+  /// 自己刚发出的图片弹幕回执占位（服务端广播会带上新的随机 imageUrl，用时间窗按条消费）
+  final List<DateTime> _localImageEchoes = [];
 
   /// 已飘过的弹幕指纹，防止同一条经 danmaku / chat 两条通道各飘一次
   final List<String> _danmakuDedup = [];
@@ -334,6 +343,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     PipService.I.inPip.addListener(_onPipChanged);
     PipService.I.onMediaAction = _handleMediaControlAction;
     VoiceNoteService.I.playingUrl.addListener(_onVoiceNoteChanged);
+    LiveDanmakuPrefs.I.addListener(_onLiveDanmakuPrefsChanged);
+    unawaited(LiveDanmakuPrefs.I.ensureLoaded().then((_) {
+      if (mounted) {
+        _syncLiveDanmakuConnection();
+        setState(() {});
+      }
+    }));
+    unawaited(DanmakuStickerStore.I.ensureLoaded());
     // 语音信令绑定（登录已建立 socket 才有意义；bind 内部会判重）
     VoiceService.I.bind();
     _ticker = Timer.periodic(const Duration(milliseconds: 700), (_) {
@@ -870,6 +887,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       PipService.I.onMediaAction = null;
     }
     VoiceNoteService.I.playingUrl.removeListener(_onVoiceNoteChanged);
+    LiveDanmakuPrefs.I.removeListener(_onLiveDanmakuPrefsChanged);
+    unawaited(_liveDanmakuClient?.disconnect());
+    _liveDanmakuScroll.dispose();
     _recordTimer?.cancel();
     unawaited(VoiceNoteService.I.cancelRecord());
     unawaited(VoiceNoteService.I.stopPlay());
@@ -1023,10 +1043,12 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     // 主路径：服务端 'danmaku' 事件
     if (s.danmaku.length > _danmakuSeen) {
       Log.i('danmaku', 'event +${s.danmaku.length - _danmakuSeen} | flying=${_flying.length}');
+      final me = (s.me['username'] ?? '').toString();
       for (var i = _danmakuSeen; i < s.danmaku.length; i++) {
         final m = s.danmaku[i];
         final text = (m['text'] ?? '').toString().trim();
-        if (text.isEmpty) continue;
+        final imageUrl = (m['imageUrl'] ?? '').toString().trim();
+        if (text.isEmpty && imageUrl.isEmpty) continue;
         // 系统公告（如「超级管理员已进入当前房间」）不是用户弹幕。
         // 服务端每次重连都重发一条，混进弹幕流会反复刷屏，这里直接丢弃。
         if (_isSystemDanmaku(m)) {
@@ -1035,12 +1057,25 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         }
         // 记下去重指纹：服务端会同时把同一条塞进 danmaku 和 chat 两个事件，
         // 只按 _danmakuSeen 推进下标挡不住 chat 兜底路径的重复。
-        final fp = _danmakuFingerprint(m, text);
+        final fp = _danmakuFingerprint(m, text, imageUrl: imageUrl);
         if (_danmakuDedup.contains(fp)) continue;
         _danmakuDedup.add(fp);
+        final sender = (m['sender'] ?? m['from'] ?? m['username'] ?? '').toString();
+        if (imageUrl.isNotEmpty) {
+          if (sender.isNotEmpty && sender == me && _consumeLocalImageEcho()) {
+            continue;
+          }
+          _pushImageDanmaku(
+            imageUrl: s.mediaUrlWithToken(imageUrl),
+            caption: text,
+            sender: sender,
+            color: _parseDanmakuColor(m['color']),
+          );
+          added = true;
+          continue;
+        }
         // 自己刚发的已经本地飘过了，服务端回推的同一条跳过
         if (_consumeLocalEcho(text)) continue;
-        final sender = (m['sender'] ?? m['from'] ?? m['username'] ?? '').toString();
         _pushDanmaku(text, sender: sender, color: _parseDanmakuColor(m['color']));
         added = true;
       }
@@ -1049,17 +1084,32 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
     // 兜底路径：某些服务端把弹幕塞进聊天流（type/channel = danmaku）
     if (s.chat.length > _chatSeen) {
+      final me = (s.me['username'] ?? '').toString();
       for (var i = _chatSeen; i < s.chat.length; i++) {
         final m = s.chat[i];
         final kind = (m['type'] ?? m['channel'] ?? '').toString().toLowerCase();
         if (kind != 'danmaku') continue;
         final text = (m['text'] ?? '').toString().trim();
-        if (text.isEmpty) continue;
-        final fp = _danmakuFingerprint(m, text);
+        final imageUrl = (m['imageUrl'] ?? '').toString().trim();
+        if (text.isEmpty && imageUrl.isEmpty) continue;
+        final fp = _danmakuFingerprint(m, text, imageUrl: imageUrl);
         if (_danmakuDedup.contains(fp)) continue;
         _danmakuDedup.add(fp);
-        if (_consumeLocalEcho(text)) continue;
         final sender = (m['sender'] ?? m['from'] ?? m['username'] ?? '').toString();
+        if (imageUrl.isNotEmpty) {
+          if (sender.isNotEmpty && sender == me && _consumeLocalImageEcho()) {
+            continue;
+          }
+          _pushImageDanmaku(
+            imageUrl: s.mediaUrlWithToken(imageUrl),
+            caption: text,
+            sender: sender,
+            color: _parseDanmakuColor(m['color']),
+          );
+          added = true;
+          continue;
+        }
+        if (_consumeLocalEcho(text)) continue;
         Log.i('danmaku', 'from chat | $text');
         _pushDanmaku(text, sender: sender, color: _parseDanmakuColor(m['color']));
         added = true;
@@ -1089,13 +1139,31 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     return text.contains('已进入当前房间') || text.contains('已离开当前房间');
   }
 
-  /// 弹幕去重指纹：优先用服务端 id，没有 id 时退化为「发送者|时间|文本」
-  static String _danmakuFingerprint(Map<String, dynamic> m, String text) {
+  /// 弹幕去重指纹：优先用服务端 id，没有 id 时退化为「发送者|时间|文本|图片」
+  static String _danmakuFingerprint(
+    Map<String, dynamic> m,
+    String text, {
+    String imageUrl = '',
+  }) {
     final id = (m['id'] ?? m['messageId'] ?? m['msgId'] ?? '').toString();
     if (id.isNotEmpty) return 'id:$id';
     final sender = (m['sender'] ?? m['from'] ?? m['username'] ?? '').toString();
     final at = (m['createdAt'] ?? m['time'] ?? m['ts'] ?? '').toString();
-    return 'tx:$sender|$at|$text';
+    return 'tx:$sender|$at|$text|$imageUrl';
+  }
+
+  void _rememberLocalImageEcho() {
+    final now = DateTime.now();
+    _localImageEchoes.removeWhere((t) => now.difference(t).inSeconds > 12);
+    _localImageEchoes.add(now);
+  }
+
+  bool _consumeLocalImageEcho() {
+    final now = DateTime.now();
+    _localImageEchoes.removeWhere((t) => now.difference(t).inSeconds > 12);
+    if (_localImageEchoes.isEmpty) return false;
+    _localImageEchoes.removeAt(0);
+    return true;
   }
 
   /// 登记一条「自己刚发的」弹幕，供服务端回推时抑制重复飘屏。
@@ -1172,14 +1240,23 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   ///          > viewWidth / (viewWidth + newWidth)
   ///        → 会在前一条飞出屏幕前追上，拒绝
   int _allocLane(
-      String text, double textWidth, Duration duration, int laneCount) {
+    String text,
+    double textWidth,
+    Duration duration,
+    int laneCount, {
+    int spanLanes = 1,
+  }) {
     final now = DateTime.now();
     final viewWidth = _danmakuBoxWidth;
     if (viewWidth <= 0) return 0;
-    for (var lane = 0; lane < laneCount; lane++) {
+    final span = spanLanes.clamp(1, laneCount);
+    final maxStartLane = (laneCount - span).clamp(0, laneCount - 1);
+    for (var lane = 0; lane <= maxStartLane; lane++) {
       var ok = true;
       for (final f in _flying) {
-        if (f.lane != lane) continue;
+        final overlaps =
+            lane < (f.lane + f.spanLanes) && f.lane < (lane + span);
+        if (!overlaps) continue;
         final elapsed = now.difference(f.startedAt).inMilliseconds;
         final total = f.duration.inMilliseconds;
         if (total <= 0 || elapsed >= total) continue; // 已飞完，不占用
@@ -1206,6 +1283,70 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     }
     // 所有轨都占满：返回 -1 表示丢弃（对齐原版非 massiveMode 行为）
     return -1;
+  }
+
+  /// 推入一条图片表情包弹幕（尺寸按视频可见区与字号自适应，自动保留原图宽高比）
+  String? _pushImageDanmaku({
+    String? imageUrl,
+    String? localImagePath,
+    Uint8List? localImageBytes,
+    String caption = '',
+    String sender = '',
+    Color? color,
+  }) {
+    final s = AppSession.I;
+    if (s.danmakuHighlightOnly &&
+        s.danmakuHighlightUser != null &&
+        s.danmakuHighlightUser!.isNotEmpty &&
+        sender.isNotEmpty &&
+        sender != s.danmakuHighlightUser) {
+      return null;
+    }
+    final fs = s.danmakuFontSize;
+    final box = computeAdaptiveStickerBox(
+      viewportWidth: _danmakuBoxWidth,
+      viewportHeight: _danmakuBoxHeight,
+      fontSize: fs,
+    );
+    final shownText = (s.danmakuShowSender && sender.isNotEmpty)
+        ? (caption.isNotEmpty ? '$sender：$caption' : '$sender：')
+        : caption;
+    final captionW =
+        shownText.isEmpty ? 0.0 : _estimateTextWidth(shownText, fs) + 8;
+    final totalW = box.estimatedWidth + captionW;
+    final dur = Duration(
+      milliseconds: ((7200 + caption.length * 60) /
+              s.danmakuSpeed.clamp(0.5, 3.0))
+          .round(),
+    );
+    final laneH = fs * 1.4;
+    final laneCount = (_danmakuBoxHeight / laneH).floor().clamp(1, 12);
+    var lane = _allocLane(
+      shownText,
+      totalW,
+      dur,
+      laneCount,
+      spanLanes: box.spanLanes,
+    );
+    if (lane < 0) {
+      // 表情包兜底放到第 0 轨避免用户手发表情被高密度文字弹幕吞掉
+      lane = 0;
+    }
+    final item = _Flying(
+      text: shownText,
+      lane: lane,
+      spanLanes: box.spanLanes,
+      duration: dur,
+      width: totalW,
+      fontSize: fs,
+      opacity: s.danmakuOpacity,
+      color: color ?? Colors.white,
+      imageUrl: imageUrl,
+      localImagePath: localImagePath,
+      localImageBytes: localImageBytes,
+    );
+    setState(() => _flying.add(item));
+    return item.id;
   }
 
   void _pushDanmaku(String text, {String sender = '', Color? color}) {
@@ -1254,26 +1395,60 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     });
   }
 
-  /// 弹窗输入并发送一条弹幕（可选颜色，仿哔哩哔哩）
+  /// 弹窗输入并发送一条弹幕（支持文字、颜色与图片表情包，点开不自动弹输入法）
   Future<void> _sendDanmakuDialog() async {
-    final ctrl = TextEditingController();
     final res = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (ctx) => _DanmakuComposeSheet(initialColor: _lastDanmakuColor),
     );
-    ctrl.dispose();
     if (res == null) return;
     final text = (res['text'] ?? '').toString().trim();
-    if (text.isEmpty) return;
+    final imagePath = (res['imagePath'] ?? '').toString().trim();
+    final imageBytes = res['imageBytes'] as Uint8List?;
+    final imageName = (res['imageName'] ?? '').toString().trim();
+    final hasImage =
+        imagePath.isNotEmpty || (imageBytes != null && imageBytes.isNotEmpty);
+    if (text.isEmpty && !hasImage) return;
     final color = res['color'] as Color? ?? Colors.white;
     _lastDanmakuColor = color;
+
+    final me = (AppSession.I.me['username'] ?? '').toString();
+    if (hasImage) {
+      _rememberLocalImageEcho();
+      final localId = _pushImageDanmaku(
+        localImagePath: imagePath.isNotEmpty ? imagePath : null,
+        localImageBytes: imageBytes,
+        caption: text,
+        sender: me,
+        color: color,
+      );
+      final ok = await AppSession.I.sendChatImage(
+        imagePath.isNotEmpty ? imagePath : null,
+        bytes: imageBytes,
+        filename: imageName.isNotEmpty ? imageName : null,
+        channel: 'danmaku',
+        text: text,
+        color: danmakuColorToHex(color),
+      );
+      if (!mounted) return;
+      if (ok['success'] != true) {
+        final msg = (ok['message'] ?? ok['error'] ?? '表情包弹幕发送失败').toString();
+        if (localId != null) {
+          setState(() => _flying.removeWhere((f) => f.id == localId));
+        }
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(msg)));
+      }
+      _chatPinnedToBottom = true;
+      _scrollChatToBottom(force: true);
+      return;
+    }
 
     // 必须在发请求之前就登记并上屏：
     // 服务端回推的 'danmaku' 事件经常比 ack 先到（实测同毫秒内 event 先于 ack），
     // 若等 await 回来再设 _localEchoes，回推那条挡不住，就会飘两遍。
-    final me = (AppSession.I.me['username'] ?? '').toString();
     _rememberLocalEcho(text);
     _pushDanmaku(text, sender: me, color: color);
 
@@ -2036,6 +2211,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         if (qLabel.isNotEmpty) qLabel,
       ].join(' · ');
       unawaited(LiveService.I.upsertFavoriteMeta(res.room));
+      _syncLiveDanmakuConnection();
       if (mounted) setState(() {});
     } else {
       setState(() {
@@ -2075,6 +2251,80 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       seq: seq,
       qualityKey: picked.key,
     );
+  }
+
+  void _onLiveDanmakuPrefsChanged() {
+    if (!mounted) return;
+    _syncLiveDanmakuConnection();
+    setState(() {});
+  }
+
+  void _syncLiveDanmakuConnection() {
+    final room = _liveRoom;
+    final want = _isLivePlaying && room != null && LiveDanmakuPrefs.I.enabled;
+    if (!want) {
+      unawaited(_liveDanmakuClient?.disconnect());
+      if (!_isLivePlaying) {
+        _liveDanmakuTab = false;
+        _liveDanmakuFeed.clear();
+        _liveDanmakuStatus = '';
+      }
+      return;
+    }
+    final realId = room.realRoomId.trim().isNotEmpty
+        ? room.realRoomId.trim()
+        : room.roomId.trim();
+    final key = '${room.platform.id}:$realId';
+    final client = _liveDanmakuClient ??= LiveDanmakuClient(
+      onMessage: _onLiveDanmakuMessage,
+      onStatusChanged: _onLiveDanmakuStatus,
+    );
+    if (client.activeKey != key) {
+      _liveDanmakuFeed.clear();
+    }
+    unawaited(client.connect(room));
+  }
+
+  void _onLiveDanmakuStatus(String status) {
+    if (!mounted) return;
+    if (_liveDanmakuStatus != status) {
+      setState(() => _liveDanmakuStatus = status);
+    }
+  }
+
+  void _onLiveDanmakuMessage(LiveDanmakuMessage msg) {
+    if (!mounted || !_isLivePlaying || !LiveDanmakuPrefs.I.enabled) return;
+    _liveDanmakuFeed.add(msg);
+    if (_liveDanmakuFeed.length > 200) {
+      _liveDanmakuFeed.removeRange(0, _liveDanmakuFeed.length - 200);
+    }
+    if (_danmakuOn && LiveDanmakuPrefs.I.flyOnScreen) {
+      _pushDanmaku(msg.text, sender: msg.sender, color: msg.color);
+    }
+    if (_liveDanmakuTab && !_fullscreen) {
+      setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_liveDanmakuScroll.hasClients) return;
+        final pos = _liveDanmakuScroll.position;
+        if (pos.maxScrollExtent - pos.pixels < 120) {
+          _liveDanmakuScroll.jumpTo(pos.maxScrollExtent);
+        }
+      });
+    }
+  }
+
+  Future<void> _toggleLiveDanmaku() async {
+    final next = !LiveDanmakuPrefs.I.enabled;
+    await LiveDanmakuPrefs.I.setEnabled(next);
+    if (!mounted) return;
+    _toast(next ? '已开启直播间实时弹幕' : '已关闭直播间实时弹幕');
+  }
+
+  Future<void> _toggleLiveDanmakuFly() async {
+    final next = !LiveDanmakuPrefs.I.flyOnScreen;
+    await LiveDanmakuPrefs.I.setFlyOnScreen(next);
+    if (!mounted) return;
+    _toast(next ? '直播间弹幕将同步飘屏' : '已关闭直播间弹幕飘屏（仅在列表查看）');
   }
 
   /// 直播卡顿时重拉最新直播流
@@ -2235,6 +2485,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                 child: Video(
                   controller: _vc!.controller,
                   controls: NoVideoControls,
+                  // 统一由 RoomScreen.didChangeAppLifecycleState 管理后台保活与暂停，禁止 Video 默认强停
+                  pauseUponEnteringBackgroundMode: false,
                   fit: BoxFit.contain,
                   subtitleViewConfiguration: _subtitleViewConfig(s, pip: true),
                 ),
@@ -2424,6 +2676,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                   fontSize: f.fontSize,
                   opacity: f.opacity,
                   color: f.color,
+                  imageUrl: f.imageUrl,
+                  localImagePath: f.localImagePath,
+                  localImageBytes: f.localImageBytes,
                   onDone: () {
                     if (!mounted) return;
                     setState(() => _flying.removeWhere((e) => e.id == f.id));
@@ -3139,6 +3394,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       fullscreen: _fullscreen,
       isLive: _isLivePlaying,
       onRefreshLive: _isLivePlaying ? () => unawaited(_reloadCurrentLive()) : null,
+      liveDanmakuOn: LiveDanmakuPrefs.I.enabled,
+      onToggleLiveDanmaku: _isLivePlaying ? () => unawaited(_toggleLiveDanmaku()) : null,
       audioOnly: _audioOnly,
       onToggleAudioOnly: _toggleAudioOnly,
       playing: playing,
@@ -3217,6 +3474,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                       _showLiveChannelsDrawer();
                     }
                   : null,
+              liveDanmakuOn: LiveDanmakuPrefs.I.enabled,
+              onToggleLiveDanmaku: _isLivePlaying
+                  ? () => unawaited(_toggleLiveDanmaku())
+                  : null,
+              liveDanmakuFlyOn: LiveDanmakuPrefs.I.flyOnScreen,
+              onToggleLiveDanmakuFly: _isLivePlaying
+                  ? () => unawaited(_toggleLiveDanmakuFly())
+                  : null,
               audioOnly: _audioOnly,
               onToggleAudioOnly: _toggleAudioOnly,
               backgroundAudioOnly: s.backgroundAudioOnly,
@@ -3228,6 +3493,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
               backgroundPlay: s.backgroundPlay,
               onToggleBackgroundPlay: () {
                 s.setBackgroundPlay(!s.backgroundPlay);
+                _syncPlaybackServices();
                 setState(() {});
               },
               autoPip: s.autoPip,
@@ -7781,30 +8047,35 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     final softer = Colors.white.withValues(alpha: 0.055);
     final btnSize = (pt.inputH - 4).clamp(36.0, 40.0);
     final hasArchive = _activeMediaFileId(s).isNotEmpty;
+    final showLiveBar = _isLivePlaying;
+    final showLiveFeed = showLiveBar && _liveDanmakuTab;
     return Column(
       children: [
+        if (showLiveBar) _liveDanmakuBar(),
         Expanded(
           child: ColoredBox(
             color: D.bg,
-            child: msgs.isEmpty
-              ? _chatEmpty(s)
-              : ListView.builder(
-                  controller: _chatScroll,
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                  itemCount: msgs.length,
-                  itemBuilder: (_, i) {
-                    final m = msgs[i];
-                    final prevDay = i == 0 ? '' : _dayOf(msgs[i - 1]);
-                    final day = _dayOf(m);
-                    final showDay = day.isNotEmpty && day != prevDay;
-                    return Column(
-                      children: [
-                        if (showDay) _dayDivider(s, m),
-                        _chatRow(s, m),
-                      ],
-                    );
-                  },
-                ),
+            child: showLiveFeed
+                ? _liveDanmakuListView()
+                : (msgs.isEmpty
+                    ? _chatEmpty(s)
+                    : ListView.builder(
+                        controller: _chatScroll,
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                        itemCount: msgs.length,
+                        itemBuilder: (_, i) {
+                          final m = msgs[i];
+                          final prevDay = i == 0 ? '' : _dayOf(msgs[i - 1]);
+                          final day = _dayOf(m);
+                          final showDay = day.isNotEmpty && day != prevDay;
+                          return Column(
+                            children: [
+                              if (showDay) _dayDivider(s, m),
+                              _chatRow(s, m),
+                            ],
+                          );
+                        },
+                      )),
           ),
         ),
         // 反应栏：带极细描边的轻玻璃圆球，触感统一
@@ -8040,6 +8311,212 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _liveDanmakuBar() {
+    final enabled = LiveDanmakuPrefs.I.enabled;
+    final fly = LiveDanmakuPrefs.I.flyOnScreen;
+    final count = _liveDanmakuFeed.length;
+    final plat = _liveRoom?.platform.label ?? '直播';
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+      decoration: BoxDecoration(
+        color: D.bgSoft,
+        border: Border(
+          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+        ),
+      ),
+      child: Row(
+        children: [
+          _liveSegChip(
+            label: '房间聊天',
+            selected: !_liveDanmakuTab,
+            onTap: () => setState(() => _liveDanmakuTab = false),
+          ),
+          const SizedBox(width: 6),
+          _liveSegChip(
+            label: count > 0 ? '$plat弹幕 $count' : '$plat弹幕',
+            selected: _liveDanmakuTab,
+            onTap: () => setState(() => _liveDanmakuTab = true),
+          ),
+          const Spacer(),
+          GestureDetector(
+            onTap: () => unawaited(_toggleLiveDanmaku()),
+            behavior: HitTestBehavior.opaque,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: enabled ? D.greenDim : Colors.white.withValues(alpha: 0.06),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: enabled
+                      ? D.green.withValues(alpha: 0.45)
+                      : Colors.white.withValues(alpha: 0.10),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: enabled ? D.green : D.text3,
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    enabled ? '接收开' : '接收关',
+                    style: t(11,
+                        w: FontWeight.w700, color: enabled ? D.green : D.text2),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (enabled) ...[
+            const SizedBox(width: 6),
+            GestureDetector(
+              onTap: () => unawaited(_toggleLiveDanmakuFly()),
+              behavior: HitTestBehavior.opaque,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: fly ? D.greenDim : Colors.white.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: fly
+                        ? D.green.withValues(alpha: 0.45)
+                        : Colors.white.withValues(alpha: 0.10),
+                  ),
+                ),
+                child: Text(
+                  fly ? '飘屏开' : '仅列表',
+                  style: t(11,
+                      w: FontWeight.w700, color: fly ? D.green : D.text2),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _liveSegChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected ? D.greenDim : Colors.white.withValues(alpha: 0.05),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected
+                ? D.green.withValues(alpha: 0.45)
+                : Colors.white.withValues(alpha: 0.08),
+          ),
+        ),
+        child: Text(
+          label,
+          style: t(11.5,
+              w: FontWeight.w700, color: selected ? D.green : D.text2),
+        ),
+      ),
+    );
+  }
+
+  Widget _liveDanmakuListView() {
+    final enabled = LiveDanmakuPrefs.I.enabled;
+    final plat = _liveRoom?.platform.label ?? '直播间';
+    if (!enabled) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.subtitles_off_outlined, size: 32, color: D.text3),
+            const SizedBox(height: 8),
+            Text('直播间弹幕已关闭',
+                style: t(13.5, w: FontWeight.w700, color: D.text2)),
+            const SizedBox(height: 6),
+            Text('开启后可实时接收 $plat 原直播间弹幕',
+                style: t(11.5, color: D.text3)),
+            const SizedBox(height: 12),
+            _chatEmptyChip(
+              Icons.forum_rounded,
+              '立即开启直播间弹幕',
+              () => unawaited(_toggleLiveDanmaku()),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_liveDanmakuFeed.isEmpty) {
+      final st = _liveDanmakuStatus.isNotEmpty ? _liveDanmakuStatus : '等待弹幕…';
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.forum_outlined, size: 28, color: D.green),
+            const SizedBox(height: 8),
+            Text('$plat 实时弹幕 · $st',
+                style: t(13, w: FontWeight.w600, color: D.text2)),
+            const SizedBox(height: 4),
+            Text('新弹幕到达后会实时滚动显示在此处',
+                style: t(11.5, color: D.text3)),
+          ],
+        ),
+      );
+    }
+    return ListView.builder(
+      controller: _liveDanmakuScroll,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      itemCount: _liveDanmakuFeed.length,
+      itemBuilder: (_, i) {
+        final item = _liveDanmakuFeed[i];
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: item.isSuperChat
+                  ? const Color(0x28FFD54F)
+                  : Colors.white.withValues(alpha: 0.045),
+              borderRadius: BorderRadius.circular(10),
+              border: item.isSuperChat
+                  ? Border.all(color: const Color(0x66FFD54F))
+                  : null,
+            ),
+            child: RichText(
+              text: TextSpan(
+                children: [
+                  if (item.sender.isNotEmpty)
+                    TextSpan(
+                      text: '${item.sender}：',
+                      style: t(12.5, w: FontWeight.w700, color: D.green),
+                    ),
+                  TextSpan(
+                    text: item.text,
+                    style: tEmoji(
+                      12.5,
+                      w: FontWeight.w500,
+                      color: item.color == Colors.white ? D.text : item.color,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -8524,6 +9001,24 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           ),
           _divider(),
           _switchTile(
+            icon: Icons.forum_outlined,
+            title: '直播间弹幕',
+            sub: '观看 B站 / 抖音直播时接收原直播间实时弹幕',
+            value: LiveDanmakuPrefs.I.enabled,
+            onChanged: (v) => unawaited(LiveDanmakuPrefs.I.setEnabled(v)),
+          ),
+          if (LiveDanmakuPrefs.I.enabled) ...[
+            _divider(),
+            _switchTile(
+              icon: Icons.air_rounded,
+              title: '直播弹幕飘屏',
+              sub: '将收到的直播间弹幕同步飘过视频画面',
+              value: LiveDanmakuPrefs.I.flyOnScreen,
+              onChanged: (v) => unawaited(LiveDanmakuPrefs.I.setFlyOnScreen(v)),
+            ),
+          ],
+          _divider(),
+          _switchTile(
             icon: Icons.info_outline,
             title: '显示系统消息',
             sub: '进出房间等提示',
@@ -8558,6 +9053,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
             value: s.backgroundPlay,
             onChanged: (v) {
               s.setBackgroundPlay(v);
+              _syncPlaybackServices();
               setState(() {});
             },
           ),
@@ -9165,6 +9661,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         _liveRoom = null;
         _livePlay = null;
         _liveQualityKey = '';
+        _liveDanmakuTab = false;
+        _liveDanmakuFeed.clear();
+        _liveDanmakuStatus = '';
+        unawaited(_liveDanmakuClient?.disconnect());
       }
       setState(() {
         _vc = mp;
@@ -9407,7 +9907,7 @@ class _Mp {
   }
 }
 
-/// 发弹幕面板：输入框 + 实时颜色预览 + 快捷热词（紧凑单手设计）
+/// 发弹幕面板：输入框（不自动弹输入法）+ 实时颜色预览 + 快捷热词 + 图片表情包（紧凑单手设计）
 class _DanmakuComposeSheet extends StatefulWidget {
   const _DanmakuComposeSheet({required this.initialColor});
   final Color initialColor;
@@ -9427,20 +9927,32 @@ class _DanmakuComposeSheetState extends State<_DanmakuComposeSheet> {
   ];
 
   late final TextEditingController _ctrl;
+  late final FocusNode _focusNode;
   late Color _color;
   bool _sending = false;
+  bool _showStickers = true;
+  bool _pickingSticker = false;
 
   @override
   void initState() {
     super.initState();
     _ctrl = TextEditingController();
+    _focusNode = FocusNode();
     _color = widget.initialColor;
+    DanmakuStickerStore.I.addListener(_onStickersChanged);
+    unawaited(DanmakuStickerStore.I.ensureLoaded());
   }
 
   @override
   void dispose() {
+    DanmakuStickerStore.I.removeListener(_onStickersChanged);
+    _focusNode.dispose();
     _ctrl.dispose();
     super.dispose();
+  }
+
+  void _onStickersChanged() {
+    if (mounted) setState(() {});
   }
 
   void _submit() {
@@ -9456,6 +9968,99 @@ class _DanmakuComposeSheetState extends State<_DanmakuComposeSheet> {
     Navigator.pop(context, {'text': phrase, 'color': _color});
   }
 
+  void _sendSavedSticker(File file) {
+    if (_sending) return;
+    setState(() => _sending = true);
+    Navigator.pop(context, {
+      'text': _ctrl.text.trim(),
+      'color': _color,
+      'imagePath': file.path,
+      'imageName': file.path.split(RegExp(r'[\\/]')).last,
+    });
+  }
+
+  Future<void> _pickAndSendImage() async {
+    if (_sending || _pickingSticker) return;
+    _focusNode.unfocus();
+    setState(() => _pickingSticker = true);
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        withData: true,
+      );
+      if (!mounted || picked == null || picked.files.isEmpty) return;
+      final f = picked.files.first;
+      final hasPath = (f.path ?? '').isNotEmpty;
+      final hasBytes = f.bytes != null && f.bytes!.isNotEmpty;
+      if (!hasPath && !hasBytes) return;
+      // 顺手存一份到常用表情包库，方便下次一点即发
+      final saved = await DanmakuStickerStore.I.saveSticker(
+        sourcePath: hasPath ? f.path : null,
+        bytes: f.bytes,
+        filename: f.name,
+      );
+      if (!mounted) return;
+      setState(() => _sending = true);
+      Navigator.pop(context, {
+        'text': _ctrl.text.trim(),
+        'color': _color,
+        'imagePath': saved?.path ?? (hasPath ? f.path! : ''),
+        'imageBytes': saved == null ? f.bytes : null,
+        'imageName': f.name,
+      });
+    } finally {
+      if (mounted) setState(() => _pickingSticker = false);
+    }
+  }
+
+  Future<void> _addStickersToPack() async {
+    if (_pickingSticker) return;
+    _focusNode.unfocus();
+    setState(() => _pickingSticker = true);
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.image,
+        allowMultiple: true,
+        withData: true,
+      );
+      if (picked == null || picked.files.isEmpty) return;
+      for (final f in picked.files) {
+        await DanmakuStickerStore.I.saveSticker(
+          sourcePath: (f.path ?? '').isNotEmpty ? f.path : null,
+          bytes: f.bytes,
+          filename: f.name,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pickingSticker = false);
+    }
+  }
+
+  Future<void> _confirmDeleteSticker(File file) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: D.card,
+        title: Text('删除表情包', style: t(15, w: FontWeight.w700, color: D.text)),
+        content: Text('确定从本地弹幕表情包中移除这张图片吗？',
+            style: t(13, color: D.text2)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除', style: TextStyle(color: Color(0xFFFF6B6B))),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await DanmakuStickerStore.I.removeSticker(file.path);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
@@ -9464,6 +10069,7 @@ class _DanmakuComposeSheetState extends State<_DanmakuComposeSheet> {
     final maxH = (media.size.height - bottomInset - media.padding.top - 16)
         .clamp(120.0, media.size.height);
     final canSend = _ctrl.text.trim().isNotEmpty && !_sending;
+    final stickers = DanmakuStickerStore.I.stickers;
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
@@ -9499,7 +10105,7 @@ class _DanmakuComposeSheetState extends State<_DanmakuComposeSheet> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // 第 1 行：实时配色输入框 + 内嵌发送胶囊
+                    // 第 1 行：实时配色输入框（不自动弹输入法）+ 表情包切换 + 发送胶囊
                     Row(
                       children: [
                         Expanded(
@@ -9518,7 +10124,8 @@ class _DanmakuComposeSheetState extends State<_DanmakuComposeSheet> {
                                 Expanded(
                                   child: TextField(
                                     controller: _ctrl,
-                                    autofocus: true,
+                                    focusNode: _focusNode,
+                                    autofocus: false,
                                     maxLength: 100,
                                     textInputAction: TextInputAction.send,
                                     onChanged: (_) => setState(() {}),
@@ -9559,7 +10166,35 @@ class _DanmakuComposeSheetState extends State<_DanmakuComposeSheet> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8),
+                        const SizedBox(width: 6),
+                        GestureDetector(
+                          onTap: () {
+                            if (!_showStickers) _focusNode.unfocus();
+                            setState(() => _showStickers = !_showStickers);
+                          },
+                          behavior: HitTestBehavior.opaque,
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: _showStickers
+                                  ? D.greenDim
+                                  : Colors.white.withValues(alpha: 0.08),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: _showStickers
+                                    ? D.green.withValues(alpha: 0.5)
+                                    : Colors.white.withValues(alpha: 0.14),
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.add_photo_alternate_outlined,
+                              size: 19,
+                              color: _showStickers ? D.green : D.text2,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
                         FilledButton(
                           onPressed: canSend ? _submit : null,
                           style: FilledButton.styleFrom(
@@ -9568,8 +10203,8 @@ class _DanmakuComposeSheetState extends State<_DanmakuComposeSheet> {
                             disabledBackgroundColor:
                                 Colors.white.withValues(alpha: 0.10),
                             disabledForegroundColor: D.text3,
-                            minimumSize: const Size(64, 42),
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            minimumSize: const Size(60, 40),
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
                             shape: const StadiumBorder(),
                           ),
                           child: const Text('发送'),
@@ -9677,6 +10312,135 @@ class _DanmakuComposeSheetState extends State<_DanmakuComposeSheet> {
                         },
                       ),
                     ),
+                    // 第 4 行：图片表情包区（点开即选，支持相册直发与本地收藏，长按删除）
+                    if (_showStickers) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Icon(Icons.image_outlined, size: 15, color: D.text3),
+                          const SizedBox(width: 6),
+                          Text(
+                            stickers.isEmpty
+                                ? '图片表情包'
+                                : '图片表情包 (${stickers.length})',
+                            style: t(11.5, w: FontWeight.w700, color: D.text2),
+                          ),
+                          const Spacer(),
+                          GestureDetector(
+                            onTap: _pickingSticker ? null : _pickAndSendImage,
+                            behavior: HitTestBehavior.opaque,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: D.greenDim,
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                    color: D.green.withValues(alpha: 0.45)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.photo_library_outlined,
+                                      size: 13, color: D.green),
+                                  const SizedBox(width: 4),
+                                  Text('相册直发',
+                                      style: t(11,
+                                          w: FontWeight.w700, color: D.green)),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          GestureDetector(
+                            onTap: _pickingSticker ? null : _addStickersToPack,
+                            behavior: HitTestBehavior.opaque,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.08),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                    color:
+                                        Colors.white.withValues(alpha: 0.14)),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.add_rounded,
+                                      size: 14, color: D.text2),
+                                  const SizedBox(width: 2),
+                                  Text('添加',
+                                      style: t(11,
+                                          w: FontWeight.w700, color: D.text2)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (stickers.isEmpty)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.045),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                                color: Colors.white.withValues(alpha: 0.08)),
+                          ),
+                          child: Text(
+                            '支持 PNG / JPG / WEBP / GIF 动图，发送时按画面自适应比例，不裁切拉伸；点右上「添加」可批量收藏常用表情包。',
+                            style: t(11, color: D.text3, height: 1.4),
+                          ),
+                        )
+                      else
+                        SizedBox(
+                          height: 68,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: stickers.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 8),
+                            itemBuilder: (_, i) {
+                              final f = stickers[i];
+                              return GestureDetector(
+                                onTap: () => _sendSavedSticker(f),
+                                onLongPress: () => _confirmDeleteSticker(f),
+                                behavior: HitTestBehavior.opaque,
+                                child: Container(
+                                  width: 68,
+                                  height: 68,
+                                  padding: const EdgeInsets.all(4),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.06),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color:
+                                          Colors.white.withValues(alpha: 0.12),
+                                    ),
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Image.file(
+                                      f,
+                                      fit: BoxFit.contain,
+                                      errorBuilder: (_, _, _) => Icon(
+                                        Icons.broken_image_outlined,
+                                        size: 22,
+                                        color: D.text3,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                    ],
                   ],
                 ),
               ),
@@ -9701,9 +10465,13 @@ class _Flying {
     required this.lane,
     required this.duration,
     required this.width,
+    this.spanLanes = 1,
     this.fontSize = 14,
     this.opacity = 1.0,
     this.color = Colors.white,
+    this.imageUrl,
+    this.localImagePath,
+    this.localImageBytes,
   })  : id = '${_flyingSeq++}',
         startedAt = DateTime.now();
 
@@ -9714,11 +10482,10 @@ class _Flying {
   final String id;
   final String text;
   final int lane;
+  final int spanLanes;
   final Duration duration;
 
-  /// 估算的文本像素宽度，用于轨道碰撞检测。
-  /// 原版 canvas_danmaku 用 TextPainter 实测，这里按字号估算足够：
-  /// 中文全角约 1 个字宽，ASCII 约 0.55。
+  /// 估算的像素宽度，用于轨道碰撞检测。
   final double width;
 
   /// 入场时刻，用来算「已经飞了多久」。
@@ -9727,6 +10494,14 @@ class _Flying {
   final double fontSize;
   final double opacity;
   final Color color;
+  final String? imageUrl;
+  final String? localImagePath;
+  final Uint8List? localImageBytes;
+
+  bool get hasImage =>
+      (imageUrl != null && imageUrl!.isNotEmpty) ||
+      (localImagePath != null && localImagePath!.isNotEmpty) ||
+      (localImageBytes != null && localImageBytes!.isNotEmpty);
 }
 
 /// 弹幕可选颜色（对齐哔哩哔哩的 8 色 + 白色）
@@ -9761,7 +10536,7 @@ String danmakuColorToHex(Color c) {
   return '#${v.toRadixString(16).padLeft(6, '0')}';
 }
 
-/// 单条弹幕：从右向左匀速飞过，结束后回调移除
+/// 单条弹幕（支持纯文字与自适应尺寸图片表情包）：从右向左匀速飞过，结束后回调移除
 class _FlyingText extends StatefulWidget {
   const _FlyingText({
     super.key,
@@ -9775,6 +10550,9 @@ class _FlyingText extends StatefulWidget {
     this.fontSize = 14,
     this.opacity = 1.0,
     this.color = Colors.white,
+    this.imageUrl,
+    this.localImagePath,
+    this.localImageBytes,
   });
 
   final String text;
@@ -9789,6 +10567,14 @@ class _FlyingText extends StatefulWidget {
   final double fontSize;
   final double opacity;
   final Color color;
+  final String? imageUrl;
+  final String? localImagePath;
+  final Uint8List? localImageBytes;
+
+  bool get hasImage =>
+      (imageUrl != null && imageUrl!.isNotEmpty) ||
+      (localImagePath != null && localImagePath!.isNotEmpty) ||
+      (localImageBytes != null && localImageBytes!.isNotEmpty);
 
   @override
   State<_FlyingText> createState() => _FlyingTextState();
@@ -9796,10 +10582,6 @@ class _FlyingText extends StatefulWidget {
 
 class _FlyingTextState extends State<_FlyingText> {
   /// 锁定入场时的可用高度。
-  ///
-  /// 日志实测：全屏下视频从 781 高切到 135 高（画面尺寸变化、控制栏收起、
-  /// 系统栏变化都会触发），如果 top 每帧按当前 height 重算，正在飞的弹幕
-  /// 会在半空中上下乱跳。入场锁定后整段飞行位置固定，只有换布局才重置。
   late double _frozenH;
 
   @override
@@ -9811,23 +10593,112 @@ class _FlyingTextState extends State<_FlyingText> {
   @override
   void didUpdateWidget(covariant _FlyingText old) {
     super.didUpdateWidget(old);
-    // 高度变化超过 15% 视为真正的布局切换（竖屏↔全屏），重新锁定；
-    // 小幅抖动（控制栏显隐、系统栏）保持原位置，避免弹幕跳动。
     if ((widget.height - _frozenH).abs() > _frozenH * 0.15) {
       _frozenH = widget.height;
     }
+  }
+
+  Widget _buildStickerImage(AdaptiveStickerBox box) {
+    Widget img;
+    if (widget.localImageBytes != null && widget.localImageBytes!.isNotEmpty) {
+      img = Image.memory(
+        widget.localImageBytes!,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      );
+    } else if (widget.localImagePath != null &&
+        widget.localImagePath!.isNotEmpty) {
+      img = Image.file(
+        File(widget.localImagePath!),
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      );
+    } else {
+      img = Image.network(
+        widget.imageUrl!,
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+      );
+    }
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: box.maxHeight,
+        maxWidth: box.maxWidth,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: img,
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final h = _frozenH;
     final fs = widget.fontSize;
-    // 轨道高必须和 _allocLane 用同一个公式（fs * 1.4），
-    // 否则分配到的 lane 编号在渲染时会落到错误的纵向位置。
     final laneH = fs * 1.4;
-    final maxTop = (h - fs * 1.4).clamp(0.0, h);
-    // 加上 letterbox 偏移：画面从 topOffset 开始，弹幕跟着往下挪
+    final stickerBox = widget.hasImage
+        ? computeAdaptiveStickerBox(
+            viewportWidth: widget.width,
+            viewportHeight: h,
+            fontSize: fs,
+          )
+        : null;
+    final itemH = stickerBox != null ? (stickerBox.maxHeight + 6) : laneH;
+    final maxTop = (h - itemH).clamp(0.0, h);
     final top = (widget.lane * laneH + 6).clamp(0.0, maxTop) + widget.topOffset;
+
+    Widget content;
+    if (stickerBox != null) {
+      content = Opacity(
+        opacity: widget.opacity.clamp(0.0, 1.0),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              if (widget.text.isNotEmpty) ...[
+                Text(
+                  widget.text,
+                  maxLines: 1,
+                  style: tEmoji(fs, w: FontWeight.w700, color: widget.color)
+                      .copyWith(
+                    shadows: const [
+                      Shadow(
+                          blurRadius: 4,
+                          color: Colors.black87,
+                          offset: Offset(0, 1)),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              _buildStickerImage(stickerBox),
+            ],
+          ),
+        ),
+      );
+    } else {
+      content = Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Text(
+          widget.text,
+          maxLines: 1,
+          style: tEmoji(fs, w: FontWeight.w700, color: widget.color).copyWith(
+            color: widget.color.withValues(alpha: widget.opacity),
+            shadows: const [
+              Shadow(
+                  blurRadius: 4, color: Colors.black87, offset: Offset(0, 1)),
+            ],
+          ),
+        ),
+      );
+    }
+
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 1.0, end: -1.0),
       duration: widget.duration,
@@ -9844,20 +10715,7 @@ class _FlyingTextState extends State<_FlyingText> {
           ),
         );
       },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        child: Text(
-          widget.text,
-          maxLines: 1,
-          style: tEmoji(fs, w: FontWeight.w700, color: widget.color).copyWith(
-            color: widget.color.withValues(alpha: widget.opacity),
-            shadows: const [
-              Shadow(
-                  blurRadius: 4, color: Colors.black87, offset: Offset(0, 1)),
-            ],
-          ),
-        ),
-      ),
+      child: content,
     );
   }
 }

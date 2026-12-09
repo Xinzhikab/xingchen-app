@@ -71,6 +71,10 @@ class PlayerSettingsPanel extends StatefulWidget {
     this.onToggleReplayArchive,
     this.isLive = false,
     this.onOpenLiveChannels,
+    this.liveDanmakuOn = true,
+    this.onToggleLiveDanmaku,
+    this.liveDanmakuFlyOn = true,
+    this.onToggleLiveDanmakuFly,
     this.audioOnly = false,
     this.onToggleAudioOnly,
     this.backgroundAudioOnly = false,
@@ -131,6 +135,10 @@ class PlayerSettingsPanel extends StatefulWidget {
   final VoidCallback? onToggleReplayArchive;
   final bool isLive;
   final VoidCallback? onOpenLiveChannels;
+  final bool liveDanmakuOn;
+  final VoidCallback? onToggleLiveDanmaku;
+  final bool liveDanmakuFlyOn;
+  final VoidCallback? onToggleLiveDanmakuFly;
   final bool audioOnly;
   final VoidCallback? onToggleAudioOnly;
   final bool backgroundAudioOnly;
@@ -227,13 +235,29 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
         value: widget.danmakuOn,
         onToggle: widget.onDanmakuToggle,
       ),
+      if (widget.isLive && widget.onToggleLiveDanmaku != null)
+        _switchRow(
+          icon: Icons.forum_outlined,
+          label: '直播间弹幕',
+          value: widget.liveDanmakuOn,
+          onToggle: widget.onToggleLiveDanmaku!,
+        ),
+      if (widget.isLive &&
+          widget.liveDanmakuOn &&
+          widget.onToggleLiveDanmakuFly != null)
+        _switchRow(
+          icon: Icons.air_rounded,
+          label: '直播弹幕飘屏',
+          value: widget.liveDanmakuFlyOn,
+          onToggle: widget.onToggleLiveDanmakuFly!,
+        ),
       _row(
         icon: Icons.tune_rounded,
         label: '弹幕设置',
         value: '透明度 / 字号 / 速度',
         onTap: () => setState(() => _page = _PanelPage.danmakuSettings),
       ),
-      if (widget.onToggleReplayArchive != null)
+      if (!widget.isLive && widget.onToggleReplayArchive != null)
         _switchRow(
           icon: Icons.history_rounded,
           label: '二刷回放归档弹幕',
