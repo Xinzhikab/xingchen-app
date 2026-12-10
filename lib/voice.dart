@@ -124,8 +124,8 @@ class VoiceService extends ChangeNotifier {
   bool remoteSystemAudioMuted = false;
   /// 本端手机内录实时信号状态：'idle' | 'streaming' | 'silent' | 'silenced'
   String systemAudioSignalState = 'idle';
-  /// 默认「超清 1080p」(1080p · 60fps · 锁分辨率不发糊)
-  ScreenShareQualityMode screenQualityMode = ScreenShareQualityMode.resolution;
+  /// 默认「高清流畅」(720p · 30fps · 3.5Mbps · 锁分辨率防卡顿)
+  ScreenShareQualityMode screenQualityMode = ScreenShareQualityMode.balanced;
   /// 方案 A 双独立音量控制：观看方独立调节对方人声与共享视频声音（均走媒体通道，不降蓝牙音质）
   double remoteVoiceGain = 1.0;
   double remoteSysAudioGain = 1.0;
@@ -136,6 +136,10 @@ class VoiceService extends ChangeNotifier {
   int remoteRttMs = 0;
   int _lastRxVideoBytes = 0;
   int _lastRxVideoStatsMs = 0;
+  double _lastJbDelaySec = 0.0;
+  int _lastJbEmitted = 0;
+  int _lastAudioTargetDelayMs = 120;
+  int _lastRemoteQualityReqMs = 0;
   Timer? _fpsStatsTimer;
   /// 共享端悬浮窗弹幕提示开关（默认开启，切到其他 App 时浮窗实时显示伴侣弹幕，不归档）
   bool danmakuOverlayEnabled = true;
@@ -469,6 +473,20 @@ class VoiceService extends ChangeNotifier {
     if (_rejoining || !active) return;
     _rejoining = true;
     try {
+      // 等待 AppSession._relogin() 完成，避免抢在 user-login ack 前发 voice-room-join 触发「请先登录」
+      final reloginWait = Completer<void>();
+      void onSessionChange() {
+        if (!reloginWait.isCompleted) reloginWait.complete();
+      }
+      AppSession.I.addListener(onSessionChange);
+      try {
+        await reloginWait.future.timeout(const Duration(milliseconds: 450));
+      } catch (_) {
+      } finally {
+        AppSession.I.removeListener(onSessionChange);
+      }
+      if (!active || AppSession.I.socketGeneration != gen) return;
+
       Log.i('voice', 'socket rebuilt (gen $_joinedSocketGen → $gen), auto-rejoining voice room');
       for (final t in _disconnectTimers.values) {
         t.cancel();
@@ -492,8 +510,8 @@ class VoiceService extends ChangeNotifier {
       }
       _audioDcs.clear();
       _makingOffer.clear();
-    _pendingOffer.clear();
-    _remoteSysAudioPkts = 0;
+      _pendingOffer.clear();
+      _remoteSysAudioPkts = 0;
       for (final pc in _pcs.values) {
         try {
           await pc.close();
@@ -503,7 +521,18 @@ class VoiceService extends ChangeNotifier {
       _remoteStreams.clear();
       peers.clear();
 
-      final resp = await _ack('voice-room-join', {});
+      Map<String, dynamic> resp = {};
+      for (var attempt = 0; attempt < 3; attempt++) {
+        if (!active || AppSession.I.socketGeneration != gen) return;
+        resp = await _ack('voice-room-join', {});
+        if (resp['success'] == true) break;
+        final err = '${resp['error'] ?? resp['message'] ?? ''}';
+        if (err.contains('请先登录') && attempt < 2) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+          continue;
+        }
+        break;
+      }
       if (!active) return;
       if (resp['success'] != true) {
         Log.i('voice', 'auto-rejoin failed: ${resp['error'] ?? resp['message']}');
@@ -1199,9 +1228,9 @@ class VoiceService extends ChangeNotifier {
       case ScreenShareQualityMode.resolution:
         return '超清 1080p';
       case ScreenShareQualityMode.balanced:
-        return '高清 60帧';
+        return '高清流畅';
       case ScreenShareQualityMode.framerate:
-        return '极速 60帧';
+        return '极速高帧';
     }
   }
 
@@ -1254,11 +1283,11 @@ class VoiceService extends ChangeNotifier {
         maxShortEdge = 1080;
         fps = 30;
       case ScreenShareQualityMode.balanced:
-        maxShortEdge = 900;
-        fps = 60;
-      case ScreenShareQualityMode.framerate:
         maxShortEdge = 720;
-        fps = 60;
+        fps = 30;
+      case ScreenShareQualityMode.framerate:
+        maxShortEdge = 540;
+        fps = 45;
     }
     try {
       await _screenShareCh.invokeMethod<bool>('setCaptureQuality', {
@@ -1315,6 +1344,9 @@ class VoiceService extends ChangeNotifier {
     _fpsStatsTimer?.cancel();
     _lastRxVideoBytes = 0;
     _lastRxVideoStatsMs = 0;
+    _lastJbDelaySec = 0.0;
+    _lastJbEmitted = 0;
+    _lastAudioTargetDelayMs = 120;
     _fpsStatsTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
       if (!remoteScreenSharing || _pcs.isEmpty) {
         _stopFpsStatsMonitor();
@@ -1328,6 +1360,7 @@ class VoiceService extends ChangeNotifier {
           String? nextCodec;
           int? nextKbps;
           int? nextRtt;
+          int? nextVideoJbMs;
 
           for (final report in stats) {
             if (report.type == 'codec') {
@@ -1360,6 +1393,22 @@ class VoiceService extends ChangeNotifier {
                   _lastRxVideoBytes = bytes;
                   _lastRxVideoStatsMs = nowMs;
                 }
+                final jbDelayRaw = v['jitterBufferDelay'];
+                final jbEmitRaw = v['jitterBufferEmittedCount'];
+                if (jbDelayRaw is num && jbEmitRaw is num) {
+                  final jbSec = jbDelayRaw.toDouble();
+                  final jbCnt = jbEmitRaw.toInt();
+                  if (_lastJbEmitted > 0 &&
+                      jbCnt > _lastJbEmitted &&
+                      jbSec >= _lastJbDelaySec) {
+                    final avgMs =
+                        ((jbSec - _lastJbDelaySec) / (jbCnt - _lastJbEmitted) * 1000.0)
+                            .round();
+                    nextVideoJbMs = avgMs.clamp(0, 220);
+                  }
+                  _lastJbDelaySec = jbSec;
+                  _lastJbEmitted = jbCnt;
+                }
               }
             } else if (report.type == 'candidate-pair') {
               final v = report.values;
@@ -1369,6 +1418,20 @@ class VoiceService extends ChangeNotifier {
                   nextRtt = (rttRaw * 1000).round();
                 }
               }
+            }
+          }
+
+          if (nextVideoJbMs != null &&
+              !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android) {
+            // 结合视频 jitterBufferDelay + 40ms 编解码基线，动态补偿系统音频播放目标缓冲，缓解音画不同步
+            final targetDelay = (nextVideoJbMs + 40).clamp(80, 240);
+            if ((targetDelay - _lastAudioTargetDelayMs).abs() >= 20) {
+              _lastAudioTargetDelayMs = targetDelay;
+              unawaited(_screenShareCh.invokeMethod<bool>(
+                'setAudioTargetDelay',
+                {'delayMs': targetDelay},
+              ).catchError((_) => false));
             }
           }
 
@@ -1401,6 +1464,9 @@ class VoiceService extends ChangeNotifier {
     _fpsStatsTimer = null;
     _lastRxVideoBytes = 0;
     _lastRxVideoStatsMs = 0;
+    _lastJbDelaySec = 0.0;
+    _lastJbEmitted = 0;
+    _lastAudioTargetDelayMs = 120;
     remoteVideoFps = 0;
     remoteVideoCodec = '';
     remoteVideoKbps = 0;
@@ -1721,19 +1787,19 @@ class VoiceService extends ChangeNotifier {
             params.degradationPreference =
                 RTCDegradationPreference.MAINTAIN_RESOLUTION;
             scaleDown = 1.0;
-            targetMaxBitrate = 8000000;
+            targetMaxBitrate = 4800000;
             targetMaxFps = 30;
           case ScreenShareQualityMode.balanced:
             params.degradationPreference =
                 RTCDegradationPreference.MAINTAIN_RESOLUTION;
             scaleDown = 1.0;
-            targetMaxBitrate = 6000000;
-            targetMaxFps = 60;
+            targetMaxBitrate = 3500000;
+            targetMaxFps = 30;
           case ScreenShareQualityMode.framerate:
             params.degradationPreference = RTCDegradationPreference.BALANCED;
             scaleDown = 1.0;
-            targetMaxBitrate = 3500000;
-            targetMaxFps = 60;
+            targetMaxBitrate = 2400000;
+            targetMaxFps = 45;
         }
         final encodings = params.encodings;
         if (encodings != null && encodings.isNotEmpty) {
@@ -2163,13 +2229,13 @@ class VoiceService extends ChangeNotifier {
     };
 
     // 方案 B：双方在建连时使用固定预协商流 ID=7 建立独立媒体音频通道 sw-sys-audio，
-    // 彻底杜绝重协商时重复建通道或对端关闭通道导致无声的问题！
+    // 采用无序不可靠模式（ordered=false, maxRetransmits=0）彻底消除丢包重传队头阻塞导致的音画漂移！
     try {
       final audioDc = await pc.createDataChannel(
         'sw-sys-audio',
         RTCDataChannelInit()
-          ..ordered = true
-          ..maxRetransmitTime = 120
+          ..ordered = false
+          ..maxRetransmits = 0
           ..negotiated = true
           ..id = 7,
       );
@@ -2512,7 +2578,12 @@ class VoiceService extends ChangeNotifier {
           }
         } else if (type == 'screen-quality-request') {
           final parsed = parseScreenQualityMode(_str(m['mode']));
-          if (parsed != null && localScreenSharing) {
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          if (parsed != null &&
+              localScreenSharing &&
+              (parsed != screenQualityMode) &&
+              (nowMs - _lastRemoteQualityReqMs >= 600)) {
+            _lastRemoteQualityReqMs = nowMs;
             unawaited(setScreenQualityMode(parsed, fromRemoteRequest: true));
           }
         } else if (type == 'screen-danmaku') {
@@ -2644,9 +2715,9 @@ class VoiceService extends ChangeNotifier {
           preferH264VideoSdp(
             boostScreenShareSdp(
               rawOffer.sdp ?? '',
-              startBitrate: 4500,
-              minBitrate: 2000,
-              maxBitrate: 9000,
+              startBitrate: 2500,
+              minBitrate: 1200,
+              maxBitrate: 5500,
             ),
           ),
         ),
@@ -2723,9 +2794,9 @@ class VoiceService extends ChangeNotifier {
           preferH264VideoSdp(
             boostScreenShareSdp(
               sdp,
-              startBitrate: 4500,
-              minBitrate: 2000,
-              maxBitrate: 9000,
+              startBitrate: 2500,
+              minBitrate: 1200,
+              maxBitrate: 5500,
             ),
           ),
         );
@@ -2773,9 +2844,9 @@ class VoiceService extends ChangeNotifier {
               preferH264VideoSdp(
                 boostScreenShareSdp(
                   rawAnswer.sdp ?? '',
-                  startBitrate: 4500,
-                  minBitrate: 2000,
-                  maxBitrate: 9000,
+                  startBitrate: 2500,
+                  minBitrate: 1200,
+                  maxBitrate: 5500,
                 ),
               ),
             ),

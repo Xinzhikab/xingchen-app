@@ -2116,11 +2116,11 @@ class _QualityModeCard extends StatelessWidget {
   String get _hint {
     switch (mode) {
       case ScreenShareQualityMode.resolution:
-        return '1080p 原画硬编 H.264 High · 8.0 Mbps · 30fps 锁原画质，文字纤毫毕现';
+        return '1080p 硬编 H.264 High · 4.8 Mbps · 30fps，文字锐利细节清晰';
       case ScreenShareQualityMode.balanced:
-        return '900p 硬编 H.264 High · 6.0 Mbps · 60fps，清晰流畅兼顾';
+        return '720p 硬编 H.264 High · 3.5 Mbps · 30fps，推荐清晰流畅不卡机';
       case ScreenShareQualityMode.framerate:
-        return '720p 硬编 H.264 High · 3.5 Mbps · 60fps，低延迟抗弱网，适合游戏';
+        return '540p 硬编 H.264 High · 2.4 Mbps · 45fps，轻负载低延迟抗弱网';
     }
   }
 
@@ -2128,8 +2128,8 @@ class _QualityModeCard extends StatelessWidget {
   Widget build(BuildContext context) {
     const items = [
       (ScreenShareQualityMode.resolution, '超清 1080p'),
-      (ScreenShareQualityMode.balanced, '高清 60帧'),
-      (ScreenShareQualityMode.framerate, '极速 60帧'),
+      (ScreenShareQualityMode.balanced, '高清流畅'),
+      (ScreenShareQualityMode.framerate, '极速高帧'),
     ];
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
