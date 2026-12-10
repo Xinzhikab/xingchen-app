@@ -60,13 +60,15 @@ class SystemAudioBridge(
         private const val CAP_SAMPLES_40MS = 1920 // 40ms @ 48kHz mono
         private const val CAP_BYTES_40MS = CAP_SAMPLES_40MS * 2 // 3840 bytes
         private const val WIRE_SAMPLES_40MS = 960 // 40ms @ 24kHz mono
-        private const val ADPCM_MAGIC: Byte = 0xA1.toByte()
+        private const val ADPCM_MAGIC_V1: Byte = 0xA1.toByte()
+        private const val ADPCM_MAGIC_V2: Byte = 0xA2.toByte()
+        private const val V2_HEADER_BYTES = 10 // magic(1) + pred(2) + idx(1) + seq(2) + sendMs(4)
 
-        private const val MAX_SCTP_BUFFERED_BYTES = 24576L // 24KB 拥塞背压上限
+        private const val MAX_SCTP_BUFFERED_BYTES = 16384L // 16KB 拥塞背压上限
         private const val SILENCE_HOLDOVER_FRAMES = 38 // ~1.52s 挂起尾音
 
-        private const val PREBUFFER_FRAMES = 3 // 120ms 预缓冲起播
-        private const val MAX_PLAY_QUEUE = 8 // 320ms 队列上限，超限丢最旧保实时
+        private const val DEFAULT_TARGET_DELAY_MS = 120
+        private const val MAX_PLAY_QUEUE = 6 // 240ms 硬上限，超限丢最旧保音画同步
 
         private val INDEX_TABLE = intArrayOf(
             -1, -1, -1, -1, 2, 4, 6, 8,
@@ -128,18 +130,23 @@ class SystemAudioBridge(
     private var captureThread: Thread? = null
     private var audioRecord: AudioRecord? = null
     private var encStepIndex: Int = 24
+    private var encSeq: Int = 0
 
-    // ---- 播放端（独立媒体通道 AudioTrack + 120ms 抖动缓冲 + PLC）----
+    // ---- 播放端（独立媒体通道 AudioTrack + 动态水位抖动缓冲 + 乱序丢弃 + PLC）----
     private val playing = AtomicBoolean(false)
     private var playThread: Thread? = null
     private var audioTrack: AudioTrack? = null
     private val playQueue = LinkedBlockingQueue<ByteArray>(MAX_PLAY_QUEUE)
     private val playedFrames = AtomicLong(0L)
     private val underrunCount = AtomicLong(0L)
+    private val droppedStaleFrames = AtomicLong(0L)
     @Volatile
     private var playbackMuted: Boolean = false
     @Volatile
     private var playbackGain: Float = 1.0f
+    @Volatile
+    private var targetDelayMs: Int = DEFAULT_TARGET_DELAY_MS
+    private var lastPlayedSeq: Int = -1
 
     init {
         eventChannel.setStreamHandler(this)
@@ -186,6 +193,11 @@ class SystemAudioBridge(
         try {
             audioTrack?.setVolume(g.coerceIn(0f, 1f))
         } catch (_: Throwable) {}
+    }
+
+    /** 根据视频侧 jitterBufferDelay 动态调整音频目标缓冲水位（80~240ms），缓解双通道音画不同步 */
+    fun setTargetAudioDelayMs(delayMs: Int) {
+        targetDelayMs = delayMs.coerceIn(80, 240)
     }
 
     /**
@@ -493,7 +505,10 @@ class SystemAudioBridge(
             }
 
             val now = System.currentTimeMillis()
-            if (now - lastDcRefreshMs >= 1000L || cachedDcs.isEmpty()) {
+            val needRefreshDc = cachedDcs.isEmpty() ||
+                (now - lastDcRefreshMs >= 5000L) ||
+                cachedDcs.none { it.isOpen() }
+            if (needRefreshDc) {
                 cachedDcs = findOpenAudioDataChannels()
                 lastDcRefreshMs = now
             }
@@ -548,8 +563,12 @@ class SystemAudioBridge(
 
     private fun enqueuePlayFrame(bytes: ByteArray) {
         ensurePlaybackStarted()
-        while (playQueue.size >= MAX_PLAY_QUEUE) {
-            playQueue.poll()
+        val targetFrames = (targetDelayMs / 40).coerceIn(2, 5)
+        val highWatermark = (targetFrames + 1).coerceIn(3, MAX_PLAY_QUEUE)
+        while (playQueue.size >= highWatermark) {
+            if (playQueue.poll() != null) {
+                droppedStaleFrames.incrementAndGet()
+            }
         }
         playQueue.offer(bytes)
     }
@@ -563,7 +582,8 @@ class SystemAudioBridge(
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
-            val bufBytes = max(minBuf * 3, CAP_BYTES_40MS * 6)
+            // 收紧 AudioTrack 内部缓冲至 ~120ms（3 帧），防止底层硬件缓冲积压导致声音越拖越慢
+            val bufBytes = max(minBuf * 2, CAP_BYTES_40MS * 3)
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -585,6 +605,8 @@ class SystemAudioBridge(
             playing.set(true)
             playedFrames.set(0L)
             underrunCount.set(0L)
+            droppedStaleFrames.set(0L)
+            lastPlayedSeq = -1
             playThread = Thread({
                 try {
                     Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -594,7 +616,7 @@ class SystemAudioBridge(
                 isDaemon = true
                 start()
             }
-            Log.i(TAG, "system audio playback started (USAGE_MEDIA / STREAM_MUSIC, 48kHz, prebuf=${PREBUFFER_FRAMES}f)")
+            Log.i(TAG, "system audio playback started (USAGE_MEDIA / STREAM_MUSIC, 48kHz, targetDelay=${targetDelayMs}ms)")
         } catch (t: Throwable) {
             Log.e(TAG, "ensurePlaybackStarted failed", t)
             stopPlayback()
@@ -608,9 +630,11 @@ class SystemAudioBridge(
         val plcBuf = ShortArray(CAP_SAMPLES_40MS / 2) // 20ms 平滑淡出静音缓冲
 
         while (playing.get()) {
+            val targetFrames = (targetDelayMs / 40).coerceIn(2, 5)
             if (prebuffering) {
                 var waited = 0
-                while (playing.get() && playQueue.size < PREBUFFER_FRAMES && waited < 180) {
+                val maxWaitMs = (targetFrames * 45 + 40).coerceIn(120, 260)
+                while (playing.get() && playQueue.size < targetFrames && waited < maxWaitMs) {
                     try { Thread.sleep(10) } catch (_: InterruptedException) { break }
                     waited += 10
                 }
@@ -618,6 +642,13 @@ class SystemAudioBridge(
                 if (playQueue.isEmpty()) continue
                 prebuffering = false
                 fadeInPending = true
+            }
+
+            // 若排队超过目标水位 + 1 帧，主动丢弃最旧帧追齐最新画面
+            while (playQueue.size > targetFrames + 1) {
+                if (playQueue.poll() != null) {
+                    droppedStaleFrames.incrementAndGet()
+                }
             }
 
             val pkt = try {
@@ -638,10 +669,24 @@ class SystemAudioBridge(
                 }
                 underrunCount.incrementAndGet()
                 prebuffering = true
+                lastPlayedSeq = -1
                 continue
             }
 
             if (playbackMuted || playbackGain <= 0.005f) continue
+
+            // v2 无序包（0xA2）检查 16 位序号：乱序迟到旧包直接丢弃，避免回放过去声音
+            if (pkt.size >= V2_HEADER_BYTES && pkt[0] == ADPCM_MAGIC_V2) {
+                val seq = (pkt[4].toInt() and 0xFF) or ((pkt[5].toInt() and 0xFF) shl 8)
+                if (lastPlayedSeq >= 0) {
+                    val diff = (seq - lastPlayedSeq) and 0xFFFF
+                    if (diff == 0 || diff >= 0x8000) {
+                        droppedStaleFrames.incrementAndGet()
+                        continue
+                    }
+                }
+                lastPlayedSeq = seq
+            }
 
             val pcm48 = decodePacketTo48k(pkt) ?: continue
             // 软件增益（支持滑块 100%~160% 放大）
@@ -670,7 +715,8 @@ class SystemAudioBridge(
                 if (n == 1L || n % 150L == 0L) {
                     Log.i(
                         TAG,
-                        "play dual(media): frames=$n queue=${playQueue.size} underruns=${underrunCount.get()} pktLen=${pkt.size}",
+                        "play dual(media): frames=$n queue=${playQueue.size} target=$targetFrames " +
+                            "underruns=${underrunCount.get()} dropped=${droppedStaleFrames.get()} pktLen=${pkt.size}",
                     )
                 }
             }
@@ -679,15 +725,24 @@ class SystemAudioBridge(
 
     private fun encodeAdpcm(pcm24: ShortArray): ByteArray {
         val sampleCount = pcm24.size
-        val out = ByteArray(4 + (sampleCount + 1) / 2)
+        val out = ByteArray(V2_HEADER_BYTES + (sampleCount + 1) / 2)
         var predictor = pcm24[0].toInt()
         var index = encStepIndex.coerceIn(0, 88)
-        out[0] = ADPCM_MAGIC
+        val seq = encSeq and 0xFFFF
+        encSeq = (encSeq + 1) and 0xFFFF
+        val sendMs = (System.currentTimeMillis() and 0xFFFFFFFFL).toInt()
+        out[0] = ADPCM_MAGIC_V2
         out[1] = (predictor and 0xFF).toByte()
         out[2] = ((predictor shr 8) and 0xFF).toByte()
         out[3] = index.toByte()
+        out[4] = (seq and 0xFF).toByte()
+        out[5] = ((seq shr 8) and 0xFF).toByte()
+        out[6] = (sendMs and 0xFF).toByte()
+        out[7] = ((sendMs shr 8) and 0xFF).toByte()
+        out[8] = ((sendMs shr 16) and 0xFF).toByte()
+        out[9] = ((sendMs shr 24) and 0xFF).toByte()
 
-        var outPos = 4
+        var outPos = V2_HEADER_BYTES
         var highNibble = false
         var curByte = 0
 
@@ -735,13 +790,18 @@ class SystemAudioBridge(
     }
 
     private fun decodePacketTo48k(pkt: ByteArray): ShortArray? {
-        if (pkt.size < 6 || pkt[0] != ADPCM_MAGIC) return null
+        if (pkt.size < 6) return null
+        val headerLen = when (pkt[0]) {
+            ADPCM_MAGIC_V1 -> 4
+            ADPCM_MAGIC_V2 -> if (pkt.size >= V2_HEADER_BYTES + 2) V2_HEADER_BYTES else return null
+            else -> return null
+        }
         var predictor = (pkt[1].toInt() and 0xFF) or (pkt[2].toInt() shl 8)
         var index = (pkt[3].toInt() and 0xFF).coerceIn(0, 88)
-        val nibbles = (pkt.size - 4) * 2
+        val nibbles = (pkt.size - headerLen) * 2
         val pcm24 = ShortArray(nibbles)
         var sPos = 0
-        for (bIdx in 4 until pkt.size) {
+        for (bIdx in headerLen until pkt.size) {
             val b = pkt[bIdx].toInt() and 0xFF
             for (shift in 0..4 step 4) {
                 val nibble = (b shr shift) and 0x0F

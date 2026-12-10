@@ -438,6 +438,11 @@ class MainActivity : FlutterActivity() {
                     sysAudio.setPlaybackVolume(vol)
                     result.success(true)
                 }
+                "setAudioTargetDelay" -> {
+                    val delayMs = (call.argument<Number>("delayMs")?.toInt()) ?: 120
+                    sysAudio.setTargetAudioDelayMs(delayMs)
+                    result.success(true)
+                }
                 "setMicMuted" -> {
                     val muted = call.argument<Boolean>("muted") ?: false
                     sysAudio.setMicMuted(muted)
