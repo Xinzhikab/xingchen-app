@@ -18,20 +18,21 @@ import 'screens/connect.dart';
 import 'screens/home.dart';
 import 'screens/login.dart';
 import 'theme.dart';
+import 'voice.dart';
 import 'widgets.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   // media_kit（libmpv）必须先初始化，否则播放器创建即崩
   MediaKit.ensureInitialized();
-  // 方案 B（真·系统双通道）：WebRTC 麦克风人声走系统通话通道（STREAM_VOICE_CALL / 通话音量），
-  // 共享屏幕的手机/App 声音走独立 AudioTrack(USAGE_MEDIA / 媒体音量)，系统音量面板可分开各调各的。
+  // 非独占混音配置（VoiceService.mixedAudioConfiguration）：
+  // 不抢占系统音频焦点，WebRTC 与同进程 mpv（OpenSL ES）共享媒体流混音，避免通话与观影互相打断。
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
     try {
       await WebRTC.initialize(options: {
-        'androidAudioConfiguration': AndroidAudioConfiguration.communication.toMap(),
+        'androidAudioConfiguration': VoiceService.mixedAudioConfiguration.toMap(),
       });
       await Helper.setAndroidAudioConfiguration(
-        AndroidAudioConfiguration.communication,
+        VoiceService.mixedAudioConfiguration,
       );
     } catch (_) {}
   }

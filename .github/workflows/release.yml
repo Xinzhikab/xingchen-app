@@ -64,19 +64,23 @@ jobs:
           APK_BYTES=$(stat -c%s "$APK_FILE")
           APK_MB=$(awk "BEGIN {printf \"%.1f\", $APK_BYTES / 1048576}")
 
-          PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]' | grep -vx "$TAG_NAME" | head -n 1 || true)
-          if [ -n "$PREV_TAG" ]; then
-            CHANGES=$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s")
-            COMPARE_LINE="**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG_NAME}"
+          CUSTOM_NOTES="docs/release-notes/${TAG_NAME}.md"
+          if [ -f "$CUSTOM_NOTES" ]; then
+            sed "s/{{APK_MB}}/${APK_MB}/g" "$CUSTOM_NOTES" > release-assets/release_notes.md
           else
-            CHANGES=$(git log -n 10 --no-merges --pretty=format:"- %s")
-            COMPARE_LINE="**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/commits/${TAG_NAME}"
-          fi
-          if [ -z "$CHANGES" ]; then
-            CHANGES="- 常规优化与问题修复"
-          fi
+            PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]' | grep -vx "$TAG_NAME" | head -n 1 || true)
+            if [ -n "$PREV_TAG" ]; then
+              CHANGES=$(git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s")
+              COMPARE_LINE="**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG_NAME}"
+            else
+              CHANGES=$(git log -n 10 --no-merges --pretty=format:"- %s")
+              COMPARE_LINE="**Full Changelog**: https://github.com/${GITHUB_REPOSITORY}/commits/${TAG_NAME}"
+            fi
+            if [ -z "$CHANGES" ]; then
+              CHANGES="- 常规优化与问题修复"
+            fi
 
-          cat > release-assets/release_notes.md <<EOF
+            cat > release-assets/release_notes.md <<EOF
           ## 星辰 ${TAG_NAME}
 
           ### ✨ 本次更新
@@ -90,6 +94,7 @@ jobs:
 
           ${COMPARE_LINE}
           EOF
+          fi
 
           echo "RELEASE_TAG=${TAG_NAME}" >> "$GITHUB_ENV"
 

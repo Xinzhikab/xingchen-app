@@ -811,11 +811,18 @@ class PlayerPage extends StatelessWidget {
     );
   }
 
+  /// 判断当前全屏是否处于窄屏竖屏全屏（如红果 9:16 短剧全屏）：
+  /// 窄屏下把弹幕输入条拆为独立紧凑行，避免被右侧胶囊挤到 0 宽度或发生水平溢出。
+  @visibleForTesting
+  static bool usesPortraitFullscreenLayout(bool fullscreen, double width) =>
+      fullscreen && width < 540;
+
   // ══════════════════════════════════════════
   //  第 2 层 BottomControls（双行：两侧时间+进度条 / 精简操作栏）
   // ══════════════════════════════════════════
   Widget _bottomControls(BuildContext context) {
     final screenW = MediaQuery.of(context).size.width;
+    final portraitFullscreen = usesPortraitFullscreenLayout(fullscreen, screenW);
     final showTrackPill = fullscreen && screenW >= 760;
     final isRateCustom = rateLabel != '1x' && rateLabel != '1.0x';
     final timeFont = fullscreen ? 12.5 : 11.5;
@@ -1002,107 +1009,220 @@ class PlayerPage extends StatelessWidget {
                     ),
                   ),
                 const SizedBox(height: 4),
-                // 第 2 行：左侧播放控制 + 中间弹幕输入/留白 + 右侧可读胶囊与全屏钮
-                SizedBox(
-                  height: 38,
-                  child: Row(
-                    children: [
-                      _miniBtn(
-                        icon: playing
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        onTap: onPlayPause,
-                        tooltip: playing ? '暂停' : '播放',
+                if (portraitFullscreen) ...[
+                  // 竖屏全屏（红果短剧等 9:16 全屏）独立弹幕输入行：
+                  // 避免与选集/倍速/字幕胶囊挤在同一行导致输入条被压缩为 0 宽。
+                  if (onDanmakuSend != null) ...[
+                    SizedBox(
+                      height: 36,
+                      child: Row(
+                        children: [
+                          GestureDetector(
+                            onLongPress: onDanmakuSettings,
+                            child: _miniBtn(
+                              icon: danmakuOn
+                                  ? Icons.subtitles_rounded
+                                  : Icons.subtitles_off_rounded,
+                              onTap: onDanmakuToggle,
+                              tooltip: danmakuOn ? '关闭弹幕' : '开启弹幕',
+                              active: danmakuOn,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(child: _danmakuInputBar()),
+                        ],
                       ),
-                      if (!isLive) ...[
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  SizedBox(
+                    height: 38,
+                    child: Row(
+                      children: [
+                        _miniBtn(
+                          icon: playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          onTap: onPlayPause,
+                          tooltip: playing ? '暂停' : '播放',
+                        ),
+                        if (!isLive) ...[
+                          const SizedBox(width: 4),
+                          _miniBtn(
+                            icon: Icons.skip_next_rounded,
+                            onTap: onNext,
+                            tooltip: '下一集',
+                          ),
+                        ],
+                        if (onDanmakuSend == null) ...[
+                          const SizedBox(width: 4),
+                          GestureDetector(
+                            onLongPress: onDanmakuSettings,
+                            child: _miniBtn(
+                              icon: danmakuOn
+                                  ? Icons.subtitles_rounded
+                                  : Icons.subtitles_off_rounded,
+                              onTap: onDanmakuToggle,
+                              tooltip: danmakuOn ? '关闭弹幕' : '开启弹幕',
+                              active: danmakuOn,
+                            ),
+                          ),
+                        ],
+                        const Spacer(),
+                        if (isLive) ...[
+                          if (onToggleLiveDanmaku != null) ...[
+                            _textPill(
+                              screenW < 360 ? '弹幕' : '直播弹幕',
+                              active: liveDanmakuOn,
+                              compact: true,
+                              onTap: onToggleLiveDanmaku!,
+                            ),
+                            const SizedBox(width: 5),
+                          ],
+                          _textPill('换台', compact: true, onTap: onSelect),
+                          const SizedBox(width: 5),
+                          if (onQualityTap != null) ...[
+                            _textPill(
+                              qualityLabel,
+                              active: qualityLabel != '画质',
+                              compact: true,
+                              onTap: onQualityTap!,
+                            ),
+                            const SizedBox(width: 5),
+                          ],
+                        ] else ...[
+                          _textPill('选集', compact: true, onTap: onSelect),
+                          const SizedBox(width: 5),
+                          _textPill(
+                            rateLabel,
+                            active: isRateCustom,
+                            compact: true,
+                            onTap: onCycleRate,
+                          ),
+                          if (screenW >= 340) ...[
+                            const SizedBox(width: 5),
+                            _textPill('字幕', compact: true, onTap: onSubtitle),
+                          ],
+                          const SizedBox(width: 5),
+                        ],
+                        _miniBtn(
+                          icon: muted
+                              ? Icons.volume_off_rounded
+                              : Icons.volume_up_rounded,
+                          onTap: onToggleMute,
+                          tooltip: muted ? '取消静音' : '静音',
+                        ),
                         const SizedBox(width: 4),
                         _miniBtn(
-                          icon: Icons.skip_next_rounded,
-                          onTap: onNext,
-                          tooltip: '下一集',
+                          icon: Icons.fullscreen_exit_rounded,
+                          onTap: onToggleFullscreen,
+                          tooltip: '退出全屏',
                         ),
                       ],
-                      const SizedBox(width: 4),
-                      GestureDetector(
-                        onLongPress: onDanmakuSettings,
-                        child: _miniBtn(
-                          icon: danmakuOn
-                              ? Icons.subtitles_rounded
-                              : Icons.subtitles_off_rounded,
-                          onTap: onDanmakuToggle,
-                          tooltip: danmakuOn ? '关闭弹幕' : '开启弹幕',
-                          active: danmakuOn,
+                    ),
+                  ),
+                ] else
+                  // 第 2 行：左侧播放控制 + 中间弹幕输入/留白 + 右侧可读胶囊与全屏钮
+                  SizedBox(
+                    height: 38,
+                    child: Row(
+                      children: [
+                        _miniBtn(
+                          icon: playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          onTap: onPlayPause,
+                          tooltip: playing ? '暂停' : '播放',
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      if (fullscreen && onDanmakuSend != null)
-                        Expanded(child: _danmakuInputBar())
-                      else ...[
-                        if (onDanmakuSend != null)
+                        if (!isLive) ...[
+                          const SizedBox(width: 4),
                           _miniBtn(
-                            icon: Icons.add_comment_outlined,
-                            onTap: onDanmakuSend!,
-                            tooltip: '发弹幕 / 表情包',
+                            icon: Icons.skip_next_rounded,
+                            onTap: onNext,
+                            tooltip: '下一集',
                           ),
-                        const Spacer(),
-                      ],
-                      const SizedBox(width: 8),
-                      if (isLive) ...[
-                        if (fullscreen) ...[
-                          if (onToggleLiveDanmaku != null) ...[
-                            _textPill('直播弹幕',
-                                active: liveDanmakuOn,
-                                onTap: onToggleLiveDanmaku!),
+                        ],
+                        const SizedBox(width: 4),
+                        GestureDetector(
+                          onLongPress: onDanmakuSettings,
+                          child: _miniBtn(
+                            icon: danmakuOn
+                                ? Icons.subtitles_rounded
+                                : Icons.subtitles_off_rounded,
+                            onTap: onDanmakuToggle,
+                            tooltip: danmakuOn ? '关闭弹幕' : '开启弹幕',
+                            active: danmakuOn,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        if (fullscreen && onDanmakuSend != null)
+                          Expanded(child: _danmakuInputBar())
+                        else ...[
+                          if (onDanmakuSend != null)
+                            _miniBtn(
+                              icon: Icons.add_comment_outlined,
+                              onTap: onDanmakuSend!,
+                              tooltip: '发弹幕 / 表情包',
+                            ),
+                          const Spacer(),
+                        ],
+                        const SizedBox(width: 8),
+                        if (isLive) ...[
+                          if (fullscreen) ...[
+                            if (onToggleLiveDanmaku != null) ...[
+                              _textPill('直播弹幕',
+                                  active: liveDanmakuOn,
+                                  onTap: onToggleLiveDanmaku!),
+                              const SizedBox(width: 6),
+                            ],
+                            _textPill('换台', onTap: onSelect),
                             const SizedBox(width: 6),
                           ],
-                          _textPill('换台', onTap: onSelect),
+                          if (onQualityTap != null) ...[
+                            _textPill(qualityLabel,
+                                active: qualityLabel != '画质',
+                                onTap: onQualityTap!),
+                            const SizedBox(width: 6),
+                          ],
+                          if (!fullscreen && onRefreshLive != null) ...[
+                            _textPill('刷新', onTap: onRefreshLive!),
+                            const SizedBox(width: 4),
+                          ],
+                        ] else if (fullscreen) ...[
+                          _textPill('选集', onTap: onSelect),
                           const SizedBox(width: 6),
-                        ],
-                        if (onQualityTap != null) ...[
-                          _textPill(qualityLabel,
-                              active: qualityLabel != '画质',
-                              onTap: onQualityTap!),
+                          _textPill(rateLabel,
+                              active: isRateCustom, onTap: onCycleRate),
                           const SizedBox(width: 6),
-                        ],
-                        if (!fullscreen && onRefreshLive != null) ...[
-                          _textPill('刷新', onTap: onRefreshLive!),
+                          _textPill('字幕', onTap: onSubtitle),
+                          if (showTrackPill) ...[
+                            const SizedBox(width: 6),
+                            _textPill('音轨', onTap: onTrack),
+                          ],
+                          const SizedBox(width: 6),
+                        ] else ...[
+                          _textPill(rateLabel,
+                              active: isRateCustom, onTap: onCycleRate),
                           const SizedBox(width: 4),
                         ],
-                      ] else if (fullscreen) ...[
-                        _textPill('选集', onTap: onSelect),
-                        const SizedBox(width: 6),
-                        _textPill(rateLabel,
-                            active: isRateCustom, onTap: onCycleRate),
-                        const SizedBox(width: 6),
-                        _textPill('字幕', onTap: onSubtitle),
-                        if (showTrackPill) ...[
-                          const SizedBox(width: 6),
-                          _textPill('音轨', onTap: onTrack),
-                        ],
-                        const SizedBox(width: 6),
-                      ] else ...[
-                        _textPill(rateLabel,
-                            active: isRateCustom, onTap: onCycleRate),
+                        _miniBtn(
+                          icon: muted
+                              ? Icons.volume_off_rounded
+                              : Icons.volume_up_rounded,
+                          onTap: onToggleMute,
+                          tooltip: muted ? '取消静音' : '静音',
+                        ),
                         const SizedBox(width: 4),
+                        _miniBtn(
+                          icon: fullscreen
+                              ? Icons.fullscreen_exit_rounded
+                              : Icons.fullscreen_rounded,
+                          onTap: onToggleFullscreen,
+                          tooltip: fullscreen ? '退出全屏' : '全屏',
+                        ),
                       ],
-                      _miniBtn(
-                        icon: muted
-                            ? Icons.volume_off_rounded
-                            : Icons.volume_up_rounded,
-                        onTap: onToggleMute,
-                        tooltip: muted ? '取消静音' : '静音',
-                      ),
-                      const SizedBox(width: 4),
-                      _miniBtn(
-                        icon: fullscreen
-                            ? Icons.fullscreen_exit_rounded
-                            : Icons.fullscreen_rounded,
-                        onTap: onToggleFullscreen,
-                        tooltip: fullscreen ? '退出全屏' : '全屏',
-                      ),
-                    ],
+                    ),
                   ),
-                ),
               ],
             ),
           ),
@@ -1115,13 +1235,14 @@ class PlayerPage extends StatelessWidget {
     String label, {
     required VoidCallback onTap,
     bool active = false,
+    bool compact = false,
   }) {
     return GestureDetector(
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
       child: Container(
         height: 30,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+        padding: EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
         decoration: BoxDecoration(
           color: active ? _pink : const Color(0x52000000),
           borderRadius: BorderRadius.circular(999),

@@ -363,7 +363,7 @@ class SystemAudioBridge(
             }
 
             val shortSide = minOf(baseW, baseH).coerceAtLeast(360)
-            val clampedEdge = maxShortEdge.coerceIn(480, 1440)
+            val clampedEdge = maxShortEdge.coerceIn(480, 720)
             val scale = if (shortSide > clampedEdge) {
                 clampedEdge.toDouble() / shortSide.toDouble()
             } else {
@@ -371,7 +371,7 @@ class SystemAudioBridge(
             }
             val targetW = (((baseW * scale).toInt() / 16) * 16).coerceAtLeast(320)
             val targetH = (((baseH * scale).toInt() / 16) * 16).coerceAtLeast(320)
-            val targetFps = fps.coerceIn(24, 60)
+            val targetFps = fps.coerceIn(15, 30)
 
             for (info in candidates) {
                 val capturer = readField(info, "capturer") ?: continue
@@ -452,6 +452,7 @@ class SystemAudioBridge(
     }
 
     private fun captureLoop(rec: AudioRecord) {
+        val pendingFallback = AtomicBoolean(false)
         val pcm48 = ShortArray(CAP_SAMPLES_40MS)
         val pcm24 = ShortArray(WIRE_SAMPLES_40MS)
         var holdoverLeft = SILENCE_HOLDOVER_FRAMES
@@ -537,9 +538,14 @@ class SystemAudioBridge(
                 if (sentDirect) {
                     statDirect++
                 } else {
+                    if (!pendingFallback.compareAndSet(false, true)) {
+                        statBpDrop++
+                        continue
+                    }
                     statFallback++
                     mainHandler.post {
-                        try { eventSink?.success(encoded) } catch (_: Throwable) {}
+                        try { if (capturing.get()) eventSink?.success(encoded) } catch (_: Throwable) {}
+                        finally { pendingFallback.set(false) }
                     }
                 }
             }

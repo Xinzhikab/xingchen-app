@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:gal/gal.dart';
 import 'package:media_kit/media_kit.dart';
@@ -88,12 +89,47 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   int _recordSec = 0;
   Timer? _recordTimer;
 
-  /// 当前视频是否为竖屏画面（如红果 9:16 短剧）
+  /// 上一次已初始化视频的有效宽高比与竖屏标记：
+  /// 红果短剧切集期间 _vc 会短暂置空约 0.3s，若直接退回 16:9，
+  /// 播放器高度会从 421.9 塌陷到 241.9 再弹回，把下方聊天栏顶跳 180px。
+  double? _lastVideoAspectRatio;
+  bool _lastVideoVertical = false;
+
+  /// 当前视频是否为竖屏画面（如红果 9:16 短剧）；切集加载期间沿用上一次有效方向占位
   bool get _isVerticalVideo {
     final vc = _vc;
-    if (vc == null || !vc.value.isInitialized) return false;
-    final ar = vc.value.aspectRatio;
-    return ar > 0 && ar < 0.85;
+    final initialized = vc != null && vc.value.isInitialized;
+    final currentAr = initialized ? vc.value.aspectRatio : 0.0;
+    final switching =
+        _busyMedia || _loadingKey != null || _loadedSourceKey.isNotEmpty;
+    final pendingKey =
+        _loadingKey ?? _loadedSourceKey;
+    return resolveEffectiveVideoVertical(
+      initialized: initialized,
+      currentAspectRatio: currentAr,
+      lastValidAspectRatio: _lastVideoAspectRatio,
+      lastValidVertical: _lastVideoVertical,
+      isSwitchingOrLoading: switching,
+      pendingSourceKey: pendingKey,
+    );
+  }
+
+  /// 当前生效的视频宽高比（加载占位期间沿用上一次有效宽高比）
+  double get _effectiveAspectRatio {
+    final vc = _vc;
+    final initialized = vc != null && vc.value.isInitialized;
+    final currentAr = initialized ? vc.value.aspectRatio : 0.0;
+    final switching =
+        _busyMedia || _loadingKey != null || _loadedSourceKey.isNotEmpty;
+    final pendingKey =
+        _loadingKey ?? _loadedSourceKey;
+    return resolveEffectiveAspectRatio(
+      initialized: initialized,
+      currentAspectRatio: currentAr,
+      lastValidAspectRatio: _lastVideoAspectRatio,
+      isSwitchingOrLoading: switching,
+      pendingSourceKey: pendingKey,
+    );
   }
   /// 每个 fileId 上次主动补直链的时间，防止重复换链。
   /// 夸克直链约 3 小时过期，所以超过 10 分钟允许再换。
@@ -131,9 +167,26 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
   // ---- 聊天栏自动滚到底 ----
   final ScrollController _chatScroll = ScrollController();
-  /// 用户手动上滑查看历史时为 true，此时新消息不强制拽回底部
+  /// 是否处于贴底状态（true 时新消息、表情包异步解码撑开、视口尺寸变化都会自动贴底）
   bool _chatPinnedToBottom = true;
+  /// 用户是否正在手动拖拽聊天列表（拖拽中绝不强抢滚动位置）
+  bool _userDraggingChat = false;
+  bool _chatPinScheduled = false;
+  int _chatSettleGen = 0;
   int _chatScrollSeen = 0;
+
+  /// 全屏/弹幕面板发送成功后服务端 ack 返回的弹幕消息缓存：
+  /// 防止仅走 danmaku 通道、重复文案被 3s 窗口误去重、或 chat 刷新后丢失全屏弹幕记录。
+  final List<Map<String, dynamic>> _localSyncedDanmaku = [];
+
+  // ---- mpv 日志降噪 & 音频自愈状态 ----
+  final MpvLogRateLimiter _mpvLogLimiter = MpvLogRateLimiter();
+  final List<DateTime> _mpvUnderrunHits = [];
+  final List<DateTime> _mpvImageReaderHits = [];
+  bool _lastVoiceJoined = false;
+  Timer? _audioRecoveryTimer;
+  DateTime? _lastAudioRecoveryAt;
+  DateTime? _lastSelfHealAt;
 
   /// 弹幕可见区域高度（由 _danmakuLayer 的 LayoutBuilder 写入），
   /// 用于在 _pushDanmaku 里按字号算轨道数。
@@ -151,8 +204,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
   void _toggleMute() {
     setState(() => _muted = !_muted);
-    _vc?.setVolume(_muted ? 0 : 100);
-    _toast(_muted ? '已静音' : '已取消静音');
+    _vc?.setVolume(_muted ? 0.0 : 1.0);
   }
 
   /// 播放页参数：生成模板文件 / 从文件重载
@@ -193,7 +245,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                       await pt.saveTemplate();
                       await pt.load();
                       if (ctx.mounted) Navigator.pop(ctx);
-                      if (mounted) _toast('已生成模板');
                     },
                     child: const Text('生成模板'),
                   ),
@@ -206,7 +257,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                       if (ctx.mounted) Navigator.pop(ctx);
                       if (mounted) {
                         setState(() {});
-                        _toast(pt.lastError.isEmpty ? '已重载' : '重载失败');
+                        if (pt.lastError.isNotEmpty) _toast('重载失败');
                       }
                     },
                     child: const Text('重载'),
@@ -339,6 +390,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     }
     AppSession.I.reportInRoom(true);
     AppSession.I.addListener(_onSession);
+    _lastVoiceJoined = VoiceService.I.active;
     VoiceService.I.addListener(_onVoiceChanged);
     homeResumeTarget.addListener(_onHomeResumeTarget);
     PipService.I.inPip.addListener(_onPipChanged);
@@ -389,9 +441,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       if (vc == null || !vc.value.isInitialized) return;
       unawaited(_reportNow(vc));
     });
-    // 聊天栏滚动监听：判断是否贴底，决定新消息要不要自动拽下去
-    _chatScroll.addListener(_onChatScroll);
-    _chatScrollSeen = AppSession.I.chat.length;
+    // 聊天栏贴底状态由 NotificationListener<ScrollNotification / ScrollMetricsNotification>
+    // 精准区分「用户上滑看历史」与「视口缩放/表情包解码撑开」，避免切集或图片加载时误取消贴底。
+    _chatScrollSeen = _mergedChatMessages(AppSession.I).length;
     // 进房首帧直接定位到最新一条，不用手动滑
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -429,7 +481,65 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
   void _onVoiceChanged() {
     if (!mounted) return;
+    final joined = VoiceService.I.active;
+    if (joined != _lastVoiceJoined) {
+      _lastVoiceJoined = joined;
+      // 语音/视频通话会切换 Android AudioManager 音频模式（MODE_IN_COMMUNICATION ↔ MODE_NORMAL），
+      // 延迟 450ms 触发播放侧音频输出自愈，避免 OpenSL ES 陷入假播放无声状态。
+      _scheduleAudioRecovery(
+        joined ? 'voice-join' : 'voice-leave',
+        delay: const Duration(milliseconds: 450),
+      );
+    }
     maybeShowIncomingVideoCallDialog(context);
+  }
+
+  void _scheduleAudioRecovery(
+    String reason, {
+    Duration delay = Duration.zero,
+  }) {
+    _audioRecoveryTimer?.cancel();
+    _audioRecoveryTimer = Timer(delay, () {
+      if (!mounted) return;
+      final mp = _vc;
+      if (mp == null || !mp.value.isInitialized) return;
+      final now = DateTime.now();
+      if (_lastAudioRecoveryAt != null &&
+          now.difference(_lastAudioRecoveryAt!) < const Duration(seconds: 2)) {
+        return;
+      }
+      _lastAudioRecoveryAt = now;
+      Log.i('player', 'audio self-heal reload reason=$reason playing=${mp.value.isPlaying}');
+      unawaited(mp.reloadAudio(muted: _muted, audioDelay: _audioDelay));
+    });
+  }
+
+  void _schedulePlaybackSelfHeal(_Mp mp, {required String reason}) {
+    if (!mounted || _vc != mp || !mp.value.isInitialized || !mp.value.isPlaying) {
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastSelfHealAt != null &&
+        now.difference(_lastSelfHealAt!) < const Duration(seconds: 15)) {
+      return;
+    }
+    _lastSelfHealAt = now;
+    Log.i('player', 'playback self-heal reason=$reason live=$_isLivePlaying');
+    unawaited(() async {
+      await mp.reloadAudio(muted: _muted, audioDelay: _audioDelay);
+      if (!mounted || _vc != mp || _isLivePlaying || _seeking) return;
+      if (reason == 'av-desync' && mp.value.isPlaying) {
+        final pos = mp.position;
+        final dur = mp.duration;
+        if (dur > const Duration(seconds: 3) &&
+            pos > const Duration(seconds: 1) &&
+            pos < dur - const Duration(seconds: 2)) {
+          try {
+            await mp.seekTo(pos);
+          } catch (_) {}
+        }
+      }
+    }());
   }
 
   Future<void> _toggleVoiceRecord() async {
@@ -466,7 +576,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     _recordTimer = null;
     if (mounted) setState(() => _recordingVoice = false);
     await VoiceNoteService.I.cancelRecord();
-    if (mounted) _toast('已取消录音');
   }
 
   Future<void> _finishVoiceRecord() async {
@@ -496,6 +605,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     setState(() => _sendingVoice = false);
     if (resp['success'] != true) {
       _toast((resp['error'] ?? '语音发送失败').toString());
+    } else {
+      _chatPinnedToBottom = true;
+      _scrollChatToBottom(force: true);
     }
   }
 
@@ -694,6 +806,12 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         }
       }
       _syncPlaybackServices(forceBgUpdate: true);
+      if (vc != null && vc.value.isInitialized && vc.value.isPlaying) {
+        _scheduleAudioRecovery(
+          'app-resumed',
+          delay: const Duration(milliseconds: 250),
+        );
+      }
     }
   }
 
@@ -712,9 +830,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       }
     }
     _syncPlaybackServices(forceBgUpdate: true);
-    if (mounted) {
-      _toast(next ? '已切换为听视频模式（支持后台与通知栏控制）' : '已恢复视频画面');
-    }
   }
 
   Future<void> _enterPiP() async {
@@ -896,6 +1011,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     unawaited(VoiceNoteService.I.stopPlay());
     _ticker?.cancel();
     _progressTimer?.cancel();
+    _audioRecoveryTimer?.cancel();
     for (final sub in _mpvSubs) {
       sub.cancel();
     }
@@ -950,6 +1066,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       s.files.length,
       s.queue.length,
       s.chat.length,
+      s.danmaku.length,
+      _localSyncedDanmaku.length,
       s.users.length,
       permSig,
       _fullscreen,
@@ -986,38 +1104,166 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     if (pumped && mounted) setState(() {});
   }
 
-  /// 判断当前是否贴着底部（留 60px 容差，避免亚像素误差误判）
-  void _onChatScroll() {
-    if (!_chatScroll.hasClients) return;
-    final pos = _chatScroll.position;
-    _chatPinnedToBottom = pos.pixels >= pos.maxScrollExtent - 60;
+  List<Map<String, dynamic>> _mergedChatMessages(AppSession s) {
+    return mergeChatAndDanmakuMessages(
+      chatMessages: s.chat,
+      danmakuMessages: s.danmaku,
+      localSyncedDanmaku: _localSyncedDanmaku,
+    );
+  }
+
+  void _recordSyncedDanmaku(
+    Map<String, dynamic> ackResp, {
+    required String fallbackText,
+    required Color color,
+    required String sender,
+    required String senderName,
+    bool isImage = false,
+  }) {
+    final raw = ackResp['message'];
+    Map<String, dynamic>? msg;
+    if (raw is Map) {
+      msg = Map<String, dynamic>.from(raw);
+    } else if (fallbackText.isNotEmpty) {
+      msg = <String, dynamic>{
+        'type': isImage ? 'image' : 'danmaku',
+        'channel': 'danmaku',
+        'from': sender,
+        'fromName': senderName.isNotEmpty ? senderName : sender,
+        'text': fallbackText,
+        'color': danmakuColorToHex(color),
+        'timestamp': DateTime.now().toUtc().toIso8601String(),
+      };
+    }
+    if (msg == null) return;
+    final id = (msg['id'] ?? '').toString();
+    if (id.isNotEmpty &&
+        _localSyncedDanmaku.any((e) => (e['id'] ?? '').toString() == id)) {
+      return;
+    }
+    _localSyncedDanmaku.add({
+      ...msg,
+      'channel': 'danmaku',
+    });
+    if (_localSyncedDanmaku.length > 100) {
+      _localSyncedDanmaku.removeRange(0, _localSyncedDanmaku.length - 100);
+    }
+  }
+
+  /// 精准跟踪用户是否在看历史：
+  /// 仅用户手动上滑才解除贴底；视口高度变化或表情包异步解码导致 maxScrollExtent 变大时，
+  /// 绝不误把 _chatPinnedToBottom 置 false。
+  bool _onChatScrollNotification(ScrollNotification n) {
+    final m = n.metrics;
+    final nearBottom = m.pixels >= m.maxScrollExtent - 60;
+    if (n is ScrollStartNotification) {
+      _userDraggingChat = n.dragDetails != null;
+    } else if (n is ScrollUpdateNotification) {
+      if (n.dragDetails != null) {
+        _userDraggingChat = true;
+        if (!nearBottom) {
+          _chatPinnedToBottom = false;
+        } else {
+          _chatPinnedToBottom = true;
+        }
+      } else if (nearBottom) {
+        _chatPinnedToBottom = true;
+      }
+    } else if (n is UserScrollNotification) {
+      if (n.direction == ScrollDirection.forward) {
+        // 用户往旧消息方向（顶部）滑动 → 停止自动拽到底部
+        _chatPinnedToBottom = false;
+      } else if (n.direction == ScrollDirection.idle) {
+        _userDraggingChat = false;
+        if (nearBottom) _chatPinnedToBottom = true;
+      }
+    } else if (n is ScrollEndNotification) {
+      _userDraggingChat = false;
+      if (nearBottom) _chatPinnedToBottom = true;
+    }
+    return false;
+  }
+
+  /// 聊天列表内容高度（表情包异步解码撑开）或视口高度（切集/全屏切换）变化时，
+  /// 若原本贴底且用户未拖拽，立即重新贴到底部。
+  bool _onChatScrollMetrics(ScrollMetricsNotification n) {
+    if (!_chatPinnedToBottom || _userDraggingChat) return false;
+    final m = n.metrics;
+    if (m.pixels < m.maxScrollExtent - 1.0) {
+      _scheduleChatPinToBottom();
+    }
+    return false;
+  }
+
+  void _scheduleChatPinToBottom({bool animate = false}) {
+    if (_chatPinScheduled) return;
+    _chatPinScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _chatPinScheduled = false;
+      if (!mounted || !_chatScroll.hasClients) return;
+      if (!_chatPinnedToBottom || _userDraggingChat) return;
+      final max = _chatScroll.position.maxScrollExtent;
+      if ((_chatScroll.offset - max).abs() <= 1.0) return;
+      if (animate) {
+        _chatScroll.animateTo(
+          max,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        );
+      } else {
+        _chatScroll.jumpTo(max);
+      }
+    });
+  }
+
+  /// 发送消息/表情包后的多帧贴底确认：
+  /// ListView.builder 末项若为高图/表情包，首帧布局时尚未计入完整高度或刚触发解码，
+  /// 连续确认两帧并在图片解码回调 + ScrollMetricsNotification 中持续跟底。
+  void _settleChatToBottom({bool animate = true}) {
+    final gen = ++_chatSettleGen;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || gen != _chatSettleGen || !_chatScroll.hasClients) return;
+      if (!_chatPinnedToBottom || _userDraggingChat) return;
+      final max1 = _chatScroll.position.maxScrollExtent;
+      if (animate && (_chatScroll.offset - max1).abs() > 1.0) {
+        _chatScroll.animateTo(
+          max1,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        );
+      } else if (_chatScroll.offset != max1) {
+        _chatScroll.jumpTo(max1);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || gen != _chatSettleGen || !_chatScroll.hasClients) return;
+        if (!_chatPinnedToBottom || _userDraggingChat) return;
+        final max2 = _chatScroll.position.maxScrollExtent;
+        if (_chatScroll.offset < max2 - 1.0) {
+          _chatScroll.jumpTo(max2);
+        }
+      });
+    });
   }
 
   /// 有新消息时滚到底；用户正上滑看历史就不打扰
   void _autoScrollChat() {
-    final len = AppSession.I.chat.length;
+    final len = _mergedChatMessages(AppSession.I).length;
     if (len == _chatScrollSeen) return;
     final grew = len > _chatScrollSeen;
     _chatScrollSeen = len;
-    if (!grew || !_chatPinnedToBottom) return;
-    // 等这一帧布局完成，maxScrollExtent 才是新高度
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_chatScroll.hasClients) return;
-      _chatScroll.jumpTo(_chatScroll.position.maxScrollExtent);
-    });
+    if (!grew || !_chatPinnedToBottom || _userDraggingChat) return;
+    _settleChatToBottom(animate: false);
   }
 
   /// 主动滚到底（自己发消息时无视「用户在看历史」的保护）
   void _scrollChatToBottom({bool force = false}) {
-    if (!force && !_chatPinnedToBottom) return;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_chatScroll.hasClients) return;
-      _chatScroll.animateTo(
-        _chatScroll.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOut,
-      );
-    });
+    if (force) {
+      _chatPinnedToBottom = true;
+      _userDraggingChat = false;
+    } else if (!_chatPinnedToBottom || _userDraggingChat) {
+      return;
+    }
+    _settleChatToBottom(animate: true);
   }
 
   /// 把新增的弹幕推上屏。
@@ -1416,6 +1662,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     _lastDanmakuColor = color;
 
     final me = (AppSession.I.me['username'] ?? '').toString();
+    final meName =
+        (AppSession.I.me['displayName'] ?? AppSession.I.me['name'] ?? me)
+            .toString();
     if (hasImage) {
       _rememberLocalImageEcho();
       final localId = _pushImageDanmaku(
@@ -1441,6 +1690,16 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         }
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(msg)));
+      } else {
+        _recordSyncedDanmaku(
+          ok,
+          fallbackText: text,
+          color: color,
+          sender: me,
+          senderName: meName,
+          isImage: true,
+        );
+        setState(() {});
       }
       _chatPinnedToBottom = true;
       _scrollChatToBottom(force: true);
@@ -1465,6 +1724,15 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           f.text == '$me：$text'));
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(msg)));
+    } else {
+      _recordSyncedDanmaku(
+        ok,
+        fallbackText: text,
+        color: color,
+        sender: me,
+        senderName: meName,
+      );
+      setState(() {});
     }
     // 弹幕回推后会进聊天栏，顺手滚到底
     _chatPinnedToBottom = true;
@@ -2317,15 +2585,11 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   Future<void> _toggleLiveDanmaku() async {
     final next = !LiveDanmakuPrefs.I.enabled;
     await LiveDanmakuPrefs.I.setEnabled(next);
-    if (!mounted) return;
-    _toast(next ? '已开启直播间实时弹幕' : '已关闭直播间实时弹幕');
   }
 
   Future<void> _toggleLiveDanmakuFly() async {
     final next = !LiveDanmakuPrefs.I.flyOnScreen;
     await LiveDanmakuPrefs.I.setFlyOnScreen(next);
-    if (!mounted) return;
-    _toast(next ? '直播间弹幕将同步飘屏' : '已关闭直播间弹幕飘屏（仅在列表查看）');
   }
 
   /// 直播卡顿时重拉最新直播流
@@ -2356,9 +2620,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     if (vc == null || !vc.value.isInitialized) return;
     final h = AppSession.I.playbackQualityHeight;
     await vc.applyMaxHeight(h);
-    if (mounted) {
-      _toast('已切换为${AppSession.I.playbackQualityLabel}');
-    }
   }
 
   Future<void> _cycleRate() async {
@@ -2431,12 +2692,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     );
     if (picked == null || picked.files.isEmpty) return;
     final f = picked.files.first;
-    _toast('发送图片中…');
-    await AppSession.I.sendChatImage(
+    final resp = await AppSession.I.sendChatImage(
       (f.path ?? '').isNotEmpty ? f.path : null,
       bytes: f.bytes,
       filename: f.name,
     );
+    if (mounted && resp['success'] != true) {
+      _toast((resp['error'] ?? '图片发送失败').toString());
+    }
     _chatPinnedToBottom = true;
     _scrollChatToBottom(force: true);
     if (mounted) setState(() {});
@@ -2616,7 +2879,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           final vw = box.maxWidth;
           final vh = box.maxHeight;
           var rect = Rect.fromLTWH(0, 0, vw, vh);
-          final ar = _vc?.value.aspectRatio ?? 0;
+          final ar = _effectiveAspectRatio;
           if (ar > 0 && vw > 0 && vh > 0) {
             final forced = _scaleMode.forcedAspectRatio;
             final useAr = forced ?? ar;
@@ -2742,12 +3005,13 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     // 这里连续贴底若干帧，等布局稳定。
     if (!next) {
       _chatPinnedToBottom = true;
-      _chatScrollSeen = AppSession.I.chat.length;
+      _userDraggingChat = false;
+      _chatScrollSeen = _mergedChatMessages(AppSession.I).length;
       var ticks = 0;
       void pin() {
         if (!mounted || ticks >= 8) return;
         ticks++;
-        if (_chatScroll.hasClients) {
+        if (_chatScroll.hasClients && _chatPinnedToBottom && !_userDraggingChat) {
           final max = _chatScroll.position.maxScrollExtent;
           if (_chatScroll.offset != max) _chatScroll.jumpTo(max);
         }
@@ -2884,7 +3148,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       final target = intro.toDouble();
       unawaited(vc.seekTo(Duration(seconds: intro)));
       unawaited(s.playbackCommand('seek', currentTime: target));
-      _toast('已自动跳过片头（${_fmt(target)}）');
       return;
     }
 
@@ -2898,13 +3161,11 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       _triggerArchiveIfNeeded(s, dur);
       if (s.remotePlayback.isNotEmpty) {
         _autoNextFired = true;
-        _toast('已跳过片尾，准备下一集');
         unawaited(_playNext());
       } else {
         _lastSeekAt = DateTime.now();
         unawaited(vc.seekTo(Duration(milliseconds: ((dur - 1) * 1000).round())));
         unawaited(s.playbackCommand('seek', currentTime: dur - 1));
-        _toast('已跳过片尾');
       }
     }
   }
@@ -3062,9 +3323,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       outroSeconds: outro,
     );
     if (!mounted) return;
-    _toast(resp['success'] == true
-        ? (enabled ? '已启用跳过片头 ${intro}s / 片尾 ${outro}s' : '已关闭跳过片头片尾')
-        : (resp['error'] ?? '保存失败').toString());
+    if (resp['success'] != true) {
+      _toast((resp['error'] ?? '保存失败').toString());
+    }
   }
 
   String _activeMediaFileId(AppSession s) {
@@ -3389,7 +3650,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       animation: PlayerTuning.I,
       builder: (_, __) => PlayerPage(
       controller: _vc?.controller,
-      aspectRatio: _vc?.value.aspectRatio ?? 16 / 9,
+      aspectRatio: _effectiveAspectRatio,
       initialized: _vc?.value.isInitialized ?? false,
       height: portraitHeight,
       fullscreen: _fullscreen,
@@ -3537,9 +3798,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                       setState(() => _settingsPanelOpen = false);
                       final r = await AppSession.I.forceSyncRoom();
                       if (!mounted) return;
-                      _toast(r['success'] == true
-                          ? '已向全员推送当前进度'
-                          : (r['error'] ?? '同步失败').toString());
+                      if (r['success'] != true) {
+                        _toast((r['error'] ?? '同步失败').toString());
+                      }
                     }
                   : null,
               undoPlaybackLabel: _undoPlaybackLabel(s),
@@ -3549,9 +3810,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                       setState(() => _settingsPanelOpen = false);
                       final r = await AppSession.I.undoPlaybackChange();
                       if (!mounted) return;
-                      _toast(r['success'] == true
-                          ? '已撤回上次进度改动'
-                          : (r['error'] ?? '撤回失败').toString());
+                      if (r['success'] != true) {
+                        _toast((r['error'] ?? '撤回失败').toString());
+                      }
                     },
               danmakuOn: _danmakuOn,
               onDanmakuToggle: () => setState(() {
@@ -3602,7 +3863,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                     _mediaInfo = '音轨: $label';
                     if (mounted) {
                       setState(() {});
-                      _toast('已切换到「$label」');
                     }
                     break;
                   }
@@ -3633,9 +3893,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                 final next = !s.lightsOn;
                 final r = await AppSession.I.toggleLights(next);
                 if (!mounted) return;
-                _toast(r['success'] == true
-                    ? (next ? '已打开房间灯光' : '已切换影院关灯模式')
-                    : (r['error'] ?? '切换失败').toString());
+                if (r['success'] != true) {
+                  _toast((r['error'] ?? '切换失败').toString());
+                }
               },
               onInfo: _showMediaInfo,
               onScreenshot: _screenshot,
@@ -3672,7 +3932,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       },
       onSync: () async {
         await s.playbackCommand('force-sync');
-        if (mounted) _toast('已请求同步');
       },
       onChat: () => setState(() => _tab = 0),
       onSettings: () {
@@ -4072,9 +4331,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                   final next = !s.lightsOn;
                   final r = await s.toggleLights(next);
                   if (!mounted) return;
-                  _toast(r['success'] == true
-                      ? (next ? '已打开房间灯光' : '已切换影院关灯模式')
-                      : (r['error'] ?? '切换失败').toString());
+                  if (r['success'] != true) {
+                    _toast((r['error'] ?? '切换失败').toString());
+                  }
                 },
                 child: SizedBox(
                   width: pt.voiceH,
@@ -4761,7 +5020,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     // 整季列表（按集号升序），预取要用
     final eps = [...g.episodes]..sort((a, b) => a.episode.compareTo(b.episode));
 
-    _toast('第 ${e.episode} 集 准备中…');
     final localPath = await _decryptHongguoVid(vid, e.episode);
     if (localPath == null) {
       if (mounted) _toast('第 ${e.episode} 集解密失败（网络问题，可再点一次）');
@@ -4796,7 +5054,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     _autoNextFired = false;
     await _openPlayer('file://$localPath', 'hongguo:$vid', ++_loadSeq,
         const {});
-    if (mounted) _toast('第 ${e.episode} 集');
 
     // 预取后面 3 集（只解密，不上传）
     HongguoPrefetch.I.schedule(
@@ -5652,7 +5909,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         ? (s.remotePlayback['index'] as num).toInt()
         : -1;
     if (index == curIdx) {
-      _toast('正在看这一集');
       return;
     }
     if (index == curIdx + 1) {
@@ -5704,8 +5960,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     if (resp['success'] == false) {
       _toast(AppSession.I.lastError ?? '切换失败');
-    } else {
-      _toast('播放模式：${_modeLabel(next)}');
     }
   }
 
@@ -6615,7 +6869,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     await mp.player.setAudioTrack(picked);
     final label = _audioTrackLabel(picked);
     _mediaInfo = '音轨: $label';
-    if (mounted) _toast('已切换到「$label」');
   }
 
   /// 当前可用的字幕列表（内嵌 + 外挂）
@@ -6747,7 +7000,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         ];
         _currentSubtitle = downloaded;
       });
-      _toast('已下载并挂载「${downloaded.label}」');
     } else {
       _toast('字幕下载成功但挂载失败');
     }
@@ -6894,16 +7146,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     }
 
     if (picked is String && picked == 'rescan') {
-      _toast('正在扫描同目录字幕…');
       await _attachSubtitles(mp, AppSession.I);
-      if (mounted) _toast('已扫描到 ${_subtitleOptions.length} 条可用字幕');
       return;
     }
     if (picked is String && picked == 'off') {
       final ok = await SubtitleService.I.apply(mp.player, null);
       if (!mounted) return;
       setState(() => _currentSubtitle = null);
-      _toast(ok ? '已关闭字幕' : '关闭失败');
+      if (!ok) _toast('关闭失败');
       return;
     }
     if (picked is String && picked == 'pick_file') {
@@ -6926,7 +7176,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           _subtitleOptions = [opt, ..._subtitleOptions];
           _currentSubtitle = opt;
         });
-        _toast('已加载「${opt.label}」');
       } else {
         _toast('字幕加载失败');
       }
@@ -6978,7 +7227,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           _subtitleOptions = [opt, ..._subtitleOptions];
           _currentSubtitle = opt;
         });
-        _toast('已加载外挂字幕');
       } else {
         _toast('字幕直链加载失败');
       }
@@ -6989,7 +7237,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       if (picked.isExternal &&
           picked.path.isEmpty &&
           picked.remotePath.isNotEmpty) {
-        _toast('正在获取字幕…');
         final url = await AppSession.I.openlistSubtitleUrl(picked.remotePath);
         if (!mounted) return;
         if (url.isEmpty) {
@@ -7007,7 +7254,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       if (!mounted) return;
       if (ok) {
         setState(() => _currentSubtitle = target);
-        _toast('已切换到「${target.label}」');
       } else {
         _toast('切换失败，这个字幕可能不可用');
       }
@@ -7117,7 +7363,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         .toList();
     s.setCustomReactions(list);
     if (mounted) setState(() {});
-    _toast('表情集已更新');
   }
 
   void _addMarker() {
@@ -7167,7 +7412,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     ctrl.dispose();
     if (note == null || !mounted) return;
     s.addMarker(pos, label: note.isEmpty ? '标记' : note, fileId: fid);
-    _toast('已在 ${_fmt(pos)} 添加标记');
   }
 
   Future<void> _jumpToMarker() async {
@@ -7208,7 +7452,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                             onPressed: () {
                               s.clearMarkersForFile(curId);
                               Navigator.pop(ctx);
-                              _toast('已清空本集标记');
                             },
                             child: Text('清空',
                                 style: t(13,
@@ -7263,7 +7506,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                                             ? '📍 标记 ${_fmt(tSec)} · $note'
                                             : '📍 标记 ${_fmt(tSec)}';
                                         await s.sendChat(msg);
-                                        if (mounted) _toast('已分享标记到聊天');
                                       },
                                     ),
                                     IconButton(
@@ -7291,7 +7533,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     );
     if (picked == null || !mounted) return;
     await _seekTo(picked);
-    _toast('已跳到 ${_fmt(picked)}');
   }
 
   // ============================================================
@@ -7364,7 +7605,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                   ? TextButton(
                       onPressed: () async {
                         await VoiceService.I.leave();
-                        if (mounted) _toast('已退出语音');
                       },
                       child: Text('退出',
                           style: t(13, w: FontWeight.w600, color: D.text2)),
@@ -7606,11 +7846,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                               .add(Duration(minutes: opt.minutes));
                         }
                       });
-                      _toast(switch (opt.key) {
-                        'off' => '已关闭定时关闭',
-                        'episode' => '已设定播完本集后自动暂停',
-                        _ => '已设定 ${opt.minutes} 分钟后自动暂停',
-                      });
                     },
                   ),
               ],
@@ -7687,7 +7922,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                         }
                       });
                       setSheet(() {});
-                      _toast('已设置起点 A：${_fmt(_abStart!)}');
                     },
                   ),
                   ListTile(
@@ -7715,7 +7949,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                         _abEnd = b;
                       });
                       setSheet(() {});
-                      _toast('已开启循环：${_fmt(a)} → ${_fmt(b)}');
                     },
                   ),
                   if (_abStart != null || _abEnd != null)
@@ -7733,7 +7966,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                           _abEnd = null;
                         });
                         Navigator.pop(ctx);
-                        _toast('已关闭 A-B 循环');
                       },
                     ),
                 ],
@@ -7790,6 +8022,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         behavior: SnackBarBehavior.floating,
         margin: const EdgeInsets.fromLTRB(16, 0, 16, 88),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        duration: const Duration(milliseconds: 2000),
       ));
   }
 
@@ -7911,8 +8144,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                     if (!mounted) return;
                     if (resp['success'] == false) {
                       _toast((resp['error'] ?? '加入队列失败').toString());
-                    } else {
-                      _toast('已加入队列');
                     }
                   },
                   child: Container(
@@ -8012,7 +8243,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                       const SizedBox(width: 8),
                       _chatEmptyChip(Icons.sync_rounded, '请求同步', () async {
                         await AppSession.I.playbackCommand('force-sync');
-                        if (mounted) _toast('已请求同步');
                       }),
                     ],
                   ),
@@ -8051,7 +8281,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
   Widget _chat(AppSession s) {
     final pt = PlayerTuning.I;
-    final msgs = s.chat;
+    final msgs = _mergedChatMessages(s);
     final softer = Colors.white.withValues(alpha: 0.055);
     final btnSize = (pt.inputH - 4).clamp(36.0, 40.0);
     final hasArchive = _activeMediaFileId(s).isNotEmpty;
@@ -8067,22 +8297,28 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                 ? _liveDanmakuListView()
                 : (msgs.isEmpty
                     ? _chatEmpty(s)
-                    : ListView.builder(
-                        controller: _chatScroll,
-                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                        itemCount: msgs.length,
-                        itemBuilder: (_, i) {
-                          final m = msgs[i];
-                          final prevDay = i == 0 ? '' : _dayOf(msgs[i - 1]);
-                          final day = _dayOf(m);
-                          final showDay = day.isNotEmpty && day != prevDay;
-                          return Column(
-                            children: [
-                              if (showDay) _dayDivider(s, m),
-                              _chatRow(s, m),
-                            ],
-                          );
-                        },
+                    : NotificationListener<ScrollMetricsNotification>(
+                        onNotification: _onChatScrollMetrics,
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: _onChatScrollNotification,
+                          child: ListView.builder(
+                            controller: _chatScroll,
+                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+                            itemCount: msgs.length,
+                            itemBuilder: (_, i) {
+                              final m = msgs[i];
+                              final prevDay = i == 0 ? '' : _dayOf(msgs[i - 1]);
+                              final day = _dayOf(m);
+                              final showDay = day.isNotEmpty && day != prevDay;
+                              return Column(
+                                children: [
+                                  if (showDay) _dayDivider(s, m),
+                                  _chatRow(s, m),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
                       )),
           ),
         ),
@@ -8568,8 +8804,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     final isImage = type == 'image' || imageUrl.isNotEmpty;
     final isVoice = type == 'voice' || voiceUrl.isNotEmpty;
     if (text.isEmpty && !isImage && !isVoice) return const SizedBox.shrink();
-    final from = (m['from'] ?? m['username'] ?? '').toString();
-    final fromName = (m['fromName'] ?? m['name'] ?? from).toString();
+    final from = (m['from'] ?? m['username'] ?? m['sender'] ?? '').toString();
+    final fromName =
+        (m['fromName'] ?? m['displayName'] ?? m['name'] ?? from).toString();
     final isSystem = (m['type'] ?? '').toString() == 'system' ||
         from.toLowerCase() == 'system' ||
         from.toLowerCase() == 'server';
@@ -8714,10 +8951,30 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                   child: Image.network(
                     s.mediaUrlWithToken(imageUrl),
                     fit: BoxFit.contain,
+                    frameBuilder: (c, ch, frame, wasSync) {
+                      if (frame == null) {
+                        return Container(
+                          height: 160,
+                          width: 160,
+                          alignment: Alignment.center,
+                          color: D.card,
+                          child: const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        );
+                      }
+                      if (!wasSync && _chatPinnedToBottom && !_userDraggingChat) {
+                        _scheduleChatPinToBottom();
+                      }
+                      return ch;
+                    },
                     loadingBuilder: (c, ch, p) => p == null
                         ? ch
                         : Container(
                             height: 160,
+                            width: 160,
                             alignment: Alignment.center,
                             color: D.card,
                             child: const SizedBox(
@@ -8841,9 +9098,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     } else if (action == 'delete') {
       final resp = await AppSession.I.deleteChatMessage(msgId);
       if (!mounted) return;
-      _toast(resp['success'] == true
-          ? '已删除消息'
-          : (resp['error'] ?? '删除失败').toString());
+      if (resp['success'] != true) {
+        _toast((resp['error'] ?? '删除失败').toString());
+      }
     }
   }
 
@@ -8929,8 +9186,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                     if (!mounted) return;
                     if (resp['success'] == false) {
                       _toast((resp['error'] ?? '操作失败').toString());
-                    } else {
-                      _toast(canControl ? '已收回控制权' : '已授予控制权');
                     }
                   },
                   child: Container(
@@ -9538,9 +9793,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                     final r = await AppSession.I
                         .setMarquee(enabled: true, text: text);
                     if (!mounted) return;
-                    _toast(r['success'] == true
-                        ? '公告已推送'
-                        : '推送失败：${r['error'] ?? ''}');
+                    if (r['success'] != true) {
+                      _toast('推送失败：${r['error'] ?? ''}');
+                    }
                   },
                   child: Container(
                     height: 48,
@@ -9586,30 +9841,101 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       }
       _mpvSubs.clear();
       final old = _vc;
+      // 切集前先保留上一集的有效视频比例，防止 _vc=null 期间竖屏高度塌陷成 16:9 顶跳聊天栏
+      if (old != null &&
+          old.value.isInitialized &&
+          old.value.size.width > 0 &&
+          old.value.size.height > 0) {
+        final oldAr = old.value.aspectRatio;
+        if (oldAr > 0) {
+          _lastVideoAspectRatio = oldAr;
+          _lastVideoVertical = oldAr < 0.85;
+        }
+      } else if (_lastVideoAspectRatio == null &&
+          sourceKey.startsWith('hongguo:')) {
+        _lastVideoAspectRatio = 9 / 16;
+        _lastVideoVertical = true;
+      }
       _vc = null;
       if (old != null) {
         if (mounted) setState(() {});
         await Future.delayed(const Duration(milliseconds: 32));
         await _safeDisposePlayer(old.player, old);
       }
+      final isLocalFile = mediaUrl.startsWith('file://') ||
+          mediaUrl.startsWith('/') ||
+          RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(mediaUrl);
       final player = Player(
-        configuration: const PlayerConfiguration(
+        configuration: PlayerConfiguration(
           title: '星辰',
           // 64MB：夸克直链吞吐不稳，32MB 时日志里反复「buffer 100% -> 0%」
           // 等 4~8 秒。1080p 高码率需要更大余量。
           bufferSize: 64 * 1024 * 1024,
-          logLevel: MPVLogLevel.v,
+          // Android libmpv 未编入 Lua OSC，默认 osc:false 会让 media_kit 反复触发
+          // property not found _setProperty(osc, 1)；Android 跳过 osc 设置并显式关 osd-level。
+          osc: Platform.isAndroid,
+          // 降级为 warn，消除半小时 32,000+ 行 verbose 日志高频写盘与 I/O 抖动
+          logLevel: MPVLogLevel.warn,
         ),
       );
       final mp = _Mp(player);
-      // 把 libmpv 自己的判断全部落到日志里
+      _mpvUnderrunHits.clear();
+      _mpvImageReaderHits.clear();
+      // 打开媒体前配置音频缓冲、内存缓存与音画同步参数，避免 OpenSL ES 频繁 underrun
+      // 与 lavf 尝试建磁盘缓存报错（Failed to create file cache）
+      final npInit = player.platform;
+      if (npInit is NativePlayer) {
+        final runtimeProps = buildMpvRuntimeProperties(
+          isLive: isLive,
+          isLocalFile: isLocalFile,
+          isAndroid: Platform.isAndroid,
+        );
+        for (final entry in runtimeProps.entries) {
+          try {
+            await npInit.setProperty(entry.key, entry.value);
+          } catch (_) {}
+        }
+      }
+      // 仅记录去噪且限频后的 warn/error 日志，并在持续 underrun / 音画漂移时触发自愈
       final subLog = player.stream.log.listen((l) {
         final t = l.text.trim();
         if (t.isEmpty) return;
-        Log.i('mpv', '${l.level}/${l.prefix}: $t');
+        final now = DateTime.now();
+        if (t.contains('Audio/Video desynchronisation detected')) {
+          _schedulePlaybackSelfHeal(mp, reason: 'av-desync');
+        } else if (t.contains('Audio device underrun detected')) {
+          _mpvUnderrunHits
+            ..removeWhere((ts) => now.difference(ts) > const Duration(seconds: 10))
+            ..add(now);
+          if (_mpvUnderrunHits.length >= 5) {
+            _mpvUnderrunHits.clear();
+            _schedulePlaybackSelfHeal(mp, reason: 'audio-underrun-storm');
+          }
+        } else if (t.contains('acquireLatestImage failed')) {
+          _mpvImageReaderHits
+            ..removeWhere((ts) => now.difference(ts) > const Duration(seconds: 10))
+            ..add(now);
+          if (_mpvImageReaderHits.length >= 6) {
+            _mpvImageReaderHits.clear();
+            _schedulePlaybackSelfHeal(mp, reason: 'aimagereader-timeout');
+          }
+        }
+        if (!shouldLogMpvEntry(level: l.level, prefix: l.prefix, text: t)) {
+          return;
+        }
+        final formatted = _mpvLogLimiter.formatIfAllowed(
+          '${l.level}/${l.prefix}: $t',
+          now: now,
+        );
+        if (formatted != null) {
+          Log.i('mpv', formatted);
+        }
       });
       final subErr = player.stream.error.listen((e) {
-        Log.i('mpv', 'ERROR: $e');
+        final formatted = _mpvLogLimiter.formatIfAllowed('ERROR: $e');
+        if (formatted != null) {
+          Log.i('mpv', formatted);
+        }
       });
       _mpvSubs
         ..clear()
@@ -9687,12 +10013,18 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         _liveDanmakuStatus = '';
         unawaited(_liveDanmakuClient?.disconnect());
       }
+      final initAr = mp.value.aspectRatio;
+      if (mp.value.size.width > 0 && mp.value.size.height > 0 && initAr > 0) {
+        _lastVideoAspectRatio = initAr;
+        _lastVideoVertical = initAr < 0.85;
+      }
       setState(() {
         _vc = mp;
         _busyMedia = false;
         _loadingKey = null;
         _loadedSourceKey = sourceKey; // 仅成功时提交，失败可重试
       });
+      unawaited(mp.setVolume(_muted ? 0.0 : 1.0));
       if (_audioOnly && !isLive) {
         try {
           final np = mp.player.platform;
@@ -9764,7 +10096,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
             await mp.seekTo(Duration(milliseconds: (seekSec * 1000).round()));
             unawaited(
                 AppSession.I.playbackCommand('seek', currentTime: seekSec));
-            if (mounted) _toast('已续播到 ${_fmt(seekSec)}');
           }
         }
       }
@@ -9907,6 +10238,25 @@ class _Mp {
       final p = player.platform;
       if (p is! NativePlayer) return;
       await p.setProperty('audio-delay', seconds.toStringAsFixed(2));
+    } catch (_) {}
+  }
+
+  /// 音频输出自愈：通话/切前台/连续 underrun 后重载音频输出设备并恢复音量与偏移，
+  /// 避免 Android OpenSL ES 陷入假播放无声状态。
+  Future<void> reloadAudio({
+    required bool muted,
+    double audioDelay = 0.0,
+  }) async {
+    if (_disposed) return;
+    try {
+      final p = player.platform;
+      if (p is NativePlayer) {
+        await p.command(['ao-reload']);
+      }
+      await setVolume(muted ? 0.0 : 1.0);
+      if (audioDelay.abs() >= 0.05) {
+        await setAudioDelay(audioDelay);
+      }
     } catch (_) {}
   }
 
@@ -10742,4 +11092,257 @@ class _FlyingTextState extends State<_FlyingText> {
       child: content,
     );
   }
+}
+
+/// 生成 libmpv 运行时音视频同步与缓冲配置：
+/// - 显式关闭 `osd-level`（替代 Android 下报错的 `osc`）与 `cache-on-disk`（消除 lavf 磁盘缓存报错）；
+/// - 本地缓存文件关闭网络 stream cache；
+/// - Android 提高 `audio-buffer` 至 0.5s 并固定 `video-sync=audio` + `framedrop=vo` + `audio-fallback-to-null=yes`，
+///   抑制 OpenSL ES 频繁 underrun 与音画漂移。
+@visibleForTesting
+Map<String, String> buildMpvRuntimeProperties({
+  required bool isLive,
+  required bool isLocalFile,
+  required bool isAndroid,
+}) {
+  return <String, String>{
+    'osd-level': '0',
+    'cache-on-disk': 'no',
+    'cache': isLocalFile ? 'no' : 'yes',
+    'demuxer-readahead-secs': isLive ? '3' : '20',
+    'video-sync': 'audio',
+    'framedrop': 'vo',
+    'hr-seek-framedrop': 'yes',
+    'initial-audio-sync': 'yes',
+    'audio-fallback-to-null': 'yes',
+    if (isAndroid) ...{
+      'audio-buffer': '0.5',
+      'vd-lavc-dr': 'yes',
+    },
+  };
+}
+
+/// 判断一条 libmpv 日志是否需要落盘：仅放行 warn/error/fatal，并过滤已知无害噪音。
+@visibleForTesting
+bool shouldLogMpvEntry({
+  required String level,
+  required String prefix,
+  required String text,
+}) {
+  final lv = level.trim().toLowerCase();
+  if (lv != 'warn' && lv != 'error' && lv != 'fatal') return false;
+  final body = text.trim();
+  if (body.isEmpty) return false;
+  if (body.contains('_setProperty(osc')) return false;
+  if (prefix == 'playlist' && body.contains('Reading plaintext playlist')) {
+    return false;
+  }
+  return true;
+}
+
+/// mpv 高频同类日志指纹限频器，避免瞬时 underrun/aimagereader 风暴高频写盘拖慢播放。
+@visibleForTesting
+class MpvLogRateLimiter {
+  MpvLogRateLimiter({this.window = const Duration(seconds: 10)});
+
+  final Duration window;
+  final Map<String, DateTime> _lastLoggedAt = {};
+  final Map<String, int> _suppressed = {};
+
+  String? formatIfAllowed(String message, {DateTime? now}) {
+    final ts = now ?? DateTime.now();
+    final last = _lastLoggedAt[message];
+    if (last != null && ts.difference(last) < window) {
+      _suppressed[message] = (_suppressed[message] ?? 0) + 1;
+      return null;
+    }
+    final skipped = _suppressed.remove(message) ?? 0;
+    _lastLoggedAt[message] = ts;
+    if (_lastLoggedAt.length > 64) {
+      _lastLoggedAt.removeWhere((_, v) => ts.difference(v) > window * 3);
+    }
+    return skipped > 0 ? '$message (suppressed x$skipped)' : message;
+  }
+}
+
+/// 解析当前生效的竖屏视频状态：切集/加载过渡期间沿用上一次有效视频方向，
+/// 避免红果短剧下一集瞬间塌陷成 16:9 矮高度导致下方聊天栏上跳。
+@visibleForTesting
+bool resolveEffectiveVideoVertical({
+  required bool initialized,
+  required double currentAspectRatio,
+  required double? lastValidAspectRatio,
+  required bool lastValidVertical,
+  required bool isSwitchingOrLoading,
+  String pendingSourceKey = '',
+}) {
+  if (initialized && currentAspectRatio > 0) {
+    return currentAspectRatio < 0.85;
+  }
+  if (isSwitchingOrLoading) {
+    if (lastValidAspectRatio != null && lastValidAspectRatio > 0) {
+      return lastValidVertical;
+    }
+    if (pendingSourceKey.startsWith('hongguo:')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// 解析当前生效的视频宽高比：切集加载期间沿用上一次有效宽高比占位。
+@visibleForTesting
+double resolveEffectiveAspectRatio({
+  required bool initialized,
+  required double currentAspectRatio,
+  required double? lastValidAspectRatio,
+  required bool isSwitchingOrLoading,
+  String pendingSourceKey = '',
+}) {
+  if (initialized && currentAspectRatio > 0) {
+    return currentAspectRatio;
+  }
+  if (isSwitchingOrLoading) {
+    if (lastValidAspectRatio != null && lastValidAspectRatio > 0) {
+      return lastValidAspectRatio;
+    }
+    if (pendingSourceKey.startsWith('hongguo:')) {
+      return 9 / 16;
+    }
+  }
+  return 16 / 9;
+}
+
+bool _isSystemMessageRecord(Map<String, dynamic> m) {
+  final kind = (m['type'] ?? m['channel'] ?? '').toString().toLowerCase();
+  if (kind == 'announcement' || kind == 'system' || kind == 'notice') {
+    return true;
+  }
+  final from = (m['from'] ?? m['username'] ?? m['sender'] ?? '')
+      .toString()
+      .toLowerCase();
+  if (from == 'system' || from == 'server') return true;
+  final text = (m['text'] ?? '').toString();
+  return text.contains('已进入当前房间') || text.contains('已离开当前房间');
+}
+
+DateTime? _parseMessageTime(Map<String, dynamic> m) {
+  final raw = (m['timestamp'] ?? m['createdAt'] ?? m['time'] ?? '').toString();
+  if (raw.isEmpty) return null;
+  return DateTime.tryParse(raw);
+}
+
+/// 合并聊天流与全屏弹幕流，保证全屏发送与接收的弹幕都稳定同步进聊天栏（不重、不漏）：
+/// - 按 id 严格去重，连发两条相同内容/表情（不同 id）不会被误吞；
+/// - 仅在匹配到未配对的普通聊天消息（竖屏双发 chat-message + danmaku，4 秒内同人同内容）时去重；
+/// - 过滤系统进出房/超管公告，不污染聊天记录。
+@visibleForTesting
+List<Map<String, dynamic>> mergeChatAndDanmakuMessages({
+  required List<Map<String, dynamic>> chatMessages,
+  required List<Map<String, dynamic>> danmakuMessages,
+  List<Map<String, dynamic>> localSyncedDanmaku = const [],
+}) {
+  final merged = <Map<String, dynamic>>[];
+  final seenIds = <String>{};
+
+  for (final c in chatMessages) {
+    final id = (c['id'] ?? c['messageId'] ?? c['msgId'] ?? '').toString();
+    if (id.isNotEmpty && !seenIds.add(id)) continue;
+    merged.add(c);
+  }
+
+  // 记录已与某条弹幕配对过的普通 chat 索引（竖屏双发一对一消重，防止误吞连发）
+  final matchedNonDanmakuChatIndices = <int>{};
+  final candidates = <Map<String, dynamic>>[
+    ...danmakuMessages,
+    ...localSyncedDanmaku,
+  ];
+  final extraDanmaku = <Map<String, dynamic>>[];
+
+  for (final d in candidates) {
+    if (_isSystemMessageRecord(d)) continue;
+    final text = (d['text'] ?? '').toString().trim();
+    final imageUrl = (d['imageUrl'] ?? '').toString().trim();
+    if (text.isEmpty && imageUrl.isEmpty) continue;
+
+    final id = (d['id'] ?? d['messageId'] ?? d['msgId'] ?? '').toString();
+    if (id.isNotEmpty && seenIds.contains(id)) continue;
+
+    final from = (d['from'] ?? d['username'] ?? d['sender'] ?? '').toString();
+    final dTime = _parseMessageTime(d);
+
+    // 仅与尚未配对的普通聊天消息（非 danmaku 通道）做双发消重
+    var matchedDualSend = false;
+    for (var i = 0; i < merged.length; i++) {
+      if (matchedNonDanmakuChatIndices.contains(i)) continue;
+      final c = merged[i];
+      final cKind = (c['type'] ?? '').toString().toLowerCase();
+      final cChan = (c['channel'] ?? '').toString().toLowerCase();
+      if (cKind == 'danmaku' || cChan == 'danmaku') continue;
+
+      final cText = (c['text'] ?? '').toString().trim();
+      final cImg = (c['imageUrl'] ?? '').toString().trim();
+      final cFrom = (c['from'] ?? c['username'] ?? c['sender'] ?? '').toString();
+      if (cText != text || cImg != imageUrl || cFrom != from) continue;
+
+      final cTime = _parseMessageTime(c);
+      if (dTime != null && cTime != null) {
+        if (dTime.difference(cTime).inSeconds.abs() <= 4) {
+          matchedNonDanmakuChatIndices.add(i);
+          matchedDualSend = true;
+          break;
+        }
+      } else if (id.isEmpty) {
+        // 无时间戳且无 id 时按同内容双发处理，防止本地回退重复
+        matchedNonDanmakuChatIndices.add(i);
+        matchedDualSend = true;
+        break;
+      }
+    }
+    if (matchedDualSend) continue;
+
+    // 避免同一条无 id 的本地回退重复加入
+    if (id.isEmpty) {
+      final dupExtra = extraDanmaku.any((e) {
+        final eText = (e['text'] ?? '').toString().trim();
+        final eImg = (e['imageUrl'] ?? '').toString().trim();
+        final eFrom =
+            (e['from'] ?? e['username'] ?? e['sender'] ?? '').toString();
+        if (eText != text || eImg != imageUrl || eFrom != from) return false;
+        final eTime = _parseMessageTime(e);
+        if (dTime == null || eTime == null) return true;
+        return dTime.difference(eTime).inSeconds.abs() <= 2;
+      });
+      if (dupExtra) continue;
+    } else {
+      seenIds.add(id);
+    }
+
+    extraDanmaku.add({
+      ...d,
+      'channel': 'danmaku',
+    });
+  }
+
+  if (extraDanmaku.isEmpty) return merged;
+
+  final result = List<Map<String, dynamic>>.from(merged);
+  for (final item in extraDanmaku) {
+    final t = _parseMessageTime(item);
+    if (t == null) {
+      result.add(item);
+      continue;
+    }
+    var insertAt = result.length;
+    for (var i = result.length - 1; i >= 0; i--) {
+      final ct = _parseMessageTime(result[i]);
+      if (ct == null || !t.isBefore(ct)) {
+        insertAt = i + 1;
+        break;
+      }
+      insertAt = i;
+    }
+    result.insert(insertAt, item);
+  }
+  return result;
 }

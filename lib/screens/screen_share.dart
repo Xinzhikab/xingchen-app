@@ -613,7 +613,7 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                   _buildSharingSettingsGroup(v, accent),
                 ],
 
-                // 画质策略选择（超清 1080p / 高清 60帧 / 极速 60帧；共享端与观看端均可实时切换）
+                // 画质策略选择（高清 720p / 均衡 / 高帧；共享端与观看端均可实时切换）
                 const SizedBox(height: 10),
                 _QualityModeCard(
                   mode: v.screenQualityMode,
@@ -2116,18 +2116,18 @@ class _QualityModeCard extends StatelessWidget {
   String get _hint {
     switch (mode) {
       case ScreenShareQualityMode.resolution:
-        return '1080p 硬编 H.264 High · 4.8 Mbps · 30fps，文字锐利细节清晰';
+        return '720p · 2.4 Mbps · 18fps，文字锐利细节清晰';
       case ScreenShareQualityMode.balanced:
-        return '720p 硬编 H.264 High · 3.5 Mbps · 30fps，推荐清晰流畅不卡机';
+        return '640p · 1.8 Mbps · 24fps，兼顾清晰度与流畅度';
       case ScreenShareQualityMode.framerate:
-        return '540p 硬编 H.264 High · 2.4 Mbps · 45fps，轻负载低延迟抗弱网';
+        return '480p · 1.4 Mbps · 30fps，轻负载低延迟抗弱网';
     }
   }
 
   @override
   Widget build(BuildContext context) {
     const items = [
-      (ScreenShareQualityMode.resolution, '超清 1080p'),
+      (ScreenShareQualityMode.resolution, '高清 720p'),
       (ScreenShareQualityMode.balanced, '高清流畅'),
       (ScreenShareQualityMode.framerate, '极速高帧'),
     ];

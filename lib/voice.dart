@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'session.dart';
@@ -70,9 +71,43 @@ class VoicePeer {
 ///
 /// 拓扑：两人之间一条 PeerConnection，音频点对点直连，
 /// 服务端只转发信令、不中转音频。
-class VoiceService extends ChangeNotifier {
+class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
   VoiceService._();
   static final VoiceService I = VoiceService._();
+
+  static final mixedAudioConfiguration = AndroidAudioConfiguration(
+    manageAudioFocus: false,
+    androidAudioMode: AndroidAudioMode.normal,
+    androidAudioStreamType: AndroidAudioStreamType.music,
+    androidAudioAttributesUsageType: AndroidAudioAttributesUsageType.media,
+    androidAudioAttributesContentType: AndroidAudioAttributesContentType.speech,
+    forceHandleAudioRouting: false,
+  );
+
+  static ({int edge, int fps, int bitrate}) videoLimits(ScreenShareQualityMode? mode) =>
+      switch (mode) {
+        null => (edge: 360, fps: 15, bitrate: 480000),
+        ScreenShareQualityMode.resolution => (edge: 720, fps: 18, bitrate: 2400000),
+        ScreenShareQualityMode.balanced => (edge: 640, fps: 24, bitrate: 1800000),
+        ScreenShareQualityMode.framerate => (edge: 480, fps: 30, bitrate: 1400000),
+      };
+
+  bool _background = false;
+  bool _nativeCaptureLimited = false;
+  int _cameraGeneration = 0;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      _background = true;
+      _cameraGeneration++;
+      _stopFpsStatsMonitor();
+      if (localVideoEnabled) unawaited(setLocalVideo(false));
+    } else if (state == AppLifecycleState.resumed) {
+      _background = false;
+      if (remoteScreenSharing) _startFpsStatsMonitor();
+    }
+  }
 
   /// 公网 STUN 打洞。没有 TURN，对称 NAT 下会连不上，
   /// 这种情况 UI 如实显示「连接中」而不是假装通了。
@@ -124,7 +159,7 @@ class VoiceService extends ChangeNotifier {
   bool remoteSystemAudioMuted = false;
   /// 本端手机内录实时信号状态：'idle' | 'streaming' | 'silent' | 'silenced'
   String systemAudioSignalState = 'idle';
-  /// 默认「高清流畅」(720p · 30fps · 3.5Mbps · 锁分辨率防卡顿)
+  /// 默认使用兼顾帧率与分辨率的均衡档。
   ScreenShareQualityMode screenQualityMode = ScreenShareQualityMode.balanced;
   /// 方案 A 双独立音量控制：观看方独立调节对方人声与共享视频声音（均走媒体通道，不降蓝牙音质）
   double remoteVoiceGain = 1.0;
@@ -272,6 +307,7 @@ class VoiceService extends ChangeNotifier {
     _bindScreenShareNativeCallbacks();
     if (!_listeningSession) {
       _listeningSession = true;
+      WidgetsBinding.instance.addObserver(this);
       AppSession.I.addListener(bind);
     }
     final s = AppSession.I.socket;
@@ -430,9 +466,8 @@ class VoiceService extends ChangeNotifier {
         lastMessage = '没有麦克风权限，无法加入语音';
         return;
       }
-      // 方案 B：人声走通话通道（STREAM_VOICE_CALL），开启扬声器外放避免默认走听筒
       try {
-        await Helper.setSpeakerphoneOn(true);
+        await _routeCallAudio();
       } catch (e) {
         Log.i('voice', 'speakerphone failed: $e');
       }
@@ -612,7 +647,7 @@ class VoiceService extends ChangeNotifier {
       return false;
     }
     try {
-      await Helper.setSpeakerphoneOn(true);
+      await _routeCallAudio();
     } catch (_) {}
 
     final target = partnerUsername.trim();
@@ -704,7 +739,7 @@ class VoiceService extends ChangeNotifier {
           return;
         }
         try {
-          await Helper.setSpeakerphoneOn(true);
+          await _routeCallAudio();
         } catch (_) {}
         if (acceptVideo) {
           // 必须在回传 accepted=true 之前打开前置摄像头，否则对端 offer 先到、
@@ -778,6 +813,8 @@ class VoiceService extends ChangeNotifier {
   }
 
   Future<bool> _setLocalVideoImpl(bool enabled, {bool renegotiate = true}) async {
+    final generation = _cameraGeneration;
+    if (enabled && _background) return false;
     await ensureRenderers();
     if (!enabled) {
       for (final entry in _pcs.entries) {
@@ -816,6 +853,7 @@ class VoiceService extends ChangeNotifier {
           await pc.addTrack(track, _localVideoStream!);
           if (renegotiate) unawaited(_callPeer(entry.key));
         }
+        await _applyVideoSenderParams(pc);
         _sendDcJson(entry.key, {'type': 'video-state', 'enabled': true});
       }
       notifyListeners();
@@ -824,11 +862,7 @@ class VoiceService extends ChangeNotifier {
 
     // 开启前置摄像头（若正在共享屏幕则先停掉屏幕共享）
     if (localScreenSharing) {
-      localScreenSharing = false;
-      for (final sid in _pcs.keys) {
-        _sendDcJson(sid, {'type': 'screen-state', 'enabled': false});
-      }
-      await _stopScreenShareNativeService();
+      await stopScreenShare(renegotiate: false);
     }
     // 若尚未加入语音，至少先拿麦克风
     await _ensureLocalStream();
@@ -838,15 +872,15 @@ class VoiceService extends ChangeNotifier {
         'audio': false,
         'video': {
           'facingMode': cameraFront ? 'user' : 'environment',
-          'width': {'ideal': 480},
-          'height': {'ideal': 640},
-          'frameRate': {'ideal': 15},
+          'width': 640,
+          'height': videoLimits(null).edge,
+          'frameRate': videoLimits(null).fps,
         },
       });
       _localVideoStream = stream;
       localRenderer.srcObject = stream;
       final vTracks = stream.getVideoTracks();
-      if (vTracks.isEmpty) {
+      if (vTracks.isEmpty || generation != _cameraGeneration || _background) {
         await _disposeLocalVideoStream();
         return false;
       }
@@ -866,7 +900,12 @@ class VoiceService extends ChangeNotifier {
         } else {
           await pc.addTrack(track, stream);
         }
+        await _applyVideoSenderParams(pc);
         _sendDcJson(entry.key, {'type': 'video-state', 'enabled': true});
+      }
+      if (generation != _cameraGeneration || _background) {
+        await _disposeLocalVideoStream();
+        return false;
       }
       localVideoEnabled = true;
       notifyListeners();
@@ -878,6 +917,7 @@ class VoiceService extends ChangeNotifier {
       Log.i('voice', 'local video enabled (front=$cameraFront)');
       return true;
     } catch (e) {
+      await _disposeLocalVideoStream();
       Log.i('voice', 'open camera failed: $e');
       lastMessage = '打开摄像头失败，请检查相机权限';
       localVideoEnabled = false;
@@ -1046,7 +1086,7 @@ class VoiceService extends ChangeNotifier {
             await pc.addTrack(track, stream);
           }
         }
-        await _applyScreenSenderParams(pc);
+        await _applyVideoSenderParams(pc);
         _sendDcJson(entry.key, {
           'type': 'screen-state',
           'enabled': true,
@@ -1226,7 +1266,7 @@ class VoiceService extends ChangeNotifier {
   static String screenQualityLabel(ScreenShareQualityMode mode) {
     switch (mode) {
       case ScreenShareQualityMode.resolution:
-        return '超清 1080p';
+        return '高清 720p';
       case ScreenShareQualityMode.balanced:
         return '高清流畅';
       case ScreenShareQualityMode.framerate:
@@ -1252,7 +1292,7 @@ class VoiceService extends ChangeNotifier {
     if (localScreenSharing) {
       await _applyNativeCaptureQuality();
       for (final entry in _pcs.entries) {
-        await _applyScreenSenderParams(entry.value);
+        await _applyVideoSenderParams(entry.value);
         _sendDcJson(entry.key, {
           'type': 'screen-quality-state',
           'mode': mode.name,
@@ -1275,26 +1315,15 @@ class VoiceService extends ChangeNotifier {
 
   /// 物理调整 Android 屏幕采集分辨率（锁定 OrientationAwareScreenCapturer.width/height，防止回弹 2K 掉帧）
   Future<void> _applyNativeCaptureQuality() async {
+    _nativeCaptureLimited = false;
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
-    final int maxShortEdge;
-    final int fps;
-    switch (screenQualityMode) {
-      case ScreenShareQualityMode.resolution:
-        maxShortEdge = 1080;
-        fps = 30;
-      case ScreenShareQualityMode.balanced:
-        maxShortEdge = 720;
-        fps = 30;
-      case ScreenShareQualityMode.framerate:
-        maxShortEdge = 540;
-        fps = 45;
-    }
+    final limits = videoLimits(screenQualityMode);
     try {
-      await _screenShareCh.invokeMethod<bool>('setCaptureQuality', {
+      _nativeCaptureLimited = await _screenShareCh.invokeMethod<bool>('setCaptureQuality', {
         'trackId': _screenTrackId,
-        'maxShortEdge': maxShortEdge,
-        'fps': fps,
-      });
+        'maxShortEdge': limits.edge,
+        'fps': limits.fps,
+      }) == true;
     } catch (_) {}
   }
 
@@ -1347,6 +1376,7 @@ class VoiceService extends ChangeNotifier {
     _lastJbDelaySec = 0.0;
     _lastJbEmitted = 0;
     _lastAudioTargetDelayMs = 120;
+    if (_background) return;
     _fpsStatsTimer = Timer.periodic(const Duration(milliseconds: 1500), (_) async {
       if (!remoteScreenSharing || _pcs.isEmpty) {
         _stopFpsStatsMonitor();
@@ -1773,34 +1803,21 @@ class VoiceService extends ChangeNotifier {
     }
   }
 
-  Future<void> _applyScreenSenderParams(RTCPeerConnection pc) async {
+  Future<void> _applyVideoSenderParams(RTCPeerConnection pc) async {
     try {
       final senders = await pc.getSenders();
       for (final sender in senders) {
         if (sender.track?.kind != 'video') continue;
         final params = sender.parameters;
-        final double scaleDown;
-        final int targetMaxBitrate;
-        final int targetMaxFps;
-        switch (screenQualityMode) {
-          case ScreenShareQualityMode.resolution:
-            params.degradationPreference =
-                RTCDegradationPreference.MAINTAIN_RESOLUTION;
-            scaleDown = 1.0;
-            targetMaxBitrate = 4800000;
-            targetMaxFps = 30;
-          case ScreenShareQualityMode.balanced:
-            params.degradationPreference =
-                RTCDegradationPreference.MAINTAIN_RESOLUTION;
-            scaleDown = 1.0;
-            targetMaxBitrate = 3500000;
-            targetMaxFps = 30;
-          case ScreenShareQualityMode.framerate:
-            params.degradationPreference = RTCDegradationPreference.BALANCED;
-            scaleDown = 1.0;
-            targetMaxBitrate = 2400000;
-            targetMaxFps = 45;
-        }
+        final limits = videoLimits(localScreenSharing ? screenQualityMode : null);
+        // Some plugin versions cannot resize the projection through the native bridge.
+        final scaleDown = localScreenSharing && !_nativeCaptureLimited ? 2.0 : 1.0;
+        final targetMaxBitrate = limits.bitrate;
+        final targetMaxFps = limits.fps;
+        params.degradationPreference = localScreenSharing &&
+                screenQualityMode == ScreenShareQualityMode.resolution
+            ? RTCDegradationPreference.MAINTAIN_RESOLUTION
+            : RTCDegradationPreference.BALANCED;
         final encodings = params.encodings;
         if (encodings != null && encodings.isNotEmpty) {
           for (final enc in encodings) {
@@ -1823,6 +1840,7 @@ class VoiceService extends ChangeNotifier {
           'sender params applied: mode=${screenQualityMode.name} scale=$scaleDown bitrate=$targetMaxBitrate fps=$targetMaxFps',
         );
       }
+      if (!localScreenSharing) return;
       // 借鉴 Piik configureAudioSender：显式拉升 Opus 音频发送码率至 128kbps，避免停留在 32kbps 电话上限
       for (final sender in senders) {
         if (sender.track?.kind != 'audio') continue;
@@ -2119,9 +2137,18 @@ class VoiceService extends ChangeNotifier {
   // ============================================================
   //  WebRTC 内部
   // ============================================================
+  Future<void> _routeCallAudio() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      await Helper.setSpeakerphoneOn(true);
+    }
+  }
+
   Future<bool> _ensureLocalStream() async {
     if (_localStream != null) return true;
     try {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        await Helper.setAndroidAudioConfiguration(mixedAudioConfiguration);
+      }
       _localStream = await navigator.mediaDevices.getUserMedia({
         'audio': {
           'echoCancellation': true,
@@ -2204,6 +2231,7 @@ class VoiceService extends ChangeNotifier {
     if (localVideo != null) {
       for (final track in localVideo.getVideoTracks()) {
         await pc.addTrack(track, localVideo);
+        await _applyVideoSenderParams(pc);
       }
     } else if (preAddVideo) {
       // 预先占位 video transceiver，锁定统一 m-line 顺序 [audio, video, application]，
@@ -2311,8 +2339,10 @@ class VoiceService extends ChangeNotifier {
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _disconnectTimers.remove(socketId)?.cancel();
         if (p != null) p.connected = true;
+        if (localVideoEnabled || localScreenSharing) {
+          unawaited(_applyVideoSenderParams(pc));
+        }
         if (localScreenSharing) {
-          unawaited(_applyScreenSenderParams(pc));
           unawaited(_syncRemoteControlState());
         }
         notifyListeners();
@@ -2713,12 +2743,7 @@ class VoiceService extends ChangeNotifier {
       final offer = RTCSessionDescription(
         boostOpusAudioSdp(
           preferH264VideoSdp(
-            boostScreenShareSdp(
-              rawOffer.sdp ?? '',
-              startBitrate: 2500,
-              minBitrate: 1200,
-              maxBitrate: 5500,
-            ),
+            rawOffer.sdp ?? '',
           ),
         ),
         rawOffer.type,
@@ -2787,17 +2812,9 @@ class VoiceService extends ChangeNotifier {
             }
           }
         }
-        // 关键修复：libWebRTC 仅从「远端 SDP (setRemoteDescription)」读取 x-google-start-bitrate /
-        // x-google-min-bitrate！此前只改本地 SDP 导致硬件编码器默认以 300kbps 起步并在 300ms 内被
-        // QualityScaler 压扁到 360p。这里同时对远端 SDP 注入高起步码率与 High Profile 优先。
         final remoteSdp = boostOpusAudioSdp(
           preferH264VideoSdp(
-            boostScreenShareSdp(
-              sdp,
-              startBitrate: 2500,
-              minBitrate: 1200,
-              maxBitrate: 5500,
-            ),
+            sdp,
           ),
         );
         try {
@@ -2842,12 +2859,7 @@ class VoiceService extends ChangeNotifier {
           final answer = RTCSessionDescription(
             boostOpusAudioSdp(
               preferH264VideoSdp(
-                boostScreenShareSdp(
-                  rawAnswer.sdp ?? '',
-                  startBitrate: 2500,
-                  minBitrate: 1200,
-                  maxBitrate: 5500,
-                ),
+                rawAnswer.sdp ?? '',
               ),
             ),
             rawAnswer.type,
@@ -2919,6 +2931,9 @@ class VoiceService extends ChangeNotifier {
     _remoteStreams.remove(socketId);
     peers.remove(socketId);
     if (peers.isEmpty) {
+      _cameraGeneration++;
+      _stopFpsStatsMonitor();
+      if (localVideoEnabled) unawaited(setLocalVideo(false, renegotiate: false));
       remoteVideoEnabled = false;
       remoteScreenSharing = false;
       remoteScreenSharerName = '';
@@ -2934,6 +2949,8 @@ class VoiceService extends ChangeNotifier {
   }
 
   Future<void> _teardown() async {
+    _cameraGeneration++;
+    await _videoOpLock;
     _setVideoInviteOutgoing(false);
     await _stopLocalSystemAudioCapture();
     await _stopRemoteAudioPlayback();

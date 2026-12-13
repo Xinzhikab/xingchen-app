@@ -1,0 +1,533 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+
+import 'package:sw_app/player/video_scale_mode.dart';
+import 'package:sw_app/screens/player/player_page.dart';
+import 'package:sw_app/screens/room.dart';
+
+void main() {
+  group('Fix 1: mpv runtime config & log noise reduction', () {
+    test('buildMpvRuntimeProperties configures Android audio buffer & disables disk cache', () {
+      final vodProps = buildMpvRuntimeProperties(
+        isLive: false,
+        isLocalFile: false,
+        isAndroid: true,
+      );
+      expect(vodProps['osd-level'], '0');
+      expect(vodProps['cache-on-disk'], 'no');
+      expect(vodProps['cache'], 'yes');
+      expect(vodProps['demuxer-readahead-secs'], '20');
+      expect(vodProps['video-sync'], 'audio');
+      expect(vodProps['framedrop'], 'vo');
+      expect(vodProps['audio-fallback-to-null'], 'yes');
+      expect(vodProps['audio-buffer'], '0.5');
+
+      final localProps = buildMpvRuntimeProperties(
+        isLive: false,
+        isLocalFile: true,
+        isAndroid: true,
+      );
+      expect(localProps['cache'], 'no');
+      expect(localProps['cache-on-disk'], 'no');
+
+      final liveProps = buildMpvRuntimeProperties(
+        isLive: true,
+        isLocalFile: false,
+        isAndroid: false,
+      );
+      expect(liveProps['demuxer-readahead-secs'], '3');
+      expect(liveProps.containsKey('audio-buffer'), isFalse);
+    });
+
+    test('shouldLogMpvEntry drops verbose logs & harmless noise while keeping real warnings', () {
+      expect(
+        shouldLogMpvEntry(level: 'v', prefix: 'cplayer', text: 'starting audio playback'),
+        isFalse,
+      );
+      expect(
+        shouldLogMpvEntry(level: 'info', prefix: 'cplayer', text: 'AO: [opensles]'),
+        isFalse,
+      );
+      expect(
+        shouldLogMpvEntry(
+          level: 'error',
+          prefix: 'media_kit',
+          text: 'error: property not found _setProperty(osc, 1)',
+        ),
+        isFalse,
+      );
+      expect(
+        shouldLogMpvEntry(
+          level: 'warn',
+          prefix: 'playlist',
+          text: 'Reading plaintext playlist.',
+        ),
+        isFalse,
+      );
+      expect(
+        shouldLogMpvEntry(
+          level: 'warn',
+          prefix: 'cplayer',
+          text: 'Audio device underrun detected.',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldLogMpvEntry(
+          level: 'warn',
+          prefix: 'cplayer',
+          text: 'Audio/Video desynchronisation detected!',
+        ),
+        isTrue,
+      );
+    });
+
+    test('MpvLogRateLimiter suppresses burst duplicates and reports skipped count after window', () {
+      final limiter = MpvLogRateLimiter(window: const Duration(seconds: 10));
+      final t0 = DateTime(2026, 12, 13, 12, 0, 0);
+
+      expect(
+        limiter.formatIfAllowed('warn/cplayer: Audio device underrun detected.', now: t0),
+        'warn/cplayer: Audio device underrun detected.',
+      );
+      expect(
+        limiter.formatIfAllowed(
+          'warn/cplayer: Audio device underrun detected.',
+          now: t0.add(const Duration(seconds: 1)),
+        ),
+        isNull,
+      );
+      expect(
+        limiter.formatIfAllowed(
+          'warn/cplayer: Audio device underrun detected.',
+          now: t0.add(const Duration(seconds: 5)),
+        ),
+        isNull,
+      );
+      expect(
+        limiter.formatIfAllowed(
+          'warn/cplayer: Audio device underrun detected.',
+          now: t0.add(const Duration(seconds: 11)),
+        ),
+        'warn/cplayer: Audio device underrun detected. (suppressed x2)',
+      );
+    });
+  });
+
+  group('Fix 2: episode switch preserves portrait player height', () {
+    test('retains previous vertical aspect ratio while loading next Hongguo episode', () {
+      const portraitAr = 1080 / 1920;
+
+      expect(
+        resolveEffectiveVideoVertical(
+          initialized: false,
+          currentAspectRatio: 0,
+          lastValidAspectRatio: portraitAr,
+          lastValidVertical: true,
+          isSwitchingOrLoading: true,
+          pendingSourceKey: 'hongguo:7677983203776285721',
+        ),
+        isTrue,
+      );
+      expect(
+        resolveEffectiveAspectRatio(
+          initialized: false,
+          currentAspectRatio: 0,
+          lastValidAspectRatio: portraitAr,
+          isSwitchingOrLoading: true,
+          pendingSourceKey: 'hongguo:7677983203776285721',
+        ),
+        closeTo(portraitAr, 0.0001),
+      );
+    });
+
+    test('defaults first Hongguo episode to portrait before metadata arrives', () {
+      expect(
+        resolveEffectiveVideoVertical(
+          initialized: false,
+          currentAspectRatio: 0,
+          lastValidAspectRatio: null,
+          lastValidVertical: false,
+          isSwitchingOrLoading: true,
+          pendingSourceKey: 'hongguo:999',
+        ),
+        isTrue,
+      );
+      expect(
+        resolveEffectiveAspectRatio(
+          initialized: false,
+          currentAspectRatio: 0,
+          lastValidAspectRatio: null,
+          isSwitchingOrLoading: true,
+          pendingSourceKey: 'hongguo:999',
+        ),
+        closeTo(9 / 16, 0.0001),
+      );
+    });
+
+    test('switches cleanly once new landscape video initializes', () {
+      const landscapeAr = 1920 / 1080;
+
+      expect(
+        resolveEffectiveVideoVertical(
+          initialized: true,
+          currentAspectRatio: landscapeAr,
+          lastValidAspectRatio: 9 / 16,
+          lastValidVertical: true,
+          isSwitchingOrLoading: false,
+        ),
+        isFalse,
+      );
+      expect(
+        resolveEffectiveAspectRatio(
+          initialized: true,
+          currentAspectRatio: landscapeAr,
+          lastValidAspectRatio: 9 / 16,
+          isSwitchingOrLoading: false,
+        ),
+        closeTo(landscapeAr, 0.0001),
+      );
+    });
+  });
+
+  group('Fix 3: chat stays pinned on sticker expansion & viewport shrink without interrupting history', () {
+    testWidgets('re-pins to bottom when sticker grows asynchronously and respects user scroll up', (tester) async {
+      final controller = ScrollController();
+      var pinned = true;
+      var dragging = false;
+      var stickerHeight = 160.0;
+      var viewportHeight = 400.0;
+      late StateSetter setHostState;
+
+      void schedulePin() {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!controller.hasClients || !pinned || dragging) return;
+          final max = controller.position.maxScrollExtent;
+          if ((controller.offset - max).abs() > 1.0) {
+            controller.jumpTo(max);
+          }
+        });
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                setHostState = setState;
+                return SizedBox(
+                  height: viewportHeight,
+                  child: NotificationListener<ScrollMetricsNotification>(
+                    onNotification: (n) {
+                      if (pinned && !dragging && n.metrics.pixels < n.metrics.maxScrollExtent - 1.0) {
+                        schedulePin();
+                      }
+                      return false;
+                    },
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: (n) {
+                        final nearBottom = n.metrics.pixels >= n.metrics.maxScrollExtent - 60;
+                        if (n is ScrollStartNotification) {
+                          dragging = n.dragDetails != null;
+                        } else if (n is ScrollUpdateNotification) {
+                          if (n.dragDetails != null) {
+                            dragging = true;
+                            pinned = nearBottom;
+                          } else if (nearBottom) {
+                            pinned = true;
+                          }
+                        } else if (n is UserScrollNotification) {
+                          if (n.direction == ScrollDirection.forward) {
+                            pinned = false;
+                          } else if (n.direction == ScrollDirection.idle) {
+                            dragging = false;
+                            if (nearBottom) pinned = true;
+                          }
+                        } else if (n is ScrollEndNotification) {
+                          dragging = false;
+                          if (nearBottom) pinned = true;
+                        }
+                        return false;
+                      },
+                      child: ListView.builder(
+                        controller: controller,
+                        itemCount: 21,
+                        itemBuilder: (_, i) {
+                          if (i == 20) {
+                            return SizedBox(height: stickerHeight, child: const Text('sticker'));
+                          }
+                          return SizedBox(height: 50, child: Text('msg $i'));
+                        },
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+
+      // Start pinned at the bottom.
+      controller.jumpTo(controller.position.maxScrollExtent);
+      await tester.pump();
+      expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1.0));
+
+      // Sticker decodes asynchronously and expands from 160px -> 260px.
+      setHostState(() => stickerHeight = 260.0);
+      await tester.pump();
+      await tester.pump();
+      expect(pinned, isTrue);
+      expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1.0));
+
+      // Viewport shrinks (e.g. player switches height) while pinned: stays pinned at bottom.
+      setHostState(() => viewportHeight = 260.0);
+      await tester.pump();
+      await tester.pump();
+      expect(pinned, isTrue);
+      expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1.0));
+
+      // User scrolls up to read older history -> should unpin and NOT get yanked down.
+      await tester.drag(find.byType(ListView), const Offset(0, 300));
+      await tester.pumpAndSettle();
+      expect(pinned, isFalse);
+      final userOffset = controller.offset;
+      expect(userOffset, lessThan(controller.position.maxScrollExtent - 80));
+
+      setHostState(() => stickerHeight = 300.0);
+      await tester.pump();
+      await tester.pump();
+      expect(controller.offset, closeTo(userOffset, 1.0));
+
+      controller.dispose();
+    });
+  });
+
+  group('Fix 4: fullscreen danmaku & chat strict sync', () {
+    test('merges missing fullscreen danmaku & local acks without duplicating portrait dual-sends', () {
+      final chat = <Map<String, dynamic>>[
+        {
+          'id': 'c1',
+          'type': 'text',
+          'channel': 'public',
+          'from': 'Xin',
+          'text': '竖屏发的消息',
+          'timestamp': '2026-12-10T16:46:10.000Z',
+        },
+        {
+          'id': 'd1',
+          'type': 'danmaku',
+          'channel': 'danmaku',
+          'from': 'yechen',
+          'text': '神作！',
+          'timestamp': '2026-12-10T16:46:38.000Z',
+        },
+      ];
+
+      final danmaku = <Map<String, dynamic>>[
+        // 系统公告应过滤
+        {
+          'id': 'sys1',
+          'type': 'announcement',
+          'channel': 'danmaku',
+          'from': 'Xin',
+          'text': '超级管理员已进入当前房间',
+          'timestamp': '2026-12-10T16:46:00.000Z',
+        },
+        // 竖屏双发对应的弹幕副本（与 c1 同人同文案 1 秒内），应消重不重复
+        {
+          'id': 'dm_dup_of_c1',
+          'type': 'danmaku',
+          'channel': 'danmaku',
+          'from': 'Xin',
+          'text': '竖屏发的消息',
+          'timestamp': '2026-12-10T16:46:11.000Z',
+        },
+        // 已镜像到 chat 的弹幕（同 id=d1），不重复
+        {
+          'id': 'd1',
+          'type': 'danmaku',
+          'channel': 'danmaku',
+          'from': 'yechen',
+          'text': '神作！',
+          'timestamp': '2026-12-10T16:46:38.000Z',
+        },
+        // 全屏 1 秒内连发第二条相同文案（不同 id），不能被误吞！
+        {
+          'id': 'd2',
+          'type': 'danmaku',
+          'channel': 'danmaku',
+          'from': 'yechen',
+          'text': '神作！',
+          'timestamp': '2026-12-10T16:46:39.000Z',
+        },
+        // 全屏表情包弹幕
+        {
+          'id': 'd3',
+          'type': 'image',
+          'channel': 'danmaku',
+          'from': 'Xin',
+          'imageUrl': '/chat-image/sticker.webp',
+          'text': '',
+          'timestamp': '2026-12-10T16:46:42.000Z',
+        },
+      ];
+
+      final localAck = <Map<String, dynamic>>[
+        // 与 d3 同 id，不重复
+        {
+          'id': 'd3',
+          'type': 'image',
+          'channel': 'danmaku',
+          'from': 'Xin',
+          'imageUrl': '/chat-image/sticker.webp',
+          'text': '',
+          'timestamp': '2026-12-10T16:46:42.000Z',
+        },
+        // socket 回推尚未到达但 ack 已成功的全屏弹幕，必须补齐
+        {
+          'id': 'd4',
+          'type': 'danmaku',
+          'channel': 'danmaku',
+          'from': 'Xin',
+          'text': '看谁的',
+          'timestamp': '2026-12-10T16:46:55.000Z',
+        },
+      ];
+
+      final merged = mergeChatAndDanmakuMessages(
+        chatMessages: chat,
+        danmakuMessages: danmaku,
+        localSyncedDanmaku: localAck,
+      );
+
+      expect(merged.map((e) => e['id']).toList(), ['c1', 'd1', 'd2', 'd3', 'd4']);
+      expect(merged.where((e) => e['text'] == '神作！').length, 2);
+      expect(merged.any((e) => e['id'] == 'sys1'), isFalse);
+      expect(merged.last['channel'], 'danmaku');
+    });
+  });
+
+  group('Fix 5: portrait fullscreen danmaku input entry', () {
+    PlayerPage buildPlayer({
+      required bool fullscreen,
+      required VoidCallback onDanmakuSend,
+    }) {
+      return PlayerPage(
+        controller: null,
+        aspectRatio: 9 / 16,
+        initialized: false,
+        height: 420,
+        fullscreen: fullscreen,
+        playing: true,
+        controlsVisible: true,
+        buffering: false,
+        locked: false,
+        danmakuOn: true,
+        muted: false,
+        brightness: 1.0,
+        positionText: '00:12',
+        durationText: '01:05',
+        rateLabel: '1.0x',
+        title: '以牙还牙，打脸职场笨蛋美人 第28集',
+        subtitle: '红果短剧',
+        progress: 12,
+        maxProgress: 65,
+        onSeekStart: () {},
+        onSeekUpdate: (_) {},
+        onSeekEnd: (_) {},
+        onTap: () {},
+        onDoubleTap: () {},
+        onLongPressStart: () {},
+        onLongPressEnd: () {},
+        onPlayPause: () {},
+        onNext: () {},
+        onSeekBackward: () {},
+        onSeekForward: () {},
+        onToggleFullscreen: () {},
+        onToggleLock: () {},
+        onToggleMute: () {},
+        onCycleRate: () {},
+        scaleMode: VideoScaleMode.contain,
+        subtitleConfig: const SubtitleViewConfiguration(),
+        onDanmakuToggle: () {},
+        onDanmakuSettings: () {},
+        onDanmakuSend: onDanmakuSend,
+        onBack: () {},
+        onSync: () {},
+        onChat: () {},
+        onSettings: () {},
+        onPiP: () {},
+        onSelect: () {},
+        onTrack: () {},
+        onSubtitle: () {},
+        onInfo: () {},
+      );
+    }
+
+    test('usesPortraitFullscreenLayout distinguishes portrait vs landscape fullscreen', () {
+      expect(PlayerPage.usesPortraitFullscreenLayout(true, 360), isTrue);
+      expect(PlayerPage.usesPortraitFullscreenLayout(true, 412), isTrue);
+      expect(PlayerPage.usesPortraitFullscreenLayout(true, 781), isFalse);
+      expect(PlayerPage.usesPortraitFullscreenLayout(false, 360), isFalse);
+    });
+
+    testWidgets('portrait fullscreen (360x781) renders tappable danmaku input bar without overflow', (tester) async {
+      var tapped = 0;
+      tester.view.physicalSize = const Size(360, 781);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: buildPlayer(
+              fullscreen: true,
+              onDanmakuSend: () => tapped++,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final inputFinder = find.text('发条弹幕一起聊…');
+      expect(inputFinder, findsOneWidget);
+
+      final rect = tester.getRect(inputFinder);
+      expect(rect.width, greaterThan(150));
+
+      await tester.tap(inputFinder);
+      await tester.pump();
+      expect(tapped, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('landscape fullscreen (781x360) continues rendering inline danmaku input bar cleanly', (tester) async {
+      var tapped = 0;
+      tester.view.physicalSize = const Size(781, 360);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: buildPlayer(
+              fullscreen: true,
+              onDanmakuSend: () => tapped++,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final inputFinder = find.text('发条弹幕一起聊…');
+      expect(inputFinder, findsOneWidget);
+      await tester.tap(inputFinder);
+      await tester.pump();
+      expect(tapped, 1);
+      expect(tester.takeException(), isNull);
+    });
+  });
+}
