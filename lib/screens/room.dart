@@ -77,6 +77,13 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   String _pendingResumeKey = '';
   DateTime? _pendingResumeAt;
   bool _resumeInFlight = false;
+  /// 当前正在播放的媒体历史 fileId、最近有效进度与续播 seek 保护窗口：
+  /// 防止刚执行完 resume seek 时 mpv position 异步流仍停在 0s 把原进度洗白，
+  /// 也确保退出房间/切集释放旧播放器前能准确补报旧集的最终进度。
+  String _activeReportFileId = '';
+  double _lastKnownPositionSec = 0.0;
+  double? _activeResumeTargetSec;
+  DateTime? _activeResumeAt;
   String _archivedFileId = '';
   String _watchSessionId = '';
   String _skippedIntroKey = '';
@@ -419,6 +426,20 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       if (mounted && vc != null) {
         _syncPlaybackServices();
         final v = vc.value;
+        if (v.isInitialized && !_isLivePlaying && v.duration > Duration.zero) {
+          final pSec = v.position.inMilliseconds / 1000.0;
+          if (_activeResumeTargetSec != null && _activeResumeAt != null) {
+            final elapsed = DateTime.now().difference(_activeResumeAt!);
+            if (pSec >= _activeResumeTargetSec! - 2.0 ||
+                elapsed > const Duration(seconds: 6)) {
+              _activeResumeTargetSec = null;
+              _activeResumeAt = null;
+              if (pSec > 0) _lastKnownPositionSec = pSec;
+            }
+          } else if (pSec > 0) {
+            _lastKnownPositionSec = pSec;
+          }
+        }
         final sig = '${v.position.inMilliseconds}|${v.duration.inMilliseconds}'
             '|${v.isPlaying}|${v.isBuffering}|${v.aspectRatio}';
         if (sig != _lastTickSig) {
@@ -439,7 +460,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     _progressTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       final vc = _vc;
       if (vc == null || !vc.value.isInitialized) return;
-      unawaited(_reportNow(vc));
+      _reportNow(vc);
     });
     // 聊天栏贴底状态由 NotificationListener<ScrollNotification / ScrollMetricsNotification>
     // 精准区分「用户上滑看历史」与「视口缩放/表情包解码撑开」，避免切集或图片加载时误取消贴底。
@@ -1021,6 +1042,17 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     }
     final old = _vc;
+    // 退出播放页前同步补报一次最终进度，保证返回首页瞬间本地 history 已更新且同步给服务端
+    if (old != null &&
+        old.value.isInitialized &&
+        !_isLivePlaying &&
+        old.value.duration > Duration.zero) {
+      _reportNow(
+        old,
+        overrideFileId:
+            _activeReportFileId.isNotEmpty ? _activeReportFileId : null,
+      );
+    }
     _vc = null;
     if (old != null) {
       unawaited(_safeDisposePlayer(old.player, old));
@@ -2307,6 +2339,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       _toast('直播中不支持拖动进度');
       return;
     }
+    // 用户主动拖动进度：取消续播保护窗口并同步最近进度，允许主动拖回 0s
+    _activeResumeTargetSec = null;
+    _activeResumeAt = null;
+    _lastKnownPositionSec = seconds < 0 ? 0.0 : seconds;
     await _vc?.seekTo(Duration(milliseconds: (seconds * 1000).round()));
     final resp = await AppSession.I.playbackCommand('seek', currentTime: seconds);
     if (!mounted) return;
@@ -4674,29 +4710,56 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   ///
   /// 返回值顺序固定为 `(source, title, posterUrl, seriesKey, episode, remoteUrl)`，
   /// 用 record 而不是 Map，避免每 10 秒构造一次 Map 的开销。
-  /// 上报一次观看进度（写观看历史）。
+  /// 上报一次观看进度（写观看历史，同步更新本地 history 并上送服务端）。
   ///
-  /// 两个调用点共用：
+  /// 调用点：
   ///   · _progressTimer 每 10 秒一次（正常播放中）
-  ///   · _openPlayer 成功后立刻一次（打开即算看过）
-  Future<void> _reportNow(_Mp mp) async {
-    if (_isLivePlaying) return;
-    final rawId = (AppSession.I.playback['fileId'] ?? '').toString();
-    if (rawId.isEmpty) return;
-    // 红果的 fileId 在服务端是 remote:<uuid>（play-remote 生成的虚拟 id），
-    // 不是 hongguo:<vid>。直接拿它上报，历史里存的是一条查不到片库的
-    // remote:uuid 记录 → 首页「继续看」「最近看的」都看不到红果。
-    //
-    // 所以这里用**本机当前真正在播的源**反推：
-    //   · remotePlayback 里带 hongguoVid / hongguo.cdn 假地址 → 用 hongguo:<vid>
-    //   · 否则沿用服务端的 id（夸克/本地文件）
-    final id = _historyIdFor(rawId);
-    final meta = _progressMeta(id);
+  ///   · _openPlayer 成功后立刻一次（打开即算看过；续播刚 seek 时带 overridePositionSec 防止 0s 洗白原进度）
+  ///   · dispose() / _openPlayer 切集释放旧播放器前各一次（补报最终进度）
+  void _reportNow(
+    _Mp mp, {
+    double? overridePositionSec,
+    String? overrideFileId,
+    bool? isLiveOverride,
+  }) {
+    final live = isLiveOverride ?? _isLivePlaying;
+    if (live) return;
+    final id = (overrideFileId != null && overrideFileId.isNotEmpty)
+        ? overrideFileId
+        : () {
+            final rawId = (AppSession.I.playback['fileId'] ?? '').toString();
+            if (rawId.isEmpty && _loadedSourceKey.isEmpty) return '';
+            return _historyIdFor(rawId);
+          }();
+    if (id.isEmpty || id.startsWith('live:')) return;
     final v = mp.value;
+    final durSec = v.duration.inMilliseconds / 1000.0;
+    if (!v.isInitialized || durSec <= 0) return;
+    final rawPosSec = v.position.inMilliseconds / 1000.0;
+    final now = DateTime.now();
+    final posSec = resolveReportedPositionSec(
+      playerPositionSec: rawPosSec,
+      overridePositionSec: overridePositionSec,
+      activeResumeTargetSec: _activeResumeTargetSec,
+      activeResumeAt: _activeResumeAt,
+      lastKnownPositionSec: _lastKnownPositionSec,
+      durationSec: durSec,
+      now: now,
+    );
+    if (_activeResumeTargetSec != null &&
+        rawPosSec >= _activeResumeTargetSec! - 2.0) {
+      _activeResumeTargetSec = null;
+      _activeResumeAt = null;
+    }
+    if (posSec > 0) {
+      _lastKnownPositionSec = posSec;
+    }
+    _activeReportFileId = id;
+    final meta = _progressMeta(id);
     AppSession.I.reportProgress(
       id,
-      v.position.inMilliseconds / 1000.0,
-      v.duration.inMilliseconds / 1000.0,
+      posSec,
+      durSec,
       source: meta.$1,
       title: meta.$2,
       posterUrl: meta.$3,
@@ -9841,6 +9904,24 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       }
       _mpvSubs.clear();
       final old = _vc;
+      final oldIsLive = _loadedSourceKey.startsWith('live:');
+      // 切集销毁旧播放器前，同步补报上一集的最终进度，避免不足 10 秒的观看进度丢失
+      if (old != null &&
+          old.value.isInitialized &&
+          !oldIsLive &&
+          old.value.duration > Duration.zero) {
+        _reportNow(
+          old,
+          overrideFileId:
+              _activeReportFileId.isNotEmpty ? _activeReportFileId : null,
+          isLiveOverride: false,
+        );
+      }
+      // 重置上一集的进度追踪态，避免跨集串用旧进度或旧续播保护
+      _lastKnownPositionSec = 0.0;
+      _activeResumeTargetSec = null;
+      _activeResumeAt = null;
+      _activeReportFileId = '';
       // 切集前先保留上一集的有效视频比例，防止 _vc=null 期间竖屏高度塌陷成 16:9 顶跳聊天栏
       if (old != null &&
           old.value.isInitialized &&
@@ -10067,6 +10148,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       // 首页/历史续播：如果这次开播正是续播目标且片源匹配，先跳回上次进度再同步播放态，
       // 避免 _applyRemoteState(force: true) 用服务端初始的 0 秒覆盖本地续播进度。
       var didResumeSeek = false;
+      double? resumedSeekSec;
       final seekSec = _pendingResumeSec;
       final resumeAt = _pendingResumeAt;
       if (seekSec != null &&
@@ -10089,6 +10171,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           final durSec = st.duration.inMilliseconds / 1000.0;
           if (durSec <= 0 || seekSec < durSec - 3) {
             didResumeSeek = true;
+            resumedSeekSec = seekSec;
+            _activeResumeTargetSec = seekSec;
+            _activeResumeAt = DateTime.now();
+            _lastKnownPositionSec = seekSec;
             Log.i('resume', '自动恢复进度 seek=${seekSec.round()}s key=$sourceKey');
             _lastSeekAt = DateTime.now();
             s.playback['currentTime'] = seekSec;
@@ -10107,11 +10193,13 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       // 进房间自动开播这条路径完全没有计时器 → 控件一直挂着不消失。
       _controlsVisible = true;
       _startControlsTimer();
-      // 打开即算看过：立刻写一条进度 0 的历史，不等 10 秒定时器。
-      //
-      // 以前只有 _progressTimer 每 10 秒上报一次，所以「点开看了一眼就退」
-      // 完全不留痕迹，首页「最近看的」找不到刚点的那部。
-      unawaited(_reportNow(mp));
+      // 打开即算看过：立刻写一条历史，不等 10 秒定时器。
+      // 刚执行完 resume seek 时 mpv 的 position 异步流可能仍为 0s/0.08s，
+      // 传入 overridePositionSec 防止把原本看过的进度洗白成 0s。
+      _reportNow(
+        mp,
+        overridePositionSec: didResumeSeek ? resumedSeekSec : null,
+      );
       _dumpLayout();
       // 字幕：播放器就绪后再挂载（内嵌轨要等媒体加载完才能读到）
       unawaited(_attachSubtitles(mp, s));
@@ -11345,4 +11433,53 @@ List<Map<String, dynamic>> mergeChatAndDanmakuMessages({
     result.insert(insertAt, item);
   }
   return result;
+}
+
+/// 解析本次应上报的观看进度（秒）：
+/// 1) 刚完成续播 seek（带 overridePositionSec 或处于 resumeGuardWindow 保护期内）且播放器
+///    position 异步流尚未追上目标时，采用续播目标秒数，防止 0s / 0.08s 洗白原进度；
+/// 2) 正常播放推进后直接采用真实 position；
+/// 3) 播放器销毁/缓冲瞬间读到 0s 但存在有效 lastKnownPositionSec 时回退到最近有效进度；
+/// 4) 新集从头播放（无 resume seek 且无历史进度）正常上报 0s。
+@visibleForTesting
+double resolveReportedPositionSec({
+  required double playerPositionSec,
+  double? overridePositionSec,
+  double? activeResumeTargetSec,
+  DateTime? activeResumeAt,
+  double? lastKnownPositionSec,
+  double durationSec = 0,
+  DateTime? now,
+  Duration resumeGuardWindow = const Duration(seconds: 6),
+}) {
+  final raw = playerPositionSec.isFinite && playerPositionSec > 0
+      ? playerPositionSec
+      : 0.0;
+  double chosen = raw;
+
+  if (overridePositionSec != null &&
+      overridePositionSec.isFinite &&
+      overridePositionSec > 0) {
+    chosen = raw >= overridePositionSec - 1.0 ? raw : overridePositionSec;
+  } else if (activeResumeTargetSec != null &&
+      activeResumeTargetSec.isFinite &&
+      activeResumeTargetSec > 0 &&
+      activeResumeAt != null) {
+    final ts = now ?? DateTime.now();
+    if (ts.difference(activeResumeAt) <= resumeGuardWindow &&
+        raw < activeResumeTargetSec - 2.0 &&
+        raw < 5.0) {
+      chosen = activeResumeTargetSec;
+    }
+  } else if (raw <= 0 &&
+      lastKnownPositionSec != null &&
+      lastKnownPositionSec.isFinite &&
+      lastKnownPositionSec > 0) {
+    chosen = lastKnownPositionSec;
+  }
+
+  if (durationSec > 0) {
+    return chosen.clamp(0.0, durationSec);
+  }
+  return chosen < 0 ? 0.0 : chosen;
 }

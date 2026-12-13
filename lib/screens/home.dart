@@ -18,6 +18,116 @@ import 'source.dart';
 import 'update.dart';
 import 'watch_history.dart';
 
+/// 单条观看历史命中片库后的剧集与分集信息。
+typedef ResolvedHistoryHit = ({SeriesMeta series, EpisodeMeta episode});
+
+double _parseFiniteDouble(dynamic v) {
+  if (v is num) return v.isFinite ? v.toDouble() : 0.0;
+  if (v == null) return 0.0;
+  final parsed = num.tryParse(v.toString().trim());
+  return (parsed != null && parsed.isFinite) ? parsed.toDouble() : 0.0;
+}
+
+String _fmtContinueSec(double seconds) {
+  if (!seconds.isFinite || seconds <= 0) return '0:00';
+  final t = seconds.round().clamp(0, 30 * 24 * 3600);
+  final h = t ~/ 3600;
+  final m = (t % 3600) ~/ 60;
+  final sec = t % 60;
+  if (h > 0) {
+    return '$h:${m.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')}';
+  }
+  return '$m:${sec.toString().padLeft(2, '0')}';
+}
+
+/// 首页「继续看」卡片右上角进度文案：
+/// - 进度为 0s（< 1s）且有有效时长：显示「刚开始 · 剩 mm:ss」
+/// - 进度 >= 1s 且有有效时长：显示「剩 mm:ss」
+/// - 无有效时长（duration <= 0）：0s 显示「刚开始」，否则显示「已看 mm:ss」
+/// 所有异常值（负数 / NaN / Infinity）均安全钳制，绝不输出负数或 NaN。
+String formatContinueWatchingMeta({
+  required double progress,
+  required double duration,
+}) {
+  final dur = duration.isFinite && duration > 0 ? duration : 0.0;
+  final rawPos = progress.isFinite && progress > 0 ? progress : 0.0;
+  if (dur <= 0) {
+    return rawPos < 1.0 ? '刚开始' : '已看 ${_fmtContinueSec(rawPos)}';
+  }
+  final pos = rawPos.clamp(0.0, dur).toDouble();
+  final remain = (dur - pos).clamp(0.0, dur).toDouble();
+  if (pos < 1.0) {
+    return '刚开始 · 剩 ${_fmtContinueSec(remain)}';
+  }
+  return '剩 ${_fmtContinueSec(remain)}';
+}
+
+/// 首页「继续看」筛选与排序纯函数（方案 A）：
+/// 1. 按 `lastWatchTime` / `updatedAt` 倒序排列（时间相同则原列表靠后优先，
+///    对齐服务端与本地「旧 → 新」追加顺序）；
+/// 2. 跳过 `duration <= 0` 或非有限数的记录，避免除零 / NaN；
+/// 3. 跳过已看完（`ratio > finishedRatio`，默认 `0.95`）的记录；
+///    不再设 `< 5 秒 && < 0.5%` 门槛——刚打开或刚切到的新集（`pos == 0` / `0~4s`）
+///    只要未看完且片库可解析，立刻顶替成为首页「继续看」；
+/// 4. 跳过片库无法解析（`resolver(raw) == null`）的记录（如房间本地临时文件）。
+Map<String, dynamic>? pickContinueWatchingEntry(
+  List<Map<String, dynamic>> history, {
+  required ResolvedHistoryHit? Function(Map<String, dynamic> item) resolver,
+  String Function(ResolvedHistoryHit hit)? displayTitle,
+  double finishedRatio = 0.95,
+}) {
+  if (history.isEmpty) return null;
+  final indexed = <({int idx, int ts, Map<String, dynamic> raw})>[
+    for (var i = 0; i < history.length; i++)
+      (
+        idx: i,
+        ts: parseHistoryTime(
+                    history[i]['lastWatchTime'] ?? history[i]['updatedAt'])
+                ?.millisecondsSinceEpoch ??
+            0,
+        raw: history[i],
+      ),
+  ]..sort((a, b) {
+      final cmp = b.ts.compareTo(a.ts);
+      if (cmp != 0) return cmp;
+      return b.idx.compareTo(a.idx);
+    });
+
+  for (final entry in indexed) {
+    final raw = entry.raw;
+    final dur = _parseFiniteDouble(raw['duration']);
+    if (dur <= 0) continue;
+    final rawPos = _parseFiniteDouble(raw['progress']);
+    final pos = rawPos < 0 ? 0.0 : rawPos;
+    final ratio = pos / dur;
+    if (ratio > finishedRatio) continue;
+
+    final hit = resolver(raw);
+    if (hit == null) continue;
+
+    final qp = hit.episode.quarkPath;
+    final canonicalFileId = qp.startsWith('hongguo:')
+        ? 'hongguo:${hit.episode.vid.isNotEmpty ? hit.episode.vid : qp.split('/').last}'
+        : (qp.isNotEmpty ? 'remote:$qp' : (raw['fileId'] ?? '').toString());
+    final title = displayTitle != null
+        ? displayTitle(hit)
+        : (hit.episode.episode > 0
+            ? '${hit.series.title} · 第${hit.episode.episode}集'
+            : hit.series.title);
+    return {
+      ...raw,
+      'progress': pos,
+      'duration': dur,
+      'fileId': canonicalFileId,
+      if (!qp.startsWith('hongguo:') && qp.isNotEmpty) 'quarkPath': qp,
+      'title': title,
+      'posterUrl': hit.series.posterUrl,
+      'seriesKey': hit.series.id,
+    };
+  }
+  return null;
+}
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.onLogout, required this.onChangeServer});
   final VoidCallback onLogout;
@@ -58,16 +168,6 @@ class _HomeScreenState extends State<HomeScreen> {
   //  伴侣 / 续播 辅助
   // ------------------------------------------------------------
 
-  /// 最近一条有进度的观看记录（续播用）。
-  ///
-  /// 过滤条件：duration > 0 且进度在 1%~95% 之间。
-  /// 排除 <1% 是因为刚点开就退出的记录没有续播价值；
-  /// 排除 >95% 是因为那基本等于看完了，续播会停在片尾。
-  /// 续播目标：最近一条「看了一半」的记录。
-  ///
-  /// 只考虑有 seriesKey 的（片库/红果/夸克）。本地文件记录一律跳过：
-  /// 它们的 fileId 是房间内 UUID，切到情侣房之后文件根本不在那儿，
-  /// 点进去只能看到空白——这就是「继续看点进去还是显示没有」。
   /// 把一条历史记录解析成「片库里的那一集」。
   ///
   /// 整个逻辑就一句话：**拿 fileId 去片库查，查到了就用片库的数据。**
@@ -79,9 +179,10 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 而且旧版本存的是错的（拿目录当 seriesKey，同目录多部电影串在一起），
   /// 想修就得写迁移。显示时现查，永远是最新最准的。
   ///
+  /// 只考虑片库可解析的记录（夸克/红果）；房间本地文件一律跳过：
+  /// 它们的 fileId 是房间内 UUID，切到情侣房之后文件根本不在那儿。
   /// 返回 null 表示这条记录不该出现在首页（本地文件、片库里没有）。
-  ({SeriesMeta series, EpisodeMeta episode})? _resolveHistory(
-      Map<String, dynamic> item) {
+  ResolvedHistoryHit? _resolveHistory(Map<String, dynamic> item) {
     final fileId = (item['fileId'] ?? '').toString();
     if (fileId.isEmpty) return null;
 
@@ -124,7 +225,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// 剧名。多集剧带集号，单集（电影）就是剧名本身。
-  String _displayTitle(({SeriesMeta series, EpisodeMeta episode}) hit) {
+  String _displayTitle(ResolvedHistoryHit hit) {
     final s = hit.series;
     final ep = hit.episode;
     // 「电影」= 这部剧在片库里总共只有 1 集。
@@ -153,44 +254,13 @@ class _HomeScreenState extends State<HomeScreen> {
     return '${s.title} · 第${ep.episode}集';
   }
 
-  /// 续播目标：按最近观看时间倒序找最近一条「看了一半」的记录。
+  /// 续播目标：按最近观看时间倒序找最近一条未看完（ratio <= 0.95）的片库记录。
   Map<String, dynamic>? _lastWatched(AppSession s) {
-    // 必须按 lastWatchTime/updatedAt 倒序：服务端若原地更新已有条目的进度，
-    // 它在 watchHistory 数组里的下标不会挪到末尾，仅靠 reversed 会停在旧剧上。
-    final sorted = s.history.reversed.toList()
-      ..sort((a, b) {
-        final ta = parseHistoryTime(a['lastWatchTime'] ?? a['updatedAt'])
-                ?.millisecondsSinceEpoch ??
-            0;
-        final tb = parseHistoryTime(b['lastWatchTime'] ?? b['updatedAt'])
-                ?.millisecondsSinceEpoch ??
-            0;
-        return tb.compareTo(ta);
-      });
-    for (final raw in sorted) {
-      final dur = (raw['duration'] as num?)?.toDouble() ?? 0;
-      final pos = (raw['progress'] as num?)?.toDouble() ?? 0;
-      if (dur <= 0) continue;
-      final ratio = pos / dur;
-      // 刚开头（<5秒且<0.5%）和已看完（>95%）的不算「继续看」。
-      if ((pos < 5.0 && ratio < 0.005) || ratio > 0.95) continue;
-
-      final hit = _resolveHistory(raw);
-      if (hit == null) continue; // 片库里没有，跳过
-      final qp = hit.episode.quarkPath;
-      final canonicalFileId = qp.startsWith('hongguo:')
-          ? 'hongguo:${hit.episode.vid.isNotEmpty ? hit.episode.vid : qp.split('/').last}'
-          : (qp.isNotEmpty ? 'remote:$qp' : (raw['fileId'] ?? '').toString());
-      return {
-        ...raw,
-        'fileId': canonicalFileId,
-        if (!qp.startsWith('hongguo:') && qp.isNotEmpty) 'quarkPath': qp,
-        'title': _displayTitle(hit),
-        'posterUrl': hit.series.posterUrl,
-        'seriesKey': hit.series.id,
-      };
-    }
-    return null;
+    return pickContinueWatchingEntry(
+      s.history,
+      resolver: _resolveHistory,
+      displayTitle: _displayTitle,
+    );
   }
 
   /// 最近看的（按最后观看时间倒序，按剧去重，最多 10 部）
@@ -234,16 +304,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return out;
   }
 
-  String _fmtSec(double seconds) {
-    final t = seconds.round();
-    final h = t ~/ 3600;
-    final m = (t % 3600) ~/ 60;
-    final sec = t % 60;
-    if (h > 0) {
-      return '$h:${m.toString().padLeft(2, '0')}:${sec.toString().padLeft(2, '0')}';
-    }
-    return '$m:${sec.toString().padLeft(2, '0')}';
-  }
+  String _fmtSec(double seconds) => _fmtContinueSec(seconds);
 
   /// 弹窗输入房间密码
   Future<String?> _promptRoomPassword(String roomId) async {
@@ -482,6 +543,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // 15 秒定时器 loadOnlineRooms 顺带触发重建；现在首页主体是
     // 绑定状态和续播卡，靠定时器轮询既慢又不对。
     AppSession.I.addListener(_onSessionChanged);
+    LibraryStore.I.addListener(_onLibraryChanged);
     UpdateService.I.addListener(_onUpdateChanged);
     unawaited(_checkAppUpdateOnLaunch());
     // 进首页立刻拉一次，之后每 15 秒刷新房间与伴侣在线状态（防止漏掉推送）
@@ -516,6 +578,10 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) setState(() {});
   }
 
+  void _onLibraryChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _onUpdateChanged() {
     if (mounted) setState(() {});
   }
@@ -541,6 +607,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     VoiceService.I.removeListener(_onVoiceChanged);
     AppSession.I.removeListener(_onSessionChanged);
+    LibraryStore.I.removeListener(_onLibraryChanged);
     UpdateService.I.removeListener(_onUpdateChanged);
     homeTabRequest.removeListener(_onHomeTabRequest);
     _roomsTimer?.cancel();
@@ -948,12 +1015,14 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final title = (last['title'] ?? '').toString();
-    final progress = (last['progress'] as num?)?.toDouble() ?? 0;
-    final duration = (last['duration'] as num?)?.toDouble() ?? 0;
+    final progress = _parseFiniteDouble(last['progress']).clamp(0.0, double.infinity).toDouble();
+    final duration = _parseFiniteDouble(last['duration']).clamp(0.0, double.infinity).toDouble();
     final ratio = duration > 0 ? (progress / duration).clamp(0.0, 1.0) : 0.0;
     final poster = (last['posterUrl'] ?? '').toString();
-
-    final remain = (duration - progress).clamp(0.0, double.infinity).toDouble();
+    final metaLabel = formatContinueWatchingMeta(
+      progress: progress,
+      duration: duration,
+    );
     return Material(
       color: P.surface,
       borderRadius: BorderRadius.circular(24),
@@ -994,11 +1063,17 @@ class _HomeScreenState extends State<HomeScreen> {
                               style: T2.labelSmall
                                   .copyWith(color: P.onPrimaryContainer)),
                         ),
-                        const Spacer(),
-                        if (duration > 0)
-                          Text('剩 ${_fmtSec(remain)}',
-                              style: T2.tabular(
-                                  T2.labelSmall.copyWith(color: P.ink3))),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            metaLabel,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.right,
+                            style: T2.tabular(
+                                T2.labelSmall.copyWith(color: P.ink3)),
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -1019,9 +1094,9 @@ class _HomeScreenState extends State<HomeScreen> {
                         builder: (ctx, box) {
                           const minW = 12.0;
                           final w = box.maxWidth;
-                          final filled = ratio <= 0
+                          final filled = ratio <= 0 || w <= 0
                               ? 0.0
-                              : (w * ratio).clamp(minW, w);
+                              : (w * ratio).clamp(w < minW ? w : minW, w);
                           return Stack(
                             children: [
                               Container(height: 5, color: P.surfaceHighest),

@@ -530,4 +530,94 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+
+  group('Fix 6 (#LBY4P9): resume progress guard & final report position resolution', () {
+    test('reports resume target (132s) instead of 0s/0.08s immediately after seekTo', () {
+      expect(
+        resolveReportedPositionSec(
+          playerPositionSec: 0.0,
+          overridePositionSec: 132.0,
+          durationSec: 600.0,
+        ),
+        132.0,
+      );
+      expect(
+        resolveReportedPositionSec(
+          playerPositionSec: 0.08,
+          overridePositionSec: 54.0,
+          durationSec: 600.0,
+        ),
+        54.0,
+      );
+    });
+
+    test('protects unsettled resume seek on immediate exit within guard window', () {
+      final t0 = DateTime(2026, 12, 13, 20, 0, 0);
+      expect(
+        resolveReportedPositionSec(
+          playerPositionSec: 0.05,
+          activeResumeTargetSec: 132.0,
+          activeResumeAt: t0,
+          lastKnownPositionSec: 132.0,
+          durationSec: 600.0,
+          now: t0.add(const Duration(seconds: 2)),
+        ),
+        132.0,
+      );
+    });
+
+    test('uses real player position once playback advances past resume seek', () {
+      final t0 = DateTime(2026, 12, 13, 20, 0, 0);
+      expect(
+        resolveReportedPositionSec(
+          playerPositionSec: 145.6,
+          overridePositionSec: 132.0,
+          activeResumeTargetSec: 132.0,
+          activeResumeAt: t0,
+          lastKnownPositionSec: 132.0,
+          durationSec: 600.0,
+          now: t0.add(const Duration(seconds: 3)),
+        ),
+        closeTo(145.6, 0.001),
+      );
+      expect(
+        resolveReportedPositionSec(
+          playerPositionSec: 23.4,
+          lastKnownPositionSec: 18.0,
+          durationSec: 300.0,
+        ),
+        closeTo(23.4, 0.001),
+      );
+    });
+
+    test('falls back to lastKnownPositionSec only when player reads 0 during teardown, and reports 0 for fresh episode', () {
+      // Fresh episode from 0 with no resume seek and no prior known position -> 0s
+      expect(
+        resolveReportedPositionSec(
+          playerPositionSec: 0.0,
+          lastKnownPositionSec: 0.0,
+          durationSec: 300.0,
+        ),
+        0.0,
+      );
+      // Previously played to 48s, player reports 0s during dispose/switch -> preserves 48s
+      expect(
+        resolveReportedPositionSec(
+          playerPositionSec: 0.0,
+          lastKnownPositionSec: 48.5,
+          durationSec: 300.0,
+        ),
+        closeTo(48.5, 0.001),
+      );
+      // Clamps to duration if resume/override slightly exceeds duration
+      expect(
+        resolveReportedPositionSec(
+          playerPositionSec: 0.0,
+          overridePositionSec: 610.0,
+          durationSec: 600.0,
+        ),
+        600.0,
+      );
+    });
+  });
 }
