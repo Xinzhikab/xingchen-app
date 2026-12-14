@@ -43,10 +43,7 @@ Future<void> showLiveShieldWordsSheet(BuildContext context) async {
           if (!ctx2.mounted) return;
           setSheet(() {});
           if (invalidRegex.isNotEmpty) {
-            showToast(
-              ctx2,
-              '已新增 $added 条，忽略 ${invalidRegex.length} 条非法正则',
-            );
+            showToast(ctx2, '已新增 $added 条，忽略 ${invalidRegex.length} 条非法正则');
           } else if (added > 0) {
             showToast(ctx2, '已添加 $added 条屏蔽词');
           } else {
@@ -62,10 +59,9 @@ Future<void> showLiveShieldWordsSheet(BuildContext context) async {
             constraints: BoxConstraints(
               maxHeight: MediaQuery.of(ctx2).size.height * 0.72,
             ),
-            decoration: BoxDecoration(
+            decoration: ShapeDecoration(
               color: P.surface,
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(P.rSheet)),
+              shape: P.squircleTop(P.rCardLg),
             ),
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
             child: Column(
@@ -123,11 +119,7 @@ Future<void> showLiveShieldWordsSheet(BuildContext context) async {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    PillButton(
-                      label: '添加',
-                      height: 44,
-                      onTap: addInput,
-                    ),
+                    PillButton(label: '添加', height: 44, onTap: addInput),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -149,6 +141,7 @@ Future<void> showLiveShieldWordsSheet(BuildContext context) async {
                             children: [
                               for (final w in words)
                                 InputChip(
+                                  shape: P.squircle(P.rField),
                                   label: Text(
                                     w,
                                     style: t(
@@ -160,8 +153,9 @@ Future<void> showLiveShieldWordsSheet(BuildContext context) async {
                                   ),
                                   deleteIcon: const Icon(Icons.close, size: 15),
                                   onDeleted: () async {
-                                    await LiveDanmakuPrefs.I
-                                        .removeShieldWord(w);
+                                    await LiveDanmakuPrefs.I.removeShieldWord(
+                                      w,
+                                    );
                                     if (ctx2.mounted) setSheet(() {});
                                   },
                                 ),

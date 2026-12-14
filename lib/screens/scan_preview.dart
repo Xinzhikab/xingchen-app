@@ -187,13 +187,56 @@ class _ScanPreviewScreenState extends State<ScanPreviewScreen> {
       backgroundColor: P.bg,
       appBar: AppBar(
         backgroundColor: P.bg,
+        surfaceTintColor: Colors.transparent,
         elevation: 0,
-        leading: IconButton(
-          icon: Icon(Icons.arrow_back, color: P.ink),
-          onPressed: () => Navigator.pop(context),
+        leadingWidth: 64,
+        leading: Center(
+          child: AppGlassButton(
+            onTap: () => Navigator.pop(context),
+            icon: Icons.arrow_back_ios_new_rounded,
+            size: 38,
+            iconSize: 18,
+            tooltip: '返回',
+          ),
         ),
-        title: Text('扫描导入', style: T2.cardTitle),
+        title: Text('扫描导入', style: T2.titleLarge),
         centerTitle: false,
+        actions: [
+          if (_scanning)
+            Padding(
+              padding: const EdgeInsets.only(right: P.pageH),
+              child: Center(
+                child: AppGlassButton(
+                  onTap: () {
+                    QuarkScanner.I.cancel();
+                    setState(() => _scanning = false);
+                  },
+                  label: '取消扫描',
+                  size: 36,
+                  foregroundColor: P.destructive,
+                ),
+              ),
+            )
+          else if (_cands.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: P.pageH),
+              child: Center(
+                child: AppGlassButton(
+                  onTap: () {
+                    final all = _pickedCount == _cands.length;
+                    setState(() {
+                      for (final c in _cands) {
+                        c.picked = !all;
+                      }
+                    });
+                  },
+                  label: _pickedCount == _cands.length ? '全不选' : '全选',
+                  size: 36,
+                  foregroundColor: P.primary,
+                ),
+              ),
+            ),
+        ],
       ),
       body: Column(
         children: [
@@ -209,7 +252,7 @@ class _ScanPreviewScreenState extends State<ScanPreviewScreen> {
   Widget _header() {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(P.pageH, 0, P.pageH, 12),
+      padding: const EdgeInsets.fromLTRB(P.pageH, 4, P.pageH, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -217,55 +260,15 @@ class _ScanPreviewScreenState extends State<ScanPreviewScreen> {
             widget.rootPath,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: t(11.5, color: P.ink3),
+            style: T2.caption1.copyWith(color: P.ink3),
           ),
           const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                child: Text(_status,
-                    style: t(12.5, w: FontWeight.w600, color: P.ink2)),
-              ),
-              if (_scanning)
-                Pressable(
-                  onTap: () {
-                    QuarkScanner.I.cancel();
-                    setState(() => _scanning = false);
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: P.surfaceAlt,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text('取消扫描', style: t(11.5, color: P.ink2)),
-                  ),
-                ),
-              if (!_scanning && _cands.isNotEmpty)
-                Pressable(
-                  onTap: () {
-                    final all = _pickedCount == _cands.length;
-                    setState(() {
-                      for (final c in _cands) {
-                        c.picked = !all;
-                      }
-                    });
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: P.surfaceAlt,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      _pickedCount == _cands.length ? '全不选' : '全选',
-                      style: t(11.5, color: P.ink2),
-                    ),
-                  ),
-                ),
-            ],
+          Text(
+            _status,
+            style: T2.footnote.copyWith(
+              fontWeight: FontWeight.w600,
+              color: P.ink2,
+            ),
           ),
         ],
       ),
@@ -351,94 +354,98 @@ class _ScanPreviewScreenState extends State<ScanPreviewScreen> {
 
   Widget _candRow(ScanCandidate c) {
     final isMovie = c.isMovie;
-    return Pressable(
+    return AppSquircleCard(
+      radius: P.rCard,
+      color: c.picked ? P.surface : P.surfaceAlt,
+      elevated: c.picked,
+      border: BorderSide(
+        color: c.picked
+            ? P.primary.withValues(alpha: 0.45)
+            : P.line.withValues(alpha: 0.6),
+        width: c.picked ? 1.2 : 0.67,
+      ),
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
       onTap: () => setState(() => c.picked = !c.picked),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
-        decoration: BoxDecoration(
-          color: c.picked ? P.surfaceAlt : P.bg,
-          borderRadius: BorderRadius.circular(P.rCard),
-          border: Border.all(
-            color: c.picked ? P.primary.withValues(alpha: 0.45) : P.line,
-            width: c.picked ? 1.2 : 1,
-          ),
-        ),
-        child: Row(
-          children: [
-            // 勾选框
-            Container(
-              width: 20,
-              height: 20,
-              decoration: BoxDecoration(
-                color: c.picked ? P.primary : Colors.transparent,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(
+      child: Row(
+        children: [
+          // 勾选框
+          DecoratedBox(
+            decoration: ShapeDecoration(
+              color: c.picked ? P.primary : Colors.transparent,
+              shape: P.squircle(
+                7,
+                side: BorderSide(
                   color: c.picked ? P.primary : P.ink3,
                   width: 1.4,
                 ),
               ),
+            ),
+            child: SizedBox(
+              width: 22,
+              height: 22,
               child: c.picked
-                  ? const Icon(Icons.check, size: 14, color: Colors.white)
+                  ? Icon(Icons.check_rounded, size: 15, color: P.onPrimary)
                   : null,
             ),
-            const SizedBox(width: 10),
-            // 类型角标
-            Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
-              decoration: BoxDecoration(
-                color: isMovie
-                    ? P.primary.withValues(alpha: 0.14)
-                    : P.surfaceAlt,
-                borderRadius: BorderRadius.circular(5),
-              ),
+          ),
+          const SizedBox(width: 10),
+          // 类型角标
+          DecoratedBox(
+            decoration: ShapeDecoration(
+              color: isMovie ? P.primaryContainer : P.surfaceHigh,
+              shape: P.squircle(8),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
               child: Text(
                 isMovie ? '电影' : '剧集',
-                style: t(10,
-                    w: FontWeight.w700,
-                    color: isMovie ? P.primary : P.ink3),
+                style: T2.caption2.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: isMovie ? P.onPrimaryContainer : P.ink2,
+                ),
               ),
             ),
-            const SizedBox(width: 8),
-            // 标题 + 信息
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    c.displayTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(13, w: FontWeight.w700, color: P.ink),
+          ),
+          const SizedBox(width: 8),
+          // 标题 + 信息
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  c.displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: T2.rowTitle,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  [
+                    isMovie ? c.files.first : '${c.count} 集',
+                    if (c.importedCount > 0)
+                      c.alreadyImported
+                          ? '已导入'
+                          : '已有 ${c.importedCount}/${c.count}',
+                    '深度 ${c.depth}',
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: T2.caption1.copyWith(
+                    color: c.alreadyImported ? P.primary : P.ink3,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    [
-                      isMovie ? c.files.first : '${c.count} 集',
-                      if (c.importedCount > 0)
-                        c.alreadyImported
-                            ? '已导入'
-                            : '已有 ${c.importedCount}/${c.count}',
-                      '深度 ${c.depth}',
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(10.5,
-                        color: c.alreadyImported ? P.primary : P.ink3),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-            // 改名按钮
-            IconButton(
-              icon: Icon(Icons.edit_outlined, size: 17, color: P.ink3),
-              onPressed: () => _rename(c),
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-            ),
-          ],
-        ),
+          ),
+          // 改名按钮
+          IconButton(
+            icon: Icon(Icons.edit_outlined, size: 18, color: P.ink2),
+            onPressed: () => _rename(c),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+          ),
+        ],
       ),
     );
   }
@@ -447,45 +454,57 @@ class _ScanPreviewScreenState extends State<ScanPreviewScreen> {
     final ctrl = TextEditingController(text: c.displayTitle);
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: P.bg,
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(P.rCard)),
-        title: Text('改剧名', style: T2.cardTitle),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(
-              controller: ctrl,
-              autofocus: true,
-              style: t(13.5, color: P.ink),
-              decoration: InputDecoration(
-                hintText: '剧名',
-                hintStyle: t(13, color: P.ink3),
-                filled: true,
-                fillColor: P.surfaceAlt,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(P.rCard),
-                  borderSide: BorderSide.none,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        child: AppGlassDialogSurface(
+          radius: P.rCardLg,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('改剧名', style: T2.title2),
+              const SizedBox(height: 14),
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                style: T2.callout,
+                decoration: InputDecoration(
+                  hintText: '剧名',
+                  hintStyle: T2.callout.copyWith(color: P.ink3),
+                  filled: true,
+                  fillColor: P.surfaceHighest,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(P.rField),
+                    borderSide: BorderSide.none,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Text('目录：${c.dirPath}', style: t(10.5, color: P.ink3)),
-          ],
+              const SizedBox(height: 8),
+              Text('目录：${c.dirPath}', style: T2.caption1.copyWith(color: P.ink3)),
+              const SizedBox(height: 18),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: Text('取消', style: T2.subheadline.copyWith(color: P.ink2)),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 42),
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                    ),
+                    child: const Text('确定'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text('取消', style: t(13, color: P.ink3)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('确定',
-                style: t(13, w: FontWeight.w700, color: P.primary)),
-          ),
-        ],
       ),
     );
     if (ok == true && mounted) {
@@ -500,102 +519,80 @@ class _ScanPreviewScreenState extends State<ScanPreviewScreen> {
         ? _picked.fold(0, (sum, c) => sum + c.files.length)
         : _pickedCount;
     final eps = _pickedEpisodes;
-    return Container(
-      padding: EdgeInsets.fromLTRB(
-          P.pageH, 10, P.pageH, 12 + MediaQuery.of(context).padding.bottom),
-      decoration: BoxDecoration(
-        color: P.bg,
-        border: Border(top: BorderSide(color: P.line, width: 1)),
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        color: P.surface,
+        shape: P.squircleTop(P.rSheet),
+        shadows: P.cardShadowsE1,
       ),
-      child: Column(
-        children: [
-          // 拆分模式开关：剧场版这种「一个文件夹一堆电影」的场景
-          Pressable(
-            onTap: _importing
-                ? null
-                : () => setState(() => _splitMovies = !_splitMovies),
-            child: Padding(
-              padding: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+            P.pageH, 14, P.pageH, 14 + MediaQuery.of(context).padding.bottom),
+        child: Column(
+          children: [
+            // 拆分模式开关：剧场版这种「一个文件夹一堆电影」的场景
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
               child: Row(
                 children: [
-                  Container(
-                    width: 18,
-                    height: 18,
-                    decoration: BoxDecoration(
-                      color: _splitMovies ? P.primary : Colors.transparent,
-                      borderRadius: BorderRadius.circular(5),
-                      border: Border.all(
-                        color: _splitMovies ? P.primary : P.ink3,
-                        width: 1.4,
-                      ),
-                    ),
-                    child: _splitMovies
-                        ? const Icon(Icons.check,
-                            size: 12, color: Colors.white)
-                        : null,
-                  ),
-                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       '每个文件单独算一部电影（适合剧场版这种文件夹）',
-                      style: t(12, color: P.ink2),
+                      style: T2.footnote.copyWith(color: P.ink2),
                     ),
+                  ),
+                  const SizedBox(width: 10),
+                  AppSwitch(
+                    value: _splitMovies,
+                    onChanged: _importing
+                        ? null
+                        : (v) => setState(() => _splitMovies = v),
+                    semanticLabel: '每个文件单独算一部电影',
                   ),
                 ],
               ),
             ),
-          ),
-          if (_importing) ...[
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '正在导入 $_importDone/$_importTotal · $_importName',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(11.5, color: P.ink2),
+            if (_importing) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '正在导入 $_importDone/$_importTotal · $_importName',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: T2.caption1.copyWith(color: P.ink2),
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: _importTotal <= 0 ? null : _importDone / _importTotal,
-                minHeight: 3,
-                backgroundColor: P.surfaceAlt,
-                valueColor: AlwaysStoppedAnimation<Color>(P.primary),
+                ],
               ),
-            ),
-            const SizedBox(height: 10),
-          ],
-          SizedBox(
-            width: double.infinity,
-            child: Pressable(
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: _importTotal <= 0 ? null : _importDone / _importTotal,
+                  minHeight: 3,
+                  backgroundColor: P.surfaceAlt,
+                  valueColor: AlwaysStoppedAnimation<Color>(P.primary),
+                ),
+              ),
+              const SizedBox(height: 10),
+            ],
+            PillButton(
+              expand: true,
+              height: 50,
+              fontSize: 14.5,
+              loading: _importing,
+              label: _importing
+                  ? '导入中…'
+                  : (n == 0
+                      ? '没有勾选'
+                      : (_splitMovies
+                          ? '导入 $n 部电影'
+                          : '导入 $n 部（共 $eps 个文件）')),
               onTap: (n == 0 || _importing) ? null : _doImport,
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                decoration: BoxDecoration(
-                  color: n == 0 ? P.line : P.primary,
-                  borderRadius: BorderRadius.circular(P.rCard),
-                ),
-                child: Center(
-                  child: Text(
-                    _importing
-                        ? '导入中…'
-                        : (n == 0
-                            ? '没有勾选'
-                            : (_splitMovies
-                                ? '导入 $n 部电影'
-                                : '导入 $n 部（共 $eps 个文件）')),
-                    style: t(14, w: FontWeight.w700, color: Colors.white),
-                  ),
-                ),
-              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

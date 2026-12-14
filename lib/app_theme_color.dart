@@ -1,76 +1,179 @@
 import 'package:flutter/material.dart';
+import 'package:prism_ui/color.dart' as prism;
+import 'package:prism_ui/liquid_glass.dart' as prism;
 
-/// 主题系统：对照 SyncWe 的「主题模式 + 主题颜色」设置页逆向。
+/// 液态玻璃渲染档位（对齐 FlClash / prism_ui 规范，默认 standard）
+enum AppLiquidGlassMode {
+  none,
+  standard,
+  ultra;
+
+  bool get enabled => this != AppLiquidGlassMode.none;
+
+  prism.LiquidGlassQuality? get quality => switch (this) {
+        AppLiquidGlassMode.none => null,
+        AppLiquidGlassMode.standard => prism.LiquidGlassQuality.standard,
+        AppLiquidGlassMode.ultra => prism.LiquidGlassQuality.ultra,
+      };
+
+  String get label => switch (this) {
+        AppLiquidGlassMode.none => '关闭',
+        AppLiquidGlassMode.standard => '标准',
+        AppLiquidGlassMode.ultra => '极致',
+      };
+
+  static AppLiquidGlassMode fromName(String? raw) {
+    for (final mode in values) {
+      if (mode.name == raw) return mode;
+    }
+    return AppLiquidGlassMode.standard;
+  }
+}
+
+/// 全局外观状态底盘：
 ///
-/// - 10 个主题色取自 Material 500 调色板（与 SyncWe 完全一致）
-/// - 深色背景不是纯黑，而是主题色按比例混入中性底：
-///   页面底 6%、卡片 10%、次级卡片 14%
-/// - 这样换主题色时整页氛围跟着变（粉色主题的底是 #22191A 这种偏红的深色）
+/// - 8 个 iOS 系统种子色（按 macOS 强调色顺序），默认保留星辰粉 `#FF2D55`（索引 2）
+/// - 托管 `colorStyle`（默认 vivid）、`pureBlack`（默认关）、`liquidGlassMode`（默认 standard）、`nightMode`
+/// - 任何外观项变化都会递增 `revision`（夜间模式同时递增 `nightRevision` 兼容既有监听）
+/// - 保留深色观影色板（`bg` / `card` / `line` / `text2` 等）供播放页 `D.*` 使用
 class AppThemeColor {
   AppThemeColor._();
 
-  /// SyncWe 的 10 个可选主题色
+  /// 默认种子色索引：索引 2（星辰粉 `#FF2D55`）
+  static const int defaultIndex = 2;
+
+  /// 8 个 iOS 系统种子色（按 macOS 强调色顺序）
   static const List<Color> palette = [
-    Color(0xFF2196F3), // 蓝
-    Color(0xFF9C27B0), // 紫
-    Color(0xFF4CAF50), // 绿
-    Color(0xFFFF9800), // 橙
-    Color(0xFFE91E63), // 玫红（默认选中）
-    Color(0xFF009688), // 青
-    Color(0xFF3F51B5), // 靛蓝
-    Color(0xFFF44336), // 红
-    Color(0xFFFFEB3B), // 黄
-    Color(0xFF00BCD4), // 天青
+    Color(0xFF007AFF), // 蓝
+    Color(0xFFCB30E0), // 紫
+    Color(0xFFFF2D55), // 粉（默认选中）
+    Color(0xFFFF383C), // 红
+    Color(0xFFFF8D28), // 橙
+    Color(0xFFFFCC00), // 黄
+    Color(0xFF34C759), // 绿
+    Color(0xFF8E8E93), // 灰
   ];
 
   /// 主题色中文名（设置页展示用）
   static const List<String> paletteNames = [
-    '蓝', '紫', '绿', '橙', '玫红', '青', '靛蓝', '红', '黄', '天青',
+    '蓝',
+    '紫',
+    '粉',
+    '红',
+    '橙',
+    '黄',
+    '绿',
+    '灰',
   ];
 
-  static Color _primary = palette[4];
-  static int _index = 4;
+  /// 旧 10 色 SyncWe 调色板索引到新 8 色 iOS 调色板索引的一次性迁移映射：
+  /// 0蓝→0、1紫→1、2绿→6、3橙→4、4玫红→2、5青→0、6靛蓝→0、7红→3、8黄→5、9天青→0
+  static const List<int> legacyPaletteMap = [0, 1, 6, 4, 2, 0, 0, 3, 5, 0];
 
-  /// 主题色变更信号：全局页面监听它重建（浅色页 P.* 与深色页 D.* 都跟着变）
-  static final ValueNotifier<int> revision = ValueNotifier<int>(4);
+  static Color _primary = palette[defaultIndex];
+  static int _index = defaultIndex;
+  static prism.ColorStyle _colorStyle = prism.ColorStyle.vivid;
+  static bool _pureBlack = false;
+  static AppLiquidGlassMode _liquidGlassMode = AppLiquidGlassMode.standard;
 
-  /// 夜间模式变更信号：触发整棵 UI 重建
+  /// 外观综合变更信号：主题色 / 配色风格 / 纯黑模式 / 液态玻璃档位变化均递增触发整树刷新
+  static final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  /// 夜间模式变更信号：触发整棵 UI 重建（保留兼容既有监听）
   static final ValueNotifier<int> nightRevision = ValueNotifier<int>(0);
 
-  /// 当前是否夜间模式。
-  ///
-  /// 为什么放在这里而不是 AppSession：`theme.dart` 的 `P.scheme` 要读它，
-  /// 而 theme.dart 不能 import session.dart（session 已经 import 了 theme，
-  /// 反过来就成循环依赖，Dart 编译不过）。这个类本来就是「全局主题状态」
-  /// 的归属地，放这里最自然。
-  ///
-  /// 真正的持久化仍在 AppSession（SharedPreferences 的 night_mode 键），
-  /// `setNightMode` 会把值同步过来。
+  /// 当前是否夜间模式（持久化归属 AppSession，启动与切换时同步到此）
   static bool nightMode = false;
 
   static Color get primary => _primary;
   static int get index => _index;
+  static prism.ColorStyle get colorStyle => _colorStyle;
+  static bool get pureBlack => _pureBlack;
+  static AppLiquidGlassMode get liquidGlassMode => _liquidGlassMode;
+  static bool get liquidGlassEnabled => _liquidGlassMode.enabled;
+  static prism.LiquidGlassQuality? get liquidGlassQuality =>
+      _liquidGlassMode.quality;
+
+  static void _bumpRevision() {
+    revision.value = revision.value + 1;
+  }
+
+  /// 将旧版 10 色索引安全映射到新版 8 色索引
+  static int mapLegacyIndex(int saved) {
+    if (saved >= 0 && saved < legacyPaletteMap.length) {
+      return legacyPaletteMap[saved];
+    }
+    return defaultIndex;
+  }
+
+  /// 根据是否已迁移安全选中主题色并返回落定的新索引
+  static int selectLegacyOrIndex(int saved, {required bool migrated}) {
+    final target = migrated
+        ? (saved >= 0 && saved < palette.length ? saved : defaultIndex)
+        : mapLegacyIndex(saved);
+    select(target);
+    return target;
+  }
 
   static void select(int i) {
     if (i < 0 || i >= palette.length) return;
     _index = i;
     _primary = palette[i];
-    revision.value = i;
+    _bumpRevision();
   }
 
-  // ---------- 由主题色派生的深色表面 ----------
+  static void setColorStyle(prism.ColorStyle style) {
+    if (_colorStyle == style) return;
+    _colorStyle = style;
+    _bumpRevision();
+  }
+
+  static void setPureBlack(bool value) {
+    if (_pureBlack == value) return;
+    _pureBlack = value;
+    _bumpRevision();
+  }
+
+  static void setLiquidGlassMode(AppLiquidGlassMode mode) {
+    if (_liquidGlassMode == mode) return;
+    _liquidGlassMode = mode;
+    _bumpRevision();
+  }
+
+  static void setNightMode(bool value) {
+    if (nightMode == value) return;
+    nightMode = value;
+    nightRevision.value = nightRevision.value + 1;
+  }
+
+  static prism.ColorStyle parseColorStyle(String? raw) {
+    for (final style in prism.ColorStyle.values) {
+      if (style.name == raw) return style;
+    }
+    return prism.ColorStyle.vivid;
+  }
+
+  static String colorStyleLabel(prism.ColorStyle style) => switch (style) {
+        prism.ColorStyle.vivid => '鲜明',
+        prism.ColorStyle.tinted => '渲染',
+        prism.ColorStyle.soft => '柔和',
+        prism.ColorStyle.monochrome => '单色',
+      };
+
+  // ---------- 由主题色派生的深色观影表面（供播放页 D.* 使用，保持暗场画质不变） ----------
   static const Color _neutral = Color(0xFF0E0E0E);
   static const Color _neutralCard = Color(0xFF1A1A1A);
 
-  static Color get bg => Color.alphaBlend(_primary.withValues(alpha: 0.045), _neutral);
+  static Color get bg =>
+      Color.alphaBlend(_primary.withValues(alpha: 0.045), _neutral);
   static Color get bgSoft =>
       Color.alphaBlend(_primary.withValues(alpha: 0.09), _neutral);
   static Color get card =>
       Color.alphaBlend(_primary.withValues(alpha: 0.10), _neutralCard);
   static Color get card2 =>
       Color.alphaBlend(_primary.withValues(alpha: 0.16), _neutralCard);
-  static Color get line =>
-      Color.alphaBlend(_primary.withValues(alpha: 0.12), const Color(0xFF2A2A2A));
+  static Color get line => Color.alphaBlend(
+      _primary.withValues(alpha: 0.12), const Color(0xFF2A2A2A));
 
   /// 主题色的暗调（气泡、图标底）
   static Color get accentDim =>
@@ -84,27 +187,12 @@ class AppThemeColor {
 
   static const Color text = Color(0xFFFFFFFF);
 
-  /// 次级文字色。
-  ///
-  /// 原来是写死的 0xFFB0A8A9 —— 一个**偏玫红**的灰（因为默认主题是玫红）。
-  /// 换成蓝/绿主题时，背景已经是蓝调/绿调，灰字却还偏红，整体发脏。
-  /// 现在改为「中性灰 + 6% 当前主题色」，色温始终跟背景同源。
-  ///
-  /// 亮度保持在 0.55 以上（对比度够，次级文字也看得清）。
   static Color get text2 =>
       Color.alphaBlend(_primary.withValues(alpha: 0.06), _text2Base);
 
-  /// 三级文字色（更暗，用于时间戳/说明文字）
   static Color get text3 =>
       Color.alphaBlend(_primary.withValues(alpha: 0.08), _text3Base);
 
-  /// text2/text3 的中性底（纯灰，不带色温）
   static const Color _text2Base = Color(0xFFB0ACAC);
   static const Color _text3Base = Color(0xFF7A7676);
-
-  // ---------- 浅色主题的对应色（夜间模式关掉时给 P.* 用）----------
-  //
-  // MD3 的 light scheme 已经自带 onSurface/onSurfaceVariant，
-  // P.ink/ink2/ink3 直接取它，所以这里不需要额外定义浅色基准。
 }
-

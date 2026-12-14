@@ -99,129 +99,136 @@ class _LoginScreenState extends State<LoginScreen> {
                 children: [
                   const Wordmark(size: 27),
                   const Spacer(),
-                  Material(
-                    // 已连接 → 换服务器；未连接 / 连不上 → 也进连接页，
-                    // 否则地址写错时没有任何入口可改。
-                    color: s.connected ? P.secondaryContainer : P.errorContainer,
-                    shape: const StadiumBorder(),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: widget.onChangeServer,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 7),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (s.busy)
-                              SizedBox(
-                                width: 12,
-                                height: 12,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                  color: s.connected
-                                      ? P.onSecondaryContainer
-                                      : P.onErrorContainer,
-                                ),
-                              )
-                            else
-                              Icon(
-                                s.connected ? Icons.wifi : Icons.wifi_off,
-                                size: 13,
-                                color: s.connected
-                                    ? P.onSecondaryContainer
-                                    : P.onErrorContainer,
-                              ),
-                            const SizedBox(width: 6),
-                            Text(
-                              s.busy
-                                  ? '连接中'
-                                  : (s.connected ? '已连接' : '未连接 · 点此换地址'),
-                              style: t(11.5,
-                                  w: FontWeight.w600,
-                                  color: s.connected
-                                      ? P.onSecondaryContainer
-                                      : P.onErrorContainer),
+                  // 已连接 → 换服务器；未连接 / 连不上 → 也进连接页，
+                  // 否则地址写错时没有任何入口可改。
+                  AppGlassPill(
+                    onTap: widget.onChangeServer,
+                    preset: s.connected
+                        ? AppGlassPreset.pill
+                        : AppGlassPreset.tinted,
+                    tintColor: s.connected ? null : P.errorContainer,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 7),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (s.busy)
+                          SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.8,
+                              color: s.connected ? P.primary : P.onErrorContainer,
                             ),
-                          ],
+                          )
+                        else
+                          Icon(
+                            s.connected ? Icons.wifi : Icons.wifi_off,
+                            size: 13,
+                            color: s.connected ? P.primary : P.onErrorContainer,
+                          ),
+                        const SizedBox(width: 6),
+                        Text(
+                          s.busy
+                              ? '连接中'
+                              : (s.connected ? '已连接' : '未连接 · 点此换地址'),
+                          style: t(11.5,
+                              w: FontWeight.w600,
+                              color: s.connected ? P.ink : P.onErrorContainer),
                         ),
-                      ),
+                      ],
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 40),
+              const SizedBox(height: 36),
               Text('登录放映厅', style: T2.pageTitle),
               const SizedBox(height: 8),
               Text(s.baseUrl, style: t(12.5, w: FontWeight.w500, color: P.ink3)),
-              const SizedBox(height: 28),
-              TicketField(
-                controller: _user,
-                hint: '账号或邮箱',
-                label: '账号',
-                icon: Icons.person_outline,
-              ),
-              const SizedBox(height: 14),
-              TicketField(
-                controller: _pass,
-                hint: '密码',
-                label: '密码',
-                obscure: true,
-                icon: Icons.lock_outline,
-              ),
-              const SizedBox(height: 14),
-              TicketField(
-                controller: _room,
-                hint: '留空则先列出可用房间',
-                label: '房间号（可选）',
-                icon: Icons.tag,
-              ),
               const SizedBox(height: 22),
-              SizedBox(
-                width: double.infinity,
-                child: PillButton(
-                  label: '进入',
-                  height: 54,
-                  fontSize: 16.5,
-                  loading: _busy,
-                  onTap: _busy ? null : _submit,
+              AppSquircleCard(
+                radius: P.rCardLg,
+                elevated: true,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 20,
                 ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                decoration: BoxDecoration(
-                  color: P.surface,
-                  borderRadius: BorderRadius.circular(P.rCard),
-                ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      child: Text('记住账号，下次自动登录',
-                          style: t(13, w: FontWeight.w600, color: P.ink2)),
+                    TicketField(
+                      controller: _user,
+                      hint: '账号或邮箱',
+                      label: '账号',
+                      icon: Icons.person_outline,
                     ),
-                    Switch(
-                      value: AppSession.I.rememberAccount,
-                      onChanged: (v) async {
-                        await AppSession.I.setRememberAccount(v);
-                        if (!mounted) return;
-                        setState(() {});
-                        if (v && _user.text.isNotEmpty && _pass.text.isNotEmpty) {
-                          await AppSession.I.saveCredentials(_user.text.trim(), _pass.text);
-                        }
-                      },
+                    const SizedBox(height: 14),
+                    TicketField(
+                      controller: _pass,
+                      hint: '密码',
+                      label: '密码',
+                      obscure: true,
+                      icon: Icons.lock_outline,
+                    ),
+                    const SizedBox(height: 14),
+                    TicketField(
+                      controller: _room,
+                      hint: '留空则先列出可用房间',
+                      label: '房间号（可选）',
+                      icon: Icons.tag,
+                    ),
+                    const SizedBox(height: 20),
+                    SizedBox(
+                      width: double.infinity,
+                      child: PillButton(
+                        label: '进入',
+                        height: 54,
+                        fontSize: 16.5,
+                        loading: _busy,
+                        onTap: _busy ? null : _submit,
+                      ),
                     ),
                   ],
                 ),
               ),
+              const SizedBox(height: 14),
+              AppGroupedSection(
+                radius: P.rCard,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text('记住账号，下次自动登录',
+                              style: t(13.5, w: FontWeight.w600, color: P.ink2)),
+                        ),
+                        AppSwitch(
+                          value: AppSession.I.rememberAccount,
+                          onChanged: (v) async {
+                            await AppSession.I.setRememberAccount(v);
+                            if (!mounted) return;
+                            setState(() {});
+                            if (v &&
+                                _user.text.isNotEmpty &&
+                                _pass.text.isNotEmpty) {
+                              await AppSession.I.saveCredentials(
+                                  _user.text.trim(), _pass.text);
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
               if (_err != null) ...[
                 const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: P.errorContainer,
-                    borderRadius: BorderRadius.circular(P.rTile),
-                  ),
+                AppSquircleCard(
+                  radius: P.rTile,
+                  color: P.errorContainer,
+                  padding: const EdgeInsets.all(14),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [

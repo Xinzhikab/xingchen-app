@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:prism_ui/color.dart' as prism;
 
 import '../app_theme_color.dart';
 import '../hongguo_api.dart';
@@ -28,134 +29,259 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final s = AppSession.I;
+    final glassDesc = switch (s.liquidGlassMode) {
+      AppLiquidGlassMode.none => '纯实色超椭圆外观，最低 GPU 功耗',
+      AppLiquidGlassMode.standard => '斜面折射 + 双层雾化（推荐日常开启）',
+      AppLiquidGlassMode.ultra => '斜面折射 + 双层雾化 + 额外开启 RGB 色散',
+    };
     return Scaffold(
       backgroundColor: P.bg,
       appBar: AppBar(
         backgroundColor: P.bg,
         surfaceTintColor: Colors.transparent,
-        title: const Text('设置'),
+        automaticallyImplyLeading: false,
+        leadingWidth: 64,
+        leading: Center(
+          child: AppGlassButton(
+            onTap: () => Navigator.of(context).maybePop(),
+            icon: Icons.arrow_back_ios_new_rounded,
+            iconSize: 18,
+            size: 40,
+            tooltip: '返回',
+          ),
+        ),
+        title: Text('设置', style: T2.title2),
       ),
       body: ListView(
-        padding: const EdgeInsets.fromLTRB(P.pageH, 4, P.pageH, 28),
+        padding: const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 32),
         children: [
-          // ---- 外观 ----
-          _groupTitle('外观'),
-          _card([
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
-              child: Row(
+          // ---- 外观（iOS 27 分组卡片） ----
+          AppGroupedSection(
+            title: '外观',
+            radius: P.rCard,
+            dividerIndent: 16,
+            children: [
+              // 1. 8 个 iOS 系统种子色
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: P.secondaryContainer,
-                      borderRadius: BorderRadius.circular(12),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 40,
+                          height: 40,
+                          decoration: ShapeDecoration(
+                            color: P.secondaryContainer,
+                            shape: P.squircle(12),
+                          ),
+                          child: Icon(Icons.palette_outlined,
+                              size: 20, color: P.onSecondaryContainer),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text('主题颜色', style: T2.rowTitle),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: P.surfaceHigh,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            AppThemeColor.paletteNames[AppThemeColor.index],
+                            style: T2.labelSmall.copyWith(color: P.ink2),
+                          ),
+                        ),
+                      ],
                     ),
-                    child: Icon(Icons.palette_outlined,
-                        size: 20, color: P.onSecondaryContainer),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text('主题颜色', style: T2.rowTitle),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: P.surfaceHigh,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      AppThemeColor.paletteNames[AppThemeColor.index],
-                      style: T2.labelSmall.copyWith(color: P.ink2),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        for (var i = 0; i < AppThemeColor.palette.length; i++)
+                          GestureDetector(
+                            onTap: () async {
+                              await AppSession.I.setThemeIndex(i);
+                              if (mounted) setState(() {});
+                            },
+                            child: _ThemeSwatch(
+                              color: AppThemeColor.palette[i],
+                              selected: AppThemeColor.index == i,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ],
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 12,
-                children: [
-                  for (var i = 0; i < AppThemeColor.palette.length; i++)
-                    GestureDetector(
-                      onTap: () async {
-                        await AppSession.I.setThemeIndex(i);
+              // 2. 配色风格 4 档分段选择
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text('配色风格', style: T2.rowTitle),
+                        const Spacer(),
+                        Text(
+                          AppThemeColor.colorStyleLabel(s.colorStyle),
+                          style: T2.caption1.copyWith(color: P.ink3),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _segmentedControl<prism.ColorStyle>(
+                      items: [
+                        for (final style in prism.ColorStyle.values)
+                          (style, AppThemeColor.colorStyleLabel(style)),
+                      ],
+                      selected: s.colorStyle,
+                      onSelected: (style) async {
+                        await AppSession.I.setColorStyle(style);
                         if (mounted) setState(() {});
                       },
-                      child: _ThemeSwatch(
-                        color: AppThemeColor.palette[i],
-                        selected: AppThemeColor.index == i,
-                      ),
                     ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ]),
-            const SizedBox(height: 10),
-            _card([
+              // 3. 液态玻璃 3 档分段选择
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text('液态玻璃', style: T2.rowTitle),
+                        const Spacer(),
+                        Text(
+                          switch (s.liquidGlassMode) {
+                            AppLiquidGlassMode.none => '关闭',
+                            AppLiquidGlassMode.standard => '标准',
+                            AppLiquidGlassMode.ultra => '满血',
+                          },
+                          style: T2.caption1.copyWith(color: P.ink3),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    _segmentedControl<AppLiquidGlassMode>(
+                      items: const [
+                        (AppLiquidGlassMode.none, '关闭'),
+                        (AppLiquidGlassMode.standard, '标准'),
+                        (AppLiquidGlassMode.ultra, '满血'),
+                      ],
+                      selected: s.liquidGlassMode,
+                      onSelected: (mode) async {
+                        await AppSession.I.setLiquidGlassMode(mode);
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      glassDesc,
+                      style: T2.caption1.copyWith(color: P.ink3),
+                    ),
+                  ],
+                ),
+              ),
+              // 4. 夜间模式 & 纯黑模式
               _switchTile(
                 icon: Icons.dark_mode_outlined,
                 title: '夜间模式',
-                sub: '全局深色主题（底色/文字/卡片整套反转），看片不刺眼',
-                value: AppSession.I.nightMode,
+                sub: '全局深色主题，观影更护眼',
+                value: s.nightMode,
                 onChanged: (v) => setState(() => AppSession.I.setNightMode(v)),
               ),
-              _divider(),
+              Opacity(
+                opacity: s.nightMode ? 1.0 : 0.55,
+                child: _switchTile(
+                  icon: Icons.contrast_rounded,
+                  title: '纯黑模式',
+                  sub: s.nightMode
+                      ? 'OLED 纯黑背景，深色界面更省电沉浸'
+                      : '仅在夜间模式下生效（深色 OLED 纯黑底）',
+                  value: s.pureBlack,
+                  onChanged: s.nightMode
+                      ? (v) async {
+                          await AppSession.I.setPureBlack(v);
+                          if (mounted) setState(() {});
+                        }
+                      : null,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+
+          // ---- 通用与调试 ----
+          AppGroupedSection(
+            title: '通用',
+            radius: P.rCard,
+            dividerIndent: 68,
+            children: [
               _switchTile(
                 icon: Icons.notifications_active_outlined,
                 title: '消息弹窗',
                 sub: '新聊天 / 新弹幕时画面顶部弹提示',
-                value: AppSession.I.notifyPopups,
+                value: s.notifyPopups,
                 onChanged: (v) => setState(() => AppSession.I.setNotifyPopups(v)),
               ),
-            ]),
-            const SizedBox(height: 10),
-            _card([
               _navTile(
                 icon: Icons.tune,
                 title: '播放页参数',
                 sub: '控件尺寸 JSON · 改完点重载，不用重编译',
                 onTap: _showPlayerTuning,
               ),
-            ]),
+            ],
+          ),
+          const SizedBox(height: 18),
 
-            // ---- 后台与小窗播放 ----
-            _groupTitle('后台与小窗播放'),
-            _card([
+          // ---- 后台与小窗播放 ----
+          AppGroupedSection(
+            title: '后台与小窗播放',
+            radius: P.rCard,
+            dividerIndent: 68,
+            children: [
               _switchTile(
                 icon: Icons.headphones_rounded,
                 title: '听视频后台音频',
                 sub: '切后台或息屏时自动关画面仅播音频，省电防发热，回前台自动恢复',
-                value: AppSession.I.backgroundAudioOnly,
+                value: s.backgroundAudioOnly,
                 onChanged: (v) =>
                     setState(() => AppSession.I.setBackgroundAudioOnly(v)),
               ),
-              _divider(),
               _switchTile(
                 icon: Icons.play_circle_outline_rounded,
                 title: '后台继续播放',
                 sub: '切出应用或息屏时保持播放不中断',
-                value: AppSession.I.backgroundPlay,
+                value: s.backgroundPlay,
                 onChanged: (v) =>
                     setState(() => AppSession.I.setBackgroundPlay(v)),
               ),
-              _divider(),
               _switchTile(
                 icon: Icons.picture_in_picture_alt_rounded,
                 title: '退出前台自动小窗',
                 sub: '返回桌面或切应用时自动缩成画中画（开启听视频后台音频时不弹）',
-                value: AppSession.I.autoPip,
+                value: s.autoPip,
                 onChanged: (v) => setState(() => AppSession.I.setAutoPip(v)),
               ),
-            ]),
+            ],
+          ),
+          const SizedBox(height: 18),
 
-            // ---- 播放清晰度 ----
-            _groupTitle('播放清晰度'),
-            _card([
+          // ---- 播放清晰度 ----
+          AppGroupedSection(
+            title: '播放清晰度',
+            radius: P.rCard,
+            children: [
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -168,96 +294,98 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           w: FontWeight.w500, color: P.ink3, height: 1.45),
                     ),
                     const SizedBox(height: 12),
-                    SizedBox(
-                      width: double.infinity,
-                      child: SegmentedButton<String>(
-                        showSelectedIcon: false,
-                        segments: const [
-                          ButtonSegment(value: 'original', label: Text('原画')),
-                          ButtonSegment(value: '1080p', label: Text('1080p')),
-                          ButtonSegment(value: '720p', label: Text('720p')),
-                          ButtonSegment(value: '360p', label: Text('360p')),
-                        ],
-                        selected: {AppSession.I.playbackQuality},
-                        onSelectionChanged: (sel) async {
-                          final q = sel.first;
-                          await AppSession.I.setPlaybackQuality(q);
-                          if (!mounted) return;
-                          setState(() {});
-                          final label = switch (q) {
-                            'original' => '原画',
-                            _ => q,
-                          };
-                          _toast('已切换为$label');
-                        },
-                      ),
+                    _segmentedControl<String>(
+                      items: const [
+                        ('original', '原画'),
+                        ('1080p', '1080p'),
+                        ('720p', '720p'),
+                        ('360p', '360p'),
+                      ],
+                      selected: s.playbackQuality,
+                      onSelected: (q) async {
+                        await AppSession.I.setPlaybackQuality(q);
+                        if (!mounted) return;
+                        setState(() {});
+                        final label = q == 'original' ? '原画' : q;
+                        _toast('已切换为$label');
+                      },
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      AppSession.I.playbackQuality == 'original'
+                      s.playbackQuality == 'original'
                           ? '当前：原画（不限制分辨率，码率最高）'
-                          : '当前：${AppSession.I.playbackQualityLabel}'
-                              '（解码输出限制在 ${AppSession.I.playbackQualityHeight}p）',
+                          : '当前：${s.playbackQualityLabel}'
+                              '（解码输出限制在 ${s.playbackQualityHeight}p）',
                       style: t(11, w: FontWeight.w500, color: P.ink3),
                     ),
                   ],
                 ),
               ),
-            ]),
+            ],
+          ),
+          const SizedBox(height: 18),
 
-            // ---- 待接入 ----
-            _groupTitle('观看体验'),
-            _card([
+          // ---- 观看体验 ----
+          AppGroupedSection(
+            title: '观看体验',
+            radius: P.rCard,
+            dividerIndent: 68,
+            children: [
               _navTile(
                 icon: Icons.emoji_emotions_outlined,
                 title: '自定义表情集',
                 sub: '快捷反应栏 · 聊天表情',
                 onTap: _editReactions,
               ),
-              _divider(),
               _navTile(
                 icon: Icons.flag_outlined,
                 title: '播放标记点',
                 sub: '在关键帧打标，下次一键跳转',
                 onTap: () => _toast('在看片页底部拖进度条即可打标/跳转'),
               ),
-              _divider(),
               _navTile(
                 icon: Icons.volume_up_outlined,
                 title: '共享电脑音源',
                 sub: '无片源时同步播放音频（需服务端配合）',
                 onTap: () => _toast('共享音源需服务端支持音频同步，尚未开放'),
               ),
-              _divider(),
               _navTile(
                 icon: Icons.picture_in_picture_alt_outlined,
                 title: '画中画小窗',
                 sub: '全屏播放页右上角菜单可开启悬浮小窗',
                 onTap: () => _toast('进入看片页全屏，点右上角设置即可开启画中画'),
               ),
-              _divider(),
               _navTile(
                 icon: Icons.campaign_outlined,
                 title: '通知 · 屏幕公告',
                 sub: '房主向全员发公告',
                 onTap: _openAnnouncement,
               ),
-            ]),
+            ],
+          ),
+          const SizedBox(height: 18),
 
-            // ---- 观影提醒 ----
-            _groupTitle('观影提醒'),
-            _card([
+          // ---- 观影提醒 ----
+          AppGroupedSection(
+            title: '观影提醒',
+            radius: P.rCard,
+            children: [
               _navTile(
                 icon: Icons.mark_email_unread_outlined,
                 title: '一个人看片时提醒对方',
                 sub: _watchNotifySub,
                 onTap: _showWatchNotify,
               ),
-            ]),
+            ],
+          ),
+          const SizedBox(height: 18),
 
-            // ---- 片库刮削 ----
-            _groupTitle('片库刮削'),
-            _card([
+          // ---- 片库刮削 ----
+          AppGroupedSection(
+            title: '片库刮削',
+            radius: P.rCard,
+            dividerIndent: 68,
+            children: [
               _navTile(
                 icon: Icons.movie_filter_outlined,
                 title: 'TMDB API Key',
@@ -266,7 +394,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     : '未配置 · 点这里填 Key 才能刮削',
                 onTap: _showTmdbKey,
               ),
-              _divider(),
               // OpenList 配置放到服务端：它和 OpenList 同机，localhost 直连。
               // 这样两台手机都不用装 OpenList 凭据，谁点播放都能换到直链。
               _navTile(
@@ -275,29 +402,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 sub: _openlistSub,
                 onTap: _showOpenlistConfig,
               ),
-            ]),
+            ],
+          ),
+          const SizedBox(height: 18),
 
-            // ---- 存储与缓存 ----
-            _groupTitle('存储与缓存'),
-            _card([
+          // ---- 存储与缓存 ----
+          AppGroupedSection(
+            title: '存储与缓存',
+            radius: P.rCard,
+            dividerIndent: 68,
+            children: [
               _navTile(
                 icon: Icons.cleaning_services_outlined,
                 title: '红果视频缓存',
                 sub: _hgCacheSub,
                 onTap: _confirmClearHongguoCache,
               ),
-              _divider(),
               _navTile(
                 icon: Icons.download_done_rounded,
                 title: '夸克离线缓存',
                 sub: _quarkCacheSub,
                 onTap: _showQuarkCacheSheet,
               ),
-            ]),
+            ],
+          ),
+          const SizedBox(height: 18),
 
-            // ---- 关于 ----
-            _groupTitle('关于'),
-            _card([
+          // ---- 关于 ----
+          AppGroupedSection(
+            title: '关于',
+            radius: P.rCard,
+            dividerIndent: 16,
+            children: [
               ListenableBuilder(
                 listenable: UpdateService.I,
                 builder: (context, _) {
@@ -318,25 +454,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   );
                 },
               ),
-              _divider(),
               _navTile(
                 icon: Icons.bug_report_outlined,
                 title: '上传诊断日志',
                 sub: _logSub,
                 onTap: _showClientLogSheet,
               ),
-              _divider(),
               _infoRow('服务器', s.baseUrl),
-              _divider(),
               _infoRow('账号', (s.me['username'] ?? '未登录').toString()),
-              _divider(),
               _infoRow('播放内核', 'libmpv (media_kit)'),
-              _divider(),
               _infoRow('连接', s.connected ? '已连接' : '重连中'),
-              _divider(),
               _infoRow('片库', '${s.playableFiles.length} 部（云端 ${s.remoteVideos.length}）'),
-            ]),
-          ],
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -1093,7 +1224,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   ],
                                 ),
                               ),
-                              Switch(
+                              AppSwitch(
                                 value: includePrev,
                                 onChanged: uploading
                                     ? null
@@ -1653,7 +1784,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   });
                                   final res =
                                       await AppSession.I.watchNotifySetEmail(e);
-                                  if (!mounted) return;
+                                  if (!mounted || !ctx.mounted) return;
                                   setSheet(() => busy = false);
                                   if (res['success'] == true) {
                                     Navigator.pop(ctx);
@@ -1834,7 +1965,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     username: userCtrl.text.trim(),
                                     password: passCtrl.text,
                                   );
-                                  if (!mounted) return;
+                                  if (!mounted || !ctx.mounted) return;
                                   if (r['success'] == true) {
                                     Navigator.pop(ctx, true);
                                   } else {
@@ -2028,28 +2159,71 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
-  Widget _groupTitle(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(6, 18, 6, 8),
-        child: Text(text, style: T2.labelLarge.copyWith(color: P.primary)),
-      );
+  Widget _segmentedControl<T>({
+    required List<(T value, String label)> items,
+    required T selected,
+    required ValueChanged<T> onSelected,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: ShapeDecoration(
+        color: P.surfaceHigh,
+        shape: P.squircle(P.rField),
+      ),
+      child: Row(
+        children: [
+          for (final (value, label) in items)
+            Expanded(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  if (value != selected) onSelected(value);
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  padding: const EdgeInsets.symmetric(vertical: 9),
+                  decoration: ShapeDecoration(
+                    color: value == selected ? P.surface : Colors.transparent,
+                    shape: P.squircle(12),
+                    shadows: value == selected ? P.cardShadowsE1 : const [],
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: T2.footnote.copyWith(
+                      fontWeight:
+                          value == selected ? FontWeight.w600 : FontWeight.w500,
+                      color: value == selected ? P.primary : P.ink2,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
   Widget _switchTile({
     required IconData icon,
     required String title,
     required String sub,
     required bool value,
-    required ValueChanged<bool> onChanged,
+    required ValueChanged<bool>? onChanged,
   }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+      padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
       child: Row(
         children: [
           Container(
             width: 40,
             height: 40,
-            decoration: BoxDecoration(
+            decoration: ShapeDecoration(
               color: P.secondaryContainer,
-              borderRadius: BorderRadius.circular(12),
+              shape: P.squircle(12),
             ),
             child: Icon(icon, size: 20, color: P.onSecondaryContainer),
           ),
@@ -2066,7 +2240,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
-          Switch(
+          const SizedBox(width: 8),
+          AppSwitch(
             value: value,
             onChanged: onChanged,
           ),
@@ -2148,11 +2323,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             children: [
               Row(
                 children: [
-                  Switch(
+                  AppSwitch(
                     value: wantOn,
                     onChanged: (v) => setD(() => wantOn = v),
-                    activeThumbColor: P.primary,
                   ),
+                  const SizedBox(width: 10),
                   Text(wantOn ? '滚动开启' : '滚动关闭',
                       style: t(13, w: FontWeight.w600, color: P.ink)),
                 ],
@@ -2199,57 +2374,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _toast(wantOn ? '公告已发布' : '公告已关闭');
   }
 
-  Widget _card(List<Widget> children) => Material(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(20),
-        clipBehavior: Clip.antiAlias,
-        child: Column(children: children),
-      );
-
-  Widget _divider() => Divider(
-        height: 1,
-        thickness: 1,
-        indent: 68,
-        endIndent: 16,
-        color: P.line.withValues(alpha: 0.45),
-      );
-
   Widget _navTile({
     required IconData icon,
     required String title,
     required String sub,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: P.secondaryContainer,
-                borderRadius: BorderRadius.circular(12),
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: ShapeDecoration(
+                  color: P.secondaryContainer,
+                  shape: P.squircle(12),
+                ),
+                child: Icon(icon, size: 20, color: P.onSecondaryContainer),
               ),
-              child: Icon(icon, size: 20, color: P.onSecondaryContainer),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: T2.rowTitle),
-                  if (sub.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(sub, style: t(11, w: FontWeight.w500, color: P.ink3)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: T2.rowTitle),
+                    if (sub.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(sub, style: t(11, w: FontWeight.w500, color: P.ink3)),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-            Icon(Icons.chevron_right_rounded, size: 20, color: P.ink3),
-          ],
+              Icon(Icons.chevron_right_rounded, size: 20, color: P.ink3),
+            ],
+          ),
         ),
       ),
     );

@@ -487,17 +487,30 @@ class _QuarkScreenState extends State<QuarkScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: EdgeInsets.fromLTRB(P.pageH, 10, P.pageH, 10),
+            padding: const EdgeInsets.fromLTRB(P.pageH, 10, P.pageH, 10),
             child: Row(
               children: [
-                const Wordmark(size: 23),
-                const SizedBox(width: 10),
+                if (Navigator.canPop(context)) ...[
+                  AppGlassButton(
+                    onTap: () => Navigator.pop(context),
+                    icon: Icons.arrow_back_ios_new_rounded,
+                    size: 38,
+                    iconSize: 18,
+                    tooltip: '返回',
+                  ),
+                  const SizedBox(width: 12),
+                ] else ...[
+                  const Wordmark(size: 23),
+                  const SizedBox(width: 10),
+                ],
                 Text('夸克片库', style: T2.pageTitle),
                 const Spacer(),
                 if (connected)
-                  IconButton(
-                    onPressed: _logout,
-                    icon: Icon(Icons.logout_rounded, size: 20, color: P.ink2),
+                  AppGlassButton(
+                    onTap: _logout,
+                    icon: Icons.logout_rounded,
+                    size: 38,
+                    iconSize: 19,
                     tooltip: '退出 OpenList',
                   ),
               ],
@@ -516,14 +529,12 @@ class _QuarkScreenState extends State<QuarkScreen> {
 
   Widget _loginForm() {
     return ListView(
-      padding: EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 0),
+      padding: const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 24),
       children: [
-        Container(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-          decoration: BoxDecoration(
-            color: P.surface,
-            borderRadius: BorderRadius.circular(P.rCardLg),
-          ),
+        AppSquircleCard(
+          radius: P.rCardLg,
+          elevated: true,
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -595,22 +606,15 @@ class _QuarkScreenState extends State<QuarkScreen> {
           runSpacing: 8,
           children: [
             for (final h in hist)
-              GestureDetector(
-                onTap: () {
-                  setState(() => _url.text = h);
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: P.accentSoft,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    h.replaceFirst(RegExp(r'^https?://'), ''),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(12, w: FontWeight.w600, color: P.primaryDeep),
-                  ),
+              AppGlassPill(
+                onTap: () => setState(() => _url.text = h),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                child: Text(
+                  h.replaceFirst(RegExp(r'^https?://'), ''),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t(12, w: FontWeight.w600, color: P.primary),
                 ),
               ),
           ],
@@ -635,44 +639,39 @@ class _QuarkScreenState extends State<QuarkScreen> {
         const SizedBox(height: 7),
         // 改成点击选择：路径通常很长（如 /动画/2024/某番/第一季），
         // 手动输入框根本显示不下也打不对。点一下弹出目录浏览器。
-        Pressable(
+        AppSquircleCard(
+          radius: P.rField,
+          color: P.surfaceHighest,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
           onTap: _pickStartPath,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-            decoration: BoxDecoration(
-              color: P.surfaceAlt,
-              borderRadius: BorderRadius.circular(P.rField),
-            ),
-            child: Row(
-              children: [
-                Icon(Icons.subdirectory_arrow_right,
-                    size: 16, color: P.ink3),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    cur.isEmpty ? '点这里选一个目录（留空则从根目录进）' : cur,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(13,
-                        w: cur.isEmpty ? FontWeight.w400 : FontWeight.w600,
-                        color: cur.isEmpty ? P.ink3 : P.ink),
-                  ),
+          child: Row(
+            children: [
+              Icon(Icons.subdirectory_arrow_right, size: 16, color: P.ink3),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  cur.isEmpty ? '点这里选一个目录（留空则从根目录进）' : cur,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t(13,
+                      w: cur.isEmpty ? FontWeight.w400 : FontWeight.w600,
+                      color: cur.isEmpty ? P.ink3 : P.ink),
                 ),
-                if (cur.isNotEmpty)
-                  GestureDetector(
-                    onTap: () {
-                      AppSession.I.setQuarkStartPath('');
-                      setState(() {});
-                    },
-                    child: Padding(
-                      padding: const EdgeInsets.only(left: 6),
-                      child: Icon(Icons.close, size: 16, color: P.ink3),
-                    ),
-                  )
-                else
-                  Icon(Icons.chevron_right, size: 18, color: P.ink3),
-              ],
-            ),
+              ),
+              if (cur.isNotEmpty)
+                GestureDetector(
+                  onTap: () {
+                    AppSession.I.setQuarkStartPath('');
+                    setState(() {});
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: Icon(Icons.close, size: 16, color: P.ink3),
+                  ),
+                )
+              else
+                Icon(Icons.chevron_right, size: 18, color: P.ink3),
+            ],
           ),
         ),
       ],
@@ -731,151 +730,129 @@ class _QuarkScreenState extends State<QuarkScreen> {
             WidgetsBinding.instance.addPostFrameCallback((_) => load(curPath));
           }
 
-          return Container(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(ctx).size.height * 0.8,
-            ),
-            decoration: BoxDecoration(
-              color: P.bg,
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(20)),
-            ),
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 38,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: P.line,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Text('选择启动目录', style: T2.cardTitle),
-                const SizedBox(height: 6),
-                Text(curPath,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(11.5, color: P.ink3)),
-                const SizedBox(height: 10),
-                // 上一级 + 用当前目录
-                Row(
-                  children: [
-                    if (curPath != '/' && curPath != _mountRoot)
-                      GestureDetector(
-                        onTap: () {
-                          final idx = curPath.lastIndexOf('/');
-                          final parent =
-                              idx > 0 ? curPath.substring(0, idx) : '/';
-                          load(parent);
-                        },
+          return Material(
+            color: P.surface,
+            shape: P.squircleTop(P.rSheet),
+            clipBehavior: Clip.antiAlias,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.8,
+              ),
+              child: SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Center(
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 8),
+                          width: 38,
+                          height: 4,
                           decoration: BoxDecoration(
-                            color: P.surfaceAlt,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.arrow_upward,
-                                  size: 14, color: P.ink2),
-                              const SizedBox(width: 5),
-                              Text('上一级',
-                                  style: t(12,
-                                      w: FontWeight.w600, color: P.ink2)),
-                            ],
+                            color: P.line,
+                            borderRadius: BorderRadius.circular(999),
                           ),
                         ),
                       ),
-                    const Spacer(),
-                    GestureDetector(
-                      onTap: () => Navigator.pop(ctx, curPath),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: P.primary,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text('用这个目录',
-                            style: t(12,
-                                w: FontWeight.w700, color: Colors.white)),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Divider(height: 1, color: P.line),
-                Flexible(
-                  child: loading
-                      ? const Center(
-                          child: Padding(
-                            padding: EdgeInsets.all(30),
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          ),
-                        )
-                      : entries.isEmpty
-                          ? Padding(
-                              padding: const EdgeInsets.all(30),
-                              child: Center(
-                                child: Text(
-                                  err ?? '这个目录里没有子文件夹',
-                                  style: T2.caption,
-                                ),
-                              ),
-                            )
-                          : ListView.builder(
-                              shrinkWrap: true,
-                              itemCount: entries.length,
-                              itemBuilder: (_, i) {
-                                final e = entries[i];
-                                final nm = (e['name'] ?? '').toString();
-                                return Padding(
-                                  padding: const EdgeInsets.only(bottom: 6),
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(10),
-                                    onTap: () => load(
-                                        '$curPath/$nm'.replaceAll('//', '/')),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 12, vertical: 12),
-                                      decoration: BoxDecoration(
-                                        color: P.surface,
-                                        borderRadius:
-                                            BorderRadius.circular(10),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Icon(Icons.folder,
-                                              size: 18, color: P.primary),
-                                          const SizedBox(width: 10),
-                                          Expanded(
-                                            child: Text(nm,
-                                                maxLines: 1,
-                                                overflow:
-                                                    TextOverflow.ellipsis,
-                                                style: t(13.5,
-                                                    w: FontWeight.w500,
-                                                    color: P.ink)),
-                                          ),
-                                          Icon(Icons.chevron_right,
-                                              size: 16, color: P.ink3),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                );
+                      const SizedBox(height: 14),
+                      Text('选择启动目录', style: T2.cardTitle),
+                      const SizedBox(height: 6),
+                      Text(curPath,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: t(11.5, color: P.ink3)),
+                      const SizedBox(height: 10),
+                      // 上一级 + 用当前目录
+                      Row(
+                        children: [
+                          if (curPath != '/' && curPath != _mountRoot)
+                            AppGlassButton(
+                              size: 36,
+                              iconSize: 15,
+                              icon: Icons.arrow_upward_rounded,
+                              label: '上一级',
+                              onTap: () {
+                                final idx = curPath.lastIndexOf('/');
+                                final parent =
+                                    idx > 0 ? curPath.substring(0, idx) : '/';
+                                load(parent);
                               },
                             ),
+                          const Spacer(),
+                          AppGlassButton(
+                            size: 36,
+                            preset: AppGlassPreset.tinted,
+                            label: '用这个目录',
+                            onTap: () => Navigator.pop(ctx, curPath),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Divider(height: 1, color: P.line),
+                      const SizedBox(height: 8),
+                      Flexible(
+                        child: loading
+                            ? const Center(
+                                child: Padding(
+                                  padding: EdgeInsets.all(30),
+                                  child: LoadingDot(size: 24),
+                                ),
+                              )
+                            : entries.isEmpty
+                                ? Padding(
+                                    padding: const EdgeInsets.all(30),
+                                    child: Center(
+                                      child: Text(
+                                        err ?? '这个目录里没有子文件夹',
+                                        style: T2.caption,
+                                      ),
+                                    ),
+                                  )
+                                : ListView.builder(
+                                    shrinkWrap: true,
+                                    itemCount: entries.length,
+                                    itemBuilder: (_, i) {
+                                      final e = entries[i];
+                                      final nm = (e['name'] ?? '').toString();
+                                      return Padding(
+                                        padding:
+                                            const EdgeInsets.only(bottom: 8),
+                                        child: AppSquircleCard(
+                                          radius: P.rTile,
+                                          color: P.surfaceHigh,
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 12, vertical: 12),
+                                          onTap: () => load('$curPath/$nm'
+                                              .replaceAll('//', '/')),
+                                          child: Row(
+                                            children: [
+                                              Icon(Icons.folder_rounded,
+                                                  size: 18, color: P.primary),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Text(nm,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: t(13.5,
+                                                        w: FontWeight.w500,
+                                                        color: P.ink)),
+                                              ),
+                                              Icon(Icons.chevron_right_rounded,
+                                                  size: 18, color: P.ink3),
+                                            ],
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
+              ),
             ),
           );
         },
@@ -903,15 +880,13 @@ class _QuarkScreenState extends State<QuarkScreen> {
         lastPath != startPath;
     final lib = s.remoteVideos;
     return ListView(
-      padding: EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 24),
+      padding: const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 24),
       children: [
         // 顶部状态卡
-        Container(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-          decoration: BoxDecoration(
-            color: P.surface,
-            borderRadius: BorderRadius.circular(P.rCardLg),
-          ),
+        AppSquircleCard(
+          radius: P.rCardLg,
+          elevated: true,
+          padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -930,15 +905,27 @@ class _QuarkScreenState extends State<QuarkScreen> {
                 overflow: TextOverflow.ellipsis,
               ),
               const SizedBox(height: 12),
-              Row(
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   _statChip('片库 ${lib.length}', Icons.video_library_outlined),
-                  const SizedBox(width: 8),
                   // 启动目录：已登录后也能改（之前只有登录表单里有这个入口，
                   // 登录成功就看不到了，用户没法再设置）
-                  GestureDetector(
+                  AppGlassPill(
                     onTap: _pickStartPath,
-                    child: _statChip('启动目录 · 点此修改', Icons.folder_open),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.folder_open, size: 13, color: P.primary),
+                        const SizedBox(width: 5),
+                        Text('启动目录 · 点此修改',
+                            style: t(11.5,
+                                w: FontWeight.w600, color: P.primary)),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -954,54 +941,59 @@ class _QuarkScreenState extends State<QuarkScreen> {
             ],
           ),
         ),
-        const SizedBox(height: 12),
-        // 继续上次目录
-        if (showLast)
-          _landingRow(
-            icon: Icons.history,
-            title: '继续上次目录',
-            subtitle: lastPath,
-            onTap: () {
-              setState(() {
-                _stack = [lastPath];
-                _showLanding = false;
-              });
-              _reload();
-            },
-          ),
-        // 从启动目录开始
-        _landingRow(
-          icon: Icons.folder_special_outlined,
-          title: startPath == '/' ? '从根目录开始浏览' : '从启动目录开始',
-          subtitle: startPath,
-          onTap: () {
-            setState(() {
-              _stack = [startPath];
-              _showLanding = false;
-            });
-            _reload();
-          },
-        ),
-        // 直接进片库播放
-        _landingRow(
-          icon: Icons.play_circle_outline,
-          title: '看片库里的片子',
-          subtitle: lib.isEmpty ? '片库还是空的' : '已导入 ${lib.length} 个',
-          onTap: lib.isEmpty
-              ? null
-              : () {
-                  // 片库列表在「一起看」页，这里只做提示，避免重复造列表
-                  showToast(context, '去「一起看」页选片播放');
+        const SizedBox(height: 14),
+        AppGroupedSection(
+          radius: P.rCard,
+          elevated: true,
+          dividerIndent: 64,
+          children: [
+            // 继续上次目录
+            if (showLast)
+              _landingRow(
+                icon: Icons.history,
+                title: '继续上次目录',
+                subtitle: lastPath,
+                onTap: () {
+                  setState(() {
+                    _stack = [lastPath];
+                    _showLanding = false;
+                  });
+                  _reload();
                 },
+              ),
+            // 从启动目录开始
+            _landingRow(
+              icon: Icons.folder_special_outlined,
+              title: startPath == '/' ? '从根目录开始浏览' : '从启动目录开始',
+              subtitle: startPath,
+              onTap: () {
+                setState(() {
+                  _stack = [startPath];
+                  _showLanding = false;
+                });
+                _reload();
+              },
+            ),
+            // 直接进片库播放
+            _landingRow(
+              icon: Icons.play_circle_outline,
+              title: '看片库里的片子',
+              subtitle: lib.isEmpty ? '片库还是空的' : '已导入 ${lib.length} 个',
+              onTap: lib.isEmpty
+                  ? null
+                  : () {
+                      // 片库列表在「一起看」页，这里只做提示，避免重复造列表
+                      showToast(context, '去「一起看」页选片播放');
+                    },
+            ),
+          ],
         ),
         const SizedBox(height: 16),
         // 说明
-        Container(
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-          decoration: BoxDecoration(
-            color: P.surfaceAlt,
-            borderRadius: BorderRadius.circular(14),
-          ),
+        AppSquircleCard(
+          radius: P.rBlock,
+          color: P.surfaceHigh,
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1021,20 +1013,23 @@ class _QuarkScreenState extends State<QuarkScreen> {
   }
 
   Widget _statChip(String label, IconData icon) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-      decoration: BoxDecoration(
+    return DecoratedBox(
+      decoration: ShapeDecoration(
         color: P.secondaryContainer,
-        borderRadius: BorderRadius.circular(999),
+        shape: P.squircle(P.rCta),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 13, color: P.onSecondaryContainer),
-          const SizedBox(width: 5),
-          Text(label,
-              style: t(11.5, w: FontWeight.w600, color: P.onSecondaryContainer)),
-        ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: P.onSecondaryContainer),
+            const SizedBox(width: 5),
+            Text(label,
+                style:
+                    t(11.5, w: FontWeight.w600, color: P.onSecondaryContainer)),
+          ],
+        ),
       ),
     );
   }
@@ -1046,50 +1041,47 @@ class _QuarkScreenState extends State<QuarkScreen> {
     VoidCallback? onTap,
   }) {
     final enabled = onTap != null;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Material(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(P.rCard),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-            child: Row(
-              children: [
-                Container(
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Row(
+            children: [
+              DecoratedBox(
+                decoration: ShapeDecoration(
+                  color: enabled ? P.primaryContainer : P.surfaceHigh,
+                  shape: P.squircle(P.rChip),
+                ),
+                child: SizedBox(
                   width: 38,
                   height: 38,
-                  decoration: BoxDecoration(
-                    color: enabled ? P.primaryContainer : P.surfaceHigh,
-                    borderRadius: BorderRadius.circular(11),
-                  ),
                   child: Icon(icon,
                       size: 20,
                       color: enabled ? P.onPrimaryContainer : P.ink3),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title,
-                          style: t(14,
-                              w: FontWeight.w600,
-                              color: enabled ? P.ink : P.ink3)),
-                      const SizedBox(height: 2),
-                      Text(subtitle,
-                          style: t(11.5, w: FontWeight.w500, color: P.ink3),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis),
-                    ],
-                  ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: t(14,
+                            w: FontWeight.w600,
+                            color: enabled ? P.ink : P.ink3)),
+                    const SizedBox(height: 2),
+                    Text(subtitle,
+                        style: t(11.5, w: FontWeight.w500, color: P.ink3),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis),
+                  ],
                 ),
-                if (enabled)
-                  Icon(Icons.chevron_right_rounded, size: 20, color: P.ink3),
-              ],
-            ),
+              ),
+              if (enabled)
+                Icon(Icons.chevron_right_rounded, size: 20, color: P.ink3),
+            ],
           ),
         ),
       ),
@@ -1106,7 +1098,7 @@ class _QuarkScreenState extends State<QuarkScreen> {
       children: [
         // 面包屑导航
         Padding(
-          padding: EdgeInsets.symmetric(horizontal: P.pageH),
+          padding: const EdgeInsets.symmetric(horizontal: P.pageH),
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
@@ -1118,43 +1110,35 @@ class _QuarkScreenState extends State<QuarkScreen> {
                       _selectMode = false;
                       _picked.clear();
                     })),
-                for (final seg in _breadcrumb())
-                  _crumb(seg, null),
-                const SizedBox(width: 8),
-                InkWell(
+                for (final seg in _breadcrumb()) _crumb(seg, null),
+                const SizedBox(width: 4),
+                AppGlassButton(
                   onTap: _busy ? null : _reload,
-                  borderRadius: BorderRadius.circular(10),
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: _loadingDir
-                        ? const SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(Icons.refresh, size: 18, color: P.primary),
-                  ),
+                  size: 34,
+                  tooltip: '刷新目录',
+                  child: _loadingDir
+                      ? const LoadingDot(size: 14, stroke: 2)
+                      : Icon(Icons.refresh_rounded, size: 17, color: P.primary),
                 ),
+                const SizedBox(width: 6),
                 // 把当前目录设为启动目录：浏览到想设的目录时点一下即可，
                 // 不用退出去重新登录。
-                InkWell(
+                AppGlassButton(
                   onTap: () {
                     // 存之前先清洗：_curPath 可能是脏的夸克网页 URL
                     // （旧版本把网页地址当路径存下来），直接存会让
                     // 下次启动列目录失败、回退到根目录。
-                    final clean =
-                        SubtitleService.cleanQuarkPath(_curPath);
+                    final clean = SubtitleService.cleanQuarkPath(_curPath);
                     final save = clean.isNotEmpty ? clean : _curPath;
                     AppSession.I.setQuarkStartPath(save);
                     setState(() {});
                     showToast(context, '启动目录已设为 $save');
                   },
-                  borderRadius: BorderRadius.circular(10),
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: Icon(Icons.folder_special_outlined,
-                        size: 18, color: P.primary),
-                  ),
+                  icon: Icons.folder_special_outlined,
+                  size: 34,
+                  iconSize: 17,
+                  foregroundColor: P.primary,
+                  tooltip: '设为启动目录',
                 ),
               ],
             ),
@@ -1167,7 +1151,7 @@ class _QuarkScreenState extends State<QuarkScreen> {
         // 自己没视频，旧的多选工具条根本不出现，用户只能一个个文件夹点进去，
         // 非常麻烦（用户原话「我导入电影时很麻烦」）。
         Padding(
-          padding: EdgeInsets.fromLTRB(P.pageH, 6, P.pageH, 0),
+          padding: const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 0),
           child: Row(
             children: [
               _miniAction(
@@ -1183,7 +1167,8 @@ class _QuarkScreenState extends State<QuarkScreen> {
                   onTap: _busy || vids.isEmpty
                       ? null
                       : () => _importDirDialog({
-                            'name': _curPath.split('/')
+                            'name': _curPath
+                                .split('/')
                                 .where((e) => e.trim().isNotEmpty)
                                 .last,
                           }),
@@ -1195,7 +1180,7 @@ class _QuarkScreenState extends State<QuarkScreen> {
         // 多选工具条：只有当前目录里有视频才显示
         if (vids.isNotEmpty)
           Padding(
-            padding: EdgeInsets.fromLTRB(P.pageH, 6, P.pageH, 0),
+            padding: const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 0),
             child: Row(
               children: [
                 _miniAction(
@@ -1203,6 +1188,7 @@ class _QuarkScreenState extends State<QuarkScreen> {
                       ? Icons.close
                       : Icons.checklist_rtl_outlined,
                   label: _selectMode ? '退出多选' : '多选导入',
+                  active: _selectMode,
                   onTap: _busy
                       ? null
                       : () => setState(() {
@@ -1247,32 +1233,29 @@ class _QuarkScreenState extends State<QuarkScreen> {
                     ))
               : RefreshIndicator(
                   onRefresh: _reload,
-                  child: ListView(
+                  child: ListView.builder(
                     physics: const AlwaysScrollableScrollPhysics(),
-                    padding: EdgeInsets.fromLTRB(P.pageH, 10, P.pageH, 20),
-                    children: [
-                      for (final e in _entries) _entryTile(e),
-                    ],
+                    padding:
+                        const EdgeInsets.fromLTRB(P.pageH, 10, P.pageH, 24),
+                    itemCount: _entries.length,
+                    itemBuilder: (_, i) => _entryTile(_entries[i]),
                   ),
                 ),
         ),
         // 底部批量操作条
         if (_selectMode)
-          Padding(
-            padding: EdgeInsets.fromLTRB(P.pageH, 0, P.pageH, 12),
-            child: SizedBox(
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: (_busy || _picked.isEmpty) ? null : _importPicked,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(double.infinity, 48),
-                  shape: const StadiumBorder(),
-                ),
-                child: Text(
-                  _importTotal != null
-                      ? '正在导入 ${_importDone ?? 0}/$_importTotal'
-                      : '导入 ${_picked.length} 个到片库',
-                ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(P.pageH, 6, P.pageH, 12),
+              child: PillButton(
+                expand: true,
+                height: 48,
+                loading: _importTotal != null,
+                label: _importTotal != null
+                    ? '正在导入 ${_importDone ?? 0}/$_importTotal'
+                    : '导入 ${_picked.length} 个到片库',
+                onTap: (_busy || _picked.isEmpty) ? null : _importPicked,
               ),
             ),
           ),
@@ -1280,36 +1263,20 @@ class _QuarkScreenState extends State<QuarkScreen> {
     );
   }
 
-  /// 小号文字按钮（多选工具条用）
+  /// 小号液态玻璃胶囊按钮（工具条用）
   Widget _miniAction({
     required IconData icon,
     required String label,
     VoidCallback? onTap,
+    bool active = false,
   }) {
-    final enabled = onTap != null;
-    return Material(
-      color: enabled ? P.secondaryContainer : P.surfaceAlt,
-      shape: const StadiumBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon,
-                  size: 14,
-                  color: enabled ? P.onSecondaryContainer : P.ink3),
-              const SizedBox(width: 5),
-              Text(label,
-                  style: t(12,
-                      w: FontWeight.w600,
-                      color: enabled ? P.onSecondaryContainer : P.ink3)),
-            ],
-          ),
-        ),
-      ),
+    return AppGlassButton(
+      onTap: onTap,
+      icon: icon,
+      label: label,
+      size: 36,
+      iconSize: 15,
+      preset: active ? AppGlassPreset.tinted : AppGlassPreset.regular,
     );
   }
 
@@ -1328,21 +1295,15 @@ class _QuarkScreenState extends State<QuarkScreen> {
     final isBack = seg == '↩';
     return Padding(
       padding: const EdgeInsets.only(right: 6),
-      child: Material(
-        color: isBack ? P.primaryContainer : P.surfaceHigh,
-        shape: const StadiumBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-            child: Text(
-              seg,
-              style: t(12,
-                  w: FontWeight.w600,
-                  color: isBack ? P.onPrimaryContainer : P.ink2),
-            ),
-          ),
+      child: AppGlassPill(
+        onTap: onTap,
+        preset: isBack ? AppGlassPreset.tinted : AppGlassPreset.pill,
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        child: Text(
+          seg,
+          style: t(12,
+              w: FontWeight.w600,
+              color: isBack ? P.onPrimary : P.ink2),
         ),
       ),
     );
@@ -1382,147 +1343,132 @@ class _QuarkScreenState extends State<QuarkScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => Padding(
-        padding: EdgeInsets.only(
-            bottom: MediaQuery.of(ctx).viewInsets.bottom),
-        child: Container(
-          decoration: BoxDecoration(
-            color: P.bg,
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
-          child: StatefulBuilder(
-            builder: (ctx2, setSheet) {
-              final existing = LibraryStore.I.allSeries;
-              return SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 38,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: P.line,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Text('绑定为剧集', style: T2.cardTitle),
-                    const SizedBox(height: 4),
-                    Text(fileName,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: T2.caption),
-                    const SizedBox(height: 14),
-
-                    // 已有剧集：直接选
-                    if (existing.isNotEmpty) ...[
-                      Text('选已有剧集', style: T2.caption),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final m in existing)
-                            GestureDetector(
-                              onTap: () => setSheet(() {
-                                seriesId = m.id;
-                                titleCtrl.text = m.title;
-                                yearCtrl.text = m.year;
-                                posterCtrl.text = m.posterUrl;
-                              }),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 11, vertical: 7),
-                                decoration: BoxDecoration(
-                                  color: seriesId == m.id
-                                      ? P.accentSoft
-                                      : P.surfaceAlt,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Text(
-                                  m.title,
-                                  style: t(12,
-                                      w: FontWeight.w600,
-                                      color: seriesId == m.id
-                                          ? P.primary
-                                          : P.ink2),
-                                ),
-                              ),
+        padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+        child: Material(
+          color: P.surface,
+          shape: P.squircleTop(P.rSheet),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+              child: StatefulBuilder(
+                builder: (ctx2, setSheet) {
+                  final existing = LibraryStore.I.allSeries;
+                  return SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 38,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: P.line,
+                              borderRadius: BorderRadius.circular(999),
                             ),
-                        ],
-                      ),
-                      const SizedBox(height: 14),
-                    ],
-
-                    _bindField(titleCtrl, '剧名'),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(child: _bindField(yearCtrl, '年份（可空）')),
-                        const SizedBox(width: 10),
-                        Expanded(child: _bindField(posterCtrl, '海报 URL（可空）')),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Expanded(
-                            child: _bindField(seasonCtrl, '季',
-                                keyboard: TextInputType.number)),
-                        const SizedBox(width: 10),
-                        Expanded(
-                            child: _bindField(episodeCtrl, '集',
-                                keyboard: TextInputType.number)),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      width: double.infinity,
-                      child: Pressable(
-                        onTap: () async {
-                          final title = titleCtrl.text.trim();
-                          if (title.isEmpty) {
-                            showToast(context, '剧名不能为空');
-                            return;
-                          }
-                          final meta = await LibraryStore.I.upsertSeries(
-                            title: title,
-                            year: yearCtrl.text.trim(),
-                            posterUrl: posterCtrl.text.trim(),
-                          );
-                          await LibraryStore.I.bindEpisode(
-                            quarkPath: fullPath,
-                            seriesId: meta.id,
-                            season:
-                                int.tryParse(seasonCtrl.text.trim()) ?? 1,
-                            episode:
-                                int.tryParse(episodeCtrl.text.trim()) ?? 0,
-                          );
-                          if (ctx.mounted) Navigator.pop(ctx, true);
-                        },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          decoration: BoxDecoration(
-                            color: P.primary,
-                            borderRadius: BorderRadius.circular(P.rCard),
-                          ),
-                          child: Center(
-                            child: Text('保存绑定',
-                                style: t(14,
-                                    w: FontWeight.w700,
-                                    color: Colors.white)),
                           ),
                         ),
-                      ),
+                        const SizedBox(height: 14),
+                        Text('绑定为剧集', style: T2.cardTitle),
+                        const SizedBox(height: 4),
+                        Text(fileName,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: T2.caption),
+                        const SizedBox(height: 14),
+
+                        // 已有剧集：直接选
+                        if (existing.isNotEmpty) ...[
+                          Text('选已有剧集', style: T2.caption),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final m in existing)
+                                AppGlassPill(
+                                  onTap: () => setSheet(() {
+                                    seriesId = m.id;
+                                    titleCtrl.text = m.title;
+                                    yearCtrl.text = m.year;
+                                    posterCtrl.text = m.posterUrl;
+                                  }),
+                                  preset: seriesId == m.id
+                                      ? AppGlassPreset.tinted
+                                      : AppGlassPreset.pill,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 11, vertical: 6),
+                                  child: Text(
+                                    m.title,
+                                    style: t(12,
+                                        w: FontWeight.w600,
+                                        color: seriesId == m.id
+                                            ? P.onPrimary
+                                            : P.ink2),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 14),
+                        ],
+
+                        _bindField(titleCtrl, '剧名'),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(child: _bindField(yearCtrl, '年份（可空）')),
+                            const SizedBox(width: 10),
+                            Expanded(
+                                child: _bindField(posterCtrl, '海报 URL（可空）')),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                                child: _bindField(seasonCtrl, '季',
+                                    keyboard: TextInputType.number)),
+                            const SizedBox(width: 10),
+                            Expanded(
+                                child: _bindField(episodeCtrl, '集',
+                                    keyboard: TextInputType.number)),
+                          ],
+                        ),
+                        const SizedBox(height: 16),
+                        PillButton(
+                          expand: true,
+                          height: 48,
+                          label: '保存绑定',
+                          onTap: () async {
+                            final title = titleCtrl.text.trim();
+                            if (title.isEmpty) {
+                              showToast(context, '剧名不能为空');
+                              return;
+                            }
+                            final meta = await LibraryStore.I.upsertSeries(
+                              title: title,
+                              year: yearCtrl.text.trim(),
+                              posterUrl: posterCtrl.text.trim(),
+                            );
+                            await LibraryStore.I.bindEpisode(
+                              quarkPath: fullPath,
+                              seriesId: meta.id,
+                              season:
+                                  int.tryParse(seasonCtrl.text.trim()) ?? 1,
+                              episode:
+                                  int.tryParse(episodeCtrl.text.trim()) ?? 0,
+                            );
+                            if (ctx.mounted) Navigator.pop(ctx, true);
+                          },
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              );
-            },
+                  );
+                },
+              ),
+            ),
           ),
         ),
       ),
@@ -1619,189 +1565,172 @@ class _QuarkScreenState extends State<QuarkScreen> {
       builder: (ctx) => Padding(
         padding:
             EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-        child: Container(
-          decoration: BoxDecoration(
-            color: P.bg,
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
-          child: StatefulBuilder(
-            builder: (ctx2, setSheet) {
-              return SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 38,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: P.line,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Text('导入整个目录', style: T2.cardTitle),
-                    const SizedBox(height: 4),
-                    Text(
-                      vids.isEmpty
-                          ? '$dirName · 目录里没有视频文件'
-                          : '$dirName · 发现 ${vids.length} 个视频',
-                      style: T2.caption,
-                    ),
-                    const SizedBox(height: 14),
-                    _bindField(titleCtrl, '剧名'),
-                    const SizedBox(height: 10),
-                    Row(
+        child: Material(
+          color: P.surface,
+          shape: P.squircleTop(P.rSheet),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+              child: StatefulBuilder(
+                builder: (ctx2, setSheet) {
+                  return SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(child: _bindField(yearCtrl, '年份（可空）')),
-                        const SizedBox(width: 10),
-                        Expanded(
-                            child: _bindField(posterCtrl, '海报 URL（可空）')),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    _bindField(overviewCtrl, '简介（可空）'),
-                    const SizedBox(height: 12),
-
-                    // 一键刮削：搜豆瓣 + TMDB，**列出所有结果让你挑**
-                    // 不自动取第一条——同一部片常有多个条目（台配版/原版/剧场版），
-                    // 自动选经常选错，让用户点一下最省事。
-                    Pressable(
-                      onTap: scraping || vids.isEmpty
-                          ? null
-                          : () async {
-                              final kw = titleCtrl.text.trim();
-                              if (kw.isEmpty) {
-                                showToast(context, '先填剧名再刮削');
-                                return;
-                              }
-                              setSheet(() {
-                                scraping = true;
-                                scrapeMsg = '正在搜索…';
-                              });
-                              List<ScrapeResult> list = const [];
-                              try {
-                                list = await Scraper.searchAll(kw);
-                              } catch (e) {
-                                if (mounted) {
-                                  setSheet(() => scrapeMsg = '搜索出错：$e');
-                                }
-                              } finally {
-                                // finally 保证 scraping 一定归位，
-                                // 之前异常路径漏掉复位，界面就卡在「正在搜索…」
-                                if (mounted) {
-                                  setSheet(() => scraping = false);
-                                }
-                              }
-                              if (!mounted) return;
-                              if (list.isEmpty) {
-                                setSheet(() => scrapeMsg = '没搜到，可手动填海报');
-                                return;
-                              }
-                              setSheet(() =>
-                                  scrapeMsg = '搜到 ${list.length} 条，点选替换');
-                              // 弹列表让用户挑
-                              final picked = await _pickScrapeResult(list, kw);
-                              if (picked == null || !mounted) return;
-                              setSheet(() {
-                                if (picked.posterUrl.isNotEmpty) {
-                                  posterCtrl.text = picked.posterUrl;
-                                }
-                                if (picked.overview.isNotEmpty) {
-                                  overviewCtrl.text = picked.overview;
-                                }
-                                if (picked.year.isNotEmpty) {
-                                  yearCtrl.text = picked.year;
-                                }
-                                scrapeMsg =
-                                    '已选《${picked.title}》(${picked.source == 'tmdb' ? 'TMDB' : '豆瓣'})';
-                              });
-                            },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 11),
-                        decoration: BoxDecoration(
-                          color: P.surfaceAlt,
-                          borderRadius: BorderRadius.circular(P.rCard),
-                        ),
-                        child: Row(
-                          children: [
-                            if (scraping)
-                              SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: P.primary),
-                              )
-                            else
-                              Icon(Icons.auto_awesome,
-                                  size: 15, color: P.primary),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                scrapeMsg.isEmpty ? '自动刮削海报和简介' : scrapeMsg,
-                                style: t(12.5,
-                                    w: FontWeight.w600,
-                                    color: scrapeMsg.isEmpty
-                                        ? P.ink2
-                                        : P.primary),
-                              ),
+                        Center(
+                          child: Container(
+                            width: 38,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: P.line,
+                              borderRadius: BorderRadius.circular(999),
                             ),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text('导入整个目录', style: T2.cardTitle),
+                        const SizedBox(height: 4),
+                        Text(
+                          vids.isEmpty
+                              ? '$dirName · 目录里没有视频文件'
+                              : '$dirName · 发现 ${vids.length} 个视频',
+                          style: T2.caption,
+                        ),
+                        const SizedBox(height: 14),
+                        _bindField(titleCtrl, '剧名'),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(child: _bindField(yearCtrl, '年份（可空）')),
+                            const SizedBox(width: 10),
+                            Expanded(
+                                child: _bindField(posterCtrl, '海报 URL（可空）')),
                           ],
                         ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      width: double.infinity,
-                      child: Pressable(
-                        onTap: vids.isEmpty
-                            ? null
-                            : () async {
-                                final title = titleCtrl.text.trim();
-                                if (title.isEmpty) {
-                                  showToast(context, '剧名不能为空');
-                                  return;
-                                }
-                                final r =
-                                    await LibraryStore.I.importDirectory(
-                                  dirPath: dirPath,
-                                  fileNames: vids,
-                                  seriesTitle: title,
-                                  year: yearCtrl.text.trim(),
-                                  posterUrl: posterCtrl.text.trim(),
-                                  overview: overviewCtrl.text.trim(),
-                                );
-                                if (ctx.mounted) {
-                                  Navigator.pop(ctx, r.count > 0);
-                                }
-                              },
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          decoration: BoxDecoration(
-                            color: vids.isEmpty ? P.line : P.primary,
-                            borderRadius: BorderRadius.circular(P.rCard),
-                          ),
-                          child: Center(
-                            child: Text(
-                                vids.isEmpty
-                                    ? '没有可导入的视频'
-                                    : '导入 ${vids.length} 集',
-                                style: t(14,
-                                    w: FontWeight.w700,
-                                    color: Colors.white)),
+                        const SizedBox(height: 10),
+                        _bindField(overviewCtrl, '简介（可空）'),
+                        const SizedBox(height: 12),
+
+                        // 一键刮削：搜豆瓣 + TMDB，**列出所有结果让你挑**
+                        // 不自动取第一条——同一部片常有多个条目（台配版/原版/剧场版），
+                        // 自动选经常选错，让用户点一下最省事。
+                        AppSquircleCard(
+                          radius: P.rBlock,
+                          color: P.surfaceHigh,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 12),
+                          onTap: scraping || vids.isEmpty
+                              ? null
+                              : () async {
+                                  final kw = titleCtrl.text.trim();
+                                  if (kw.isEmpty) {
+                                    showToast(context, '先填剧名再刮削');
+                                    return;
+                                  }
+                                  setSheet(() {
+                                    scraping = true;
+                                    scrapeMsg = '正在搜索…';
+                                  });
+                                  List<ScrapeResult> list = const [];
+                                  try {
+                                    list = await Scraper.searchAll(kw);
+                                  } catch (e) {
+                                    if (mounted) {
+                                      setSheet(() => scrapeMsg = '搜索出错：$e');
+                                    }
+                                  } finally {
+                                    // finally 保证 scraping 一定归位，
+                                    // 之前异常路径漏掉复位，界面就卡在「正在搜索…」
+                                    if (mounted) {
+                                      setSheet(() => scraping = false);
+                                    }
+                                  }
+                                  if (!mounted) return;
+                                  if (list.isEmpty) {
+                                    setSheet(() => scrapeMsg = '没搜到，可手动填海报');
+                                    return;
+                                  }
+                                  setSheet(() =>
+                                      scrapeMsg = '搜到 ${list.length} 条，点选替换');
+                                  // 弹列表让用户挑
+                                  final picked =
+                                      await _pickScrapeResult(list, kw);
+                                  if (picked == null || !mounted) return;
+                                  setSheet(() {
+                                    if (picked.posterUrl.isNotEmpty) {
+                                      posterCtrl.text = picked.posterUrl;
+                                    }
+                                    if (picked.overview.isNotEmpty) {
+                                      overviewCtrl.text = picked.overview;
+                                    }
+                                    if (picked.year.isNotEmpty) {
+                                      yearCtrl.text = picked.year;
+                                    }
+                                    scrapeMsg =
+                                        '已选《${picked.title}》(${picked.source == 'tmdb' ? 'TMDB' : '豆瓣'})';
+                                  });
+                                },
+                          child: Row(
+                            children: [
+                              if (scraping)
+                                const LoadingDot(size: 14, stroke: 2)
+                              else
+                                Icon(Icons.auto_awesome,
+                                    size: 15, color: P.primary),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  scrapeMsg.isEmpty
+                                      ? '自动刮削海报和简介'
+                                      : scrapeMsg,
+                                  style: t(12.5,
+                                      w: FontWeight.w600,
+                                      color: scrapeMsg.isEmpty
+                                          ? P.ink2
+                                          : P.primary),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      ),
+                        const SizedBox(height: 16),
+                        PillButton(
+                          expand: true,
+                          height: 48,
+                          label: vids.isEmpty
+                              ? '没有可导入的视频'
+                              : '导入 ${vids.length} 集',
+                          onTap: vids.isEmpty
+                              ? null
+                              : () async {
+                                  final title = titleCtrl.text.trim();
+                                  if (title.isEmpty) {
+                                    showToast(context, '剧名不能为空');
+                                    return;
+                                  }
+                                  final r =
+                                      await LibraryStore.I.importDirectory(
+                                    dirPath: dirPath,
+                                    fileNames: vids,
+                                    seriesTitle: title,
+                                    year: yearCtrl.text.trim(),
+                                    posterUrl: posterCtrl.text.trim(),
+                                    overview: overviewCtrl.text.trim(),
+                                  );
+                                  if (ctx.mounted) {
+                                    Navigator.pop(ctx, r.count > 0);
+                                  }
+                                },
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              );
-            },
+                  );
+                },
+              ),
+            ),
           ),
         ),
       ),
@@ -1839,139 +1768,154 @@ class _QuarkScreenState extends State<QuarkScreen> {
       isScrollControlled: true,
       builder: (ctx) => Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-        child: Container(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(ctx).size.height * 0.85,
-          ),
-          decoration: BoxDecoration(
-            color: P.bg,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: StatefulBuilder(
-            builder: (ctx2, setSheet) {
-              // 在 builder 内部定义，才能用 setSheet 刷新这一层
-              doRescrape = () async {
-                final kw = kwCtrl.text.trim();
-                if (kw.isEmpty) return;
-                setSheet(() {
-                  busy = true;
-                  msg = '';
-                });
-                List<ScrapeResult> next = const [];
-                try {
-                  next = await Scraper.searchAll(kw);
-                } catch (e) {
-                  if (mounted) setSheet(() => msg = '搜索出错：$e');
-                } finally {
-                  if (mounted) setSheet(() => busy = false);
-                }
-                if (!mounted) return;
-                setSheet(() {
-                  list = next;
-                  msg = next.isEmpty ? '没搜到「$kw」' : '搜到 ${next.length} 条';
-                });
-              };
+        child: Material(
+          color: P.surface,
+          shape: P.squircleTop(P.rSheet),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+            ),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: StatefulBuilder(
+                  builder: (ctx2, setSheet) {
+                    // 在 builder 内部定义，才能用 setSheet 刷新这一层
+                    doRescrape = () async {
+                      final kw = kwCtrl.text.trim();
+                      if (kw.isEmpty) return;
+                      setSheet(() {
+                        busy = true;
+                        msg = '';
+                      });
+                      List<ScrapeResult> next = const [];
+                      try {
+                        next = await Scraper.searchAll(kw);
+                      } catch (e) {
+                        if (mounted) setSheet(() => msg = '搜索出错：$e');
+                      } finally {
+                        if (mounted) setSheet(() => busy = false);
+                      }
+                      if (!mounted) return;
+                      setSheet(() {
+                        list = next;
+                        msg = next.isEmpty ? '没搜到「$kw」' : '搜到 ${next.length} 条';
+                      });
+                    };
 
-              return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 38,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: P.line,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Text('选择匹配的条目', style: T2.cardTitle),
-                    const Spacer(),
-                    Text('${list.length} 条', style: T2.caption),
-                  ],
-                ),
-                const SizedBox(height: 10),
-
-                // ---- 搜索框：改关键词重搜 ----
-                Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        height: 44,
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        decoration: BoxDecoration(
-                          color: P.surfaceAlt,
-                          borderRadius: BorderRadius.circular(22),
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Center(
+                          child: Container(
+                            width: 38,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: P.line,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
                         ),
-                        child: Row(
+                        const SizedBox(height: 14),
+                        Row(
                           children: [
-                            Icon(Icons.search, size: 18, color: P.ink3),
-                            const SizedBox(width: 8),
+                            Text('选择匹配的条目', style: T2.cardTitle),
+                            const Spacer(),
+                            Text('${list.length} 条', style: T2.caption),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+
+                        // ---- 搜索框：改关键词重搜 ----
+                        Row(
+                          children: [
                             Expanded(
-                              child: TextField(
-                                controller: kwCtrl,
-                                style: t(14, color: P.ink),
-                                cursorColor: P.primary,
-                                textInputAction: TextInputAction.search,
-                                onSubmitted: (_) => doRescrape?.call(),
-                                decoration: InputDecoration(
-                                  isDense: true,
-                                  filled: false,
-                                  border: InputBorder.none,
-                                  hintText: '改剧名重搜，如「蜡笔小新」',
-                                  hintStyle: t(13.5, color: P.ink3),
+                              child: AppGlassPill(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 0),
+                                child: SizedBox(
+                                  height: 44,
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.search_rounded,
+                                          size: 18, color: P.ink3),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: TextField(
+                                          controller: kwCtrl,
+                                          style: t(14, color: P.ink),
+                                          cursorColor: P.primary,
+                                          textInputAction:
+                                              TextInputAction.search,
+                                          onSubmitted: (_) =>
+                                              doRescrape?.call(),
+                                          decoration: InputDecoration(
+                                            isDense: true,
+                                            filled: false,
+                                            border: InputBorder.none,
+                                            enabledBorder: InputBorder.none,
+                                            focusedBorder: InputBorder.none,
+                                            contentPadding: EdgeInsets.zero,
+                                            hintText: '改剧名重搜，如「蜡笔小新」',
+                                            hintStyle:
+                                                t(13.5, color: P.ink3),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
+                            const SizedBox(width: 8),
+                            PillButton(
+                              label: '搜索',
+                              kind: PillKind.soft,
+                              height: 44,
+                              fontSize: 13,
+                              loading: busy,
+                              onTap: busy ? null : () => doRescrape?.call(),
+                            ),
                           ],
                         ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    PillButton(
-                      label: '搜索',
-                      kind: PillKind.soft,
-                      height: 44,
-                      fontSize: 13,
-                      loading: busy,
-                      onTap: busy ? null : () => doRescrape?.call(),
-                    ),
-                  ],
-                ),
-                if (msg.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(msg,
-                      style: t(12, w: FontWeight.w600, color: P.primary)),
-                ],
-                const SizedBox(height: 10),
+                        if (msg.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(msg,
+                              style: t(12,
+                                  w: FontWeight.w600, color: P.primary)),
+                        ],
+                        const SizedBox(height: 10),
 
-                Flexible(
-                  child: list.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 30),
-                          child: Center(
-                            child: Text(
-                              busy ? '正在搜索…' : '没有结果，换个关键词试试',
-                              style: T2.caption,
-                            ),
-                          ),
-                        )
-                      : ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: list.length,
-                          separatorBuilder: (_, __) =>
-                              const SizedBox(height: 8),
-                          itemBuilder: (_, i) => _scrapeRow(ctx2, list[i]),
+                        Flexible(
+                          child: list.isEmpty
+                              ? Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 30),
+                                  child: Center(
+                                    child: Text(
+                                      busy ? '正在搜索…' : '没有结果，换个关键词试试',
+                                      style: T2.caption,
+                                    ),
+                                  ),
+                                )
+                              : ListView.separated(
+                                  shrinkWrap: true,
+                                  itemCount: list.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(height: 8),
+                                  itemBuilder: (_, i) =>
+                                      _scrapeRow(ctx2, list[i]),
+                                ),
                         ),
+                      ],
+                    );
+                  },
                 ),
-              ],
-              );
-            },
+              ),
+            ),
           ),
         ),
       ),
@@ -1984,89 +1928,86 @@ class _QuarkScreenState extends State<QuarkScreen> {
   /// 单条刮削结果（选择列表里的一行）
   Widget _scrapeRow(BuildContext ctx, ScrapeResult r) {
     final hasPoster = r.posterUrl.trim().isNotEmpty;
-    return InkWell(
-      borderRadius: BorderRadius.circular(12),
+    return AppSquircleCard(
+      radius: P.rTile,
+      color: P.surfaceHigh,
+      padding: const EdgeInsets.all(10),
       onTap: () => Navigator.pop(ctx, r),
-      child: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: P.surface,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: SizedBox(
-                width: 52,
-                height: 74,
-                child: hasPoster
-                    ? Image.network(
-                        r.posterUrl,
-                        fit: BoxFit.cover,
-                        headers: posterHeadersFor(r.posterUrl),
-                        errorBuilder: (_, __, ___) => _posterFallback(r.title),
-                      )
-                    : _posterFallback(r.title),
-              ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipPath(
+            clipper: ShapeBorderClipper(shape: P.squircle(10)),
+            child: SizedBox(
+              width: 52,
+              height: 74,
+              child: hasPoster
+                  ? Image.network(
+                      r.posterUrl,
+                      fit: BoxFit.cover,
+                      headers: posterHeadersFor(r.posterUrl),
+                      errorBuilder: (_, __, ___) => _posterFallback(r.title),
+                    )
+                  : _posterFallback(r.title),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    r.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(14, w: FontWeight.w700, color: P.ink),
-                  ),
-                  const SizedBox(height: 3),
-                  Row(
-                    children: [
-                      Container(
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  r.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: t(14, w: FontWeight.w700, color: P.ink),
+                ),
+                const SizedBox(height: 3),
+                Row(
+                  children: [
+                    DecoratedBox(
+                      decoration: ShapeDecoration(
+                        color: r.source == 'tmdb'
+                            ? P.primaryContainer
+                            : P.surfaceAlt,
+                        shape: P.squircle(6),
+                      ),
+                      child: Padding(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 5, vertical: 1),
-                        decoration: BoxDecoration(
-                          color: r.source == 'tmdb'
-                              ? P.primaryContainer
-                              : P.surfaceAlt,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
+                            horizontal: 6, vertical: 2),
                         child: Text(
                           r.source == 'tmdb' ? 'TMDB' : '豆瓣',
-                          style: t(9,
+                          style: t(9.5,
                               w: FontWeight.w700,
                               color: r.source == 'tmdb'
                                   ? P.onPrimaryContainer
                                   : P.ink3),
                         ),
                       ),
-                      if (r.year.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        Text(r.year, style: t(11, color: P.ink3)),
-                      ],
-                      if (r.tags.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        Text(r.tags.first, style: t(11, color: P.ink3)),
-                      ],
-                    ],
-                  ),
-                  if (r.overview.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      r.overview,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: t(11.5, color: P.ink2, height: 1.35),
                     ),
+                    if (r.year.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Text(r.year, style: t(11, color: P.ink3)),
+                    ],
+                    if (r.tags.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      Text(r.tags.first, style: t(11, color: P.ink3)),
+                    ],
                   ],
+                ),
+                if (r.overview.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    r.overview,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: t(11.5, color: P.ink2, height: 1.35),
+                  ),
                 ],
-              ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -2090,18 +2031,26 @@ class _QuarkScreenState extends State<QuarkScreen> {
       // 用户输入的内容根本没进 c，导致「填了剧名但搜索还是用文件夹名」。
       controller: c,
       keyboardType: keyboard,
-      style: t(13, color: P.ink),
+      style: t(13.5, color: P.ink),
       decoration: InputDecoration(
         hintText: hint,
-        hintStyle: t(13, color: P.ink3),
+        hintStyle: t(13.5, color: P.ink3),
         isDense: true,
         filled: true,
-        fillColor: P.surfaceAlt,
+        fillColor: P.surfaceHighest,
         contentPadding:
-            const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(P.rField),
           borderSide: BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(P.rField),
+          borderSide: BorderSide.none,
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(P.rField),
+          borderSide: BorderSide(color: P.primary, width: 1.6),
         ),
       ),
     );
@@ -2116,91 +2065,88 @@ class _QuarkScreenState extends State<QuarkScreen> {
     final canPick = _selectMode && !isDir && isVid;
     final IconData icon;
     if (isDir) {
-      icon = Icons.folder;
+      icon = Icons.folder_rounded;
     } else if (isVid) {
-      icon = Icons.play_circle_outline;
+      icon = Icons.play_circle_outline_rounded;
     } else {
       icon = Icons.insert_drive_file_outlined;
     }
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
+      child: AppSquircleCard(
+        radius: P.rTile,
         color: picked ? P.primaryContainer : P.surface,
-        borderRadius: BorderRadius.circular(P.rCard),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () {
-            if (canPick) {
-              setState(() {
-                if (!_picked.remove(name)) _picked.add(name);
-              });
-              return;
-            }
-            _openEntry(e);
-          },
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-            child: Row(
-              children: [
-                if (canPick) ...[
-                  Icon(
-                    picked ? Icons.check_circle : Icons.circle_outlined,
-                    size: 20,
-                    color: picked ? P.onPrimaryContainer : P.ink3,
-                  ),
-                  const SizedBox(width: 12),
-                ],
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: isDir ? P.secondaryContainer : P.surfaceHigh,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Icon(icon,
-                      size: 19,
-                      color: isDir ? P.onSecondaryContainer : P.ink2),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    name,
-                    style: t(14,
-                        w: FontWeight.w600,
-                        color: picked ? P.onPrimaryContainer : P.ink),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                if (isDir && !_selectMode) ...[
-                  // 整个目录一键导入片库：把目录里所有视频绑成同一部剧的集
-                  GestureDetector(
-                    onTap: () => _importDirDialog(e),
-                    behavior: HitTestBehavior.opaque,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Icon(Icons.library_add_outlined,
-                          size: 20, color: P.ink2),
-                    ),
-                  ),
-                  Icon(Icons.chevron_right_rounded, size: 18, color: P.ink3),
-                ],
-                if (isVid && !_selectMode) ...[
-                  // 绑定为剧集：把当前文件挂到某剧的某集上，
-                  // 之后它才会出现在片库海报墙里。
-                  GestureDetector(
-                    onTap: () => _bindDialog(e),
-                    behavior: HitTestBehavior.opaque,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 6),
-                      child: Icon(Icons.more_horiz, size: 20, color: P.ink2),
-                    ),
-                  ),
-                  Icon(Icons.chevron_right_rounded, size: 18, color: P.ink3),
-                ],
-              ],
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        onTap: () {
+          if (canPick) {
+            setState(() {
+              if (!_picked.remove(name)) _picked.add(name);
+            });
+            return;
+          }
+          _openEntry(e);
+        },
+        child: Row(
+          children: [
+            if (canPick) ...[
+              Icon(
+                picked ? Icons.check_circle : Icons.circle_outlined,
+                size: 20,
+                color: picked ? P.onPrimaryContainer : P.ink3,
+              ),
+              const SizedBox(width: 12),
+            ],
+            DecoratedBox(
+              decoration: ShapeDecoration(
+                color: isDir ? P.secondaryContainer : P.surfaceHigh,
+                shape: P.squircle(P.rChip),
+              ),
+              child: SizedBox(
+                width: 36,
+                height: 36,
+                child: Icon(icon,
+                    size: 19,
+                    color: isDir ? P.onSecondaryContainer : P.ink2),
+              ),
             ),
-          ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                name,
+                style: t(14,
+                    w: FontWeight.w600,
+                    color: picked ? P.onPrimaryContainer : P.ink),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (isDir && !_selectMode) ...[
+              // 整个目录一键导入片库：把目录里所有视频绑成同一部剧的集
+              GestureDetector(
+                onTap: () => _importDirDialog(e),
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Icon(Icons.library_add_outlined,
+                      size: 20, color: P.ink2),
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 18, color: P.ink3),
+            ],
+            if (isVid && !_selectMode) ...[
+              // 绑定为剧集：把当前文件挂到某剧的某集上，
+              // 之后它才会出现在片库海报墙里。
+              GestureDetector(
+                onTap: () => _bindDialog(e),
+                behavior: HitTestBehavior.opaque,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Icon(Icons.more_horiz, size: 20, color: P.ink2),
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 18, color: P.ink3),
+            ],
+          ],
         ),
       ),
     );

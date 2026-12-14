@@ -205,11 +205,10 @@ class WatchHistoryTile extends StatelessWidget {
     final action = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: P.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(P.rSheet)),
-        ),
+      builder: (ctx) => Material(
+        color: P.surface,
+        shape: P.squircleTop(P.rSheet),
+        clipBehavior: Clip.antiAlias,
         child: SafeArea(
           top: false,
           child: Column(
@@ -251,9 +250,10 @@ class WatchHistoryTile extends StatelessWidget {
               ),
               if (onDelete != null)
                 ListTile(
-                  leading: Icon(Icons.delete_outline_rounded, color: P.danger),
+                  leading:
+                      Icon(Icons.delete_outline_rounded, color: P.destructive),
                   title: Text('删除这条记录',
-                      style: T2.bodyLarge.copyWith(color: P.danger)),
+                      style: T2.bodyLarge.copyWith(color: P.destructive)),
                   onTap: () => Navigator.pop(ctx, 'delete'),
                 ),
               const SizedBox(height: 10),
@@ -319,8 +319,8 @@ class WatchHistoryTile extends StatelessWidget {
               ],
               Stack(
                 children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
+                  ClipPath(
+                    clipper: ShapeBorderClipper(shape: P.squircle(P.rChip)),
                     child: SizedBox(
                       width: 48,
                       height: 66,
@@ -374,17 +374,19 @@ class WatchHistoryTile extends StatelessWidget {
                     const SizedBox(height: 6),
                     Row(
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 2),
-                          decoration: BoxDecoration(
+                        DecoratedBox(
+                          decoration: ShapeDecoration(
                             color: badgeBg,
-                            borderRadius: BorderRadius.circular(6),
+                            shape: P.squircle(8),
                           ),
-                          child: Text(
-                            item.sourceLabel,
-                            style: T2.labelSmall
-                                .copyWith(color: badgeFg, fontSize: 10),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 2),
+                            child: Text(
+                              item.sourceLabel,
+                              style: T2.labelSmall
+                                  .copyWith(color: badgeFg, fontSize: 10),
+                            ),
                           ),
                         ),
                         if (item.timeLabel.isNotEmpty) ...[
@@ -570,21 +572,45 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen> {
     }
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: P.surface,
-        title: Text('清理已看完记录', style: T2.cardTitle),
-        content: Text('确定删除全部 ${finished.length} 条已看完（≥92%）的历史记录吗？',
-            style: T2.bodyMedium.copyWith(color: P.ink2)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        child: AppGlassDialogSurface(
+          radius: P.rCardLg,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('清理已看完记录', style: T2.title2),
+              const SizedBox(height: 10),
+              Text(
+                '确定删除全部 ${finished.length} 条已看完（≥92%）的历史记录吗？',
+                style: T2.bodyMedium.copyWith(color: P.ink2),
+              ),
+              const SizedBox(height: 20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: Text('取消',
+                        style: T2.subheadline.copyWith(color: P.ink2)),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 42),
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                    ),
+                    child: const Text('清理'),
+                  ),
+                ],
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('清理'),
-          ),
-        ],
+        ),
       ),
     );
     if (ok != true || !mounted) return;
@@ -604,25 +630,47 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen> {
   Future<void> _clearAll() async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: P.surface,
-        title: Text('清空全部历史', style: T2.cardTitle),
-        content: Text('清空后首页「继续看」和这里的所有记录都会移除，确认清空吗？',
-            style: T2.bodyMedium.copyWith(color: P.ink2)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        child: AppGlassDialogSurface(
+          radius: P.rCardLg,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('清空全部历史', style: T2.title2),
+              const SizedBox(height: 10),
+              Text(
+                '清空后首页「继续看」和这里的所有记录都会移除，确认清空吗？',
+                style: T2.bodyMedium.copyWith(color: P.ink2),
+              ),
+              const SizedBox(height: 20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: Text('取消',
+                        style: T2.subheadline.copyWith(color: P.ink2)),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: P.destructive,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 42),
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                    ),
+                    child: const Text('清空'),
+                  ),
+                ],
+              ),
+            ],
           ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: P.danger,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('清空'),
-          ),
-        ],
+        ),
       ),
     );
     if (ok != true || !mounted) return;
@@ -674,85 +722,117 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen> {
       appBar: AppBar(
         backgroundColor: P.bg,
         surfaceTintColor: Colors.transparent,
+        leadingWidth: 64,
+        leading: Center(
+          child: AppGlassButton(
+            onTap: () => Navigator.pop(context),
+            icon: Icons.arrow_back_ios_new_rounded,
+            size: 38,
+            iconSize: 18,
+            tooltip: '返回',
+          ),
+        ),
         title: Text(
           _selecting ? '已选 ${_selectedKeys.length} 项' : '观看历史',
           style: T2.titleLarge,
         ),
         actions: [
           if (all.isNotEmpty)
-            IconButton(
-              onPressed: () => setState(() {
-                _selecting = !_selecting;
-                _selectedKeys.clear();
-              }),
-              icon: Icon(
-                _selecting ? Icons.close_rounded : Icons.checklist_rounded,
-                color: _selecting ? P.primary : P.ink2,
+            Center(
+              child: AppGlassButton(
+                onTap: () => setState(() {
+                  _selecting = !_selecting;
+                  _selectedKeys.clear();
+                }),
+                icon: _selecting ? Icons.close_rounded : Icons.checklist_rounded,
+                size: 38,
+                iconSize: 19,
+                preset:
+                    _selecting ? AppGlassPreset.tinted : AppGlassPreset.regular,
+                tooltip: _selecting ? '取消多选' : '批量管理',
               ),
-              tooltip: _selecting ? '取消多选' : '批量管理',
             ),
-          if (all.isNotEmpty)
-            PopupMenuButton<String>(
-              color: P.surface,
-              onSelected: (v) {
-                if (v == 'clean_finished') _cleanFinished(all);
-                if (v == 'clear_all') _clearAll();
-              },
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'clean_finished',
-                  child: Text('清理已看完记录'),
+          if (all.isNotEmpty) ...[
+            const SizedBox(width: 8),
+            Center(
+              child: PopupMenuButton<String>(
+                color: P.surface,
+                onSelected: (v) {
+                  if (v == 'clean_finished') _cleanFinished(all);
+                  if (v == 'clear_all') _clearAll();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'clean_finished',
+                    child: Text('清理已看完记录'),
+                  ),
+                  PopupMenuItem(
+                    value: 'clear_all',
+                    child: Text('清空全部历史'),
+                  ),
+                ],
+                child: AppGlassSurface(
+                  preset: AppGlassPreset.regular,
+                  child: SizedBox(
+                    width: 38,
+                    height: 38,
+                    child: Center(
+                      child: Icon(Icons.more_vert_rounded,
+                          size: 19, color: P.ink),
+                    ),
+                  ),
                 ),
-                PopupMenuItem(
-                  value: 'clear_all',
-                  child: Text('清空全部历史'),
-                ),
-              ],
+              ),
             ),
+            const SizedBox(width: P.pageH),
+          ],
         ],
       ),
       body: Column(
         children: [
-          // MD3 Tonal SearchBar 样式搜索框
+          // 液态玻璃胶囊搜索框
           Padding(
-            padding: const EdgeInsets.fromLTRB(P.pageH, 4, P.pageH, 8),
-            child: Container(
-              height: 48,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              decoration: BoxDecoration(
-                color: P.surfaceHigh,
-                borderRadius: BorderRadius.circular(24),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.search_rounded, size: 20, color: P.ink2),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: _search,
-                      style: T2.bodyMedium.copyWith(color: P.ink),
-                      decoration: InputDecoration(
-                        hintText: '搜索剧名、集数…',
-                        hintStyle: T2.bodyMedium.copyWith(color: P.ink3),
-                        border: InputBorder.none,
-                        isDense: true,
+            padding: const EdgeInsets.fromLTRB(P.pageH, 6, P.pageH, 10),
+            child: AppGlassPill(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+              child: SizedBox(
+                height: 46,
+                child: Row(
+                  children: [
+                    Icon(Icons.search_rounded, size: 20, color: P.ink2),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: TextField(
+                        controller: _search,
+                        style: T2.bodyMedium.copyWith(color: P.ink),
+                        decoration: InputDecoration(
+                          hintText: '搜索剧名、集数…',
+                          hintStyle: T2.bodyMedium.copyWith(color: P.ink3),
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          filled: false,
+                          contentPadding: EdgeInsets.zero,
+                          isDense: true,
+                        ),
                       ),
                     ),
-                  ),
-                  if (_search.text.isNotEmpty)
-                    IconButton(
-                      onPressed: () => _search.clear(),
-                      icon: Icon(Icons.close_rounded, size: 18, color: P.ink3),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                ],
+                    if (_search.text.isNotEmpty)
+                      IconButton(
+                        onPressed: () => _search.clear(),
+                        icon:
+                            Icon(Icons.close_rounded, size: 18, color: P.ink3),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
 
-          // MD3 FilterChip 筛选条
+          // 液态玻璃胶囊筛选条
           SizedBox(
-            height: 44,
+            height: 42,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.fromLTRB(P.pageH, 0, P.pageH, 6),
@@ -761,23 +841,21 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen> {
               itemBuilder: (_, i) {
                 final c = chips[i];
                 final active = _filter == c.filter;
-                return FilterChip(
-                  selected: active,
-                  showCheckmark: false,
-                  onSelected: (_) => setState(() => _filter = c.filter),
-                  label: Text(c.label),
-                  labelStyle: T2.labelMedium.copyWith(
-                    color: active ? P.onSecondaryContainer : P.ink2,
-                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                return AppGlassPill(
+                  onTap: () => setState(() => _filter = c.filter),
+                  preset:
+                      active ? AppGlassPreset.tinted : AppGlassPreset.pill,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+                  child: Center(
+                    child: Text(
+                      c.label,
+                      style: T2.labelMedium.copyWith(
+                        color: active ? P.onPrimary : P.ink2,
+                        fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
                   ),
-                  backgroundColor: P.surfaceAlt,
-                  selectedColor: P.secondaryContainer,
-                  side: active
-                      ? BorderSide.none
-                      : BorderSide(color: P.line.withValues(alpha: 0.65)),
-                  shape: const StadiumBorder(),
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 );
               },
             ),
@@ -791,15 +869,17 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Container(
-                            width: 64,
-                            height: 64,
-                            decoration: BoxDecoration(
+                          DecoratedBox(
+                            decoration: ShapeDecoration(
                               color: P.secondaryContainer,
-                              borderRadius: BorderRadius.circular(20),
+                              shape: P.squircle(P.rBlock),
                             ),
-                            child: Icon(Icons.history_rounded,
-                                size: 30, color: P.onSecondaryContainer),
+                            child: SizedBox(
+                              width: 64,
+                              height: 64,
+                              child: Icon(Icons.history_rounded,
+                                  size: 30, color: P.onSecondaryContainer),
+                            ),
                           ),
                           const SizedBox(height: 14),
                           Text(
@@ -822,7 +902,7 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen> {
                     children: [
                       for (final gLabel in activeGroups) ...[
                         Padding(
-                          padding: const EdgeInsets.fromLTRB(4, 12, 4, 8),
+                          padding: const EdgeInsets.fromLTRB(6, 12, 4, 8),
                           child: Row(
                             children: [
                               Text(
@@ -833,76 +913,64 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen> {
                                 ),
                               ),
                               const SizedBox(width: 8),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 2),
-                                decoration: BoxDecoration(
+                              DecoratedBox(
+                                decoration: ShapeDecoration(
                                   color: P.secondaryContainer,
-                                  borderRadius: BorderRadius.circular(999),
+                                  shape: P.squircle(P.rCta),
                                 ),
-                                child: Text(
-                                  '${grouped[gLabel]!.length}',
-                                  style: T2.labelSmall.copyWith(
-                                      color: P.onSecondaryContainer,
-                                      fontWeight: FontWeight.w700),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 2),
+                                  child: Text(
+                                    '${grouped[gLabel]!.length}',
+                                    style: T2.labelSmall.copyWith(
+                                        color: P.onSecondaryContainer,
+                                        fontWeight: FontWeight.w700),
+                                  ),
                                 ),
                               ),
                             ],
                           ),
                         ),
-                        Material(
-                          color: P.surface,
-                          borderRadius: BorderRadius.circular(24),
-                          clipBehavior: Clip.antiAlias,
-                          child: Column(
-                            children: [
-                              for (var i = 0;
-                                  i < grouped[gLabel]!.length;
-                                  i++) ...[
-                                if (i > 0)
-                                  Divider(
-                                    height: 1,
-                                    thickness: 1,
-                                    indent: 76,
-                                    endIndent: 16,
-                                    color: P.line.withValues(alpha: 0.45),
-                                  ),
-                                WatchHistoryTile(
-                                  item: grouped[gLabel]![i],
-                                  selecting: _selecting,
-                                  selected: _selectedKeys
-                                      .contains(grouped[gLabel]![i].keyId),
-                                  onTap: _selecting
-                                      ? () => setState(() {
-                                            final k =
-                                                grouped[gLabel]![i].keyId;
-                                            if (!_selectedKeys.add(k)) {
-                                              _selectedKeys.remove(k);
-                                            }
-                                          })
-                                      : () async {
-                                          final handler = widget.onResume;
-                                          if (handler == null) {
-                                            showToast(context, '当前页面无法续播');
-                                            return;
+                        AppGroupedSection(
+                          radius: P.rCard,
+                          elevated: true,
+                          dividerIndent: 76,
+                          dividerEndIndent: 16,
+                          children: [
+                            for (var i = 0; i < grouped[gLabel]!.length; i++)
+                              WatchHistoryTile(
+                                item: grouped[gLabel]![i],
+                                selecting: _selecting,
+                                selected: _selectedKeys
+                                    .contains(grouped[gLabel]![i].keyId),
+                                onTap: _selecting
+                                    ? () => setState(() {
+                                          final k = grouped[gLabel]![i].keyId;
+                                          if (!_selectedKeys.add(k)) {
+                                            _selectedKeys.remove(k);
                                           }
-                                          Navigator.of(context).pop();
-                                          await handler(
-                                              grouped[gLabel]![i].raw);
-                                        },
-                                  onLongPress: _selecting
-                                      ? null
-                                      : () => setState(() {
-                                            _selecting = true;
-                                            _selectedKeys.add(
-                                                grouped[gLabel]![i].keyId);
-                                          }),
-                                  onDelete: () =>
-                                      _deleteSingle(grouped[gLabel]![i]),
-                                ),
-                              ],
-                            ],
-                          ),
+                                        })
+                                    : () async {
+                                        final handler = widget.onResume;
+                                        if (handler == null) {
+                                          showToast(context, '当前页面无法续播');
+                                          return;
+                                        }
+                                        Navigator.of(context).pop();
+                                        await handler(grouped[gLabel]![i].raw);
+                                      },
+                                onLongPress: _selecting
+                                    ? null
+                                    : () => setState(() {
+                                          _selecting = true;
+                                          _selectedKeys
+                                              .add(grouped[gLabel]![i].keyId);
+                                        }),
+                                onDelete: () =>
+                                    _deleteSingle(grouped[gLabel]![i]),
+                              ),
+                          ],
                         ),
                       ],
                     ],
@@ -910,12 +978,15 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen> {
           ),
 
           if (_selecting)
-            Material(
-              color: P.surfaceHigh,
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 12),
+                child: AppGlassSurface(
+                  preset: AppGlassPreset.menu,
+                  radius: P.rCard,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   child: Row(
                     children: [
                       TextButton(
@@ -946,6 +1017,7 @@ class _WatchHistoryScreenState extends State<WatchHistoryScreen> {
                         style: FilledButton.styleFrom(
                           backgroundColor: P.errorContainer,
                           foregroundColor: P.onErrorContainer,
+                          minimumSize: const Size(0, 42),
                         ),
                         icon: const Icon(Icons.delete_outline_rounded,
                             size: 18),

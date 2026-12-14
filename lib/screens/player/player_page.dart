@@ -8,6 +8,7 @@ import '../../player/video_scale_mode.dart';
 import '../../theme.dart';
 import '../../player/player_tuning.dart';
 import '../../app_theme_color.dart';
+import '../../widgets.dart';
 
 /// 播放页（MD3 三层架构）
 ///
@@ -333,28 +334,13 @@ class PlayerPage extends StatelessWidget {
                   curve: Curves.easeOutCubic,
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: GestureDetector(
+                    child: _pBtn(
+                      icon: locked ? Icons.lock_open_rounded : Icons.lock_outline_rounded,
                       onTap: onToggleLock,
-                      behavior: HitTestBehavior.opaque,
-                      child: Container(
-                        padding: const EdgeInsets.all(9),
-                        decoration: BoxDecoration(
-                          color: const Color(0x99121216),
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: locked
-                                ? _pink.withValues(alpha: 0.7)
-                                : Colors.white.withValues(alpha: 0.16),
-                          ),
-                        ),
-                        child: Icon(
-                          locked
-                              ? Icons.lock_open_rounded
-                              : Icons.lock_outline_rounded,
-                          size: 18,
-                          color: locked ? _pink : Colors.white.withValues(alpha: 0.9),
-                        ),
-                      ),
+                      tooltip: locked ? '解锁' : '锁屏',
+                      foreground: locked ? _pink : Colors.white,
+                      extent: 36,
+                      size: 18,
                     ),
                   ),
                 ),
@@ -375,24 +361,12 @@ class PlayerPage extends StatelessWidget {
                   curve: Curves.easeOutCubic,
                   child: Align(
                     alignment: Alignment.centerRight,
-                    child: GestureDetector(
+                    child: _pBtn(
+                      icon: Icons.photo_camera_outlined,
                       onTap: onScreenshot!,
-                      behavior: HitTestBehavior.opaque,
-                      child: Container(
-                        padding: const EdgeInsets.all(9),
-                        decoration: BoxDecoration(
-                          color: const Color(0x99121216),
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.16),
-                          ),
-                        ),
-                        child: Icon(
-                          Icons.photo_camera_outlined,
-                          size: 18,
-                          color: Colors.white.withValues(alpha: 0.9),
-                        ),
-                      ),
+                      tooltip: '截图',
+                      extent: 36,
+                      size: 18,
                     ),
                   ),
                 ),
@@ -654,15 +628,10 @@ class PlayerPage extends StatelessWidget {
                   const SizedBox(width: 8),
                   Padding(
                     padding: const EdgeInsets.only(top: 10),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 9, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: const Color(0x52000000),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.14)),
-                      ),
+                    child: AppGlassPill(
+                      preset: AppGlassPreset.tinted,
+                      tintColor: const Color(0x99121216),
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                       child: Text(
                         _clockNowText(),
                         style: TextStyle(
@@ -1402,31 +1371,20 @@ class PlayerPage extends StatelessWidget {
     required VoidCallback onTap,
     String? tooltip,
     double size = 20,
+    double extent = 44,
+    Color foreground = Colors.white,
   }) {
-    final btn = GestureDetector(
+    return AppGlassButton(
+      icon: icon,
       onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: SizedBox(
-        width: 44,
-        height: 44,
-        child: Center(
-          child: Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: const Color(0x40000000),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.12),
-                width: 0.7,
-              ),
-            ),
-            child: Icon(icon, size: size, color: Colors.white),
-          ),
-        ),
-      ),
+      tooltip: tooltip,
+      size: extent,
+      iconSize: size,
+      radius: P.rField,
+      preset: AppGlassPreset.tinted,
+      tintColor: const Color(0x99121216),
+      foregroundColor: foreground,
     );
-    return tooltip == null ? btn : Tooltip(message: tooltip, child: btn);
   }
 }
 

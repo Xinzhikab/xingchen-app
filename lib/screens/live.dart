@@ -231,10 +231,9 @@ class _LiveScreenState extends State<LiveScreen> {
             bottom: MediaQuery.of(ctx2).viewInsets.bottom,
           ),
           child: Container(
-            decoration: BoxDecoration(
+            decoration: ShapeDecoration(
               color: P.surface,
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(P.rSheet)),
+              shape: P.squircleTop(P.rCardLg),
             ),
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
             child: SingleChildScrollView(
@@ -256,14 +255,18 @@ class _LiveScreenState extends State<LiveScreen> {
                   Row(
                     children: [
                       Expanded(
-                        child: Text('Simple Live WebDAV 同步',
-                            style: T2.cardTitle),
+                        child: Text(
+                          'Simple Live WebDAV 同步',
+                          style: T2.cardTitle,
+                        ),
                       ),
                       if (s.quarkBase.isNotEmpty)
                         TextButton.icon(
                           onPressed: () {
-                            final base =
-                                s.quarkBase.replaceAll(RegExp(r'/+$'), '');
+                            final base = s.quarkBase.replaceAll(
+                              RegExp(r'/+$'),
+                              '',
+                            );
                             urlCtrl.text = '$base/dav';
                             if (userCtrl.text.trim().isEmpty &&
                                 s.quarkUser.isNotEmpty) {
@@ -352,11 +355,11 @@ class _LiveScreenState extends State<LiveScreen> {
                                   });
                                   final r = await LiveService.I
                                       .syncFromSimpleLiveWebDav(
-                                    url: urlCtrl.text,
-                                    dir: dirCtrl.text,
-                                    user: userCtrl.text,
-                                    pass: passCtrl.text,
-                                  );
+                                        url: urlCtrl.text,
+                                        dir: dirCtrl.text,
+                                        user: userCtrl.text,
+                                        pass: passCtrl.text,
+                                      );
                                   if (!ctx2.mounted) return;
                                   if (r.summary == null) {
                                     setSheet(() {
@@ -388,12 +391,12 @@ class _LiveScreenState extends State<LiveScreen> {
                       onPressed: syncing
                           ? null
                           : () async {
-                              final picked =
-                                  await FilePicker.platform.pickFiles(
-                                type: FileType.custom,
-                                allowedExtensions: const ['json', 'zip'],
-                                withData: true,
-                              );
+                              final picked = await FilePicker.platform
+                                  .pickFiles(
+                                    type: FileType.custom,
+                                    allowedExtensions: const ['json', 'zip'],
+                                    withData: true,
+                                  );
                               final f = picked?.files.firstOrNull;
                               if (f == null) return;
                               Uint8List? bytes = f.bytes;
@@ -403,9 +406,9 @@ class _LiveScreenState extends State<LiveScreen> {
                               if (bytes == null) return;
                               final r = await LiveService.I
                                   .importFromSimpleLiveBytes(
-                                bytes,
-                                filename: f.name,
-                              );
+                                    bytes,
+                                    filename: f.name,
+                                  );
                               if (!ctx2.mounted) return;
                               if (r.summary == null) {
                                 setSheet(() {
@@ -449,7 +452,9 @@ class _LiveScreenState extends State<LiveScreen> {
     final shieldTxt = sm.shieldWordsTotal > 0
         ? '；同步屏蔽词 ${sm.shieldWordsTotal} 条（新增 ${sm.shieldWordsAdded}）'
         : '';
-    if (sm.totalImported == 0 && sm.skippedOther == 0 && sm.shieldWordsTotal > 0) {
+    if (sm.totalImported == 0 &&
+        sm.skippedOther == 0 &&
+        sm.shieldWordsTotal > 0) {
       return '已同步弹幕屏蔽词 ${sm.shieldWordsTotal} 条（新增 ${sm.shieldWordsAdded}）';
     }
     final ckTxt = sm.cookiesImported
@@ -472,7 +477,8 @@ class _LiveScreenState extends State<LiveScreen> {
     var showAdvanced = false;
     var incFavs = true;
     var incDav = LiveService.I.webdavUrl.isNotEmpty;
-    var incCookie = LiveService.I.biliCookie.isNotEmpty ||
+    var incCookie =
+        LiveService.I.biliCookie.isNotEmpty ||
         LiveService.I.douyinCookie.isNotEmpty;
     var incShield = LiveDanmakuPrefs.I.shieldCount > 0;
 
@@ -489,10 +495,9 @@ class _LiveScreenState extends State<LiveScreen> {
               bottom: MediaQuery.of(ctx2).viewInsets.bottom,
             ),
             child: Container(
-              decoration: BoxDecoration(
+              decoration: ShapeDecoration(
                 color: P.surface,
-                borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(P.rSheet)),
+                shape: P.squircleTop(P.rCardLg),
               ),
               padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
               child: SingleChildScrollView(
@@ -526,21 +531,31 @@ class _LiveScreenState extends State<LiveScreen> {
                         color: const Color(0xFFFB7299).withValues(alpha: 0.08),
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(
-                          color: const Color(0xFFFB7299).withValues(alpha: 0.25),
+                          color: const Color(0xFFFB7299)
+                              .withValues(alpha: 0.25),
                         ),
                       ),
                       child: Row(
                         children: [
-                          const Icon(Icons.qr_code_2_rounded,
-                              size: 28, color: Color(0xFFFB7299)),
+                          const Icon(
+                            Icons.qr_code_2_rounded,
+                            size: 28,
+                            color: Color(0xFFFB7299),
+                          ),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  hasBiliCookie ? 'B站已登录（Cookie 已保存）' : 'B站 App 扫码登录',
-                                  style: t(13.5, w: FontWeight.w700, color: P.ink),
+                                  hasBiliCookie
+                                      ? 'B站已登录（Cookie 已保存）'
+                                      : 'B站 App 扫码登录',
+                                  style: t(
+                                    13.5,
+                                    w: FontWeight.w700,
+                                    color: P.ink,
+                                  ),
                                 ),
                                 Text(
                                   '可存图给本机 B站 扫一扫，或另一台手机直接扫',
@@ -553,20 +568,27 @@ class _LiveScreenState extends State<LiveScreen> {
                             onPressed: () async {
                               await _showBiliQrLoginDialog();
                               biliCtrl.text = LiveService.I.biliCookie;
-                              incCookie = LiveService.I.biliCookie.isNotEmpty ||
+                              incCookie =
+                                  LiveService.I.biliCookie.isNotEmpty ||
                                   LiveService.I.douyinCookie.isNotEmpty;
                               if (ctx2.mounted) setSheet(() {});
                             },
                             style: FilledButton.styleFrom(
                               backgroundColor: const Color(0xFFFB7299),
                               padding: const EdgeInsets.symmetric(
-                                  horizontal: 12, vertical: 8),
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
                               minimumSize: const Size(0, 34),
                               shape: const StadiumBorder(),
                             ),
                             child: Text(
                               hasBiliCookie ? '重新扫码' : '扫码登录',
-                              style: t(12, w: FontWeight.w700, color: Colors.white),
+                              style: t(
+                                12,
+                                w: FontWeight.w700,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
                         ],
@@ -584,8 +606,10 @@ class _LiveScreenState extends State<LiveScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('发给伴侣 / 一键导入',
-                              style: t(13.5, w: FontWeight.w700, color: P.ink)),
+                          Text(
+                            '发给伴侣 / 一键导入',
+                            style: t(13.5, w: FontWeight.w700, color: P.ink),
+                          ),
                           const SizedBox(height: 4),
                           Text(
                             '生成一条「SWLIVE1:」口令发微信，对象打开这页就会自动提示导入。',
@@ -634,20 +658,22 @@ class _LiveScreenState extends State<LiveScreen> {
                                   onPressed: () async {
                                     final code = await LiveService.I
                                         .exportShareCode(
-                                      includeFavorites: incFavs,
-                                      includeWebDav: incDav,
-                                      includeCookies: incCookie,
-                                      includeShieldWords: incShield,
-                                    );
+                                          includeFavorites: incFavs,
+                                          includeWebDav: incDav,
+                                          includeCookies: incCookie,
+                                          includeShieldWords: incShield,
+                                        );
                                     await Clipboard.setData(
-                                        ClipboardData(text: code));
+                                      ClipboardData(text: code),
+                                    );
                                     _dismissedShareCode = code;
                                     if (!mounted) return;
-                                    showToast(
-                                        context, '已复制分享口令，直接微信发给伴侣即可');
+                                    showToast(context, '已复制分享口令，直接微信发给伴侣即可');
                                   },
-                                  icon: const Icon(Icons.ios_share_rounded,
-                                      size: 16),
+                                  icon: const Icon(
+                                    Icons.ios_share_rounded,
+                                    size: 16,
+                                  ),
                                   label: const Text('复制配置口令'),
                                 ),
                               ),
@@ -658,8 +684,10 @@ class _LiveScreenState extends State<LiveScreen> {
                                     Navigator.pop(ctx2);
                                     await _openImportShareDialog();
                                   },
-                                  icon: const Icon(Icons.download_rounded,
-                                      size: 16),
+                                  icon: const Icon(
+                                    Icons.download_rounded,
+                                    size: 16,
+                                  ),
                                   label: const Text('导入口令'),
                                 ),
                               ),
@@ -672,8 +700,7 @@ class _LiveScreenState extends State<LiveScreen> {
 
                     // 3. 高级：手工贴 Cookie（折叠）
                     InkWell(
-                      onTap: () =>
-                          setSheet(() => showAdvanced = !showAdvanced),
+                      onTap: () => setSheet(() => showAdvanced = !showAdvanced),
                       borderRadius: BorderRadius.circular(10),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 8),
@@ -693,16 +720,24 @@ class _LiveScreenState extends State<LiveScreen> {
                             ),
                             const Spacer(),
                             if (hasDouyinCookie)
-                              Text('抖音已配',
-                                  style: t(11, w: FontWeight.w600, color: P.primary)),
+                              Text(
+                                '抖音已配',
+                                style: t(
+                                  11,
+                                  w: FontWeight.w600,
+                                  color: P.primary,
+                                ),
+                              ),
                           ],
                         ),
                       ),
                     ),
                     if (showAdvanced) ...[
                       const SizedBox(height: 6),
-                      Text('B站 Cookie（可选）',
-                          style: t(12, w: FontWeight.w700, color: P.ink)),
+                      Text(
+                        'B站 Cookie（可选）',
+                        style: t(12, w: FontWeight.w700, color: P.ink),
+                      ),
                       const SizedBox(height: 4),
                       TextField(
                         controller: biliCtrl,
@@ -713,14 +748,16 @@ class _LiveScreenState extends State<LiveScreen> {
                           filled: true,
                           fillColor: P.surfaceAlt,
                           border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(P.rField),
                             borderSide: BorderSide.none,
                           ),
                         ),
                       ),
                       const SizedBox(height: 10),
-                      Text('抖音 Cookie（可选，默认会自动获取访客 ttwid）',
-                          style: t(12, w: FontWeight.w700, color: P.ink)),
+                      Text(
+                        '抖音 Cookie（可选，默认会自动获取访客 ttwid）',
+                        style: t(12, w: FontWeight.w700, color: P.ink),
+                      ),
                       const SizedBox(height: 4),
                       TextField(
                         controller: douyinCtrl,
@@ -731,7 +768,7 @@ class _LiveScreenState extends State<LiveScreen> {
                           filled: true,
                           fillColor: P.surfaceAlt,
                           border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(P.rField),
                             borderSide: BorderSide.none,
                           ),
                         ),
@@ -812,6 +849,7 @@ class _LiveScreenState extends State<LiveScreen> {
           });
 
           return AlertDialog(
+            shape: P.squircle(P.rCardLg),
             title: const Text('B站 App 扫码登录'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -870,10 +908,8 @@ class _LiveScreenState extends State<LiveScreen> {
       );
       canvas.save();
       canvas.translate(pad, pad);
-      _QrPainter(qrImg).paint(
-        canvas,
-        const Size(size - pad * 2, size - pad * 2),
-      );
+      _QrPainter(qrImg)
+          .paint(canvas, const Size(size - pad * 2, size - pad * 2));
       canvas.restore();
       final pic = rec.endRecording();
       final img = await pic.toImage(size.toInt(), size.toInt());
@@ -912,6 +948,7 @@ class _LiveScreenState extends State<LiveScreen> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (dctx) => AlertDialog(
+        shape: P.squircle(P.rCardLg),
         title: const Text('导入伴侣分享口令'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
@@ -931,7 +968,7 @@ class _LiveScreenState extends State<LiveScreen> {
                 filled: true,
                 fillColor: P.surfaceAlt,
                 border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(P.rField),
                   borderSide: BorderSide.none,
                 ),
               ),
@@ -995,10 +1032,12 @@ class _LiveScreenState extends State<LiveScreen> {
   @override
   Widget build(BuildContext context) {
     final allFavs = LiveService.I.favorites;
-    final biliCount =
-        allFavs.where((e) => e.platform == LivePlatform.bilibili).length;
-    final douyinCount =
-        allFavs.where((e) => e.platform == LivePlatform.douyin).length;
+    final biliCount = allFavs
+        .where((e) => e.platform == LivePlatform.bilibili)
+        .length;
+    final douyinCount = allFavs
+        .where((e) => e.platform == LivePlatform.douyin)
+        .length;
 
     final q = _localFilter.trim().toLowerCase();
     final filteredFavs = allFavs.where((e) {
@@ -1006,8 +1045,8 @@ class _LiveScreenState extends State<LiveScreen> {
         return false;
       }
       if (q.isNotEmpty) {
-        final hay =
-            '${e.anchorName} ${e.title} ${e.roomId} ${e.areaName}'.toLowerCase();
+        final hay = '${e.anchorName} ${e.title} ${e.roomId} ${e.areaName}'
+            .toLowerCase();
         if (!hay.contains(q)) return false;
       }
       return true;
@@ -1015,8 +1054,7 @@ class _LiveScreenState extends State<LiveScreen> {
 
     final liveList = filteredFavs.where((e) => e.living).toList();
     final offlineList = filteredFavs.where((e) => !e.living).toList();
-    final offlineExpanded =
-        _showOffline || liveList.isEmpty || q.isNotEmpty;
+    final offlineExpanded = _showOffline || liveList.isEmpty || q.isNotEmpty;
 
     return Scaffold(
       backgroundColor: P.bg,
@@ -1032,11 +1070,11 @@ class _LiveScreenState extends State<LiveScreen> {
           style: T2.titleLarge,
         ),
         actions: [
-          IconButton(
+          AppGlassButton(
             tooltip: '刷新开播状态',
-            onPressed: _refreshingFavs ? null : _refreshFavs,
-            visualDensity: VisualDensity.compact,
-            icon: _refreshingFavs
+            onTap: _refreshingFavs ? null : _refreshFavs,
+            size: 40,
+            child: _refreshingFavs
                 ? SizedBox(
                     width: 18,
                     height: 18,
@@ -1047,23 +1085,26 @@ class _LiveScreenState extends State<LiveScreen> {
                   )
                 : Icon(Icons.refresh_rounded, color: P.ink2),
           ),
-          IconButton(
+          AppGlassButton(
             tooltip: '弹幕屏蔽词',
-            onPressed: () => showLiveShieldWordsSheet(context),
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.block_rounded, color: P.ink2),
+            onTap: () => showLiveShieldWordsSheet(context),
+            size: 40,
+            icon: Icons.block_rounded,
+            foregroundColor: P.ink2,
           ),
-          IconButton(
+          AppGlassButton(
             tooltip: 'Simple Live WebDAV 同步',
-            onPressed: _openWebDavSyncSheet,
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.cloud_sync_rounded, color: P.ink2),
+            onTap: _openWebDavSyncSheet,
+            size: 40,
+            icon: Icons.cloud_sync_rounded,
+            foregroundColor: P.ink2,
           ),
-          IconButton(
+          AppGlassButton(
             tooltip: '扫码登录与伴侣同步',
-            onPressed: _openAccountAndShareSheet,
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.qr_code_scanner_rounded, color: P.ink2),
+            onTap: _openAccountAndShareSheet,
+            size: 40,
+            icon: Icons.qr_code_scanner_rounded,
+            foregroundColor: P.ink2,
           ),
           const SizedBox(width: 6),
         ],
@@ -1088,20 +1129,29 @@ class _LiveScreenState extends State<LiveScreen> {
                         color: P.primary.withValues(alpha: 0.12),
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(
-                            color: P.primary.withValues(alpha: 0.35)),
+                          color: P.primary.withValues(alpha: 0.35),
+                        ),
                       ),
                       child: Row(
                         children: [
-                          Icon(Icons.auto_awesome_rounded,
-                              size: 20, color: P.primary),
+                          Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 20,
+                            color: P.primary,
+                          ),
                           const SizedBox(width: 10),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('检测到伴侣发来的直播配置',
-                                    style:
-                                        t(13, w: FontWeight.w700, color: P.ink)),
+                                Text(
+                                  '检测到伴侣发来的直播配置',
+                                  style: t(
+                                    13,
+                                    w: FontWeight.w700,
+                                    color: P.ink,
+                                  ),
+                                ),
                                 Text(_clipboardDesc, style: T2.caption),
                               ],
                             ),
@@ -1118,13 +1168,19 @@ class _LiveScreenState extends State<LiveScreen> {
                                 _applyShareCode(_clipboardShareCode!),
                             style: FilledButton.styleFrom(
                               minimumSize: const Size(0, 32),
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 12),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
                               shape: const StadiumBorder(),
                             ),
-                            child: Text('导入',
-                                style: t(12,
-                                    w: FontWeight.w700, color: Colors.white)),
+                            child: Text(
+                              '导入',
+                              style: t(
+                                12,
+                                w: FontWeight.w700,
+                                color: Colors.white,
+                              ),
+                            ),
                           ),
                         ],
                       ),
@@ -1132,12 +1188,9 @@ class _LiveScreenState extends State<LiveScreen> {
                   ],
 
                   // ---- 统一搜索 / 过滤 / 粘贴链接栏 ----
-                  Container(
-                    decoration: BoxDecoration(
-                      color: P.surface,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: P.line.withValues(alpha: 0.65)),
-                    ),
+                  AppSquircleCard(
+                    radius: P.rField,
+                    border: BorderSide(color: P.line.withValues(alpha: 0.65)),
                     padding: const EdgeInsets.fromLTRB(12, 2, 8, 2),
                     child: Row(
                       children: [
@@ -1166,20 +1219,24 @@ class _LiveScreenState extends State<LiveScreen> {
                               errorBorder: InputBorder.none,
                               focusedErrorBorder: InputBorder.none,
                               isDense: true,
-                              contentPadding:
-                                  const EdgeInsets.symmetric(vertical: 11),
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 11,
+                              ),
                             ),
                           ),
                         ),
                         if (_localFilter.isEmpty)
                           TextButton.icon(
                             onPressed: _busy ? null : _pasteAndQuery,
-                            icon: const Icon(Icons.content_paste_rounded,
-                                size: 15),
+                            icon: const Icon(
+                              Icons.content_paste_rounded,
+                              size: 15,
+                            ),
                             label: const Text('粘贴'),
                             style: TextButton.styleFrom(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 10),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
                               minimumSize: const Size(0, 34),
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
@@ -1194,8 +1251,11 @@ class _LiveScreenState extends State<LiveScreen> {
                                 _results = const [];
                               });
                             },
-                            icon: Icon(Icons.close_rounded,
-                                size: 18, color: P.ink3),
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: 18,
+                              color: P.ink3,
+                            ),
                             visualDensity: VisualDensity.compact,
                           ),
                       ],
@@ -1223,18 +1283,23 @@ class _LiveScreenState extends State<LiveScreen> {
                                     color: Colors.white,
                                   ),
                                 )
-                              : const Icon(Icons.travel_explore_rounded,
-                                  size: 15),
+                              : const Icon(
+                                  Icons.travel_explore_rounded,
+                                  size: 15,
+                                ),
                           label: Text(
                             _platform == LivePlatform.bilibili
                                 ? '搜 B站房间'
                                 : '解析抖音房号',
-                            style: t(12, w: FontWeight.w700, color: Colors.white),
+                            style: t(
+                              12,
+                              w: FontWeight.w700,
+                              color: Colors.white,
+                            ),
                           ),
                           style: FilledButton.styleFrom(
                             minimumSize: const Size(0, 34),
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 12),
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
                             shape: const StadiumBorder(),
                           ),
                         ),
@@ -1246,8 +1311,12 @@ class _LiveScreenState extends State<LiveScreen> {
                     const SizedBox(height: 8),
                     Text(
                       _hintMsg,
-                      style: t(12,
-                          w: FontWeight.w500, color: P.ink2, height: 1.45),
+                      style: t(
+                        12,
+                        w: FontWeight.w500,
+                        color: P.ink2,
+                        height: 1.45,
+                      ),
                     ),
                   ],
 
@@ -1272,11 +1341,9 @@ class _LiveScreenState extends State<LiveScreen> {
                         children: [
                           _filterChip(null, '全部 (${allFavs.length})'),
                           const SizedBox(width: 8),
-                          _filterChip(
-                              LivePlatform.bilibili, 'B站 ($biliCount)'),
+                          _filterChip(LivePlatform.bilibili, 'B站 ($biliCount)'),
                           const SizedBox(width: 8),
-                          _filterChip(
-                              LivePlatform.douyin, '抖音 ($douyinCount)'),
+                          _filterChip(LivePlatform.douyin, '抖音 ($douyinCount)'),
                         ],
                       ),
                     ),
@@ -1286,12 +1353,10 @@ class _LiveScreenState extends State<LiveScreen> {
 
                   // ---- 空态 ----
                   if (allFavs.isEmpty)
-                    Container(
+                    AppSquircleCard(
                       padding: const EdgeInsets.symmetric(
-                          vertical: 28, horizontal: 18),
-                      decoration: BoxDecoration(
-                        color: P.surface,
-                        borderRadius: BorderRadius.circular(20),
+                        vertical: 28,
+                        horizontal: 18,
                       ),
                       child: Column(
                         children: [
@@ -1302,8 +1367,11 @@ class _LiveScreenState extends State<LiveScreen> {
                               color: P.secondaryContainer,
                               shape: BoxShape.circle,
                             ),
-                            child: Icon(Icons.tv_rounded,
-                                size: 26, color: P.onSecondaryContainer),
+                            child: Icon(
+                              Icons.tv_rounded,
+                              size: 26,
+                              color: P.onSecondaryContainer,
+                            ),
                           ),
                           const SizedBox(height: 12),
                           Text('还没有收藏主播', style: t(14.5, w: FontWeight.w700)),
@@ -1319,15 +1387,19 @@ class _LiveScreenState extends State<LiveScreen> {
                             children: [
                               FilledButton.tonalIcon(
                                 onPressed: _openWebDavSyncSheet,
-                                icon: const Icon(Icons.cloud_sync_rounded,
-                                    size: 17),
+                                icon: const Icon(
+                                  Icons.cloud_sync_rounded,
+                                  size: 17,
+                                ),
                                 label: const Text('WebDAV 同步'),
                               ),
                               const SizedBox(width: 8),
                               OutlinedButton.icon(
                                 onPressed: () => _openImportShareDialog(),
-                                icon: const Icon(Icons.download_rounded,
-                                    size: 17),
+                                icon: const Icon(
+                                  Icons.download_rounded,
+                                  size: 17,
+                                ),
                                 label: const Text('收伴侣口令'),
                               ),
                             ],
@@ -1363,17 +1435,18 @@ class _LiveScreenState extends State<LiveScreen> {
                       const SizedBox(height: 10),
                       _liveGrid(liveList, cols),
                     ] else if (q.isEmpty) ...[
-                      Container(
+                      AppSquircleCard(
                         padding: const EdgeInsets.symmetric(
-                            vertical: 18, horizontal: 16),
-                        decoration: BoxDecoration(
-                          color: P.surface,
-                          borderRadius: BorderRadius.circular(16),
+                          vertical: 18,
+                          horizontal: 16,
                         ),
                         child: Row(
                           children: [
-                            Icon(Icons.bedtime_rounded,
-                                size: 20, color: P.ink3),
+                            Icon(
+                              Icons.bedtime_rounded,
+                              size: 20,
+                              color: P.ink3,
+                            ),
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
@@ -1385,12 +1458,10 @@ class _LiveScreenState extends State<LiveScreen> {
                         ),
                       ),
                     ] else if (offlineList.isEmpty) ...[
-                      Container(
+                      AppSquircleCard(
                         padding: const EdgeInsets.symmetric(
-                            vertical: 18, horizontal: 16),
-                        decoration: BoxDecoration(
-                          color: P.surface,
-                          borderRadius: BorderRadius.circular(16),
+                          vertical: 18,
+                          horizontal: 16,
                         ),
                         child: Text(
                           '收藏里没找到「$q」，可点上方按钮全网搜索或解析房号',
@@ -1405,21 +1476,26 @@ class _LiveScreenState extends State<LiveScreen> {
                       InkWell(
                         onTap: () =>
                             setState(() => _showOffline = !offlineExpanded),
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(P.rField),
                         child: Padding(
                           padding: const EdgeInsets.symmetric(
-                              vertical: 6, horizontal: 2),
+                            vertical: 6,
+                            horizontal: 2,
+                          ),
                           child: Row(
                             children: [
                               Text(
                                 '未开播 (${offlineList.length})',
-                                style: t(13.5, w: FontWeight.w700, color: P.ink2),
+                                style: t(
+                                  13.5,
+                                  w: FontWeight.w700,
+                                  color: P.ink2,
+                                ),
                               ),
                               const Spacer(),
                               Text(
                                 offlineExpanded ? '收起' : '展开',
-                                style:
-                                    t(12, w: FontWeight.w600, color: P.ink3),
+                                style: t(12, w: FontWeight.w600, color: P.ink3),
                               ),
                               const SizedBox(width: 2),
                               Icon(
@@ -1435,10 +1511,11 @@ class _LiveScreenState extends State<LiveScreen> {
                       ),
                       if (offlineExpanded) ...[
                         const SizedBox(height: 8),
-                        for (final f in offlineList) ...[
-                          _offlineRow(f),
-                          const SizedBox(height: 8),
-                        ],
+                        AppGroupedSection(
+                          children: [
+                            for (final f in offlineList) _offlineRow(f),
+                          ],
+                        ),
                       ],
                     ],
                   ],
@@ -1456,27 +1533,13 @@ class _LiveScreenState extends State<LiveScreen> {
     final accent = p == LivePlatform.bilibili
         ? const Color(0xFFFB7299)
         : (p == LivePlatform.douyin ? const Color(0xFF1E88E5) : P.primary);
-    return Material(
-      color: active ? accent.withValues(alpha: 0.14) : P.surface,
-      shape: StadiumBorder(
-        side: BorderSide(
-          color: active ? accent.withValues(alpha: 0.55) : P.line,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => setState(() => _filterPlatform = p),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-          child: Text(
-            label,
-            style: t(
-              12.5,
-              w: FontWeight.w700,
-              color: active ? accent : P.ink2,
-            ),
-          ),
-        ),
+    return AppGlassPill(
+      tintColor: active ? accent.withValues(alpha: 0.14) : null,
+      onTap: () => setState(() => _filterPlatform = p),
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+      child: Text(
+        label,
+        style: t(12.5, w: FontWeight.w700, color: active ? accent : P.ink2),
       ),
     );
   }
@@ -1499,176 +1562,169 @@ class _LiveScreenState extends State<LiveScreen> {
   Widget _liveGridCard(LiveRoomInfo info) {
     final fav = LiveService.I.isFavorite(info.platform, info.roomId);
     final isBili = info.platform == LivePlatform.bilibili;
-    final tagColor =
-        isBili ? const Color(0xFFFB7299) : const Color(0xFF1E88E5);
+    final tagColor = isBili ? const Color(0xFFFB7299) : const Color(0xFF1E88E5);
     final preview = info.cover.isNotEmpty ? info.cover : info.anchorAvatar;
     final cardKey = '${info.platform.id}:${info.roomId}';
     final busyThis = _starting && _startingKey == cardKey;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: P.line.withValues(alpha: 0.5)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: _starting ? null : () => _watchTogether(info),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AspectRatio(
-              aspectRatio: 16 / 9,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  NetPoster(
-                    url: preview,
-                    fallbackText: info.displayAnchor,
-                    fallbackSize: 20,
-                    memCacheWidth: 360,
+    return AppSquircleCard(
+      onTap: _starting ? null : () => _watchTogether(info),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                NetPoster(
+                  url: preview,
+                  fallbackText: info.displayAnchor,
+                  fallbackSize: 20,
+                  memCacheWidth: 360,
+                ),
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Color(0x28000000),
+                        Color(0x00000000),
+                        Color(0xB8000000),
+                      ],
+                      stops: [0.0, 0.45, 1.0],
+                    ),
                   ),
-                  const DecoratedBox(
+                ),
+                Positioned(
+                  left: 7,
+                  top: 7,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
                     decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Color(0x28000000),
-                          Color(0x00000000),
-                          Color(0xB8000000),
-                        ],
-                        stops: [0.0, 0.45, 1.0],
-                      ),
+                      color: tagColor.withValues(alpha: 0.9),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      info.platform.label,
+                      style: t(9.5, w: FontWeight.w800, color: Colors.white),
                     ),
                   ),
-                  Positioned(
-                    left: 7,
-                    top: 7,
+                ),
+                Positioned(
+                  right: 5,
+                  top: 5,
+                  child: GestureDetector(
+                    onTap: () async {
+                      await LiveService.I.toggleFavorite(info);
+                      if (mounted) setState(() {});
+                    },
                     child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 6, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: tagColor.withValues(alpha: 0.9),
-                        borderRadius: BorderRadius.circular(6),
+                      padding: const EdgeInsets.all(5),
+                      decoration: const BoxDecoration(
+                        color: Color(0x66000000),
+                        shape: BoxShape.circle,
                       ),
-                      child: Text(
-                        info.platform.label,
-                        style: t(9.5, w: FontWeight.w800, color: Colors.white),
+                      child: Icon(
+                        fav
+                            ? Icons.favorite_rounded
+                            : Icons.favorite_border_rounded,
+                        size: 14,
+                        color: fav ? const Color(0xFFFF4D8D) : Colors.white,
                       ),
                     ),
                   ),
-                  Positioned(
-                    right: 5,
-                    top: 5,
-                    child: GestureDetector(
-                      onTap: () async {
-                        await LiveService.I.toggleFavorite(info);
-                        if (mounted) setState(() {});
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.all(5),
-                        decoration: const BoxDecoration(
-                          color: Color(0x66000000),
+                ),
+                Positioned(
+                  left: 7,
+                  right: 7,
+                  bottom: 6,
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          color: info.living
+                              ? const Color(0xFF22C55E)
+                              : Colors.white54,
                           shape: BoxShape.circle,
                         ),
-                        child: Icon(
-                          fav
-                              ? Icons.favorite_rounded
-                              : Icons.favorite_border_rounded,
-                          size: 14,
-                          color: fav ? const Color(0xFFFF4D8D) : Colors.white,
-                        ),
                       ),
-                    ),
-                  ),
-                  Positioned(
-                    left: 7,
-                    right: 7,
-                    bottom: 6,
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            color: info.living
-                                ? const Color(0xFF22C55E)
-                                : Colors.white54,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          info.living
-                              ? (info.online > 0
+                      const SizedBox(width: 4),
+                      Text(
+                        info.living
+                            ? (info.online > 0
                                   ? '${_fmtCount(info.online)} 人气'
                                   : '直播中')
-                              : '未开播',
-                          style: t(10, w: FontWeight.w700, color: Colors.white),
-                        ),
-                      ],
-                    ),
+                            : '未开播',
+                        style: t(10, w: FontWeight.w700, color: Colors.white),
+                      ),
+                    ],
                   ),
-                  if (busyThis)
-                    const ColoredBox(
-                      color: Color(0x88000000),
-                      child: Center(
-                        child: SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.4,
-                            color: Colors.white,
-                          ),
+                ),
+                if (busyThis)
+                  const ColoredBox(
+                    color: Color(0x88000000),
+                    child: Center(
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.4,
+                          color: Colors.white,
                         ),
                       ),
                     ),
+                  ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(9, 7, 9, 7),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    info.displayTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: t(12.5, w: FontWeight.w700, color: P.ink),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          info.displayAnchor,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t(11, w: FontWeight.w500, color: P.ink2),
+                        ),
+                      ),
+                      if (info.areaName.isNotEmpty) ...[
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            info.areaName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t(10, w: FontWeight.w500, color: P.ink3),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ],
               ),
             ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(9, 7, 9, 7),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      info.displayTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: t(12.5, w: FontWeight.w700, color: P.ink),
-                    ),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            info.displayAnchor,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: t(11, w: FontWeight.w500, color: P.ink2),
-                          ),
-                        ),
-                        if (info.areaName.isNotEmpty) ...[
-                          const SizedBox(width: 4),
-                          Flexible(
-                            child: Text(
-                              info.areaName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: t(10, w: FontWeight.w500, color: P.ink3),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1676,94 +1732,89 @@ class _LiveScreenState extends State<LiveScreen> {
   Widget _offlineRow(LiveRoomInfo info) {
     final fav = LiveService.I.isFavorite(info.platform, info.roomId);
     final isBili = info.platform == LivePlatform.bilibili;
-    final tagColor =
-        isBili ? const Color(0xFFFB7299) : const Color(0xFF1E88E5);
-    final preview =
-        info.anchorAvatar.isNotEmpty ? info.anchorAvatar : info.cover;
+    final tagColor = isBili ? const Color(0xFFFB7299) : const Color(0xFF1E88E5);
+    final preview = info.anchorAvatar.isNotEmpty
+        ? info.anchorAvatar
+        : info.cover;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: P.surface.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(14),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: _starting ? null : () => _watchTogether(info),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
-          child: Row(
-            children: [
-              Opacity(
-                opacity: 0.65,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: NetPoster(
-                      url: preview,
-                      fallbackText: info.displayAnchor,
-                      fallbackSize: 14,
-                      memCacheWidth: 120,
-                    ),
+    return AppSquircleCard(
+      onTap: _starting ? null : () => _watchTogether(info),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+        child: Row(
+          children: [
+            Opacity(
+              opacity: 0.65,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: SizedBox(
+                  width: 40,
+                  height: 40,
+                  child: NetPoster(
+                    url: preview,
+                    fallbackText: info.displayAnchor,
+                    fallbackSize: 14,
+                    memCacheWidth: 120,
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 5, vertical: 1),
-                          decoration: BoxDecoration(
-                            color: tagColor.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(5),
-                          ),
-                          child: Text(
-                            info.platform.label,
-                            style: t(9.5, w: FontWeight.w700, color: tagColor),
-                          ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 1,
                         ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            info.displayAnchor,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: t(13, w: FontWeight.w600, color: P.ink2),
-                          ),
+                        decoration: BoxDecoration(
+                          color: tagColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(5),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '未开播 · 房号 ${info.roomId}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: t(11, w: FontWeight.w500, color: P.ink3),
-                    ),
-                  ],
-                ),
+                        child: Text(
+                          info.platform.label,
+                          style: t(9.5, w: FontWeight.w700, color: tagColor),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          info.displayAnchor,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: t(13, w: FontWeight.w600, color: P.ink2),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '未开播 · 房号 ${info.roomId}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: t(11, w: FontWeight.w500, color: P.ink3),
+                  ),
+                ],
               ),
-              IconButton(
-                tooltip: fav ? '取消收藏' : '收藏主播',
-                onPressed: () async {
-                  await LiveService.I.toggleFavorite(info);
-                  if (mounted) setState(() {});
-                },
-                icon: Icon(
-                  fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                  size: 18,
-                  color: fav ? const Color(0xFFE91E63) : P.ink3,
-                ),
-                visualDensity: VisualDensity.compact,
+            ),
+            IconButton(
+              tooltip: fav ? '取消收藏' : '收藏主播',
+              onPressed: () async {
+                await LiveService.I.toggleFavorite(info);
+                if (mounted) setState(() {});
+              },
+              icon: Icon(
+                fav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                size: 18,
+                color: fav ? const Color(0xFFE91E63) : P.ink3,
               ),
-            ],
-          ),
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
         ),
       ),
     );
@@ -1771,8 +1822,9 @@ class _LiveScreenState extends State<LiveScreen> {
 
   Widget _platformPill(LivePlatform p) {
     final active = _platform == p;
-    final accent =
-        p == LivePlatform.bilibili ? const Color(0xFFFB7299) : P.primary;
+    final accent = p == LivePlatform.bilibili
+        ? const Color(0xFFFB7299)
+        : P.primary;
     return Material(
       color: active ? accent.withValues(alpha: 0.14) : P.surface,
       shape: StadiumBorder(
@@ -1844,6 +1896,5 @@ class _QrPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _QrPainter oldDelegate) =>
-      oldDelegate.qr != qr;
+  bool shouldRepaint(covariant _QrPainter oldDelegate) => oldDelegate.qr != qr;
 }

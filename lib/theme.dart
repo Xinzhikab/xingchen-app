@@ -1,47 +1,152 @@
-import 'dart:ui' show FontFeature;
-
 import 'package:flutter/material.dart';
+import 'package:prism_ui/color.dart' as prism;
+import 'package:prism_ui/liquid_glass.dart' as prism;
+import 'package:prism_ui/surface.dart' as prism;
+import 'package:prism_ui/theme_data.dart' as prism;
 
 import 'app_theme_color.dart';
 
-/// SyncWe MD3 设计 token —— 基于 ColorScheme.fromSeed 的完整 Material 3 系统
-class P {
-  /// MD3 从主题色生成完整的色彩方案，包含 28 个角色色
-  ///
-  /// **必须缓存**：`ColorScheme.fromSeed` 内部要做一次 HCT 色彩空间
-  /// 调和运算，不便宜。而 P.* 下面几乎所有 getter 都要走它，
-  /// 一帧里被调用几十次（每个 Text/Container 都可能读 P.ink/P.line），
-  /// 不缓存等于每帧重算几十遍主题色。
-  ///
-  /// 缓存键是 `AppThemeColor.revision.value`：换主题色时 revision 会 +1，
-  /// 下一次读 scheme 自动重算，旧值不会残留。
-  static ColorScheme? _schemeCache;
-  static int _schemeRev = -1;
-  static bool _schemeDark = false;
+double _cssBlur(double cssBlur) =>
+    cssBlur <= 1 ? 0.0 : (cssBlur / 2 - 0.5) / 0.57735;
 
-  static ColorScheme get scheme {
+/// 将 prism_ui 的独立 ColorScheme 桥接为 Flutter Material ColorScheme
+ColorScheme _bridgeColorScheme(prism.ColorScheme s) => ColorScheme(
+      brightness: s.brightness,
+      primary: s.primary,
+      onPrimary: s.onPrimary,
+      primaryContainer: s.primaryContainer,
+      onPrimaryContainer: s.onPrimaryContainer,
+      primaryFixed: s.primaryFixed,
+      primaryFixedDim: s.primaryFixedDim,
+      onPrimaryFixed: s.onPrimaryFixed,
+      onPrimaryFixedVariant: s.onPrimaryFixedVariant,
+      secondary: s.secondary,
+      onSecondary: s.onSecondary,
+      secondaryContainer: s.secondaryContainer,
+      onSecondaryContainer: s.onSecondaryContainer,
+      secondaryFixed: s.secondaryFixed,
+      secondaryFixedDim: s.secondaryFixedDim,
+      onSecondaryFixed: s.onSecondaryFixed,
+      onSecondaryFixedVariant: s.onSecondaryFixedVariant,
+      tertiary: s.tertiary,
+      onTertiary: s.onTertiary,
+      tertiaryContainer: s.tertiaryContainer,
+      onTertiaryContainer: s.onTertiaryContainer,
+      tertiaryFixed: s.tertiaryFixed,
+      tertiaryFixedDim: s.tertiaryFixedDim,
+      onTertiaryFixed: s.onTertiaryFixed,
+      onTertiaryFixedVariant: s.onTertiaryFixedVariant,
+      error: s.error,
+      onError: s.onError,
+      errorContainer: s.errorContainer,
+      onErrorContainer: s.onErrorContainer,
+      surface: s.surface,
+      onSurface: s.onSurface,
+      surfaceDim: s.surfaceDim,
+      surfaceBright: s.surfaceBright,
+      surfaceContainerLowest: s.surfaceContainerLowest,
+      surfaceContainerLow: s.surfaceContainerLow,
+      surfaceContainer: s.surfaceContainer,
+      surfaceContainerHigh: s.surfaceContainerHigh,
+      surfaceContainerHighest: s.surfaceContainerHighest,
+      onSurfaceVariant: s.onSurfaceVariant,
+      outline: s.outline,
+      outlineVariant: s.outlineVariant,
+      shadow: s.shadow,
+      scrim: s.scrim,
+      inverseSurface: s.inverseSurface,
+      onInverseSurface: s.onInverseSurface,
+      inversePrimary: s.inversePrimary,
+      surfaceTint: s.surfaceTint,
+    );
+
+prism.ColorScheme _generatePrismScheme({
+  required Color seedColor,
+  required bool dark,
+  required prism.ColorStyle style,
+  required bool pureBlack,
+}) {
+  final base = prism.seededColorScheme(
+    seedColor: seedColor,
+    brightness: dark ? Brightness.dark : Brightness.light,
+    style: style,
+  );
+  return base.toPureBlack(pureBlack);
+}
+
+/// 星辰液态玻璃设计令牌（FlClash / prism_ui HCT 配色 + iOS 27 超椭圆 + 表面层级）
+class P {
+  static prism.ColorScheme? _prismSchemeCache;
+  static ColorScheme? _schemeCache;
+  static int _cacheRev = -1;
+  static bool _cacheDark = false;
+  static prism.ColorStyle _cacheStyle = prism.ColorStyle.vivid;
+  static bool _cachePureBlack = false;
+
+  static void _ensureSchemeCache() {
     final rev = AppThemeColor.revision.value;
     final dark = AppThemeColor.nightMode;
-    if (_schemeCache == null || _schemeRev != rev || _schemeDark != dark) {
-      _schemeRev = rev;
-      _schemeDark = dark;
-      _schemeCache = ColorScheme.fromSeed(
+    final style = AppThemeColor.colorStyle;
+    final pureBlack = AppThemeColor.pureBlack;
+    if (_prismSchemeCache == null ||
+        _schemeCache == null ||
+        _cacheRev != rev ||
+        _cacheDark != dark ||
+        _cacheStyle != style ||
+        _cachePureBlack != pureBlack) {
+      _cacheRev = rev;
+      _cacheDark = dark;
+      _cacheStyle = style;
+      _cachePureBlack = pureBlack;
+      final ps = _generatePrismScheme(
         seedColor: AppThemeColor.primary,
-        brightness: dark ? Brightness.dark : Brightness.light,
+        dark: dark,
+        style: style,
+        pureBlack: pureBlack,
       );
+      _prismSchemeCache = ps;
+      _schemeCache = _bridgeColorScheme(ps);
     }
+  }
+
+  /// 当前生效的 prism_ui 原生 ColorScheme（带完整缓存）
+  static prism.ColorScheme get prismScheme {
+    _ensureSchemeCache();
+    return _prismSchemeCache!;
+  }
+
+  /// 桥接给 Flutter Material 生态的 ColorScheme（与 prismScheme 1:1 同源）
+  static ColorScheme get scheme {
+    _ensureSchemeCache();
     return _schemeCache!;
   }
 
   /// 当前是否夜间模式（快捷读法，避免各处 import app_theme_color）
   static bool get isNight => AppThemeColor.nightMode;
 
-  // ---- 表面 ----
-  static Color get bg => scheme.surface;
-  static Color get surface => scheme.surfaceContainer;
+  /// 按 prism_ui SurfaceLevel 取表面色
+  static Color surfaceLevel(prism.SurfaceLevel level) =>
+      level.colorOf(prismScheme);
+
+  /// 控件/Chrome 无玻璃回退底色（浅 surfaceContainerHighest / 深 surfaceContainerLow）
+  static Color get chromeSurface => prismScheme.chromeSurface;
+
+  // ---- 表面层级（严格对齐 prism_ui SurfaceLevel） ----
+  /// page 档：浅 surfaceContainer / 深 surface
+  static Color get bg => surfaceLevel(prism.SurfaceLevel.page);
+
+  /// card 档：浅 surfaceBright / 深 surfaceContainer（tone 15）
+  static Color get surface => surfaceLevel(prism.SurfaceLevel.card);
+
+  /// 次级低层表面
   static Color get surfaceAlt => scheme.surfaceContainerLow;
-  static Color get surfaceHigh => scheme.surfaceContainerHigh;
-  static Color get surfaceHighest => scheme.surfaceContainerHighest;
+
+  /// block 档：浅 surfaceContainer / 深 surfaceContainerHigh（tone 21）
+  static Color get surfaceHigh => surfaceLevel(prism.SurfaceLevel.block);
+
+  /// inset 档：surfaceContainerHighest（深色 tone 27）
+  static Color get surfaceHighest => surfaceLevel(prism.SurfaceLevel.inset);
+
   static Color get track => scheme.surfaceContainerHighest;
 
   // ---- 内容 ----
@@ -50,6 +155,23 @@ class P {
   static Color get ink3 => scheme.outline;
   static Color get line => scheme.outlineVariant;
   static Color get danger => scheme.error;
+
+  // ---- 状态语义色（来自 prism_ui ColorSchemeExtension） ----
+  static Color get success => prismScheme.success;
+  static Color get onSuccess => prismScheme.onSuccess;
+  static Color get successContainer => prismScheme.successContainer;
+  static Color get onSuccessContainer => prismScheme.onSuccessContainer;
+
+  static Color get warning => prismScheme.warning;
+  static Color get onWarning => prismScheme.onWarning;
+  static Color get warningContainer => prismScheme.warningContainer;
+  static Color get onWarningContainer => prismScheme.onWarningContainer;
+
+  /// iOS 27 systemRed（浅 `#FF383C` / 深 `#FF4245`）
+  static Color get destructive => prismScheme.destructive;
+
+  /// 弹窗 / 底部 Sheet 遮罩（浅 α0.2 / 深 α0.48）
+  static Color get modalScrim => prismScheme.modalScrim;
 
   // ---- 主题 ----
   static Color get primary => scheme.primary;
@@ -62,22 +184,136 @@ class P {
   static Color get onTertiaryContainer => scheme.onTertiaryContainer;
   static Color get errorContainer => scheme.errorContainer;
   static Color get onErrorContainer => scheme.onErrorContainer;
-  static Color get primaryDeep => Color.alphaBlend(
-      const Color(0x66000000), scheme.primary);
-  static Color get primarySoft => Color.alphaBlend(
-      scheme.primary.withValues(alpha: 0.12), scheme.surface);
+  static Color get primaryDeep =>
+      Color.alphaBlend(const Color(0x66000000), scheme.primary);
+  static Color get primarySoft =>
+      Color.alphaBlend(scheme.primary.withValues(alpha: 0.12), bg);
   static Color get accent => scheme.secondaryContainer;
-  static Color get accentSoft => Color.alphaBlend(
-      scheme.primary.withValues(alpha: 0.08), scheme.surface);
+  static Color get accentSoft =>
+      Color.alphaBlend(scheme.primary.withValues(alpha: 0.08), bg);
 
-  // ---- 圆角（MD3 标准）----
-  static const rCard = 16.0;
-  static const rCardLg = 20.0;
-  static const rCta = 999.0;
-  static const rTile = 12.0;
-  static const rSheet = 28.0;
-  static const rChip = 8.0;
-  static const rField = 12.0;
+  // ---- 超椭圆圆角阶梯（对齐 prism_ui AppCorner / FlClash Dashboard） ----
+  /// 常规卡片 / iOS 27 分组列表（AppCorner.listGroup）
+  static const double rCard = 26.0;
+
+  /// 仪表盘大卡 / iOS 27 弹窗（AppCorner.alert）
+  static const double rCardLg = 34.0;
+
+  /// 卡片内嵌套块（Dashboard 移动 block）
+  static const double rBlock = 22.0;
+
+  /// 列表行 / 小卡片（AppCorner.md）
+  static const double rTile = 16.0;
+
+  /// 输入框（AppCorner.md）
+  static const double rField = 16.0;
+
+  /// 底部 Sheet（AppCorner.xxl）
+  static const double rSheet = 28.0;
+
+  /// 标签 / 徽章
+  static const double rChip = 12.0;
+
+  /// 胶囊按钮（AppCorner.full）
+  static const double rCta = 1000.0;
+
+  /// 连续曲率超椭圆形状（全局默认，替代普通 RoundedRectangleBorder）
+  static RoundedSuperellipseBorder squircle(
+    double r, {
+    BorderSide side = BorderSide.none,
+  }) =>
+      RoundedSuperellipseBorder(
+        borderRadius: BorderRadius.circular(r),
+        side: side,
+      );
+
+  /// 顶部圆角超椭圆形状（用于 BottomSheet 等）
+  static RoundedSuperellipseBorder squircleTop(
+    double r, {
+    BorderSide side = BorderSide.none,
+  }) =>
+      RoundedSuperellipseBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(r)),
+        side: side,
+      );
+
+  // ---- 阴影阶梯（严格按 tokens.md §2.4 换算） ----
+  static final List<BoxShadow> _lightCardShadowsE1 = [
+    BoxShadow(
+      color: const Color(0x0D000000),
+      offset: const Offset(0, 0.5),
+      blurRadius: _cssBlur(1),
+    ),
+    BoxShadow(
+      color: const Color(0x0A000000),
+      offset: const Offset(0, 2),
+      blurRadius: _cssBlur(6),
+    ),
+    BoxShadow(
+      color: const Color(0x17000000),
+      offset: const Offset(0, 12),
+      blurRadius: _cssBlur(32),
+      spreadRadius: -6,
+    ),
+  ];
+
+  static final List<BoxShadow> _darkCardShadowsE1 = [
+    BoxShadow(
+      color: const Color(0x80000000),
+      offset: const Offset(0, 1),
+      blurRadius: _cssBlur(2),
+    ),
+    BoxShadow(
+      color: const Color(0x8C000000),
+      offset: const Offset(0, 10),
+      blurRadius: _cssBlur(28),
+      spreadRadius: -6,
+    ),
+  ];
+
+  static final List<BoxShadow> _lightCardShadowsE2 = [
+    BoxShadow(
+      color: const Color(0x0F000000),
+      offset: const Offset(0, 1),
+      blurRadius: _cssBlur(3),
+    ),
+    BoxShadow(
+      color: const Color(0x14000000),
+      offset: const Offset(0, 10),
+      blurRadius: _cssBlur(24),
+    ),
+    BoxShadow(
+      color: const Color(0x38000000),
+      offset: const Offset(0, 32),
+      blurRadius: _cssBlur(64),
+      spreadRadius: -12,
+    ),
+  ];
+
+  static final List<BoxShadow> _darkCardShadowsE2 = [
+    BoxShadow(
+      color: const Color(0x80000000),
+      offset: const Offset(0, 2),
+      blurRadius: _cssBlur(6),
+    ),
+    BoxShadow(
+      color: const Color(0xB3000000),
+      offset: const Offset(0, 32),
+      blurRadius: _cssBlur(64),
+      spreadRadius: -12,
+    ),
+  ];
+
+  /// 仪表盘卡片阴影 e1（常规悬浮卡）
+  static List<BoxShadow> get cardShadowsE1 =>
+      isNight ? _darkCardShadowsE1 : _lightCardShadowsE1;
+
+  /// 仪表盘卡片阴影 e2（强调/浮层卡）
+  static List<BoxShadow> get cardShadowsE2 =>
+      isNight ? _darkCardShadowsE2 : _lightCardShadowsE2;
+
+  /// 菜单与 Alert 弹窗单层广域阴影（与 prism_ui menuShadows 一致）
+  static List<BoxShadow> get menuShadows => prism.menuShadows(prismScheme);
 
   // ---- 间距 ----
   static const pageH = 16.0;
@@ -147,47 +383,96 @@ TextStyle tEmoji(
       letterSpacing: ls,
     );
 
-/// MD3 Type Scale（2021 版），中文常用字号
+/// iOS Dynamic Type 字阶（对齐 prism_ui AppTextStyle，字距全 0，保留全部既有别名兼容）
 class T2 {
-  static TextStyle get wordmark => t(28, w: FontWeight.w700, ls: -0.5, height: 1.0);
-  static TextStyle get displaySmall => t(36, w: FontWeight.w400, height: 1.12);
-  static TextStyle get headlineLarge => t(32, w: FontWeight.w600, height: 1.25);
-  static TextStyle get headlineMedium => t(28, w: FontWeight.w600, height: 1.29);
-  static TextStyle get headlineSmall => t(24, w: FontWeight.w600, height: 1.33);
-  static TextStyle get titleLarge => t(22, w: FontWeight.w600, height: 1.27);
-  static TextStyle get titleMedium => t(16, w: FontWeight.w600, height: 1.5, ls: 0.15);
-  static TextStyle get titleSmall => t(14, w: FontWeight.w600, height: 1.43, ls: 0.1);
-  static TextStyle get bodyLarge => t(16, w: FontWeight.w400, height: 1.5, ls: 0.5);
-  static TextStyle get bodyMedium => t(14, w: FontWeight.w400, height: 1.43, ls: 0.25);
-  static TextStyle get bodySmall => t(12, w: FontWeight.w400, height: 1.33, ls: 0.4);
-  static TextStyle get labelLarge => t(14, w: FontWeight.w500, height: 1.43, ls: 0.1);
-  static TextStyle get labelMedium => t(12, w: FontWeight.w500, height: 1.33, ls: 0.5);
-  static TextStyle get labelSmall => t(11, w: FontWeight.w500, height: 1.45, ls: 0.5);
+  // ---- 标准 iOS Dynamic Type 13 档 ----
+  static TextStyle get display =>
+      t(40, w: FontWeight.w700, height: 44 / 40, ls: 0);
+  static TextStyle get largeTitle =>
+      t(34, w: FontWeight.w700, height: 41 / 34, ls: 0);
+  static TextStyle get title1 =>
+      t(28, w: FontWeight.w700, height: 34 / 28, ls: 0);
+  static TextStyle get pageTitle =>
+      t(24, w: FontWeight.w600, height: 30 / 24, ls: 0);
+  static TextStyle get title2 =>
+      t(22, w: FontWeight.w600, height: 28 / 22, ls: 0);
+  static TextStyle get title3 =>
+      t(20, w: FontWeight.w400, height: 25 / 20, ls: 0);
+  static TextStyle get headline =>
+      t(17, w: FontWeight.w600, height: 22 / 17, ls: 0);
+  static TextStyle get body =>
+      t(17, w: FontWeight.w400, height: 22 / 17, ls: 0);
+  static TextStyle get callout =>
+      t(16, w: FontWeight.w400, height: 21 / 16, ls: 0);
+  static TextStyle get subheadline =>
+      t(15, w: FontWeight.w400, height: 20 / 15, ls: 0);
+  static TextStyle get footnote =>
+      t(13, w: FontWeight.w400, height: 18 / 13, ls: 0);
+  static TextStyle get caption1 =>
+      t(12, w: FontWeight.w400, height: 16 / 12, ls: 0);
+  static TextStyle get caption2 =>
+      t(11, w: FontWeight.w400, height: 13 / 11, ls: 0);
 
-  // 兼容旧名
-  static TextStyle get pageTitle => headlineMedium;
-  static TextStyle get sheetTitle => titleLarge;
-  static TextStyle get section => titleLarge;
-  static TextStyle get cardTitle => titleMedium;
-  static TextStyle get rowTitle => titleSmall;
-  static TextStyle get body => bodyMedium;
-  static TextStyle get muted => bodyMedium.copyWith(color: P.ink2);
-  static TextStyle get caption => bodySmall.copyWith(color: P.ink2);
-  static TextStyle get chip => labelSmall;
+  // ---- 兼容全项目既有调用名 ----
+  static TextStyle get wordmark =>
+      t(28, w: FontWeight.w700, ls: -0.4, height: 1.0);
+  static TextStyle get displaySmall => largeTitle;
+  static TextStyle get headlineLarge => largeTitle;
+  static TextStyle get headlineMedium => title1;
+  static TextStyle get headlineSmall => pageTitle;
+  static TextStyle get titleLarge => title2;
+  static TextStyle get titleMedium => headline;
+  static TextStyle get titleSmall =>
+      subheadline.copyWith(fontWeight: FontWeight.w600);
+  static TextStyle get bodyLarge => callout;
+  static TextStyle get bodyMedium => subheadline;
+  static TextStyle get bodySmall => footnote;
+  static TextStyle get labelLarge =>
+      subheadline.copyWith(fontWeight: FontWeight.w500);
+  static TextStyle get labelMedium =>
+      caption1.copyWith(fontWeight: FontWeight.w500);
+  static TextStyle get labelSmall =>
+      caption2.copyWith(fontWeight: FontWeight.w500);
+
+  static TextStyle get sheetTitle => title2;
+  static TextStyle get section => title3.copyWith(fontWeight: FontWeight.w600);
+  static TextStyle get cardTitle => headline;
+  static TextStyle get rowTitle =>
+      subheadline.copyWith(fontWeight: FontWeight.w600);
+  static TextStyle get muted => subheadline.copyWith(color: P.ink2);
+  static TextStyle get caption => footnote.copyWith(color: P.ink2);
+  static TextStyle get chip => caption2.copyWith(fontWeight: FontWeight.w500);
 
   /// 等宽数字样式，防止倒计时/进度/统计数字跳动
   static TextStyle tabular(TextStyle base) =>
       base.copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
 }
 
+/// 构建供 prism.Theme 使用的主题对象（深色自动挂载 elevatedColorScheme）
+prism.ThemeData buildPrismTheme({required bool dark}) {
+  final ps = dark == P.isNight
+      ? P.prismScheme
+      : _generatePrismScheme(
+          seedColor: AppThemeColor.primary,
+          dark: dark,
+          style: AppThemeColor.colorStyle,
+          pureBlack: AppThemeColor.pureBlack,
+        );
+  return prism.ThemeData(
+    colorScheme: ps,
+    fontFamily: kFont,
+    fontFamilyFallback: kFallback,
+    scaffoldBackgroundColor: prism.SurfaceLevel.page.colorOf(ps),
+    elevatedColorScheme: dark ? ps.elevated : null,
+  );
+}
+
 ThemeData buildTheme() {
-  // 直接复用 P.scheme：它已经带主题色 + 夜间模式的缓存，
-  // 这里再调一次 fromSeed 会重复做一遍 HCT 调和运算。
   final scheme = P.scheme;
 
   return ThemeData(
     useMaterial3: true,
-    scaffoldBackgroundColor: scheme.surface,
+    scaffoldBackgroundColor: P.bg,
     fontFamily: kFont,
     fontFamilyFallback: kFallback,
     colorScheme: scheme,
@@ -196,35 +481,32 @@ ThemeData buildTheme() {
 
     // ---- AppBar ----
     appBarTheme: AppBarTheme(
-      backgroundColor: scheme.surface,
-      surfaceTintColor: scheme.surfaceTint,
-      elevation: 0,
-      centerTitle: false,
-      titleTextStyle: t(22, w: FontWeight.w600, color: scheme.onSurface),
-    ),
-
-    // ---- Card ----
-    cardTheme: CardThemeData(
-      color: scheme.surfaceContainer,
+      backgroundColor: P.bg,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(P.rCard),
-      ),
+      scrolledUnderElevation: 0,
+      centerTitle: false,
+      titleTextStyle: T2.pageTitle.copyWith(color: scheme.onSurface),
+    ),
+
+    // ---- Card（超椭圆 26 + 实色 card 档表面） ----
+    cardTheme: CardThemeData(
+      color: P.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      shape: P.squircle(P.rCard),
       margin: EdgeInsets.zero,
     ),
 
-    // ---- 按钮 ----
+    // ---- 按钮（超椭圆胶囊） ----
     filledButtonTheme: FilledButtonThemeData(
       style: FilledButton.styleFrom(
         backgroundColor: scheme.primary,
         foregroundColor: scheme.onPrimary,
         minimumSize: const Size(48, 48),
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(P.rCta),
-        ),
-        textStyle: t(14, w: FontWeight.w500, ls: 0.1),
+        shape: P.squircle(P.rCta),
+        textStyle: T2.subheadline.copyWith(fontWeight: FontWeight.w600),
       ),
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
@@ -232,11 +514,9 @@ ThemeData buildTheme() {
         foregroundColor: scheme.primary,
         minimumSize: const Size(48, 48),
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-        side: BorderSide(color: scheme.outline),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(P.rCta),
-        ),
-        textStyle: t(14, w: FontWeight.w500, ls: 0.1),
+        side: BorderSide(color: scheme.outlineVariant),
+        shape: P.squircle(P.rCta),
+        textStyle: T2.subheadline.copyWith(fontWeight: FontWeight.w600),
       ),
     ),
     textButtonTheme: TextButtonThemeData(
@@ -244,30 +524,26 @@ ThemeData buildTheme() {
         foregroundColor: scheme.primary,
         minimumSize: const Size(48, 48),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(P.rCta),
-        ),
-        textStyle: t(14, w: FontWeight.w500, ls: 0.1),
+        shape: P.squircle(P.rCta),
+        textStyle: T2.subheadline.copyWith(fontWeight: FontWeight.w600),
       ),
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
-        backgroundColor: scheme.surfaceContainerLow,
+        backgroundColor: P.surface,
         foregroundColor: scheme.primary,
-        elevation: 1,
+        elevation: 0,
         minimumSize: const Size(48, 48),
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(P.rCta),
-        ),
-        textStyle: t(14, w: FontWeight.w500, ls: 0.1),
+        shape: P.squircle(P.rCta),
+        textStyle: T2.subheadline.copyWith(fontWeight: FontWeight.w600),
       ),
     ),
 
-    // ---- 输入框 ----
+    // ---- 输入框（AppCorner.md 16） ----
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: scheme.surfaceContainerHighest,
+      fillColor: P.surfaceHighest,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(P.rField),
@@ -289,40 +565,38 @@ ThemeData buildTheme() {
         borderRadius: BorderRadius.circular(P.rField),
         borderSide: BorderSide(color: scheme.error, width: 2),
       ),
-      hintStyle: t(14, w: FontWeight.w400, color: scheme.onSurfaceVariant),
-      labelStyle: t(14, w: FontWeight.w500, color: scheme.onSurfaceVariant),
+      hintStyle: T2.subheadline.copyWith(color: scheme.onSurfaceVariant),
+      labelStyle: T2.footnote.copyWith(
+        fontWeight: FontWeight.w500,
+        color: scheme.onSurfaceVariant,
+      ),
     ),
 
-    // ---- 对话框 / 底部弹出 ----
+    // ---- 对话框 / 底部弹出（超椭圆 34 / 28） ----
     dialogTheme: DialogThemeData(
-      backgroundColor: scheme.surfaceContainerHigh,
+      backgroundColor: P.surface,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(P.rSheet),
-      ),
-      titleTextStyle: t(24, w: FontWeight.w600, color: scheme.onSurface),
-      contentTextStyle: t(14, w: FontWeight.w400, color: scheme.onSurfaceVariant),
+      shape: P.squircle(P.rCardLg),
+      titleTextStyle: T2.title2.copyWith(color: scheme.onSurface),
+      contentTextStyle: T2.subheadline.copyWith(color: scheme.onSurfaceVariant),
     ),
     bottomSheetTheme: BottomSheetThemeData(
-      backgroundColor: scheme.surfaceContainerLow,
+      backgroundColor: P.surface,
       surfaceTintColor: Colors.transparent,
+      modalBarrierColor: P.modalScrim,
       elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(
-          top: Radius.circular(P.rSheet),
-        ),
-      ),
+      shape: P.squircleTop(P.rSheet),
       showDragHandle: true,
-      dragHandleColor: scheme.onSurfaceVariant.withValues(alpha: 0.4),
-      dragHandleSize: const Size(32, 4),
+      dragHandleColor: scheme.onSurfaceVariant.withValues(alpha: 0.36),
+      dragHandleSize: const Size(36, 4),
     ),
 
     // ---- 分割线 ----
     dividerTheme: DividerThemeData(
       color: scheme.outlineVariant,
-      thickness: 1,
-      space: 1,
+      thickness: 0.67,
+      space: 0.67,
     ),
 
     // ---- 滑块 ----
@@ -336,7 +610,7 @@ ThemeData buildTheme() {
       overlayShape: const RoundSliderOverlayShape(overlayRadius: 20),
     ),
 
-    // ---- 开关 ----
+    // ---- 开关（推荐全站使用 AppSwitch；此 Theme 兜底原生 Switch） ----
     switchTheme: SwitchThemeData(
       thumbColor: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.selected)) return scheme.onPrimary;
@@ -348,7 +622,7 @@ ThemeData buildTheme() {
       }),
       trackOutlineColor: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.selected)) return Colors.transparent;
-        return scheme.outline;
+        return scheme.outlineVariant;
       }),
     ),
 
@@ -369,16 +643,17 @@ ThemeData buildTheme() {
     // ---- 列表 ----
     listTileTheme: ListTileThemeData(
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(P.rTile),
+      shape: P.squircle(P.rTile),
+      titleTextStyle: T2.callout.copyWith(
+        fontWeight: FontWeight.w500,
+        color: scheme.onSurface,
       ),
-      titleTextStyle: t(16, w: FontWeight.w500, color: scheme.onSurface),
-      subtitleTextStyle: t(14, w: FontWeight.w400, color: scheme.onSurfaceVariant),
+      subtitleTextStyle: T2.footnote.copyWith(color: scheme.onSurfaceVariant),
     ),
 
     // ---- 底部导航栏 ----
     navigationBarTheme: NavigationBarThemeData(
-      backgroundColor: scheme.surfaceContainer,
+      backgroundColor: P.surface,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       height: 76,
@@ -395,11 +670,9 @@ ThemeData buildTheme() {
       }),
       labelTextStyle: WidgetStateProperty.resolveWith((states) {
         final selected = states.contains(WidgetState.selected);
-        return t(
-          12,
-          w: selected ? FontWeight.w600 : FontWeight.w500,
+        return T2.caption1.copyWith(
+          fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
-          ls: 0.5,
         );
       }),
     ),
@@ -422,20 +695,19 @@ ThemeData buildTheme() {
         side: WidgetStatePropertyAll(
           BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.7)),
         ),
+        shape: WidgetStatePropertyAll(P.squircle(P.rCta)),
         textStyle: WidgetStatePropertyAll(
-          t(13, w: FontWeight.w600, ls: 0.1),
+          T2.footnote.copyWith(fontWeight: FontWeight.w600),
         ),
       ),
     ),
 
-    // ---- 弹出菜单 ----
+    // ---- 弹出菜单（超椭圆 16） ----
     popupMenuTheme: PopupMenuThemeData(
-      color: scheme.surfaceContainerHigh,
+      color: P.surface,
       surfaceTintColor: Colors.transparent,
       elevation: 3,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-      ),
+      shape: P.squircle(P.rTile),
     ),
   );
 }
@@ -456,15 +728,12 @@ class D {
   static Color get text3 => AppThemeColor.text3;
 
   // ---- 遮罩 ----
-  //
-  // 播放页的渐变遮罩（顶栏/底栏背后压一层黑，保证白字可读）。
-  // 抽成常量统一维护：原来散着写 Colors.black87 / withValues(alpha:0.35)
-  // 各处不一致，调整整体明暗时得逐个改。
   /// 顶部/底部渐变的实端
   static const Color scrim = Color(0xDD000000);
+
   /// 侧边悬浮钮的圆底
   static const Color scrimChip = Color(0x73000000);
+
   /// 面板/弹层的背景压暗
   static const Color scrimDim = Color(0x59000000);
 }
-

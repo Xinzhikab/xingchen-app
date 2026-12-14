@@ -448,6 +448,13 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
             backgroundColor: P.bg,
             elevation: 0,
             scrolledUnderElevation: 0,
+            leading: Center(
+              child: AppGlassButton(
+                icon: Icons.arrow_back_rounded,
+                tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                onTap: () => Navigator.of(context).maybePop(),
+              ),
+            ),
             titleSpacing: 0,
             title: Row(
               children: [
@@ -458,10 +465,11 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
             ),
             actions: [
               if (v.active)
-                IconButton(
+                AppGlassButton(
                   tooltip: v.micMuted ? '取消静音' : '静音麦克风',
-                  onPressed: v.toggleMic,
-                  icon: Icon(
+                  onTap: v.toggleMic,
+                  padding: EdgeInsets.zero,
+                  child: Icon(
                     v.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
                     color: v.micMuted ? P.danger : accent,
                   ),
@@ -474,13 +482,9 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
               padding: EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 28),
               children: [
                 // 房间状态提示条
-                Container(
+                AppSquircleCard(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                  decoration: BoxDecoration(
-                    color: P.surface,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
                   child: Row(
                     children: [
                       Icon(
@@ -530,19 +534,13 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                 if (v.localScreenSharing) ...[
                   SizedBox(
                     width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: _stopShare,
-                      style: FilledButton.styleFrom(
-                        backgroundColor: P.danger,
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(double.infinity, 50),
-                        shape: const StadiumBorder(),
-                      ),
-                      icon: const Icon(Icons.stop_screen_share_rounded,
-                          size: 20),
-                      label: Text('停止共享屏幕',
-                          style: t(15,
-                              w: FontWeight.w700, color: Colors.white)),
+                    child: AppGlassButton(
+                      onTap: _stopShare,
+                      icon: Icons.stop_screen_share_rounded,
+                      label: '停止共享屏幕',
+                      preset: AppGlassPreset.tinted,
+                      tintColor: P.danger,
+                      size: 50,
                     ),
                   ),
                 ] else if (!v.remoteScreenSharing) ...[
@@ -689,12 +687,8 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
   Widget _buildViewerQuickBar(VoiceService v, Color accent) {
     final remoteCtrlActive =
         !_screenLocked && v.remoteControlAllowed && _remoteCtrlMode;
-    return Container(
+    return AppSquircleCard(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(16),
-      ),
       child: Row(
         children: [
           Expanded(
@@ -746,17 +740,10 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
   }
 
   Widget _buildSharingSettingsGroup(VoiceService v, Color accent) {
-    return Container(
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: v.localRemoteControlActive
-            ? Border.all(
-                color: accent.withValues(alpha: 0.42),
-                width: 1.1,
-              )
-            : null,
-      ),
+    return AppSquircleCard(
+      border: v.localRemoteControlActive
+          ? BorderSide(color: accent.withValues(alpha: 0.42), width: 1.1)
+          : null,
       child: Column(
         children: [
           // 1. 手机内部音频共享
@@ -801,11 +788,10 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                     ],
                   ),
                 ),
-                Switch.adaptive(
+                AppSwitch(
                   value: v.localScreenSharing
                       ? v.localSystemAudioActive
                       : v.shareSystemAudio,
-                  activeTrackColor: accent,
                   onChanged: (val) async {
                     final ok = await v.setLocalSystemAudio(val);
                     if (!mounted) return;
@@ -849,9 +835,8 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                         ],
                       ),
                     ),
-                    Switch.adaptive(
+                    AppSwitch(
                       value: v.danmakuOverlayEnabled,
-                      activeTrackColor: accent,
                       onChanged: (val) async {
                         final hasOverlay =
                             await v.setDanmakuOverlayEnabled(val);
@@ -952,10 +937,9 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                         ],
                       ),
                     ),
-                    Switch.adaptive(
+                    AppSwitch(
                       value: v.localRemoteControlEnabled &&
                           v.localRemoteServiceReady,
-                      activeTrackColor: accent,
                       onChanged: (val) async {
                         if (val && !v.localRemoteServiceReady) {
                           final ready = await v.refreshRemoteServiceState();
@@ -1043,12 +1027,7 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
   }
 
   Widget _buildTipsCard(Color accent) {
-    return Container(
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      clipBehavior: Clip.antiAlias,
+    return AppSquircleCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1484,12 +1463,8 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
   }
 
   Widget _buildIdleHeroCard(VoiceService v, bool inRoom, Color accent) {
-    return Container(
+    return AppSquircleCard(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(20),
-      ),
       child: Column(
         children: [
           Container(
@@ -1726,12 +1701,11 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                         ),
                         child: Row(
                           children: [
-                            IconButton(
-                              constraints: const BoxConstraints.tightFor(
-                                  width: 38, height: 38),
-                              padding: EdgeInsets.zero,
-                              onPressed: _exitFullscreen,
-                              icon: const Icon(Icons.arrow_back_rounded,
+                            AppGlassButton(
+                              size: 38,
+                              tintColor: Colors.black54, padding: EdgeInsets.zero,
+                              onTap: _exitFullscreen,
+                              child: const Icon(Icons.arrow_back_rounded,
                                   color: Colors.white),
                             ),
                             const SizedBox(width: 4),
@@ -1760,15 +1734,14 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                                 ],
                               ),
                             ),
-                            IconButton(
-                              constraints: const BoxConstraints.tightFor(
-                                  width: 36, height: 36),
-                              padding: EdgeInsets.zero,
+                            AppGlassButton(
+                              size: 36,
+                              tintColor: Colors.black54, padding: EdgeInsets.zero,
                               tooltip: v.remoteControlAllowed
                                   ? '开启远程操控'
                                   : '对方未开启远程操控',
-                              onPressed: () => _toggleRemoteCtrlMode(v),
-                              icon: Icon(
+                              onTap: () => _toggleRemoteCtrlMode(v),
+                              child: Icon(
                                 Icons.touch_app_rounded,
                                 size: 21,
                                 color: v.remoteControlAllowed
@@ -1776,14 +1749,13 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                                     : Colors.white.withValues(alpha: 0.4),
                               ),
                             ),
-                            IconButton(
-                              constraints: const BoxConstraints.tightFor(
-                                  width: 36, height: 36),
-                              padding: EdgeInsets.zero,
+                            AppGlassButton(
+                              size: 36,
+                              tintColor: Colors.black54, padding: EdgeInsets.zero,
                               tooltip: _danmakuVisible ? '隐藏弹幕' : '显示弹幕',
-                              onPressed: () => setState(
+                              onTap: () => setState(
                                   () => _danmakuVisible = !_danmakuVisible),
-                              icon: Icon(
+                              child: Icon(
                                 _danmakuVisible
                                     ? Icons.subtitles_rounded
                                     : Icons.subtitles_off_rounded,
@@ -1793,25 +1765,23 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                                     : Colors.white.withValues(alpha: 0.45),
                               ),
                             ),
-                            IconButton(
-                              constraints: const BoxConstraints.tightFor(
-                                  width: 36, height: 36),
-                              padding: EdgeInsets.zero,
+                            AppGlassButton(
+                              size: 36,
+                              tintColor: Colors.black54, padding: EdgeInsets.zero,
                               tooltip: '锁定屏幕防误触',
-                              onPressed: _toggleScreenLock,
-                              icon: const Icon(Icons.lock_open_rounded,
+                              onTap: _toggleScreenLock,
+                              child: const Icon(Icons.lock_open_rounded,
                                   size: 20, color: Colors.white),
                             ),
                             if (v.remoteSystemAudioActive)
-                              IconButton(
-                                constraints: const BoxConstraints.tightFor(
-                                    width: 36, height: 36),
-                                padding: EdgeInsets.zero,
+                              AppGlassButton(
+                                size: 36,
+                                tintColor: Colors.black54, padding: EdgeInsets.zero,
                                 tooltip: v.remoteSystemAudioMuted
                                     ? '恢复手机音频'
                                     : '静音手机音频',
-                                onPressed: v.toggleRemoteSystemAudioMute,
-                                icon: Icon(
+                                onTap: v.toggleRemoteSystemAudioMute,
+                                child: Icon(
                                   v.remoteSystemAudioMuted
                                       ? Icons.volume_off_rounded
                                       : Icons.volume_up_rounded,
@@ -1821,16 +1791,15 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                                       : Colors.white,
                                 ),
                               ),
-                            IconButton(
-                              constraints: const BoxConstraints.tightFor(
-                                  width: 36, height: 36),
-                              padding: EdgeInsets.zero,
+                            AppGlassButton(
+                              size: 36,
+                              tintColor: Colors.black54, padding: EdgeInsets.zero,
                               tooltip: _coverFit ? '完整适应' : '铺满画面',
-                              onPressed: () {
+                              onTap: () {
                                 _fsTransformCtrl.value = Matrix4.identity();
                                 setState(() => _coverFit = !_coverFit);
                               },
-                              icon: Icon(
+                              child: Icon(
                                 _coverFit
                                     ? Icons.fit_screen_rounded
                                     : Icons.crop_free_rounded,
@@ -1838,13 +1807,12 @@ class _ScreenShareScreenState extends State<ScreenShareScreen>
                                 color: Colors.white,
                               ),
                             ),
-                            IconButton(
-                              constraints: const BoxConstraints.tightFor(
-                                  width: 36, height: 36),
-                              padding: EdgeInsets.zero,
+                            AppGlassButton(
+                              size: 36,
+                              tintColor: Colors.black54, padding: EdgeInsets.zero,
                               tooltip: v.micMuted ? '取消静音' : '静音麦克风',
-                              onPressed: v.toggleMic,
-                              icon: Icon(
+                              onTap: v.toggleMic,
+                              child: Icon(
                                 v.micMuted
                                     ? Icons.mic_off_rounded
                                     : Icons.mic_rounded,
@@ -1953,29 +1921,11 @@ class _OverlayIconPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final child = Material(
-      color: bgColor ?? Colors.black.withValues(alpha: 0.42),
-      shape: const CircleBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.14),
-              width: 0.8,
-            ),
-          ),
-          alignment: Alignment.center,
-          child: Icon(icon, size: 17, color: color),
-        ),
-      ),
+    return AppGlassButton(
+      icon: icon, iconSize: 17, size: 32,
+      foregroundColor: color, tintColor: bgColor ?? Colors.black54,
+      tooltip: tooltip, onTap: onTap,
     );
-    if (tooltip == null) return child;
-    return Tooltip(message: tooltip!, child: child);
   }
 }
 
@@ -1996,12 +1946,8 @@ class _AudioMixCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return AppSquircleCard(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(16),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2131,12 +2077,8 @@ class _QualityModeCard extends StatelessWidget {
       (ScreenShareQualityMode.balanced, '高清流畅'),
       (ScreenShareQualityMode.framerate, '极速高帧'),
     ];
-    return Container(
+    return AppSquircleCard(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(16),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2177,32 +2119,13 @@ class _QualityModeCard extends StatelessWidget {
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return Material(
-      color: selected ? accent.withValues(alpha: 0.18) : P.surfaceHigh,
-      borderRadius: BorderRadius.circular(12),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 9),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: selected ? accent : Colors.transparent,
-              width: 1.2,
-            ),
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            label,
-            style: t(
-              12.5,
-              w: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? accent : P.ink2,
-            ),
-          ),
-        ),
-      ),
+    return AppGlassPill(
+      onTap: onTap,
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      tintColor: selected ? accent.withValues(alpha: 0.22) : null,
+      child: Center(child: Text(label, style: t(12.5,
+          w: selected ? FontWeight.w700 : FontWeight.w500,
+          color: selected ? accent : P.ink2))),
     );
   }
 }
@@ -2229,31 +2152,12 @@ class _QuickActionChip extends StatelessWidget {
     final fg = danger
         ? P.danger
         : (active ? accent : P.ink2);
-    return Material(
-      color: P.surface,
-      borderRadius: BorderRadius.circular(14),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 18, color: fg),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: t(13, w: FontWeight.w600, color: fg),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    return AppGlassButton(
+      onTap: onTap,
+      icon: icon,
+      iconSize: 18,
+      label: label,
+      foregroundColor: fg,
     );
   }
 }
@@ -2937,15 +2841,11 @@ class _ViewerToolButton extends StatelessWidget {
     } else {
       fg = P.ink;
     }
-    return Material(
-      color: active ? accent.withValues(alpha: 0.14) : Colors.transparent,
-      borderRadius: BorderRadius.circular(12),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
-          child: Column(
+    return AppGlassPill(
+      onTap: onTap,
+      tintColor: active ? accent.withValues(alpha: 0.14) : null,
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+      child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(icon, size: 19, color: fg),
@@ -2961,8 +2861,6 @@ class _ViewerToolButton extends StatelessWidget {
                 ),
               ),
             ],
-          ),
-        ),
       ),
     );
   }

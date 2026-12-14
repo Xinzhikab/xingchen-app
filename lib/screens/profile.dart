@@ -676,7 +676,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         allowMultiple: false,
       );
       final file = res?.files.firstOrNull;
-      if (file == null) return;
+      if (file == null || !mounted) return;
       final raw = file.bytes;
       final path = file.path;
       if ((raw == null || raw.isEmpty) && (path == null || path.isEmpty)) {
@@ -730,20 +730,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
           if (mounted) setState(() {});
         }),
         child: ListView(
-          padding: EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 0),
+          padding: EdgeInsets.fromLTRB(
+            P.pageH,
+            8,
+            P.pageH,
+            CapsuleTabBar.floatingBottomSpace(context),
+          ),
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Text('我的', style: T2.pageTitle),
               const SizedBox(width: 10),
-              Container(
+              AppGlassPill(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: P.surfaceHigh,
-                  borderRadius: BorderRadius.circular(999),
-                ),
                 child: Text(username.isEmpty ? '未登录' : username,
                     style: T2.labelSmall.copyWith(color: P.ink2)),
               ),
@@ -752,12 +753,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
           const SizedBox(height: 16),
 
           // 账号 Hero Tonal Card
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              color: P.primaryContainer,
-              borderRadius: BorderRadius.circular(24),
-            ),
+          AppSquircleCard(
+            radius: P.rCardLg,
+            elevated: true,
+            color: P.primaryContainer,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
             child: Row(
               children: [
                 // 点头像换头像
@@ -907,27 +907,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
           const SizedBox(height: 14),
 
-          // 设置 + 我们的记录 合并分组卡
-          Material(
-            color: P.surface,
-            borderRadius: BorderRadius.circular(24),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: [
-                InkWell(
+          // 设置 + 我们的记录 合并分组卡（iOS 27 分组列表）
+          AppGroupedSection(
+            radius: P.rCard,
+            dividerIndent: 64,
+            children: [
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(builder: (_) => const SettingsScreen()),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                     child: Row(
                       children: [
                         Container(
                           width: 40,
                           height: 40,
-                          decoration: BoxDecoration(
+                          decoration: ShapeDecoration(
                             color: P.secondaryContainer,
-                            borderRadius: BorderRadius.circular(12),
+                            shape: P.squircle(12),
                           ),
                           child: Icon(Icons.settings_outlined,
                               size: 20, color: P.onSecondaryContainer),
@@ -939,7 +939,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             children: [
                               Text('设置', style: T2.rowTitle),
                               const SizedBox(height: 2),
-                              Text('主题颜色 · 播放页参数 · 观影提醒',
+                              Text('主题颜色 · 液态玻璃 · 播放页参数',
                                   style: t(11.5,
                                       w: FontWeight.w500, color: P.ink3)),
                             ],
@@ -951,28 +951,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
                 ),
-                Divider(
-                  height: 1,
-                  thickness: 1,
-                  indent: 64,
-                  endIndent: 16,
-                  color: P.line.withValues(alpha: 0.45),
-                ),
-                InkWell(
+              ),
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute(
                         builder: (_) => const CoupleStatsScreen()),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                     child: Row(
                       children: [
                         Container(
                           width: 40,
                           height: 40,
-                          decoration: BoxDecoration(
+                          decoration: ShapeDecoration(
                             color: P.primaryContainer,
-                            borderRadius: BorderRadius.circular(12),
+                            shape: P.squircle(12),
                           ),
                           child: Center(
                             child: Icon(Icons.favorite_outline_rounded,
@@ -998,25 +994,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
                 ),
-                Divider(
-                  height: 1,
-                  thickness: 1,
-                  indent: 64,
-                  endIndent: 16,
-                  color: P.line.withValues(alpha: 0.45),
-                ),
-                InkWell(
+              ),
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
                   onTap: _changePasswordDialog,
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                     child: Row(
                       children: [
                         Container(
                           width: 40,
                           height: 40,
-                          decoration: BoxDecoration(
+                          decoration: ShapeDecoration(
                             color: P.surfaceHigh,
-                            borderRadius: BorderRadius.circular(12),
+                            shape: P.squircle(12),
                           ),
                           child: Icon(Icons.lock_outline_rounded,
                               size: 20, color: P.ink2),
@@ -1040,25 +1032,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
                 ),
-                Divider(
-                  height: 1,
-                  thickness: 1,
-                  indent: 64,
-                  endIndent: 16,
-                  color: P.line.withValues(alpha: 0.45),
-                ),
-                InkWell(
+              ),
+              Material(
+                color: Colors.transparent,
+                child: InkWell(
                   onTap: _showDevicesSheet,
                   child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                     child: Row(
                       children: [
                         Container(
                           width: 40,
                           height: 40,
-                          decoration: BoxDecoration(
+                          decoration: ShapeDecoration(
                             color: P.surfaceHigh,
-                            borderRadius: BorderRadius.circular(12),
+                            shape: P.squircle(12),
                           ),
                           child: Icon(Icons.devices_outlined,
                               size: 20, color: P.ink2),
@@ -1084,26 +1072,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                   ),
                 ),
-                Divider(
-                  height: 1,
-                  thickness: 1,
-                  indent: 64,
-                  endIndent: 16,
-                  color: P.line.withValues(alpha: 0.45),
-                ),
-                ListenableBuilder(
-                  listenable: UpdateService.I,
-                  builder: (context, _) {
-                    final u = UpdateService.I;
-                    final latest = u.latestRelease;
-                    final hasNew = u.hasUpdate && latest != null;
-                    return InkWell(
+              ),
+              ListenableBuilder(
+                listenable: UpdateService.I,
+                builder: (context, _) {
+                  final u = UpdateService.I;
+                  final latest = u.latestRelease;
+                  final hasNew = u.hasUpdate && latest != null;
+                  return Material(
+                    color: Colors.transparent,
+                    child: InkWell(
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute(
                             builder: (_) => const UpdateScreen()),
                       ),
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
                         child: Row(
                           children: [
                             Badge(
@@ -1113,11 +1097,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                               child: Container(
                                 width: 40,
                                 height: 40,
-                                decoration: BoxDecoration(
+                                decoration: ShapeDecoration(
                                   color: hasNew
                                       ? P.primary.withValues(alpha: 0.14)
                                       : P.surfaceHigh,
-                                  borderRadius: BorderRadius.circular(12),
+                                  shape: P.squircle(12),
                                 ),
                                 child: Icon(
                                   Icons.system_update_rounded,
@@ -1175,11 +1159,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ],
                         ),
                       ),
-                    );
-                  },
-                ),
-              ],
-            ),
+                    ),
+                  );
+                },
+              ),
+            ],
           ),
           const SizedBox(height: 22),
 
@@ -1201,50 +1185,33 @@ class _ProfileScreenState extends State<ProfileScreen> {
             final resolved = sortedResolvedHistory();
             final preview = resolved.take(5).toList();
             if (preview.isEmpty) {
-              return Container(
+              return AppSquircleCard(
+                radius: P.rCard,
                 padding: const EdgeInsets.symmetric(vertical: 22),
-                decoration: BoxDecoration(
-                  color: P.surface,
-                  borderRadius: BorderRadius.circular(24),
-                ),
                 child: Center(child: Text('还没有观看记录', style: T2.caption)),
               );
             }
             return Column(
               children: [
-                Material(
-                  color: P.surface,
-                  borderRadius: BorderRadius.circular(24),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: [
-                      for (var i = 0; i < preview.length; i++) ...[
-                        if (i > 0)
-                          Divider(
-                            height: 1,
-                            thickness: 1,
-                            indent: 76,
-                            endIndent: 16,
-                            color: P.line.withValues(alpha: 0.45),
-                          ),
-                        WatchHistoryTile(
-                          item: preview[i],
-                          onLongPress: () =>
-                              _confirmDeleteHistoryItem(preview[i].raw),
-                          onDelete: () =>
-                              _confirmDeleteHistoryItem(preview[i].raw),
-                          onTap: () async {
-                            final handler = widget.onResume;
-                            if (handler == null) {
-                              showToast(context, '当前页面无法续播');
-                              return;
-                            }
-                            await handler(preview[i].raw);
-                          },
-                        ),
-                      ],
-                    ],
-                  ),
+                AppGroupedSection(
+                  radius: P.rCard,
+                  dividerIndent: 76,
+                  children: [
+                    for (final item in preview)
+                      WatchHistoryTile(
+                        item: item,
+                        onLongPress: () => _confirmDeleteHistoryItem(item.raw),
+                        onDelete: () => _confirmDeleteHistoryItem(item.raw),
+                        onTap: () async {
+                          final handler = widget.onResume;
+                          if (handler == null) {
+                            showToast(context, '当前页面无法续播');
+                            return;
+                          }
+                          await handler(item.raw);
+                        },
+                      ),
+                  ],
                 ),
                 if (resolved.length > 5) ...[
                   const SizedBox(height: 12),
@@ -1333,7 +1300,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 8),
         ],
       ),
       ),

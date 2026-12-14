@@ -175,24 +175,39 @@ class _UpdateScreenState extends State<UpdateScreen> {
         backgroundColor: P.bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        titleSpacing: 4,
-        title: Text('检查更新', style: T2.titleLarge),
-        actions: [
-          IconButton(
-            tooltip: '重新检查',
-            onPressed: _checking ? null : _check,
-            icon: _checking
-                ? SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: P.primary,
-                    ),
-                  )
-                : Icon(Icons.refresh_rounded, color: P.ink2),
+        automaticallyImplyLeading: false,
+        leadingWidth: 64,
+        leading: Center(
+          child: AppGlassButton(
+            onTap: () => Navigator.of(context).maybePop(),
+            icon: Icons.arrow_back_ios_new_rounded,
+            iconSize: 18,
+            size: 40,
+            tooltip: '返回',
           ),
-          const SizedBox(width: 4),
+        ),
+        title: Text('检查更新', style: T2.title2),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: Center(
+              child: AppGlassButton(
+                tooltip: '重新检查',
+                onTap: _checking ? null : _check,
+                size: 40,
+                child: _checking
+                    ? SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: P.primary,
+                        ),
+                      )
+                    : Icon(Icons.refresh_rounded, size: 20, color: P.ink),
+              ),
+            ),
+          ),
         ],
       ),
       body: SafeArea(
@@ -205,16 +220,17 @@ class _UpdateScreenState extends State<UpdateScreen> {
             padding: EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 32),
             children: [
               // ---- 版本主卡片 ----
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: P.surface,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(
-                    color: hasUpdate
-                        ? P.primary.withValues(alpha: 0.4)
-                        : P.line.withValues(alpha: 0.5),
-                  ),
+              AppSquircleCard(
+                radius: P.rCardLg,
+                elevated: true,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 20,
+                ),
+                border: BorderSide(
+                  color: hasUpdate
+                      ? P.primary.withValues(alpha: 0.4)
+                      : P.line.withValues(alpha: 0.45),
                 ),
                 child: Column(
                   children: [
@@ -416,12 +432,9 @@ class _UpdateScreenState extends State<UpdateScreen> {
                   trailing: _fmtDate(latest.publishedAt),
                 ),
                 const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: P.surface,
-                    borderRadius: BorderRadius.circular(18),
-                  ),
+                AppSquircleCard(
+                  radius: P.rCard,
+                  padding: const EdgeInsets.all(18),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -429,10 +442,10 @@ class _UpdateScreenState extends State<UpdateScreen> {
                         children: [
                           Container(
                             padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
+                                horizontal: 9, vertical: 3),
+                            decoration: ShapeDecoration(
                               color: P.primary.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(8),
+                              shape: P.squircle(8),
                             ),
                             child: Text(
                               latest.tagName,
@@ -470,43 +483,44 @@ class _UpdateScreenState extends State<UpdateScreen> {
                   trailing: '最近 ${_releases.length - 1} 个',
                 ),
                 const SizedBox(height: 10),
-                for (final r in _releases.skip(1).take(6)) ...[
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: P.surface,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
+                AppGroupedSection(
+                  radius: P.rCard,
+                  dividerIndent: 16,
+                  children: [
+                    for (final r in _releases.skip(1).take(6))
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              r.tagName,
-                              style: t(13.5, w: FontWeight.w800, color: P.ink),
+                            Row(
+                              children: [
+                                Text(
+                                  r.tagName,
+                                  style:
+                                      t(13.5, w: FontWeight.w800, color: P.ink),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  _fmtDate(r.publishedAt),
+                                  style: t(11, color: P.ink3),
+                                ),
+                              ],
                             ),
-                            const Spacer(),
-                            Text(
-                              _fmtDate(r.publishedAt),
-                              style: t(11, color: P.ink3),
-                            ),
+                            if (r.body.isNotEmpty) ...[
+                              const SizedBox(height: 6),
+                              Text(
+                                r.body,
+                                maxLines: 6,
+                                overflow: TextOverflow.ellipsis,
+                                style: t(12, color: P.ink2, height: 1.5),
+                              ),
+                            ],
                           ],
                         ),
-                        if (r.body.isNotEmpty) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            r.body,
-                            maxLines: 6,
-                            overflow: TextOverflow.ellipsis,
-                            style: t(12, color: P.ink2, height: 1.5),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
+                      ),
+                  ],
+                ),
               ],
             ],
           ),
@@ -542,10 +556,10 @@ class _UpdateScreenState extends State<UpdateScreen> {
 
   Widget _badge(String text, Color fg, Color bg) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      decoration: BoxDecoration(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      decoration: ShapeDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(999),
+        shape: P.squircle(P.rCta),
       ),
       child: Text(
         text,
@@ -692,10 +706,12 @@ class _UpdatePromptDialogState extends State<_UpdatePromptDialog> {
     return PopScope(
       canPop: !_downloading,
       child: Dialog(
-        backgroundColor: P.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
         insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-        child: Padding(
+        child: AppGlassDialogSurface(
+          radius: P.rCardLg,
+          preset: AppGlassPreset.alert,
           padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,

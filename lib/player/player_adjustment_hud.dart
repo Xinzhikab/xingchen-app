@@ -1,5 +1,9 @@
-import 'duration_format.dart';
 import 'package:flutter/material.dart';
+
+import '../app_theme_color.dart';
+import '../theme.dart';
+import '../widgets.dart';
+import 'duration_format.dart';
 
 enum PlayerAdjustmentHudType {
   brightness,
@@ -78,49 +82,15 @@ class _PlayerAdjustmentHudState extends State<PlayerAdjustmentHud> {
     return Icons.volume_up_rounded;
   }
 
-  Color _accent(ColorScheme colorScheme) {
-    return switch (_displayType) {
-      PlayerAdjustmentHudType.brightness => colorScheme.tertiaryContainer,
-      PlayerAdjustmentHudType.volume => colorScheme.primaryContainer,
-    };
-  }
-
-  Color _container(ColorScheme colorScheme) {
-    return switch (_displayType) {
-      PlayerAdjustmentHudType.brightness => colorScheme.tertiary,
-      PlayerAdjustmentHudType.volume => colorScheme.primary,
-    };
-  }
-
-  Color _onContainer(ColorScheme colorScheme) {
-    return switch (_displayType) {
-      PlayerAdjustmentHudType.brightness => colorScheme.onTertiary,
-      PlayerAdjustmentHudType.volume => colorScheme.onPrimary,
-    };
-  }
-
-  Color _activeTraker(ColorScheme colorScheme) {
-    return switch (_displayType) {
-      PlayerAdjustmentHudType.brightness => colorScheme.tertiary,
-      PlayerAdjustmentHudType.volume => colorScheme.primary,
-    };
-  }
-
-  Color _inactiveTraker(ColorScheme colorScheme) {
-    return switch (_displayType) {
-      PlayerAdjustmentHudType.brightness => colorScheme.tertiaryContainer,
-      PlayerAdjustmentHudType.volume => colorScheme.secondaryContainer,
-    };
-  }
-
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final accent = _accent(colorScheme);
-    final container = _container(colorScheme);
-    final onContainer = _onContainer(colorScheme);
-    final surface = colorScheme.surfaceContainerHighest;
-    final border = colorScheme.outlineVariant.withValues(alpha: 0.34);
+    final accent = _displayType == PlayerAdjustmentHudType.brightness
+        ? const Color(0xFFFFCA6B)
+        : AppThemeColor.primary;
+    final onAccent = _displayType == PlayerAdjustmentHudType.brightness
+        ? const Color(0xFF281900)
+        : D.onAccent;
+    final inactiveTrack = Colors.white.withValues(alpha: 0.16);
     final duration = widget.disableAnimations
         ? Duration.zero
         : const Duration(milliseconds: 200);
@@ -149,35 +119,26 @@ class _PlayerAdjustmentHudState extends State<PlayerAdjustmentHud> {
             scale: widget.visible ? 1 : 0.92,
             duration: duration,
             curve: Curves.easeOutBack,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(30),
-              // Avoid BackdropFilter/ImageFilter.blur: it can trigger Impeller
-              // native aborts when HUD saveLayers are drawn over video output.
-              // See flutter/flutter#185506.
-              child: AnimatedContainer(
-                duration: duration,
-                curve: Curves.easeOutCubic,
-                width: 200,
-                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
-                decoration: BoxDecoration(
-                  color: surface,
-                  borderRadius: BorderRadius.circular(30),
-                  border: Border.all(color: border),
-                  boxShadow: [
-                    BoxShadow(
-                      color: accent.withValues(
-                        alpha: widget.visible ? 0.24 : 0,
-                      ),
-                      blurRadius: 32,
-                      spreadRadius: 1,
-                    ),
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.28),
-                      blurRadius: 24,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
+            child: AppGlassPill(
+              preset: AppGlassPreset.tinted,
+              tintColor: const Color(0xD814141A),
+              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 8),
+              shadows: [
+                BoxShadow(
+                  color: accent.withValues(
+                    alpha: widget.visible ? 0.22 : 0,
+                  ),
+                  blurRadius: 28,
+                  spreadRadius: 1,
                 ),
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.34),
+                  blurRadius: 24,
+                  offset: const Offset(0, 12),
+                ),
+              ],
+              child: SizedBox(
+                width: 196,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -186,9 +147,9 @@ class _PlayerAdjustmentHudState extends State<PlayerAdjustmentHud> {
                       curve: Curves.easeOutCubic,
                       width: 32,
                       height: 32,
-                      decoration: BoxDecoration(
-                        color: container,
-                        borderRadius: BorderRadius.circular(20),
+                      decoration: ShapeDecoration(
+                        color: accent,
+                        shape: P.squircle(16),
                       ),
                       child: AnimatedSwitcher(
                         duration: duration,
@@ -206,7 +167,7 @@ class _PlayerAdjustmentHudState extends State<PlayerAdjustmentHud> {
                         child: Icon(
                           _icon,
                           key: ValueKey(_icon),
-                          color: onContainer,
+                          color: onAccent,
                           size: 20,
                         ),
                       ),
@@ -215,10 +176,10 @@ class _PlayerAdjustmentHudState extends State<PlayerAdjustmentHud> {
                     Expanded(
                       child: SliderTheme(
                         data: SliderThemeData(
-                          trackHeight: 32,
-                          activeTrackColor: _activeTraker(colorScheme),
-                          inactiveTrackColor: _inactiveTraker(colorScheme),
-                          thumbColor: _activeTraker(colorScheme),
+                          trackHeight: 30,
+                          activeTrackColor: accent,
+                          inactiveTrackColor: inactiveTrack,
+                          thumbColor: Colors.white,
                           overlayShape: SliderComponentShape.noOverlay,
                           trackShape: const _HudSliderTrackShape(
                             outerRadius: 12,
@@ -228,7 +189,7 @@ class _PlayerAdjustmentHudState extends State<PlayerAdjustmentHud> {
                           ),
                           thumbShape: const _HudSliderThumbShape(
                             width: 4,
-                            height: 40,
+                            height: 36,
                             cornerRadius: 2,
                           ),
                           tickMarkShape: SliderTickMarkShape.noTickMark,
@@ -609,13 +570,9 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final accent = colorScheme.secondaryContainer;
-    final container = colorScheme.secondary;
-    final onContainer = colorScheme.onSecondary;
-    final progressFill = colorScheme.secondaryContainer;
-    final surface = colorScheme.surfaceContainerHighest;
-    final border = colorScheme.outlineVariant.withValues(alpha: 0.34);
+    final accent = AppThemeColor.primary;
+    final onAccent = D.onAccent;
+    final progressFill = accent.withValues(alpha: 0.24);
     final duration = widget.disableAnimations
         ? Duration.zero
         : const Duration(milliseconds: 200);
@@ -650,34 +607,26 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
             scale: widget.visible ? 1 : 0.92,
             duration: duration,
             curve: Curves.easeOutBack,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(30),
-              // Avoid BackdropFilter/ImageFilter.blur: it can trigger Impeller
-              // native aborts when HUD saveLayers are drawn over video output.
-              // See flutter/flutter#185506.
-              child: AnimatedContainer(
-                duration: duration,
-                curve: Curves.easeOutCubic,
-                width: 248,
-                decoration: BoxDecoration(
-                  color: surface,
-                  borderRadius: BorderRadius.circular(30),
-                  border: Border.all(color: border),
-                  boxShadow: [
-                    BoxShadow(
-                      color: accent.withValues(
-                        alpha: widget.visible ? 0.24 : 0,
-                      ),
-                      blurRadius: 32,
-                      spreadRadius: 1,
-                    ),
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.28),
-                      blurRadius: 24,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
+            child: AppGlassPill(
+              preset: AppGlassPreset.tinted,
+              tintColor: const Color(0xD814141A),
+              padding: EdgeInsets.zero,
+              shadows: [
+                BoxShadow(
+                  color: accent.withValues(
+                    alpha: widget.visible ? 0.22 : 0,
+                  ),
+                  blurRadius: 28,
+                  spreadRadius: 1,
                 ),
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.34),
+                  blurRadius: 24,
+                  offset: const Offset(0, 12),
+                ),
+              ],
+              child: SizedBox(
+                width: 248,
                 child: Stack(
                   children: [
                     Positioned.fill(
@@ -707,9 +656,11 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
                             curve: Curves.easeOutCubic,
                             width: 36,
                             height: 36,
-                            decoration: BoxDecoration(
-                              color: container,
-                              borderRadius: BorderRadius.circular(20),
+                            decoration: ShapeDecoration(
+                              color: _displayCancelPending
+                                  ? Colors.white.withValues(alpha: 0.16)
+                                  : accent,
+                              shape: P.squircle(18),
                             ),
                             child: AnimatedSwitcher(
                               duration: duration,
@@ -727,7 +678,9 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
                               child: Icon(
                                 icon,
                                 key: ValueKey(icon),
-                                color: onContainer,
+                                color: _displayCancelPending
+                                    ? Colors.white
+                                    : onAccent,
                                 size: 22,
                               ),
                             ),
@@ -742,13 +695,11 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
                                   _displayCancelPending ? '松开取消' : _offsetText,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .labelLarge
-                                      ?.copyWith(
-                                        color: colorScheme.onSurface,
-                                        fontWeight: FontWeight.w600,
-                                      ),
+                                  style: T2.tabular(
+                                    t(13.5,
+                                        w: FontWeight.w700,
+                                        color: Colors.white),
+                                  ),
                                 ),
                                 const SizedBox(height: 1),
                                 Text(
@@ -757,12 +708,11 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
                                       : '${durationToString(_displayCurrentPosition)} / ${durationToString(_displayDuration)}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodySmall
-                                      ?.copyWith(
-                                        color: colorScheme.onSurfaceVariant,
-                                      ),
+                                  style: T2.tabular(
+                                    t(11.5,
+                                        w: FontWeight.w500,
+                                        color: Colors.white70),
+                                  ),
                                 ),
                               ],
                             ),
@@ -844,11 +794,7 @@ class _PlayerSpeedHudState extends State<PlayerSpeedHud> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final container = colorScheme.inverseSurface;
-    final onContainer = colorScheme.onInverseSurface;
-    final surface = colorScheme.surfaceContainerHighest;
-    final border = colorScheme.outlineVariant.withValues(alpha: 0.22);
+    final accent = AppThemeColor.primary;
     final duration = widget.disableAnimations
         ? Duration.zero
         : const Duration(milliseconds: 160);
@@ -866,61 +812,45 @@ class _PlayerSpeedHudState extends State<PlayerSpeedHud> {
             scale: widget.visible ? 1 : 0.96,
             duration: duration,
             curve: Curves.easeOutCubic,
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(18),
-              // Avoid BackdropFilter/ImageFilter.blur: it can trigger Impeller
-              // native aborts when HUD saveLayers are drawn over video output.
-              // See flutter/flutter#185506.
-              child: AnimatedContainer(
-                duration: duration,
-                curve: Curves.easeOutCubic,
-                width: 94,
-                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
-                decoration: BoxDecoration(
-                  color: surface,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(color: border),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.18),
-                      blurRadius: 12,
-                      offset: const Offset(0, 5),
-                    ),
-                  ],
+            child: AppGlassPill(
+              preset: AppGlassPreset.tinted,
+              tintColor: const Color(0xD814141A),
+              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
+              shadows: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.26),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    AnimatedContainer(
-                      duration: duration,
-                      curve: Curves.easeOutCubic,
-                      width: 22,
-                      height: 22,
-                      decoration: BoxDecoration(
-                        color: container,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(
-                        Icons.speed_rounded,
-                        color: onContainer,
-                        size: 15,
-                      ),
+              ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AnimatedContainer(
+                    duration: duration,
+                    curve: Curves.easeOutCubic,
+                    width: 22,
+                    height: 22,
+                    decoration: ShapeDecoration(
+                      color: accent,
+                      shape: P.squircle(11),
                     ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        _speedText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style:
-                            Theme.of(context).textTheme.labelMedium?.copyWith(
-                                  color: colorScheme.onSurface,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                      ),
+                    child: Icon(
+                      Icons.speed_rounded,
+                      color: D.onAccent,
+                      size: 14,
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    _speedText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: T2.tabular(
+                      t(12.5, w: FontWeight.w700, color: Colors.white),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

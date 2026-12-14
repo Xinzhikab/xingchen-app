@@ -41,7 +41,18 @@ class CoupleStatsScreen extends StatelessWidget {
       appBar: AppBar(
         backgroundColor: P.bg,
         surfaceTintColor: Colors.transparent,
-        title: Text('我们的记录', style: t(17, w: FontWeight.w700)),
+        automaticallyImplyLeading: false,
+        leadingWidth: 64,
+        leading: Center(
+          child: AppGlassButton(
+            onTap: () => Navigator.of(context).maybePop(),
+            icon: Icons.arrow_back_ios_new_rounded,
+            iconSize: 18,
+            size: 40,
+            tooltip: '返回',
+          ),
+        ),
+        title: Text('我们的记录', style: T2.title2),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
@@ -86,12 +97,11 @@ class CoupleStatsScreen extends StatelessWidget {
     // 不到 1 小时就只显示分钟，避免「0 小时 23 分」这种别扭的读法
     final durationText = hours > 0 ? '$hours 小时 $minutes 分' : '$minutes 分钟';
 
-    return Container(
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: P.primaryContainer,
-        borderRadius: BorderRadius.circular(24),
-      ),
+    return AppSquircleCard(
+      radius: P.rCardLg,
+      elevated: true,
+      color: P.primaryContainer,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -172,15 +182,12 @@ class CoupleStatsScreen extends StatelessWidget {
   Widget _sectionTitle(String text, String count) {
     return Row(
       children: [
-        Text(text, style: t(15, w: FontWeight.w700, color: P.ink)),
-        const SizedBox(width: 6),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
-          decoration: BoxDecoration(
-            color: P.surfaceAlt,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Text(count, style: t(11.5, w: FontWeight.w700, color: P.ink2)),
+        Text(text, style: T2.headline),
+        const SizedBox(width: 8),
+        AppGlassPill(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+          child: Text(count,
+              style: T2.tabular(t(11.5, w: FontWeight.w700, color: P.ink2))),
         ),
       ],
     );
@@ -250,13 +257,10 @@ class CoupleStatsScreen extends StatelessWidget {
     final at = _relativeTime((item['lastWatchTime'] ?? '').toString());
     final source = (item['source'] ?? '').toString();
 
-    return Container(
+    return AppSquircleCard(
+      radius: P.rCard,
       margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(22),
-      ),
+      padding: const EdgeInsets.all(12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -342,17 +346,15 @@ class CoupleStatsScreen extends StatelessWidget {
   //  空态
   // ------------------------------------------------------------
   Widget _emptyHint(String text) {
-    return Container(
-      width: double.infinity,
+    return AppSquircleCard(
+      radius: P.rCard,
       padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Text(
-        text,
-        textAlign: TextAlign.center,
-        style: t(13, color: P.ink3, height: 1.6),
+      child: Center(
+        child: Text(
+          text,
+          textAlign: TextAlign.center,
+          style: t(13, color: P.ink3, height: 1.6),
+        ),
       ),
     );
   }

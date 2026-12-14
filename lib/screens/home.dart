@@ -652,39 +652,39 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           SafeArea(
             bottom: false,
-            child: Column(
+            // tab 顺序：0 一起看 / 1 片库 / 2 片源 / 3 我的
+            // 保留已访问 tab 的 State，避免切换 tab 后滚动位置和搜索筛选丢失；
+            // 全屏铺底让列表内容滚入底部悬浮液态玻璃 Dock 背后产生真实折射。
+            child: IndexedStack(
+              index: _tab,
               children: [
-                Expanded(
-                  // tab 顺序：0 一起看 / 1 片库 / 2 片源 / 3 我的
-                  // 保留已访问 tab 的 State，避免切换 tab 后滚动位置和搜索筛选丢失
-                  child: IndexedStack(
-                    index: _tab,
-                    children: [
-                      _watchTab(s),
-                      _visitedTabs.contains(1)
-                          ? const LibraryScreen()
-                          : const SizedBox.shrink(),
-                      _visitedTabs.contains(2)
-                          ? const SourceScreen()
-                          : const SizedBox.shrink(),
-                      _visitedTabs.contains(3)
-                          ? ProfileScreen(
-                              onLogout: widget.onLogout,
-                              onChangeServer: widget.onChangeServer,
-                              // 「我的」页点历史 → 复用首页同一套续播流程
-                              // （切房间 → 写 homeResumeTarget → 开房间页）。
-                              onResume: _resumeLast,
-                            )
-                          : const SizedBox.shrink(),
-                    ],
-                  ),
-                ),
-                CapsuleTabBar(
-                  index: _tab,
-                  showProfileDot: UpdateService.I.hasUpdate,
-                  onChanged: (i) => setState(() => _tab = i),
-                ),
+                _watchTab(s),
+                _visitedTabs.contains(1)
+                    ? const LibraryScreen()
+                    : const SizedBox.shrink(),
+                _visitedTabs.contains(2)
+                    ? const SourceScreen()
+                    : const SizedBox.shrink(),
+                _visitedTabs.contains(3)
+                    ? ProfileScreen(
+                        onLogout: widget.onLogout,
+                        onChangeServer: widget.onChangeServer,
+                        // 「我的」页点历史 → 复用首页同一套续播流程
+                        // （切房间 → 写 homeResumeTarget → 开房间页）。
+                        onResume: _resumeLast,
+                      )
+                    : const SizedBox.shrink(),
               ],
+            ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: CapsuleTabBar(
+              index: _tab,
+              showProfileDot: UpdateService.I.hasUpdate,
+              onChanged: (i) => setState(() => _tab = i),
             ),
           ),
           if (!_roomOpen)
@@ -712,7 +712,12 @@ class _HomeScreenState extends State<HomeScreen> {
       color: P.primary,
       onRefresh: () => _refreshHome(s),
       child: ListView(
-        padding: EdgeInsets.fromLTRB(P.pageH, 6, P.pageH, 0),
+        padding: EdgeInsets.fromLTRB(
+          P.pageH,
+          6,
+          P.pageH,
+          CapsuleTabBar.floatingBottomSpace(context),
+        ),
         children: [
           _header(s),
           const SizedBox(height: 18),
@@ -735,7 +740,6 @@ class _HomeScreenState extends State<HomeScreen> {
             const SizedBox(height: 24),
           ],
           _coupleSummary(s),
-          const SizedBox(height: 24),
         ],
       ),
     );
@@ -776,16 +780,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
         ),
-        IconButton.filledTonal(
-          onPressed: _refreshing ? null : () => _refreshHome(s),
+        AppGlassButton(
+          onTap: _refreshing ? null : () => _refreshHome(s),
           tooltip: '刷新状态',
-          constraints: const BoxConstraints.tightFor(width: 44, height: 44),
-          padding: EdgeInsets.zero,
-          style: IconButton.styleFrom(
-            backgroundColor: P.surfaceHigh,
-            foregroundColor: P.ink2,
-          ),
-          icon: _refreshing
+          size: 44,
+          child: _refreshing
               ? SizedBox(
                   width: 18,
                   height: 18,
@@ -794,19 +793,15 @@ class _HomeScreenState extends State<HomeScreen> {
                     color: P.primary,
                   ),
                 )
-              : const Icon(Icons.refresh_rounded, size: 20),
+              : Icon(Icons.refresh_rounded, size: 20, color: P.ink),
         ),
         const SizedBox(width: 8),
-        IconButton.filledTonal(
-          onPressed: widget.onLogout,
+        AppGlassButton(
+          onTap: widget.onLogout,
           tooltip: '退出登录',
-          constraints: const BoxConstraints.tightFor(width: 44, height: 44),
-          padding: EdgeInsets.zero,
-          style: IconButton.styleFrom(
-            backgroundColor: P.surfaceHigh,
-            foregroundColor: P.ink2,
-          ),
-          icon: const Icon(Icons.logout_rounded, size: 20),
+          size: 44,
+          icon: Icons.logout_rounded,
+          iconSize: 20,
         ),
       ],
     );
@@ -853,129 +848,125 @@ class _HomeScreenState extends State<HomeScreen> {
         ? P.onPrimaryContainer.withValues(alpha: 0.78)
         : P.ink2;
 
-    return Material(
+    return AppSquircleCard(
+      radius: P.rCardLg,
+      elevated: true,
       color: cardBg,
-      borderRadius: BorderRadius.circular(24),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: offline ? () => _remindPartner(s, who) : _openCoupleRoom,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-          child: Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: online ? P.primary : P.surfaceHigh,
-                ),
-                child: Icon(
-                  online
-                      ? Icons.favorite_rounded
-                      : Icons.notifications_none_rounded,
-                  size: 19,
-                  color: online ? P.onPrimary : P.ink2,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: T2.titleMedium.copyWith(
-                          fontSize: 15.5,
-                          height: 1.25,
-                          color: titleColor,
-                        )),
-                    const SizedBox(height: 3),
-                    Text(sub,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: T2.labelMedium.copyWith(color: subColor)),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (online && s.couplePartner.isNotEmpty) ...[
-                AnimatedBuilder(
-                  animation: VoiceService.I,
-                  builder: (context, _) {
-                    final v = VoiceService.I;
-                    final inVideo = v.hasAnyVideo || v.videoInviteOutgoing;
-                    return IconButton.filledTonal(
-                      onPressed: () async {
-                        if (inVideo) {
-                          await showVideoCallControlSheet(
-                            context,
-                            partnerUsername: s.couplePartner,
-                          );
-                          return;
-                        }
-                        await v.requestVideoCall(
-                          partnerUsername: s.couplePartner,
-                        );
-                        if (context.mounted && v.lastMessage.isNotEmpty) {
-                          showToast(context, v.lastMessage);
-                        }
-                      },
-                      tooltip: '前置视频通话',
-                      constraints:
-                          const BoxConstraints.tightFor(width: 36, height: 36),
-                      padding: EdgeInsets.zero,
-                      style: IconButton.styleFrom(
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        backgroundColor: inVideo
-                            ? P.primary
-                            : P.onPrimaryContainer.withValues(alpha: 0.12),
-                        foregroundColor:
-                            inVideo ? P.onPrimary : P.onPrimaryContainer,
-                      ),
-                      icon: Icon(
-                        inVideo
-                            ? Icons.videocam_rounded
-                            : Icons.video_call_rounded,
-                        size: 19,
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(width: 6),
-              ],
-              if (online)
-                FilledButton(
-                  onPressed: _openCoupleRoom,
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 36),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 8),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(P.rCta),
-                    ),
-                  ),
-                  child: Text(buttonLabel),
-                )
-              else
-                FilledButton.tonal(
-                  onPressed: _reminding ? null : () => _remindPartner(s, who),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 36),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 8),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(P.rCta),
-                    ),
-                  ),
-                  child: Text(buttonLabel),
-                ),
-            ],
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+      onTap: offline ? () => _remindPartner(s, who) : _openCoupleRoom,
+      child: Row(
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: ShapeDecoration(
+              shape: P.squircle(P.rBlock),
+              color: online ? P.primary : P.surfaceHigh,
+            ),
+            child: Icon(
+              online
+                  ? Icons.favorite_rounded
+                  : Icons.notifications_none_rounded,
+              size: 20,
+              color: online ? P.onPrimary : P.ink2,
+            ),
           ),
-        ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: T2.titleMedium.copyWith(
+                      fontSize: 15.5,
+                      height: 1.25,
+                      color: titleColor,
+                    )),
+                const SizedBox(height: 3),
+                Text(sub,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: T2.labelMedium.copyWith(color: subColor)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (online && s.couplePartner.isNotEmpty) ...[
+            AnimatedBuilder(
+              animation: VoiceService.I,
+              builder: (context, _) {
+                final v = VoiceService.I;
+                final inVideo = v.hasAnyVideo || v.videoInviteOutgoing;
+                return IconButton.filledTonal(
+                  onPressed: () async {
+                    if (inVideo) {
+                      await showVideoCallControlSheet(
+                        context,
+                        partnerUsername: s.couplePartner,
+                      );
+                      return;
+                    }
+                    await v.requestVideoCall(
+                      partnerUsername: s.couplePartner,
+                    );
+                    if (context.mounted && v.lastMessage.isNotEmpty) {
+                      showToast(context, v.lastMessage);
+                    }
+                  },
+                  tooltip: '前置视频通话',
+                  constraints:
+                      const BoxConstraints.tightFor(width: 36, height: 36),
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    backgroundColor: inVideo
+                        ? P.primary
+                        : P.onPrimaryContainer.withValues(alpha: 0.12),
+                    foregroundColor:
+                        inVideo ? P.onPrimary : P.onPrimaryContainer,
+                  ),
+                  icon: Icon(
+                    inVideo
+                        ? Icons.videocam_rounded
+                        : Icons.video_call_rounded,
+                    size: 19,
+                  ),
+                );
+              },
+            ),
+            const SizedBox(width: 6),
+          ],
+          if (online)
+            FilledButton(
+              onPressed: _openCoupleRoom,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 36),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 14, vertical: 8),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(P.rCta),
+                ),
+              ),
+              child: Text(buttonLabel),
+            )
+          else
+            FilledButton.tonal(
+              onPressed: _reminding ? null : () => _remindPartner(s, who),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 36),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 14, vertical: 8),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(P.rCta),
+                ),
+              ),
+              child: Text(buttonLabel),
+            ),
+        ],
       ),
     );
   }
@@ -986,30 +977,26 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _continueCard(AppSession s) {
     final last = _lastWatched(s);
     if (last == null) {
-      return Material(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(20),
-        clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
-          child: Column(
-            children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: P.primaryContainer,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(Icons.movie_outlined,
-                    size: 24, color: P.onPrimaryContainer),
+      return AppSquircleCard(
+        radius: P.rCardLg,
+        elevated: true,
+        padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 20),
+        child: Column(
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: ShapeDecoration(
+                color: P.surfaceHigh,
+                shape: P.squircle(P.rBlock),
               ),
-              const SizedBox(height: 12),
-              Text('还没一起看过片', style: T2.titleSmall),
-              const SizedBox(height: 5),
-              Text('去片库挑一部，或者直接进房间', style: T2.caption),
-            ],
-          ),
+              child: Icon(Icons.movie_outlined, size: 24, color: P.primary),
+            ),
+            const SizedBox(height: 12),
+            Text('还没一起看过片', style: T2.titleSmall),
+            const SizedBox(height: 5),
+            Text('去片库挑一部，或者直接进房间', style: T2.caption),
+          ],
         ),
       );
     }
@@ -1023,105 +1010,99 @@ class _HomeScreenState extends State<HomeScreen> {
       progress: progress,
       duration: duration,
     );
-    return Material(
-      color: P.surface,
-      borderRadius: BorderRadius.circular(24),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => _resumeLast(last),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(P.rTile),
-                child: SizedBox(
-                  width: 62,
-                  height: 84,
-                  child: NetPoster(
-                    url: poster,
-                    memCacheWidth: 200,
-                    fallbackSize: 22,
-                  ),
-                ),
+    return AppSquircleCard(
+      radius: P.rCardLg,
+      elevated: true,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+      onTap: () => _resumeLast(last),
+      child: Row(
+        children: [
+          ClipPath(
+            clipper: ShapeBorderClipper(shape: P.squircle(P.rTile)),
+            child: SizedBox(
+              width: 62,
+              height: 84,
+              child: NetPoster(
+                url: poster,
+                memCacheWidth: 200,
+                fallbackSize: 22,
               ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: P.primaryContainer,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text('继续看',
-                              style: T2.labelSmall
-                                  .copyWith(color: P.onPrimaryContainer)),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            metaLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.right,
-                            style: T2.tabular(
-                                T2.labelSmall.copyWith(color: P.ink3)),
-                          ),
-                        ),
-                      ],
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: P.primaryContainer,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text('继续看',
+                          style: T2.labelSmall
+                              .copyWith(color: P.onPrimaryContainer)),
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      title.isEmpty ? '上次看的片' : title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: T2.titleSmall.copyWith(height: 1.3),
-                    ),
-                    const SizedBox(height: 10),
-                    // 用自绘进度条而不是 LinearProgressIndicator：
-                    // 进度极小时（比如刚看 1 分钟、总长 97 分钟，ratio≈0.01）
-                    // 4px 高度只能画出不到 1px 的圆点，看起来像没有进度。
-                    // 这里给最小可见宽度 12px，并让圆点始终有圆角。
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(999),
-                      child: LayoutBuilder(
-                        builder: (ctx, box) {
-                          const minW = 12.0;
-                          final w = box.maxWidth;
-                          final filled = ratio <= 0 || w <= 0
-                              ? 0.0
-                              : (w * ratio).clamp(w < minW ? w : minW, w);
-                          return Stack(
-                            children: [
-                              Container(height: 5, color: P.surfaceHighest),
-                              Container(
-                                height: 5,
-                                width: filled,
-                                decoration: BoxDecoration(
-                                  color: P.primary,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                              ),
-                            ],
-                          );
-                        },
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        metaLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: T2.tabular(
+                            T2.labelSmall.copyWith(color: P.ink3)),
                       ),
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(width: 10),
-              Icon(Icons.play_circle_filled_rounded,
-                  size: 32, color: P.primary),
-            ],
+                const SizedBox(height: 6),
+                Text(
+                  title.isEmpty ? '上次看的片' : title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: T2.titleSmall.copyWith(height: 1.3),
+                ),
+                const SizedBox(height: 10),
+                // 用自绘进度条而不是 LinearProgressIndicator：
+                // 进度极小时（比如刚看 1 分钟、总长 97 分钟，ratio≈0.01）
+                // 4px 高度只能画出不到 1px 的圆点，看起来像没有进度。
+                // 这里给最小可见宽度 12px，并让圆点始终有圆角。
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LayoutBuilder(
+                    builder: (ctx, box) {
+                      const minW = 12.0;
+                      final w = box.maxWidth;
+                      final filled = ratio <= 0 || w <= 0
+                          ? 0.0
+                          : (w * ratio).clamp(w < minW ? w : minW, w);
+                      return Stack(
+                        children: [
+                          Container(height: 5, color: P.surfaceHighest),
+                          Container(
+                            height: 5,
+                            width: filled,
+                            decoration: BoxDecoration(
+                              color: P.primary,
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
+          const SizedBox(width: 10),
+          Icon(Icons.play_circle_filled_rounded, size: 32, color: P.primary),
+        ],
       ),
     );
   }
@@ -1233,14 +1214,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
           return SizedBox(
             width: 120,
-            child: Material(
-              color: P.surface,
-              borderRadius: BorderRadius.circular(18),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-                onTap: () => _resumeLast(item),
-                onLongPress: () => _showRecentItemMenu(item),
-                child: Column(
+            child: AppSquircleCard(
+              radius: P.rBlock,
+              onTap: () => _resumeLast(item),
+              onLongPress: () => _showRecentItemMenu(item),
+              child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     SizedBox(
@@ -1366,8 +1344,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
                 ),
               ),
-            ),
-          );
+            );
         },
       ),
     );
@@ -1386,48 +1363,42 @@ class _HomeScreenState extends State<HomeScreen> {
         ? '还没开始'
         : (h > 0 ? '$h 小时 $m 分' : '$m 分钟');
 
-    return Material(
-      color: P.surface,
-      borderRadius: BorderRadius.circular(24),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const CoupleStatsScreen()),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: P.primaryContainer,
-                  borderRadius: BorderRadius.circular(P.rTile),
-                ),
-                child: Center(
-                  child: Icon(Icons.favorite_rounded,
-                      size: 20, color: P.onPrimaryContainer),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('一起看了 $durationText',
-                        style: T2.tabular(T2.titleSmall)),
-                    const SizedBox(height: 2),
-                    Text(eps > 0 ? '$eps 集 · 查看全部记录' : '查看全部记录',
-                        style:
-                            T2.tabular(T2.labelSmall.copyWith(color: P.ink3))),
-                  ],
-                ),
-              ),
-              Icon(Icons.chevron_right_rounded, size: 20, color: P.ink3),
-            ],
+    return AppSquircleCard(
+      radius: P.rCardLg,
+      elevated: true,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute(builder: (_) => const CoupleStatsScreen()),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: ShapeDecoration(
+              color: P.surfaceHigh,
+              shape: P.squircle(P.rBlock),
+            ),
+            child: Center(
+              child: Icon(Icons.favorite_rounded, size: 20, color: P.primary),
+            ),
           ),
-        ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('一起看了 $durationText',
+                    style: T2.tabular(T2.titleSmall)),
+                const SizedBox(height: 3),
+                Text(eps > 0 ? '$eps 集 · 查看全部记录' : '查看全部记录',
+                    style:
+                        T2.tabular(T2.labelSmall.copyWith(color: P.ink3))),
+              ],
+            ),
+          ),
+          Icon(Icons.chevron_right_rounded, size: 20, color: P.ink3),
+        ],
       ),
     );
   }
@@ -1437,28 +1408,31 @@ class _HomeScreenState extends State<HomeScreen> {
   // ------------------------------------------------------------
   Widget _bindPartnerView(AppSession s) {
     return ListView(
-      padding: EdgeInsets.fromLTRB(P.pageH, 6, P.pageH, 0),
+      padding: EdgeInsets.fromLTRB(
+        P.pageH,
+        6,
+        P.pageH,
+        CapsuleTabBar.floatingBottomSpace(context),
+      ),
       children: [
         _header(s),
         const SizedBox(height: 40),
-        Container(
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            color: P.surface,
-            borderRadius: BorderRadius.circular(24),
-          ),
+        AppSquircleCard(
+          radius: P.rCardLg,
+          elevated: true,
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
           child: Column(
             children: [
               Container(
                 width: 64,
                 height: 64,
-                decoration: BoxDecoration(
-                  color: P.primaryContainer,
-                  borderRadius: BorderRadius.circular(20),
+                decoration: ShapeDecoration(
+                  color: P.surfaceHigh,
+                  shape: P.squircle(P.rBlock),
                 ),
                 child: Center(
                   child: Icon(Icons.favorite_rounded,
-                      size: 30, color: P.onPrimaryContainer),
+                      size: 30, color: P.primary),
                 ),
               ),
               const SizedBox(height: 18),

@@ -98,187 +98,194 @@ class _MediaArchiveSheetState extends State<_MediaArchiveSheet> {
         ? widget.title.trim()
         : (_resolvedTitle.isNotEmpty ? _resolvedTitle : '影片归档');
 
-    return Container(
-      constraints: BoxConstraints(maxHeight: maxH),
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius:
-            const BorderRadius.vertical(top: Radius.circular(P.rSheet)),
-      ),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 10),
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: P.line,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 12, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          headerTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: T2.titleMedium,
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          '共 ${_danmaku.length} 条弹幕 · ${_chat.length} 条聊天',
-                          style: T2.caption,
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: _loading ? null : _load,
-                    icon: Icon(Icons.refresh_rounded, color: P.ink2),
-                    tooltip: '刷新',
-                  ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
-              child: SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<int>(
-                  segments: [
-                    ButtonSegment(
-                      value: 0,
-                      icon: const Icon(Icons.subtitles_outlined, size: 17),
-                      label: Text('弹幕 (${_danmaku.length})'),
-                    ),
-                    ButtonSegment(
-                      value: 1,
-                      icon: const Icon(Icons.chat_bubble_outline, size: 17),
-                      label: Text('聊天 (${_chat.length})'),
-                    ),
-                  ],
-                  selected: {_tab},
-                  onSelectionChanged: (v) => setState(() => _tab = v.first),
-                ),
-              ),
-            ),
-            if (_loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 48),
-                child: LoadingBlock(label: '读取归档中…'),
-              )
-            else if (_error.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 18, 18, 32),
+    return Material(
+      color: P.surface,
+      shape: P.squircleTop(P.rSheet),
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxH),
+        child: SafeArea(
+          top: false,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const SizedBox(height: 10),
+              Center(
                 child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
+                  width: 36,
+                  height: 4,
                   decoration: BoxDecoration(
-                    color: P.errorContainer,
-                    borderRadius: BorderRadius.circular(P.rCard),
-                  ),
-                  child: Text(
-                    _error,
-                    style: t(13, color: P.onErrorContainer, height: 1.4),
+                    color: P.line,
+                    borderRadius: BorderRadius.circular(999),
                   ),
                 ),
-              )
-            else if (list.isEmpty)
+              ),
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 44),
-                child: Center(
-                  child: Text(
-                    _tab == 0 ? '这一集还没有归档弹幕' : '这一集还没有归档聊天',
-                    style: T2.caption,
-                  ),
-                ),
-              )
-            else
-              Flexible(
-                child: ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 18),
-                  itemCount: list.length,
-                  separatorBuilder: (_, __) => const SizedBox(height: 8),
-                  itemBuilder: (_, i) {
-                    final m = list[i];
-                    final sender =
-                        (m['fromName'] ?? m['from'] ?? '匿名').toString();
-                    final text = (m['text'] ?? '').toString();
-                    final imageName = (m['imageName'] ?? '').toString();
-                    final mediaSec = (m['mediaTime'] as num?)?.toInt() ?? 0;
-                    final posStr = _fmtMediaSec(mediaSec);
-                    final timeStr = _fmtIso((m['timestamp'] ?? '').toString());
-                    final shown = text.isNotEmpty
-                        ? text
-                        : (imageName.isNotEmpty ? '[图片 $imageName]' : '[消息]');
-
-                    return Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 14, vertical: 11),
-                      decoration: BoxDecoration(
-                        color: P.surfaceHigh,
-                        borderRadius: BorderRadius.circular(14),
-                      ),
+                padding: const EdgeInsets.fromLTRB(18, 12, 16, 8),
+                child: Row(
+                  children: [
+                    Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              if (posStr.isNotEmpty) ...[
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 7, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: P.secondaryContainer,
-                                    borderRadius: BorderRadius.circular(999),
-                                  ),
-                                  child: Text(
-                                    posStr,
-                                    style: t(10.5,
-                                        w: FontWeight.w700,
-                                        color: P.onSecondaryContainer),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                              ],
-                              Expanded(
-                                child: Text(
-                                  sender,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style:
-                                      t(12, w: FontWeight.w600, color: P.ink2),
-                                ),
-                              ),
-                              if (timeStr.isNotEmpty)
-                                Text(timeStr,
-                                    style: t(11, color: P.ink3)),
-                            ],
-                          ),
-                          const SizedBox(height: 5),
                           Text(
-                            shown,
-                            style: tEmoji(14, color: P.ink, height: 1.4),
+                            headerTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: T2.titleMedium,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '共 ${_danmaku.length} 条弹幕 · ${_chat.length} 条聊天',
+                            style: T2.caption,
                           ),
                         ],
                       ),
-                    );
-                  },
+                    ),
+                    const SizedBox(width: 8),
+                    AppGlassButton(
+                      onTap: _loading ? null : _load,
+                      icon: Icons.refresh_rounded,
+                      size: 38,
+                      iconSize: 19,
+                      tooltip: '刷新',
+                    ),
+                  ],
                 ),
               ),
-          ],
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<int>(
+                    segments: [
+                      ButtonSegment(
+                        value: 0,
+                        icon: const Icon(Icons.subtitles_outlined, size: 17),
+                        label: Text('弹幕 (${_danmaku.length})'),
+                      ),
+                      ButtonSegment(
+                        value: 1,
+                        icon: const Icon(Icons.chat_bubble_outline, size: 17),
+                        label: Text('聊天 (${_chat.length})'),
+                      ),
+                    ],
+                    selected: {_tab},
+                    onSelectionChanged: (v) => setState(() => _tab = v.first),
+                  ),
+                ),
+              ),
+              if (_loading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 48),
+                  child: LoadingBlock(label: '读取归档中…'),
+                )
+              else if (_error.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 18, 18, 32),
+                  child: AppSquircleCard(
+                    radius: P.rCard,
+                    color: P.errorContainer,
+                    padding: const EdgeInsets.all(14),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: Text(
+                        _error,
+                        style: t(13, color: P.onErrorContainer, height: 1.4),
+                      ),
+                    ),
+                  ),
+                )
+              else if (list.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 44),
+                  child: Center(
+                    child: Text(
+                      _tab == 0 ? '这一集还没有归档弹幕' : '这一集还没有归档聊天',
+                      style: T2.caption,
+                    ),
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 18),
+                    itemCount: list.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (_, i) {
+                      final m = list[i];
+                      final sender =
+                          (m['fromName'] ?? m['from'] ?? '匿名').toString();
+                      final text = (m['text'] ?? '').toString();
+                      final imageName = (m['imageName'] ?? '').toString();
+                      final mediaSec = (m['mediaTime'] as num?)?.toInt() ?? 0;
+                      final posStr = _fmtMediaSec(mediaSec);
+                      final timeStr = _fmtIso((m['timestamp'] ?? '').toString());
+                      final shown = text.isNotEmpty
+                          ? text
+                          : (imageName.isNotEmpty
+                              ? '[图片 $imageName]'
+                              : '[消息]');
+
+                      return AppSquircleCard(
+                        radius: P.rTile,
+                        color: P.surfaceHigh,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 11),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                if (posStr.isNotEmpty) ...[
+                                  DecoratedBox(
+                                    decoration: ShapeDecoration(
+                                      color: P.secondaryContainer,
+                                      shape: P.squircle(P.rCta),
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 7, vertical: 2),
+                                      child: Text(
+                                        posStr,
+                                        style: T2.tabular(t(10.5,
+                                            w: FontWeight.w700,
+                                            color: P.onSecondaryContainer)),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                ],
+                                Expanded(
+                                  child: Text(
+                                    sender,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: t(12,
+                                        w: FontWeight.w600, color: P.ink2),
+                                  ),
+                                ),
+                                if (timeStr.isNotEmpty)
+                                  Text(
+                                    timeStr,
+                                    style: T2.tabular(t(11, color: P.ink3)),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              shown,
+                              style: tEmoji(14, color: P.ink, height: 1.4),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -338,12 +345,29 @@ class _MediaArchiveListScreenState extends State<MediaArchiveListScreen> {
         backgroundColor: P.bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        leadingWidth: 64,
+        leading: Center(
+          child: AppGlassButton(
+            onTap: () => Navigator.pop(context),
+            icon: Icons.arrow_back_ios_new_rounded,
+            size: 38,
+            iconSize: 18,
+            tooltip: '返回',
+          ),
+        ),
         title: Text('弹幕与聊天归档', style: T2.titleLarge),
         actions: [
-          IconButton(
-            onPressed: _loading ? null : _load,
-            icon: Icon(Icons.refresh_rounded, color: P.ink2),
-            tooltip: '刷新',
+          Padding(
+            padding: const EdgeInsets.only(right: P.pageH),
+            child: Center(
+              child: AppGlassButton(
+                onTap: _loading ? null : _load,
+                icon: Icons.refresh_rounded,
+                size: 38,
+                iconSize: 19,
+                tooltip: '刷新',
+              ),
+            ),
           ),
         ],
       ),
@@ -358,12 +382,10 @@ class _MediaArchiveListScreenState extends State<MediaArchiveListScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Container(
+                          AppSquircleCard(
+                            radius: P.rCard,
+                            color: P.errorContainer,
                             padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(
-                              color: P.errorContainer,
-                              borderRadius: BorderRadius.circular(P.rCard),
-                            ),
                             child: Text(
                               _error,
                               textAlign: TextAlign.center,
@@ -390,7 +412,8 @@ class _MediaArchiveListScreenState extends State<MediaArchiveListScreen> {
                     : RefreshIndicator(
                         onRefresh: _load,
                         child: ListView.separated(
-                          padding: EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 24),
+                          padding:
+                              const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 24),
                           itemCount: _items.length,
                           separatorBuilder: (_, __) =>
                               const SizedBox(height: 10),
@@ -410,68 +433,65 @@ class _MediaArchiveListScreenState extends State<MediaArchiveListScreen> {
                                 (it['chatCount'] as num?)?.toInt() ?? 0;
                             final updated =
                                 _fmtIso((it['updatedAt'] ?? '').toString());
-                            return Material(
-                              color: P.surface,
-                              borderRadius: BorderRadius.circular(P.rCard),
-                              clipBehavior: Clip.antiAlias,
-                              child: InkWell(
-                                onTap: () => showMediaArchiveSheet(
-                                  context,
-                                  fileId: fid,
-                                  title: title,
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(14),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        width: 42,
-                                        height: 42,
-                                        decoration: BoxDecoration(
-                                          color: P.primaryContainer,
-                                          borderRadius:
-                                              BorderRadius.circular(12),
+                            return AppSquircleCard(
+                              radius: P.rCard,
+                              elevated: true,
+                              padding: const EdgeInsets.all(14),
+                              onTap: () => showMediaArchiveSheet(
+                                context,
+                                fileId: fid,
+                                title: title,
+                              ),
+                              child: Row(
+                                children: [
+                                  DecoratedBox(
+                                    decoration: ShapeDecoration(
+                                      color: P.primaryContainer,
+                                      shape: P.squircle(P.rChip),
+                                    ),
+                                    child: SizedBox(
+                                      width: 42,
+                                      height: 42,
+                                      child: Icon(Icons.forum_outlined,
+                                          size: 20,
+                                          color: P.onPrimaryContainer),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: T2.rowTitle,
                                         ),
-                                        child: Icon(Icons.forum_outlined,
-                                            size: 20,
-                                            color: P.onPrimaryContainer),
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Expanded(
-                                        child: Column(
+                                        const SizedBox(height: 6),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 4,
                                           crossAxisAlignment:
-                                              CrossAxisAlignment.start,
+                                              WrapCrossAlignment.center,
                                           children: [
-                                            Text(
-                                              title,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: t(14,
-                                                  w: FontWeight.w600,
-                                                  color: P.ink),
-                                            ),
-                                            const SizedBox(height: 6),
-                                            Wrap(
-                                              spacing: 6,
-                                              runSpacing: 4,
-                                              children: [
-                                                _countChip('弹幕 $dmCount'),
-                                                _countChip('聊天 $chatCount'),
-                                                if (updated.isNotEmpty)
-                                                  Text(
-                                                    updated,
-                                                    style: t(11, color: P.ink3),
-                                                  ),
-                                              ],
-                                            ),
+                                            _countChip('弹幕 $dmCount'),
+                                            _countChip('聊天 $chatCount'),
+                                            if (updated.isNotEmpty)
+                                              Text(
+                                                updated,
+                                                style: T2.tabular(
+                                                    t(11, color: P.ink3)),
+                                              ),
                                           ],
                                         ),
-                                      ),
-                                      Icon(Icons.chevron_right_rounded,
-                                          size: 20, color: P.ink3),
-                                    ],
+                                      ],
+                                    ),
                                   ),
-                                ),
+                                  Icon(Icons.chevron_right_rounded,
+                                      size: 20, color: P.ink3),
+                                ],
                               ),
                             );
                           },
@@ -482,15 +502,17 @@ class _MediaArchiveListScreenState extends State<MediaArchiveListScreen> {
   }
 
   Widget _countChip(String label) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
+    return DecoratedBox(
+      decoration: ShapeDecoration(
         color: P.secondaryContainer,
-        borderRadius: BorderRadius.circular(999),
+        shape: P.squircle(P.rCta),
       ),
-      child: Text(
-        label,
-        style: T2.labelSmall.copyWith(color: P.onSecondaryContainer),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+        child: Text(
+          label,
+          style: T2.labelSmall.copyWith(color: P.onSecondaryContainer),
+        ),
       ),
     );
   }

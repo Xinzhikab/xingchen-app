@@ -62,7 +62,13 @@ class _HongguoScreenState extends State<HongguoScreen> {
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const LoadingBlock(),
+      builder: (_) => Center(
+        child: AppGlassDialogSurface(
+          radius: P.rCardLg,
+          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 22),
+          child: const LoadingBlock(label: '加载详情…'),
+        ),
+      ),
     );
     // 直接走 App 接口获取完整分集（上游已移除失效的官网 SSR 分集）
     final d = await HongguoApi.I.detail(sid);
@@ -97,118 +103,126 @@ class _HongguoScreenState extends State<HongguoScreen> {
       // 必须用 StatefulBuilder：builder 里的 setState 是外层 State 的，
       // 调它不会重建 bottom sheet 的内容，收藏按钮点了「没反应」就是这个原因。
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx2, setSheet) => Container(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(ctx2).size.height * 0.72,
-          ),
-          decoration: BoxDecoration(
-            color: P.surface,
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(P.rSheet)),
-          ),
-          padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  decoration: BoxDecoration(
-                    color: P.line,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(effectiveTitle, style: T2.cardTitle),
-                  ),
-                  // 收藏：固定展示在「片库」主列表
-                  _favBtn(
-                    sid,
-                    effectiveTitle,
-                    effectiveCover,
-                    effectiveAbstract,
-                    eps,
-                    setSheet,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              Text(
-                '共 ${info['total'] ?? eps.length} 集',
-                style: T2.caption,
-              ),
-              if (effectiveAbstract.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  effectiveAbstract,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: t(11.5, color: P.ink3, height: 1.5),
-                ),
-              ],
-              const SizedBox(height: 12),
-              Divider(height: 1, color: P.line),
-              const SizedBox(height: 12),
-              Flexible(
-                child: GridView.builder(
-                  shrinkWrap: true,
-                  gridDelegate:
-                      const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 6,
-                    crossAxisSpacing: 8,
-                    mainAxisSpacing: 8,
-                    childAspectRatio: 1.5,
-                  ),
-                  itemCount: eps.length,
-                  itemBuilder: (_, i) {
-                    final e = eps[i];
-                    final vid = (e['vid'] ?? '').toString();
-                    final epNo = (e['episode'] as num?)?.toInt() ?? (i + 1);
-                    final usable = vid.isNotEmpty;
-                    return Material(
-                      color: usable ? P.surfaceHigh : P.surfaceAlt,
-                      borderRadius: BorderRadius.circular(10),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        onTap: usable
-                            ? () => _prepareAndPlay(
-                                  sheetCtx: ctx,
-                                  seriesId: sid,
-                                  seriesTitle: effectiveTitle,
-                                  cover: effectiveCover,
-                                  abstract: effectiveAbstract,
-                                  episodes: eps,
-                                  vid: vid,
-                                  epNo: epNo,
-                                )
-                            : null,
-                        child: Center(
-                          child: Text(
-                            '$epNo',
-                            style: t(13,
-                                w: FontWeight.w700,
-                                color: usable ? P.ink : P.ink3),
-                          ),
+        builder: (ctx2, setSheet) => Material(
+          color: P.surface,
+          shape: P.squircleTop(P.rSheet),
+          clipBehavior: Clip.antiAlias,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx2).size.height * 0.72,
+            ),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 4,
+                        margin: const EdgeInsets.only(bottom: 12),
+                        decoration: BoxDecoration(
+                          color: P.line,
+                          borderRadius: BorderRadius.circular(999),
                         ),
                       ),
-                    );
-                  },
+                    ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(effectiveTitle, style: T2.cardTitle),
+                        ),
+                        const SizedBox(width: 8),
+                        // 收藏：固定展示在「片库」主列表
+                        _favBtn(
+                          sid,
+                          effectiveTitle,
+                          effectiveCover,
+                          effectiveAbstract,
+                          eps,
+                          setSheet,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '共 ${info['total'] ?? eps.length} 集',
+                      style: T2.caption,
+                    ),
+                    if (effectiveAbstract.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        effectiveAbstract,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: t(11.5, color: P.ink3, height: 1.5),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Divider(height: 1, color: P.line),
+                    const SizedBox(height: 12),
+                    Flexible(
+                      child: GridView.builder(
+                        shrinkWrap: true,
+                        gridDelegate:
+                            const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 6,
+                          crossAxisSpacing: 8,
+                          mainAxisSpacing: 8,
+                          childAspectRatio: 1.5,
+                        ),
+                        itemCount: eps.length,
+                        itemBuilder: (_, i) {
+                          final e = eps[i];
+                          final vid = (e['vid'] ?? '').toString();
+                          final epNo =
+                              (e['episode'] as num?)?.toInt() ?? (i + 1);
+                          final usable = vid.isNotEmpty;
+                          return Material(
+                            color: usable ? P.surfaceHigh : P.surfaceAlt,
+                            shape: P.squircle(P.rChip),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              customBorder: P.squircle(P.rChip),
+                              onTap: usable
+                                  ? () => _prepareAndPlay(
+                                        sheetCtx: ctx,
+                                        seriesId: sid,
+                                        seriesTitle: effectiveTitle,
+                                        cover: effectiveCover,
+                                        abstract: effectiveAbstract,
+                                        episodes: eps,
+                                        vid: vid,
+                                        epNo: epNo,
+                                      )
+                                  : null,
+                              child: Center(
+                                child: Text(
+                                  '$epNo',
+                                  style: T2.tabular(t(13,
+                                      w: FontWeight.w700,
+                                      color: usable ? P.ink : P.ink3)),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      eps.isEmpty
+                          ? '没取到单集 vid，无法播放'
+                          : '点集号直接开播（本机解密同步看，首页自动记录续播）',
+                      style: t(11, color: P.ink3),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 10),
-              Text(
-                eps.isEmpty
-                    ? '没取到单集 vid，无法播放'
-                    : '点集号直接开播（本机解密同步看，首页自动记录续播）',
-                style: t(11, color: P.ink3),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -228,8 +242,12 @@ class _HongguoScreenState extends State<HongguoScreen> {
     void Function(void Function()) setSheet,
   ) {
     final faved = LibraryStore.I.isHongguoFaved(seriesId);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
+    return AppGlassButton(
+      size: 36,
+      iconSize: 16,
+      preset: faved ? AppGlassPreset.tinted : AppGlassPreset.regular,
+      icon: faved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded,
+      label: faved ? '已收藏' : '收藏',
       onTap: () async {
         Log.i('hongguo', '收藏点击 seriesId=$seriesId 已收藏=$faved 分集=${eps.length}');
         if (faved) {
@@ -260,31 +278,6 @@ class _HongguoScreenState extends State<HongguoScreen> {
           showToast(context, '收藏失败：$e');
         }
       },
-      child: Material(
-        color: faved ? P.primaryContainer : P.surfaceHigh,
-        shape: const StadiumBorder(),
-        clipBehavior: Clip.antiAlias,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                faved ? Icons.bookmark : Icons.bookmark_border,
-                size: 15,
-                color: faved ? P.onPrimaryContainer : P.ink2,
-              ),
-              const SizedBox(width: 4),
-              Text(
-                faved ? '已收藏' : '收藏',
-                style: t(12,
-                    w: FontWeight.w600,
-                    color: faved ? P.onPrimaryContainer : P.ink2),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -319,20 +312,17 @@ class _HongguoScreenState extends State<HongguoScreen> {
         context: context,
         barrierDismissible: false,
         builder: (_) => Center(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
-            decoration: BoxDecoration(
-              color: P.surface,
-              borderRadius: BorderRadius.circular(14),
-            ),
+          child: AppGlassDialogSurface(
+            radius: P.rCardLg,
+            padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const CircularProgressIndicator(),
-                const SizedBox(height: 12),
-                Text('第 $epNo 集 准备中…', style: t(12.5, color: P.ink2)),
+                const LoadingDot(size: 28),
+                const SizedBox(height: 14),
+                Text('第 $epNo 集 准备中…', style: T2.rowTitle),
                 const SizedBox(height: 4),
-                Text('本机解密中，就绪后自动进入播放', style: t(11, color: P.ink3)),
+                Text('本机解密中，就绪后自动进入播放', style: T2.caption),
               ],
             ),
           ),
@@ -436,6 +426,16 @@ class _HongguoScreenState extends State<HongguoScreen> {
       appBar: AppBar(
         backgroundColor: P.bg,
         surfaceTintColor: Colors.transparent,
+        leadingWidth: 64,
+        leading: Center(
+          child: AppGlassButton(
+            onTap: () => Navigator.pop(context),
+            icon: Icons.arrow_back_ios_new_rounded,
+            size: 38,
+            iconSize: 18,
+            tooltip: '返回',
+          ),
+        ),
         title: Text('红果短剧', style: T2.titleLarge),
         elevation: 0,
       ),
@@ -444,7 +444,7 @@ class _HongguoScreenState extends State<HongguoScreen> {
         child: Column(
           children: [
             Padding(
-              padding: EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 10),
+              padding: const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 10),
               child: Row(
                 children: [
                   Expanded(
@@ -458,7 +458,7 @@ class _HongguoScreenState extends State<HongguoScreen> {
                   const SizedBox(width: 8),
                   PillButton(
                     label: '搜索',
-                    height: 44,
+                    height: 48,
                     loading: _busy,
                     onTap: _busy ? null : _search,
                   ),
@@ -467,7 +467,7 @@ class _HongguoScreenState extends State<HongguoScreen> {
             ),
             if (_err.isNotEmpty)
               Padding(
-                padding: EdgeInsets.symmetric(horizontal: P.pageH),
+                padding: const EdgeInsets.symmetric(horizontal: P.pageH),
                 child: Text(_err,
                     style: t(12, color: P.danger, height: 1.4)),
               ),
@@ -480,7 +480,8 @@ class _HongguoScreenState extends State<HongguoScreen> {
                       ),
                     )
                   : ListView.builder(
-                      padding: EdgeInsets.fromLTRB(P.pageH, 6, P.pageH, 20),
+                      padding:
+                          const EdgeInsets.fromLTRB(P.pageH, 6, P.pageH, 24),
                       itemCount: _results.length,
                       itemBuilder: (_, i) {
                         final it = _results[i];
@@ -489,64 +490,62 @@ class _HongguoScreenState extends State<HongguoScreen> {
                         final cnt = it['episodeCount'] ?? 0;
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 10),
-                          child: Material(
-                            color: P.surface,
-                            borderRadius: BorderRadius.circular(P.rCard),
-                            clipBehavior: Clip.antiAlias,
-                            child: InkWell(
-                              onTap: () => _openDetail(it),
-                              child: Padding(
-                                padding: const EdgeInsets.all(12),
-                                child: Row(
-                                  children: [
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(10),
-                                      child: SizedBox(
-                                        width: 48,
-                                        height: 64,
-                                        child: NetPoster(
-                                          url: cover,
-                                          fallbackText: title,
-                                          fallbackSize: 18,
-                                          memCacheWidth: 160,
+                          child: AppSquircleCard(
+                            radius: P.rCard,
+                            elevated: true,
+                            padding: const EdgeInsets.all(12),
+                            onTap: () => _openDetail(it),
+                            child: Row(
+                              children: [
+                                ClipPath(
+                                  clipper: ShapeBorderClipper(
+                                    shape: P.squircle(P.rChip),
+                                  ),
+                                  child: SizedBox(
+                                    width: 48,
+                                    height: 64,
+                                    child: NetPoster(
+                                      url: cover,
+                                      fallbackText: title,
+                                      fallbackSize: 18,
+                                      memCacheWidth: 160,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        title,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: T2.rowTitle,
+                                      ),
+                                      const SizedBox(height: 6),
+                                      DecoratedBox(
+                                        decoration: ShapeDecoration(
+                                          color: P.secondaryContainer,
+                                          shape: P.squircle(P.rCta),
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8, vertical: 2),
+                                          child: Text(
+                                            '$cnt 集',
+                                            style: T2.labelSmall.copyWith(
+                                                color: P.onSecondaryContainer),
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(title,
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: t(14,
-                                                  w: FontWeight.w600,
-                                                  color: P.ink)),
-                                          const SizedBox(height: 6),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 8, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: P.secondaryContainer,
-                                              borderRadius:
-                                                  BorderRadius.circular(999),
-                                            ),
-                                            child: Text(
-                                              '$cnt 集',
-                                              style: T2.labelSmall.copyWith(
-                                                  color: P.onSecondaryContainer),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    Icon(Icons.chevron_right_rounded,
-                                        size: 20, color: P.ink3),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
+                                Icon(Icons.chevron_right_rounded,
+                                    size: 20, color: P.ink3),
+                              ],
                             ),
                           ),
                         );

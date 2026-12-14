@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:prism_ui/color.dart' as prism;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
@@ -23,10 +25,58 @@ typedef LibraryLookup = ({String seriesTitle, int episode})? Function(
 /// 返回值用 Map 是为了避免 session.dart 反向 import library_meta.dart（循环依赖）。
 typedef LibraryDetailLookup = Map<String, dynamic>? Function(String quarkPath);
 
+String _normalize(String input) {
+    var u = input.trim();
+    if (u.isEmpty) return '';
+    if (!u.startsWith('http://') && !u.startsWith('https://')) {
+      u = 'http://$u';
+    }
+    while (u.endsWith('/')) {
+      u = u.substring(0, u.length - 1);
+    }
+    return u;
+  }
+
+List<String> buildConnectCandidates(String primaryUrl, List<String> recents) {
+  final primary = _normalize(primaryUrl);
+  final uri = Uri.tryParse(primary);
+  final seen = {Uri.tryParse(primary)?.originSafe};
+  final preferred = <String>[];
+  final others = <String>[];
+  for (final raw in recents) {
+    final url = _normalize(raw);
+    final u = Uri.tryParse(url);
+    final origin = u?.originSafe;
+    if (origin == null || !seen.add(origin)) continue;
+    final prioritize = uri?.scheme == 'http' || uri?.hasPort == true;
+    (prioritize && u!.scheme == 'https' ? preferred : others).add(url);
+  }
+  return [primary, ...[...preferred, ...others].take(2)];
+}
+
+extension on Uri {
+  String? get originSafe => host.isNotEmpty && (scheme == 'http' || scheme == 'https') ? origin : null;
+}
+
+// 异常原文可能带 URL 或凭据，仅输出类型、已知原因与系统错误码。
+String formatConnectError(Object? error) {
+  final message = error.toString().toLowerCase();
+  final reason = ['failed host lookup', 'connection refused', 'connection reset',
+    'connection closed', 'certificate_verify_failed', 'timed out', 'proxy', 'websocket']
+      .where(message.contains).firstOrNull;
+  final code = error is SocketException ? error.osError?.errorCode : null;
+  return '${error.runtimeType}${reason == null ? "" : " ($reason)"}'
+      '${code == null ? "" : " errno=$code"}';
+}
+
 /// 与 SyncWatch 服务端的会话：HTTP(session cookie) + socket.io
 class AppSession extends ChangeNotifier {
   AppSession._();
   static final AppSession I = AppSession._();
+
+  int _connectGen = 0;
+  String? _connectingUrl;
+  Future<bool>? _connecting;
 
   String baseUrl = '';
   String? _cookie;
@@ -159,6 +209,15 @@ class AppSession extends ChangeNotifier {
   /// 夜间模式（全局深色 + 降蓝光）
   bool nightMode = false;
 
+  /// 配色风格（prism_ui HCT：vivid / tinted / soft / monochrome，默认 vivid）
+  prism.ColorStyle colorStyle = prism.ColorStyle.vivid;
+
+  /// 深色纯黑模式（OLED 纯黑，默认关）
+  bool pureBlack = false;
+
+  /// 液态玻璃档位（none / standard / ultra，默认 standard）
+  AppLiquidGlassMode liquidGlassMode = AppLiquidGlassMode.standard;
+
   /// 新消息/新弹幕弹窗通知开关
   bool notifyPopups = true;
 
@@ -192,6 +251,36 @@ class AppSession extends ChangeNotifier {
     // 只改 session 里的值不会让配色变。
     AppThemeColor.nightMode = v;
     AppThemeColor.nightRevision.value = AppThemeColor.nightRevision.value + 1;
+    notifyListeners();
+  }
+
+  /// 切换配色风格并持久化
+  Future<void> setColorStyle(prism.ColorStyle style) async {
+    if (colorStyle == style && AppThemeColor.colorStyle == style) return;
+    colorStyle = style;
+    AppThemeColor.setColorStyle(style);
+    await _prefs?.setString('color_style', style.name);
+    Log.i('theme', 'color_style → ${style.name}');
+    notifyListeners();
+  }
+
+  /// 切换深色纯黑模式并持久化
+  Future<void> setPureBlack(bool v) async {
+    if (pureBlack == v && AppThemeColor.pureBlack == v) return;
+    pureBlack = v;
+    AppThemeColor.setPureBlack(v);
+    await _prefs?.setBool('pure_black', v);
+    Log.i('theme', 'pure_black → $v');
+    notifyListeners();
+  }
+
+  /// 切换液态玻璃档位并持久化
+  Future<void> setLiquidGlassMode(AppLiquidGlassMode mode) async {
+    if (liquidGlassMode == mode && AppThemeColor.liquidGlassMode == mode) return;
+    liquidGlassMode = mode;
+    AppThemeColor.setLiquidGlassMode(mode);
+    await _prefs?.setString('liquid_glass_mode', mode.name);
+    Log.i('theme', 'liquid_glass_mode → ${mode.name}');
     notifyListeners();
   }
 
@@ -493,7 +582,7 @@ class AppSession extends ChangeNotifier {
     final p = await SharedPreferences.getInstance();
     _prefs = p;
     recents = p.getStringList('recents') ?? [];
-    baseUrl = p.getString('baseUrl') ?? '';
+    baseUrl = p.getString('server_url') ?? p.getString('baseUrl') ?? '';
     savedUsername = p.getString('login_user') ?? '';
     savedPassword = p.getString('login_pass') ?? '';
     rememberAccount = p.getBool('remember_account') ?? true;
@@ -541,9 +630,31 @@ class AppSession extends ChangeNotifier {
         (p.getDouble('sub_bottom_padding') ?? 24.0).clamp(8.0, 96.0);
     subColorArgb = p.getInt('sub_color_argb') ?? 0xFFFFFFFF;
     subBgOpacity = (p.getDouble('sub_bg_opacity') ?? 0.45).clamp(0.0, 0.85);
-    // 主题色（对照 SyncWe 的 10 色主题）
+    // 主题色（8 色 iOS 种子色，一次性兼容迁移旧 10 色 theme_index）
+    final paletteMigrated = p.getBool('theme_palette_v2') ?? false;
     final themeIdx = p.getInt('theme_index');
-    if (themeIdx != null) AppThemeColor.select(themeIdx);
+    if (themeIdx != null) {
+      final resolved = AppThemeColor.selectLegacyOrIndex(
+        themeIdx,
+        migrated: paletteMigrated,
+      );
+      if (!paletteMigrated) {
+        await p.setInt('theme_index', resolved);
+        await p.setBool('theme_palette_v2', true);
+      }
+    } else if (!paletteMigrated) {
+      AppThemeColor.select(AppThemeColor.defaultIndex);
+      await p.setBool('theme_palette_v2', true);
+    }
+    // 配色风格 / 纯黑模式 / 液态玻璃档位
+    colorStyle = AppThemeColor.parseColorStyle(p.getString('color_style'));
+    AppThemeColor.setColorStyle(colorStyle);
+    pureBlack = p.getBool('pure_black') ?? false;
+    AppThemeColor.setPureBlack(pureBlack);
+    liquidGlassMode = AppLiquidGlassMode.fromName(
+      p.getString('liquid_glass_mode'),
+    );
+    AppThemeColor.setLiquidGlassMode(liquidGlassMode);
     // 新增偏好：夜间模式 / 弹窗通知 / 自定义表情 / 弹幕高亮 / 标记点
     nightMode = p.getBool('night_mode') ?? false;
     // 启动时也要同步到主题层，否则冷启动会是浅色、进设置再开关一次才变深色
@@ -612,54 +723,103 @@ class AppSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> rememberServer(String url) async {
+  Future<void> rememberServer(String url, {String? primary, int? generation}) async {
     final p = await SharedPreferences.getInstance();
-    final list = [url, ...recents.where((e) => e != url)].take(6).toList();
+    if (generation != null && generation != _connectGen) return;
+    final preferred = primary ?? url;
+    final list = {preferred, url, ...recents.map(normalize)}.take(6).toList();
     recents = list;
     baseUrl = url;
-    await p.setStringList('recents', list);
-    await p.setString('baseUrl', url);
+    await Future.wait([
+      p.setStringList('recents', list),
+      p.setString('server_url', preferred),
+      p.setString('baseUrl', preferred),
+    ]);
     notifyListeners();
   }
 
-  String normalize(String input) {
-    var u = input.trim();
-    if (u.isEmpty) return '';
-    if (!u.startsWith('http://') && !u.startsWith('https://')) {
-      u = 'http://$u';
-    }
-    while (u.endsWith('/')) {
-      u = u.substring(0, u.length - 1);
-    }
-    return u;
-  }
+  String normalize(String input) => _normalize(input);
 
   /// 建立 HTTP 会话（拿 connect.sid）并连上 socket.io
-  Future<bool> connectServer(String rawUrl) async {
+  Future<bool> connectServer(String rawUrl, {bool allowFallback = true}) {
     final url = normalize(rawUrl);
+    if (_connectingUrl == url && _connecting != null) return _connecting!;
     if (url.isEmpty) {
-      lastError = '请输入服务器地址';
-      notifyListeners();
-      return false;
+      if (_connecting == null) {
+        lastError = '请输入服务器地址';
+        notifyListeners();
+      }
+      return Future.value(false);
     }
-    // 幂等：同一个地址已经连上就不要重建 socket。
-    // 之前 _boot 被多次触发会反复 dispose socket，服务端会话被反复重建，
-    // 表现为“登录着好好的突然失效”。
-    if (url == baseUrl && (socket?.connected ?? false)) {
-      Log.i('conn', 'already connected to $url, skip');
-      return true;
-    }
+    if (_connecting == null && url == baseUrl && connected) return Future.value(true);
+    final done = Completer<bool>();
+    final gen = ++_connectGen;
+    _connectingUrl = url;
+    _connecting = done.future;
+    done.complete(_connectRoutes(url, gen, allowFallback));
+    return done.future;
+  }
+
+  Future<bool> _connectRoutes(String primary, int gen, bool allowFallback) async {
+    final elapsed = Stopwatch()..start();
     busy = true;
     lastError = null;
     status = '正在连接服务器…';
-    notifyListeners();
-    Log.i('conn', 'connectServer url=$url');
+    try {
+      final routes = allowFallback ? buildConnectCandidates(primary, recents) : [primary];
+      for (final url in routes) {
+        if (url != primary) {
+          status = '主地址不通，正在尝试备用线路…';
+          Log.i('conn', 'primary failed, fallback → ${Uri.tryParse(url)?.originSafe}');
+        }
+        notifyListeners();
+        if (gen != _connectGen) return false;
+        final probe = routes.length > 1 && url == primary && url.startsWith('http://');
+        final result = await _tryConnectOnce(url, gen, probe);
+        if (gen != _connectGen) return false;
+        if (result == null) break;
+        if (result) {
+          lastError = null;
+          await rememberServer(url, primary: primary, generation: gen);
+          if (gen != _connectGen) return false;
+          await loadOnlineRooms();
+          return gen == _connectGen;
+        }
+      }
+      return false;
+    } catch (e) {
+      Log.e('conn', 'gen=$gen cause=${formatConnectError(e)}');
+      if (gen == _connectGen) lastError = '连不上服务器，检查地址与网络。';
+      return false;
+    } finally {
+      Log.i('conn', 'finished gen=$gen elapsedMs=${elapsed.elapsedMilliseconds}');
+      if (gen == _connectGen) {
+        _connecting = null;
+        _connectingUrl = null;
+        busy = false;
+        status = '';
+        notifyListeners();
+      }
+    }
+  }
+
+  // false 表示线路故障，可尝试下一条。null 表示停止回退。
+  Future<bool?> _tryConnectOnce(String url, int gen, bool probe) async {
+    final elapsed = Stopwatch()..start();
+    int? http;
+    void fail(String reason) => Log.e('conn', 'gen=$gen url=${Uri.tryParse(url)?.originSafe} '
+        'elapsedMs=${elapsed.elapsedMilliseconds} http=$http $reason');
     try {
       dio?.close(force: true);
+      socket?.dispose();
+      socket = null;
+      if (url != baseUrl) _cookie = null;
+      final sendSavedToken = url == baseUrl;
+      final previousToken = sessionToken;
       dio = Dio(BaseOptions(
         baseUrl: url,
-        connectTimeout: const Duration(seconds: 20),
-        receiveTimeout: const Duration(seconds: 25),
+        connectTimeout: Duration(seconds: probe ? 3 : 20),
+        receiveTimeout: Duration(seconds: probe ? 5 : 25),
         validateStatus: (_) => true,
         headers: {'User-Agent': 'SyncWatchApp/1.0 (Android)'},
       ));
@@ -667,7 +827,7 @@ class AppSession extends ChangeNotifier {
         onRequest: (options, handler) {
           if (_cookie != null) options.headers['Cookie'] = _cookie;
           final tok = sessionToken;
-          if (tok != null && tok.isNotEmpty) {
+          if ((sendSavedToken || tok != previousToken) && tok != null && tok.isNotEmpty) {
             options.headers['Authorization'] = 'Bearer $tok';
           }
           handler.next(options);
@@ -676,54 +836,54 @@ class AppSession extends ChangeNotifier {
           final raw = resp.headers['set-cookie'];
           if (raw != null && raw.isNotEmpty) {
             final parts = raw.map((e) => e.split(';').first).where((e) => e.contains('='));
-            if (parts.isNotEmpty) _cookie = parts.join('; ');
+            if (gen == _connectGen && parts.isNotEmpty) _cookie = parts.join('; ');
           }
           handler.next(resp);
         },
       ));
 
-      // 先打一次首页，拿到会话 cookie
-      final r = await dio!.get('/');
-      Log.i('conn', 'GET / → HTTP ${r.statusCode} · cookie=${_cookie != null}');
-      if (r.statusCode != null && r.statusCode! >= 400) {
-        lastError = '服务器返回 ${r.statusCode}';
-        busy = false;
-        notifyListeners();
-        return false;
+      final client = dio!;
+      final timer = Stopwatch()..start();
+      http = (await client.head<void>('/')).statusCode;
+      Log.i('conn', 'HEAD / → HTTP $http (${timer.elapsedMilliseconds}ms) gen=$gen');
+      if (gen != _connectGen) return null;
+      if (http == 405 || http == 501) {
+        timer.reset();
+        http = (await client.get('/')).statusCode;
+        Log.i('conn', 'GET / → HTTP $http (${timer.elapsedMilliseconds}ms) gen=$gen');
+        if (gen != _connectGen) return null;
       }
-
+      if (http != null && http >= 400) {
+        fail('reason=http_status');
+        lastError = '服务器返回 $http';
+        return null;
+      }
       baseUrl = url;
       status = '正在建立实时通道…';
       notifyListeners();
-      final socketOk = await _openSocket();
-      Log.i('conn', 'socket connected=$socketOk');
-      if (!socketOk) {
-        lastError = '服务器有响应，但实时通道没连上。\n'
-            '· 隧道域名可能已失效（trycloudflare 每次重启都换地址）\n'
-            '· 或网络限制 WebSocket，稍后重试一次';
-        busy = false;
-        status = '';
-        notifyListeners();
-        return false;
+      if (gen != _connectGen) return null;
+      var reason = 'disconnected';
+      final ok = await _openSocket(onFailure: (value) => reason = value);
+      if (gen != _connectGen) return null;
+      if (!ok) {
+        fail('socketOk=false reason=$reason');
+        socket?.dispose();
+        socket = null;
+        lastError = '服务器有响应，但实时通道没连上。请检查隧道和 WebSocket 连接。';
       }
-      await rememberServer(url);
-      await loadOnlineRooms();
-      busy = false;
-      status = '';
-      notifyListeners();
-      return true;
+      return ok;
     } on DioException catch (e) {
+      http = e.response?.statusCode;
+      fail('dio=${e.type.name} cause=${formatConnectError(e.error)}');
+      if (gen != _connectGen) return null;
       lastError = _friendlyNetworkError(e);
-      busy = false;
-      status = '';
-      notifyListeners();
-      return false;
+      return {DioExceptionType.connectionTimeout, DioExceptionType.receiveTimeout,
+        DioExceptionType.sendTimeout, DioExceptionType.connectionError,
+        DioExceptionType.unknown}.contains(e.type) ? false : null;
     } catch (e) {
-      lastError = '连不上服务器。检查地址是否完整、手机是否和 NAS 在同一网络。';
-      busy = false;
-      status = '';
-      notifyListeners();
-      return false;
+      fail('cause=${formatConnectError(e)}');
+      if (gen == _connectGen) lastError = '连不上服务器，检查地址与网络。';
+      return null;
     }
   }
 
@@ -731,7 +891,7 @@ class AppSession extends ChangeNotifier {
   String _friendlyNetworkError(DioException e) {
     switch (e.type) {
       case DioExceptionType.connectionTimeout:
-        return '连接超时：地址不通，或隧道/服务端没在运行。\n· 在家请连同一 Wi-Fi 用 192.168.5.20:20311\n· 在外请用 https://xxx.trycloudflare.com';
+        return '连接超时：地址不通，或隧道/服务端没在运行。\n· 在家请连同一 Wi-Fi 用 192.168.5.20:20311\n· 纯 IPv4 或外出网络请使用 HTTPS 隧道地址';
       case DioExceptionType.receiveTimeout:
       case DioExceptionType.sendTimeout:
         return '服务器响应太慢，可能是隧道带宽不足，稍后重试。';
@@ -757,8 +917,10 @@ class AppSession extends ChangeNotifier {
   /// 之前只等 300ms 就返回 true，导致界面显示"已连接"而实际通道没通。
   /// 切换主题色并持久化
   Future<void> setThemeIndex(int index) async {
+    if (index < 0 || index >= AppThemeColor.palette.length) return;
     AppThemeColor.select(index);
     await _prefs?.setInt('theme_index', index);
+    await _prefs?.setBool('theme_palette_v2', true);
     Log.i('theme', 'select $index → ${AppThemeColor.paletteNames[index]}');
     notifyListeners();
   }
@@ -921,7 +1083,7 @@ class AppSession extends ChangeNotifier {
         'inRoom=${couplePartnerProfile['inRoom']}');
   }
 
-  Future<bool> _openSocket() async {
+  Future<bool> _openSocket({void Function(String)? onFailure}) async {
     socket?.dispose();
     // 新建 socket 后必须重置：否则换服务器/重连场景会误判成「重连」而跳过登录
     _hadConnectedOnce = false;
@@ -972,16 +1134,19 @@ class AppSession extends ChangeNotifier {
       notifyListeners();
     });
     s.onConnectError((e) {
-      debugPrint('[socket] connect error $e');
+      onFailure?.call('connect_error ${formatConnectError(e)}');
       settle(false);
       notifyListeners();
     });
-    s.onError((e) => debugPrint('[socket] error $e'));
+    s.onError((e) => debugPrint('[socket] error ${formatConnectError(e)}'));
 
     _bindRoomEvents(s);
     notifyListeners();
 
-    return settled.future.timeout(const Duration(seconds: 15), onTimeout: () => false);
+    return settled.future.timeout(const Duration(seconds: 15), onTimeout: () {
+      onFailure?.call('handshake_timeout');
+      return false;
+    });
   }
 
   /// 从后台回到前台时调用：检查 socket 是否还活着，死了就重建并补登录。
@@ -4649,6 +4814,7 @@ class AppSession extends ChangeNotifier {
     var changed = false;
     try {
       final r = await d.get('/api/online-rooms');
+      if (!identical(d, dio)) return;
       final body = r.data;
       if (body is Map) {
         final list = body['rooms'] ?? body['items'] ?? body['list'];

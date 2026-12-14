@@ -3247,7 +3247,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                       child: Text('自动跳过片头片尾',
                           style: t(16, w: FontWeight.w700, color: D.text)),
                     ),
-                    Switch(
+                    AppSwitch(
                       value: enabled,
                       onChanged: (v) => setSheet(() => enabled = v),
                     ),
@@ -4170,14 +4170,11 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
               child: Row(
                 children: [
                   Flexible(
-                    child: Material(
-                      color: _tab == 2 ? D.greenDim : Colors.transparent,
-                      shape: const StadiumBorder(),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        onTap: () => setState(() => _tab = (_tab == 2) ? 0 : 2),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(2, 2, 7, 2),
+                    child: AppGlassPill(
+                      preset: AppGlassPreset.tinted,
+                      tintColor: _tab == 2 ? D.greenDim : idlePillBg,
+                      onTap: () => setState(() => _tab = (_tab == 2) ? 0 : 2),
+                      padding: const EdgeInsets.fromLTRB(2, 2, 7, 2),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
@@ -4209,8 +4206,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                               ),
                             ],
                           ),
-                        ),
-                      ),
                     ),
                   ),
                   const SizedBox(width: 5),
@@ -4352,17 +4347,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
             ),
             const SizedBox(width: 5),
             // 影院关灯快捷开关（与全屏菜单同步）
-            Material(
-              color: !s.lightsOn ? D.greenDim : idlePillBg,
-              shape: CircleBorder(
-                side: BorderSide(
-                  color: !s.lightsOn
-                      ? D.green.withValues(alpha: 0.4)
-                      : idleBorder,
-                ),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
+            AppGlassButton(
+              size: pt.voiceH,
+              iconSize: 15,
+              tooltip: s.lightsOn ? '关灯' : '开灯',
+              preset: AppGlassPreset.tinted,
+              tintColor: !s.lightsOn ? D.greenDim : idlePillBg,
+              foregroundColor: !s.lightsOn ? D.green : D.text2,
+              icon: !s.lightsOn ? Icons.nights_stay_rounded : Icons.lightbulb_outline_rounded,
                 onTap: () async {
                   final next = !s.lightsOn;
                   final r = await s.toggleLights(next);
@@ -4371,18 +4363,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                     _toast((r['error'] ?? '切换失败').toString());
                   }
                 },
-                child: SizedBox(
-                  width: pt.voiceH,
-                  height: pt.voiceH,
-                  child: Icon(
-                    !s.lightsOn
-                        ? Icons.nights_stay_rounded
-                        : Icons.lightbulb_outline_rounded,
-                    size: 15,
-                    color: !s.lightsOn ? D.green : D.text2,
-                  ),
-                ),
-              ),
             ),
             const SizedBox(width: 5),
             // 语音胶囊：未接入时点开面板，已接入时显示紧凑实时状态（避免窄屏右端裁剪）
@@ -5887,11 +5867,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     String? tooltip,
     required VoidCallback onTap,
   }) {
-    return Material(
+    return AppSquircleCard(
       color: active ? D.green : D.card,
-      borderRadius: BorderRadius.circular(10),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
         onTap: onTap,
         onLongPress: tooltip == null ? null : () => _toast('$label · $tooltip'),
         child: Center(
@@ -5904,7 +5881,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
             ),
           ),
         ),
-      ),
     );
   }
 
@@ -7696,9 +7672,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                 icon: v.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
                 title: '麦克风',
                 subtitle: v.micMuted ? '已静音，对方听不到你' : '正常收音（外放）',
-                trailing: Switch(
+                trailing: AppSwitch(
                   value: !v.micMuted,
-                  activeColor: D.green,
                   onChanged: (_) => VoiceService.I.toggleMic(),
                 ),
               ),
@@ -8152,12 +8127,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                 ));
             }
           },
-          child: Container(
+          child: AppSquircleCard(
             padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: selected ? D.greenDim : D.card2,
-              borderRadius: BorderRadius.circular(16),
-            ),
+            color: selected ? D.greenDim : D.card2,
             child: Row(
               children: [
                 ClipRRect(
@@ -8478,12 +8450,11 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
               Expanded(
                 child: Container(
                   key: _layoutKeys['input'],
-                  decoration: BoxDecoration(
+                  decoration: ShapeDecoration(
                     color: Colors.white.withValues(alpha: 0.065),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
+                    shape: P.squircle(P.rCta, side: BorderSide(
                       color: Colors.white.withValues(alpha: 0.09),
-                    ),
+                    )),
                   ),
                   padding: EdgeInsets.only(left: 14, right: hasArchive ? 4 : 14),
                   child: Row(
@@ -8717,26 +8688,13 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    return AppGlassPill(
       onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: selected ? D.greenDim : Colors.white.withValues(alpha: 0.05),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: selected
-                ? D.green.withValues(alpha: 0.45)
-                : Colors.white.withValues(alpha: 0.08),
-          ),
-        ),
-        child: Text(
-          label,
-          style: t(11.5,
-              w: FontWeight.w700, color: selected ? D.green : D.text2),
-        ),
-      ),
+      preset: AppGlassPreset.tinted,
+      tintColor: selected ? D.greenDim : D.card2,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      child: Text(label, style: t(11.5,
+          w: FontWeight.w700, color: selected ? D.green : D.text2)),
     );
   }
 
@@ -9191,12 +9149,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         final display = m['display'] ?? name;
         final isOwner = m['isOwner'] == 'true' || name == owner;
         final canControl = m['canControl'] == 'true';
-        return Container(
+        return AppSquircleCard(
           padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
-          decoration: BoxDecoration(
-            color: D.card2,
-            borderRadius: BorderRadius.circular(16),
-          ),
+          color: D.card2,
           child: Row(
             children: [
               UserAvatar(
@@ -9604,11 +9559,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   }
 
   Widget _card(List<Widget> children) {
-    return Container(
-      decoration: BoxDecoration(
-        color: D.card,
-        borderRadius: BorderRadius.circular(16),
-      ),
+    return AppSquircleCard(
+      color: D.card,
       child: Column(children: children),
     );
   }
@@ -9647,17 +9599,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
               ],
             ),
           ),
-          Transform.scale(
-            scale: 0.82,
-            child: Switch(
-              value: value,
-              activeThumbColor: const Color(0xFF07240F),
-              activeTrackColor: D.green,
-              inactiveTrackColor: D.card2,
-              inactiveThumbColor: D.text3,
-              onChanged: onChanged,
-            ),
-          ),
+          AppSwitch(value: value, onChanged: onChanged, semanticLabel: title),
         ],
       ),
     );

@@ -255,26 +255,27 @@ class _LibraryScreenState extends State<LibraryScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(P.pageH, 10, P.pageH, 6),
+              padding: const EdgeInsets.fromLTRB(P.pageH, 10, P.pageH, 8),
               child: Row(
                 children: [
                   if (_selectMode) ...[
-                    GestureDetector(
+                    AppGlassButton(
                       onTap: _exitSelectMode,
-                      child: Icon(Icons.close, size: 22, color: P.ink2),
+                      icon: Icons.close_rounded,
+                      size: 38,
+                      iconSize: 19,
+                      tooltip: '退出多选',
                     ),
                     const SizedBox(width: 10),
-                    Text('已选 ${_selectedIds.length} 部',
-                        style: T2.pageTitle),
+                    Text('已选 ${_selectedIds.length} 部', style: T2.pageTitle),
                     const Spacer(),
-                    GestureDetector(
+                    AppGlassButton(
                       onTap: _toggleSelectAll,
-                      child: Text(
-                        _selectedIds.length == _visible.length
-                            ? '取消全选'
-                            : '全选',
-                        style: t(13, w: FontWeight.w600, color: P.primary),
-                      ),
+                      label: _selectedIds.length == _visible.length
+                          ? '取消全选'
+                          : '全选',
+                      size: 36,
+                      foregroundColor: P.primary,
                     ),
                   ] else ...[
                     const Wordmark(size: 23),
@@ -282,17 +283,15 @@ class _LibraryScreenState extends State<LibraryScreen> {
                     Text('片库', style: T2.pageTitle),
                     const Spacer(),
                     if (_groups.isNotEmpty)
-                      Container(
+                      AppGlassPill(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: P.secondaryContainer,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
+                            horizontal: 11, vertical: 5),
                         child: Text(
                           '${_groups.length} 部',
-                          style: T2.labelSmall
-                              .copyWith(color: P.onSecondaryContainer),
+                          style: T2.labelMedium.copyWith(
+                            color: P.ink2,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                   ],
@@ -388,52 +387,57 @@ class _LibraryScreenState extends State<LibraryScreen> {
     showToast(context, '刮削完成：$ok 成功，$fail 没找到');
   }
 
-  /// 多选模式底部操作栏
+  /// 多选模式底部操作栏（悬浮在玻璃 Dock 上方）
   Widget _selectModeBar() {
-    return Container(
+    return Padding(
       padding: EdgeInsets.fromLTRB(
-          P.pageH, 12, P.pageH, 12 + MediaQuery.of(context).padding.bottom),
-      color: P.surface,
-      child: Column(
-        children: [
-          if (_batchScraping) ...[
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '正在刮削 $_batchDone/$_batchTotal…',
-                    style: t(12, color: P.ink2),
+        P.pageH,
+        8,
+        P.pageH,
+        CapsuleTabBar.floatingBottomSpace(context, extra: 4),
+      ),
+      child: AppGlassSurface(
+        preset: AppGlassPreset.menu,
+        radius: P.rCard,
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          children: [
+            if (_batchScraping) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '正在刮削 $_batchDone/$_batchTotal…',
+                      style: t(12, color: P.ink2),
+                    ),
                   ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(999),
+                child: LinearProgressIndicator(
+                  value: _batchTotal <= 0 ? null : _batchDone / _batchTotal,
+                  minHeight: 4,
+                  backgroundColor: P.track,
+                  valueColor: AlwaysStoppedAnimation<Color>(P.primary),
                 ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: LinearProgressIndicator(
-                value: _batchTotal <= 0 ? null : _batchDone / _batchTotal,
-                minHeight: 4,
-                backgroundColor: P.track,
-                valueColor: AlwaysStoppedAnimation<Color>(P.primary),
               ),
+              const SizedBox(height: 10),
+            ],
+            PillButton(
+              expand: true,
+              height: 48,
+              loading: _batchScraping,
+              label: _batchScraping
+                  ? '刮削中…'
+                  : '一键刮削 ${_selectedIds.length} 部海报',
+              onTap: (_selectedIds.isEmpty || _batchScraping)
+                  ? null
+                  : _batchScrape,
             ),
-            const SizedBox(height: 10),
           ],
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              onPressed:
-                  (_selectedIds.isEmpty || _batchScraping) ? null : _batchScrape,
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(double.infinity, 48),
-                shape: const StadiumBorder(),
-              ),
-              child: Text(
-                _batchScraping ? '刮削中…' : '一键刮削 ${_selectedIds.length} 部海报',
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -462,32 +466,26 @@ class _LibraryScreenState extends State<LibraryScreen> {
             'cached' => _onlyCached,
             _ => _selectedTag == c.tag,
           };
-          return Material(
-            color: active ? P.primaryContainer : P.surfaceHigh,
-            shape: const StadiumBorder(),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () => setState(() {
-                if (c.kind == 'all') {
-                  _selectedTag = '';
-                  _onlyCached = false;
-                } else if (c.kind == 'cached') {
-                  _onlyCached = !_onlyCached;
-                } else {
-                  _selectedTag = _selectedTag == c.tag ? '' : c.tag;
-                }
-              }),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 13),
-                child: Center(
-                  child: Text(
-                    c.label,
-                    style: t(
-                      12.5,
-                      w: active ? FontWeight.w700 : FontWeight.w500,
-                      color: active ? P.onPrimaryContainer : P.ink2,
-                    ),
-                  ),
+          return AppGlassPill(
+            preset: active ? AppGlassPreset.tinted : AppGlassPreset.pill,
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 0),
+            onTap: () => setState(() {
+              if (c.kind == 'all') {
+                _selectedTag = '';
+                _onlyCached = false;
+              } else if (c.kind == 'cached') {
+                _onlyCached = !_onlyCached;
+              } else {
+                _selectedTag = _selectedTag == c.tag ? '' : c.tag;
+              }
+            }),
+            child: Center(
+              child: Text(
+                c.label,
+                style: t(
+                  12.5,
+                  w: active ? FontWeight.w700 : FontWeight.w500,
+                  color: active ? P.onPrimary : P.ink2,
                 ),
               ),
             ),
@@ -505,44 +503,44 @@ class _LibraryScreenState extends State<LibraryScreen> {
           Row(
             children: [
               Expanded(
-                child: Container(
-                  height: 46,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: P.surfaceHigh,
-                    borderRadius: BorderRadius.circular(23),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.search_rounded, size: 20, color: P.ink2),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: _search,
-                          style: t(14, color: P.ink),
-                          cursorColor: P.primary,
-                          decoration: InputDecoration(
-                            isDense: true,
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            filled: false,
-                            hintText: '搜剧名',
-                            hintStyle: t(14, color: P.ink3),
+                child: AppGlassPill(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 0),
+                  child: SizedBox(
+                    height: 44,
+                    child: Row(
+                      children: [
+                        Icon(Icons.search_rounded, size: 20, color: P.ink2),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextField(
+                            controller: _search,
+                            style: t(14, color: P.ink),
+                            cursorColor: P.primary,
+                            decoration: InputDecoration(
+                              isDense: true,
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              filled: false,
+                              contentPadding: EdgeInsets.zero,
+                              hintText: '搜剧名',
+                              hintStyle: t(14, color: P.ink3),
+                            ),
                           ),
                         ),
-                      ),
-                      if (_search.text.isNotEmpty)
-                        IconButton(
-                          onPressed: () => _search.clear(),
-                          icon: Icon(Icons.close_rounded,
-                              size: 18, color: P.ink2),
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                              width: 32, height: 32),
-                        ),
-                    ],
+                        if (_search.text.isNotEmpty)
+                          IconButton(
+                            onPressed: () => _search.clear(),
+                            icon: Icon(Icons.close_rounded,
+                                size: 18, color: P.ink2),
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints.tightFor(
+                                width: 32, height: 32),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -563,23 +561,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
                       ),
                     ),
                 ],
-                child: Container(
-                  height: 46,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  decoration: BoxDecoration(
-                    color: P.secondaryContainer,
-                    borderRadius: BorderRadius.circular(23),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.sort_rounded,
-                          size: 17, color: P.onSecondaryContainer),
-                      const SizedBox(width: 5),
-                      Text(_sort.label,
-                          style: t(12.5,
-                              w: FontWeight.w600,
-                              color: P.onSecondaryContainer)),
-                    ],
+                child: AppGlassPill(
+                  preset: AppGlassPreset.regular,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 13, vertical: 0),
+                  child: SizedBox(
+                    height: 44,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.sort_rounded, size: 17, color: P.ink),
+                        const SizedBox(width: 5),
+                        Text(_sort.label,
+                            style: t(12.5,
+                                w: FontWeight.w600, color: P.ink)),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -613,15 +610,16 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   ),
                 ],
                 onSelected: _onMoreAction,
-                child: Container(
-                  height: 46,
-                  width: 46,
-                  decoration: BoxDecoration(
-                    color: P.surfaceHigh,
-                    shape: BoxShape.circle,
+                child: AppGlassSurface(
+                  preset: AppGlassPreset.regular,
+                  child: SizedBox(
+                    height: 44,
+                    width: 44,
+                    child: Center(
+                      child: Icon(Icons.more_vert_rounded,
+                          size: 20, color: P.ink),
+                    ),
                   ),
-                  child: Icon(Icons.more_vert_rounded,
-                      size: 20, color: P.ink2),
                 ),
               ),
             ],
@@ -635,24 +633,49 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (v == 'clear') {
       final ok = await showDialog<bool>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('清空夸克片库？', style: T2.cardTitle),
-          content: Text(
-            '会删掉所有夸克片源的剧和分集绑定，红果收藏保留。\n\n'
-            '清空后去「夸克」页重新导入一遍，路径就会是正确的。',
-            style: t(12.5, color: P.ink2),
+        builder: (ctx) => Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+          child: AppGlassDialogSurface(
+            radius: P.rCardLg,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('清空夸克片库？', style: T2.title2),
+                const SizedBox(height: 10),
+                Text(
+                  '会删掉所有夸克片源的剧和分集绑定，红果收藏保留。\n\n'
+                  '清空后去「夸克」页重新导入一遍，路径就会是正确的。',
+                  style: T2.footnote.copyWith(color: P.ink2, height: 1.5),
+                ),
+                const SizedBox(height: 20),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: Text('取消',
+                          style: T2.subheadline.copyWith(color: P.ink2)),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: P.destructive,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(0, 42),
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                      ),
+                      child: const Text('清空'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: Text('取消', style: t(13, color: P.ink2)),
-            ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: Text('清空',
-                  style: t(13, w: FontWeight.w700, color: P.danger)),
-            ),
-          ],
         ),
       );
       if (ok != true || !mounted) return;
@@ -689,21 +712,39 @@ class _LibraryScreenState extends State<LibraryScreen> {
       if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('诊断结果', style: T2.cardTitle),
-          content: SingleChildScrollView(
-            child: Text(
-              dups.isEmpty ? '没有发现重复集号' : dups.join('\n'),
-              style: t(12.5, color: P.ink2),
+        builder: (ctx) => Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+          child: AppGlassDialogSurface(
+            radius: P.rCardLg,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('诊断结果', style: T2.title2),
+                const SizedBox(height: 10),
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Text(
+                      dups.isEmpty ? '没有发现重复集号' : dups.join('\n'),
+                      style: T2.footnote.copyWith(color: P.ink2, height: 1.5),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: Text('知道了',
+                        style: t(13.5, w: FontWeight.w700, color: P.primary)),
+                  ),
+                ),
+              ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text('知道了',
-                  style: t(13, w: FontWeight.w700, color: P.primary)),
-            ),
-          ],
         ),
       );
     }
@@ -780,28 +821,45 @@ class _LibraryScreenState extends State<LibraryScreen> {
     if (!mounted) return;
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('播放诊断', style: T2.cardTitle),
-        content: SingleChildScrollView(
-          child: Text(
-            '剧名：${target!.meta.title}\n\n'
-            '片库路径：\n$raw\n\n'
-            '挂载点：\n${s.quarkMountRoot}\n\n'
-            '媒体前缀：\n${prefix.isEmpty ? "(未找到)" : prefix}\n\n'
-            '纠正后：\n$fixed\n\n'
-            '目录存在：$hit\n'
-            '直链：${url.isEmpty ? "失败 — ${s.quarkLastError}" : "成功"}\n\n'
-            '详情见日志',
-            style: t(11.5, color: P.ink2),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        child: AppGlassDialogSurface(
+          radius: P.rCardLg,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('播放诊断', style: T2.title2),
+              const SizedBox(height: 10),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Text(
+                    '剧名：${target!.meta.title}\n\n'
+                    '片库路径：\n$raw\n\n'
+                    '挂载点：\n${s.quarkMountRoot}\n\n'
+                    '媒体前缀：\n${prefix.isEmpty ? "(未找到)" : prefix}\n\n'
+                    '纠正后：\n$fixed\n\n'
+                    '目录存在：$hit\n'
+                    '直链：${url.isEmpty ? "失败 — ${s.quarkLastError}" : "成功"}\n\n'
+                    '详情见日志',
+                    style: t(11.5, color: P.ink2, height: 1.45),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: Text('知道了',
+                      style: t(13.5, w: FontWeight.w700, color: P.primary)),
+                ),
+              ),
+            ],
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text('知道了',
-                style: t(13, w: FontWeight.w700, color: P.primary)),
-          ),
-        ],
       ),
     );
   }
@@ -931,7 +989,12 @@ class _LibraryScreenState extends State<LibraryScreen> {
     return RefreshIndicator(
       onRefresh: _load,
       child: GridView.builder(
-        padding: const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 24),
+        padding: EdgeInsets.fromLTRB(
+          P.pageH,
+          8,
+          P.pageH,
+          CapsuleTabBar.floatingBottomSpace(context),
+        ),
         physics: const AlwaysScrollableScrollPhysics(),
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
           crossAxisCount: 3,
@@ -949,7 +1012,9 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final poster = g.meta.posterUrl.trim();
     final progress = LibraryStore.I.seriesProgress(g.meta.id);
     final selected = _selectMode && _selectedIds.contains(g.meta.id);
-    return GestureDetector(
+    final posterShape = P.squircle(P.rTile);
+    return Pressable(
+      scale: 0.97,
       onTap: () {
         if (_selectMode) {
           setState(() {
@@ -975,31 +1040,30 @@ class _LibraryScreenState extends State<LibraryScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(14),
-              child: Container(
-                width: double.infinity,
-                color: P.surfaceAlt,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    _Poster(
-                      url: poster,
-                      fallbackText: g.meta.title,
-                      fallbackSize: 30,
-                    ),
-                    // 底部进度条：整部剧的看完比例
-                    if (progress > 0 && !_selectMode)
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        child: ClipRRect(
-                          // 贴海报底边，左右下角跟着海报圆角走
-                          borderRadius: const BorderRadius.only(
-                            bottomLeft: Radius.circular(14),
-                            bottomRight: Radius.circular(14),
-                          ),
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                color: P.surface,
+                shape: posterShape,
+                shadows: P.cardShadowsE1,
+              ),
+              child: ClipPath(
+                clipper: ShapeBorderClipper(shape: posterShape),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      _Poster(
+                        url: poster,
+                        fallbackText: g.meta.title,
+                        fallbackSize: 30,
+                      ),
+                      // 底部进度条：整部剧的看完比例
+                      if (progress > 0 && !_selectMode)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
                           child: LinearProgressIndicator(
                             value: progress,
                             backgroundColor: Colors.black26,
@@ -1008,56 +1072,58 @@ class _LibraryScreenState extends State<LibraryScreen> {
                             minHeight: 3,
                           ),
                         ),
-                      ),
-                    // 电影角标
-                    if (g.meta.isMovie && !_selectMode)
-                      Positioned(
-                        left: 6,
-                        top: 6,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.62),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text('电影',
-                              style: t(9.5,
-                                  w: FontWeight.w700, color: Colors.white)),
-                        ),
-                      ),
-                    // 选择模式：勾选框
-                    if (_selectMode)
-                      Positioned(
-                        right: 6,
-                        top: 6,
-                        child: Container(
-                          width: 22,
-                          height: 22,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: selected
-                                ? P.primary
-                                : Colors.black.withValues(alpha: 0.35),
-                            border: Border.all(
-                              color: selected ? P.primary : Colors.white70,
-                              width: 1.5,
+                      // 电影角标
+                      if (g.meta.isMovie && !_selectMode)
+                        Positioned(
+                          left: 6,
+                          top: 6,
+                          child: DecoratedBox(
+                            decoration: ShapeDecoration(
+                              color: Colors.black.withValues(alpha: 0.62),
+                              shape: P.squircle(8),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              child: Text('电影',
+                                  style: t(9.5,
+                                      w: FontWeight.w700, color: Colors.white)),
                             ),
                           ),
-                          child: selected
-                              ? Icon(Icons.check_rounded,
-                                  size: 14, color: P.onPrimary)
-                              : null,
                         ),
-                      ),
-                    // 选择模式：选中高亮遮罩
-                    if (_selectMode && selected)
-                      Positioned.fill(
-                        child: Container(
-                          color: P.primary.withValues(alpha: 0.15),
+                      // 选择模式：勾选框
+                      if (_selectMode)
+                        Positioned(
+                          right: 6,
+                          top: 6,
+                          child: Container(
+                            width: 22,
+                            height: 22,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: selected
+                                  ? P.primary
+                                  : Colors.black.withValues(alpha: 0.35),
+                              border: Border.all(
+                                color: selected ? P.primary : Colors.white70,
+                                width: 1.5,
+                              ),
+                            ),
+                            child: selected
+                                ? Icon(Icons.check_rounded,
+                                    size: 14, color: P.onPrimary)
+                                : null,
+                          ),
                         ),
-                      ),
-                  ],
+                      // 选择模式：选中高亮遮罩
+                      if (_selectMode && selected)
+                        Positioned.fill(
+                          child: ColoredBox(
+                            color: P.primary.withValues(alpha: 0.15),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1231,19 +1297,29 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: P.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        ),
+      builder: (ctx) => Material(
+        color: P.surface,
+        shape: P.squircleTop(P.rSheet),
+        clipBehavior: Clip.antiAlias,
         child: SafeArea(
           top: false,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: P.line,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
+                ),
                 Text('批量离线缓存（本季）', style: T2.sheetTitle),
                 const SizedBox(height: 6),
                 Text(
@@ -1370,55 +1446,79 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
         backgroundColor: P.bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        leadingWidth: 58,
+        leading: Center(
+          child: AppGlassButton(
+            onTap: () => Navigator.pop(context),
+            icon: Icons.arrow_back_ios_new_rounded,
+            size: 36,
+            iconSize: 17,
+            tooltip: '返回',
+          ),
+        ),
         title: Text(group.meta.title, style: T2.titleLarge),
-        iconTheme: IconThemeData(color: P.ink),
         actions: [
-          if (!group.meta.isHongguo)
-            IconButton(
-              onPressed: () => _showBatchCacheSheet(eps, last),
-              icon: Icon(
-                QuarkCacheService.I.isBatchRunning
+          if (!group.meta.isHongguo) ...[
+            Center(
+              child: AppGlassButton(
+                onTap: () => _showBatchCacheSheet(eps, last),
+                icon: QuarkCacheService.I.isBatchRunning
                     ? Icons.downloading_rounded
                     : Icons.download_for_offline_outlined,
-                size: 20,
-                color: QuarkCacheService.I.isBatchRunning
-                    ? P.primary
-                    : P.ink2,
+                size: 34,
+                iconSize: 17,
+                preset: QuarkCacheService.I.isBatchRunning
+                    ? AppGlassPreset.tinted
+                    : AppGlassPreset.regular,
+                tooltip: '批量离线缓存',
               ),
-              tooltip: '批量离线缓存',
             ),
+            const SizedBox(width: 5),
+          ],
           // 网格 / 列表切换
-          IconButton(
-            onPressed: () => setState(() => _gridMode = !_gridMode),
-            icon: Icon(
-              _gridMode ? Icons.view_list_outlined : Icons.grid_view_outlined,
-              size: 20,
-              color: P.ink2,
+          Center(
+            child: AppGlassButton(
+              onTap: () => setState(() => _gridMode = !_gridMode),
+              icon: _gridMode
+                  ? Icons.view_list_outlined
+                  : Icons.grid_view_outlined,
+              size: 34,
+              iconSize: 17,
+              tooltip: _gridMode ? '列表视图' : '网格视图',
             ),
-            tooltip: _gridMode ? '列表视图' : '网格视图',
           ),
-          IconButton(
-            onPressed: _scraping ? null : _quickScrape,
-            icon: _scraping
-                ? SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                        strokeWidth: 2, color: P.primary),
-                  )
-                : Icon(Icons.auto_awesome, size: 20, color: P.ink2),
-            tooltip: '刮削海报',
+          const SizedBox(width: 5),
+          Center(
+            child: AppGlassButton(
+              onTap: _scraping ? null : _quickScrape,
+              size: 34,
+              tooltip: '刮削海报',
+              child: _scraping
+                  ? const LoadingDot(size: 15, stroke: 2)
+                  : Icon(Icons.auto_awesome, size: 17, color: P.ink),
+            ),
           ),
-          IconButton(
-            onPressed: _editDialog,
-            icon: Icon(Icons.edit_outlined, size: 20, color: P.ink2),
-            tooltip: '编辑信息',
+          const SizedBox(width: 5),
+          Center(
+            child: AppGlassButton(
+              onTap: _editDialog,
+              icon: Icons.edit_outlined,
+              size: 34,
+              iconSize: 17,
+              tooltip: '编辑信息',
+            ),
           ),
-          IconButton(
-            onPressed: _deleteThisSeries,
-            icon: Icon(Icons.delete_outline, size: 20, color: P.ink2),
-            tooltip: '删除这部剧',
+          const SizedBox(width: 5),
+          Center(
+            child: AppGlassButton(
+              onTap: _deleteThisSeries,
+              icon: Icons.delete_outline,
+              size: 34,
+              iconSize: 17,
+              tooltip: '删除这部剧',
+            ),
           ),
+          const SizedBox(width: 12),
         ],
       ),
       body: SafeArea(
@@ -1429,17 +1529,16 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 0),
-                child: Container(
+                child: AppSquircleCard(
+                  radius: P.rCardLg,
+                  elevated: true,
                   padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: P.surface,
-                    borderRadius: BorderRadius.circular(P.rCardLg),
-                  ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
+                      ClipPath(
+                        clipper:
+                            ShapeBorderClipper(shape: P.squircle(P.rTile)),
                         child: SizedBox(
                           width: 78,
                           height: 116,
@@ -1489,18 +1588,19 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
                                 runSpacing: 6,
                                 children: [
                                   for (final tag in group.meta.tags)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 9, vertical: 3),
-                                      decoration: BoxDecoration(
+                                    DecoratedBox(
+                                      decoration: ShapeDecoration(
                                         color: P.secondaryContainer,
-                                        borderRadius:
-                                            BorderRadius.circular(999),
+                                        shape: P.squircle(P.rCta),
                                       ),
-                                      child: Text(
-                                        tag,
-                                        style: T2.labelSmall.copyWith(
-                                            color: P.onSecondaryContainer),
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 9, vertical: 3),
+                                        child: Text(
+                                          tag,
+                                          style: T2.labelSmall.copyWith(
+                                              color: P.onSecondaryContainer),
+                                        ),
                                       ),
                                     ),
                                 ],
@@ -1511,16 +1611,22 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
                               FilledButton.icon(
                                 onPressed: () {
                                   final target = last ?? next!;
-                                  double resumeSec = target.watchedSeconds.toDouble();
-                                  for (final h in AppSession.I.history.reversed) {
+                                  double resumeSec =
+                                      target.watchedSeconds.toDouble();
+                                  for (final h
+                                      in AppSession.I.history.reversed) {
                                     final fid = (h['fileId'] ?? '').toString();
-                                    final matched = target.quarkPath.startsWith('hongguo:')
-                                        ? (target.vid.isNotEmpty &&
-                                            fid == 'hongguo:${target.vid}')
-                                        : (fid == 'remote:${target.quarkPath}' ||
-                                            fid.endsWith(target.quarkPath));
+                                    final matched =
+                                        target.quarkPath.startsWith('hongguo:')
+                                            ? (target.vid.isNotEmpty &&
+                                                fid == 'hongguo:${target.vid}')
+                                            : (fid ==
+                                                    'remote:${target.quarkPath}' ||
+                                                fid.endsWith(target.quarkPath));
                                     if (matched) {
-                                      final p = (h['progress'] as num?)?.toDouble() ?? 0;
+                                      final p =
+                                          (h['progress'] as num?)?.toDouble() ??
+                                              0;
                                       if (p > resumeSec) resumeSec = p;
                                       break;
                                     }
@@ -1536,7 +1642,7 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
                                   minimumSize: const Size(0, 38),
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 16, vertical: 8),
-                                  shape: const StadiumBorder(),
+                                  shape: P.squircle(P.rCta),
                                 ),
                                 icon: const Icon(Icons.play_arrow_rounded,
                                     size: 18),
@@ -1572,43 +1678,34 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
                       final s = seasons[i];
                       final active = s.season == _season;
                       final sp = seasonProgressMap[s.season] ?? 0;
-                      return GestureDetector(
+                      return AppGlassPill(
                         onTap: () => setState(() => _season = s.season),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: active
-                                ? P.primaryContainer
-                                : P.surfaceAlt,
-                            borderRadius: BorderRadius.circular(P.rCta),
-                          ),
-                          child: Row(
-                            children: [
-                              Text(
-                                '第 ${s.season} 季',
-                                style: t(13,
-                                    w: active
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: active
-                                        ? P.onPrimaryContainer
-                                        : P.ink2),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                sp >= 0.95
-                                    ? '✓'
-                                    : '${s.episodes.length}',
-                                style: t(11,
-                                    w: FontWeight.w600,
-                                    color: active
-                                        ? P.onPrimaryContainer
-                                            .withValues(alpha: 0.7)
-                                        : P.ink3),
-                              ),
-                            ],
-                          ),
+                        preset: active
+                            ? AppGlassPreset.tinted
+                            : AppGlassPreset.pill,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 0),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '第 ${s.season} 季',
+                              style: t(13,
+                                  w: active
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: active ? P.onPrimary : P.ink2),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              sp >= 0.95 ? '✓' : '${s.episodes.length}',
+                              style: t(11,
+                                  w: FontWeight.w600,
+                                  color: active
+                                      ? P.onPrimary.withValues(alpha: 0.78)
+                                      : P.ink3),
+                            ),
+                          ],
                         ),
                       );
                     },
@@ -1703,9 +1800,10 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
 
     return Material(
       color: cellBg,
-      borderRadius: BorderRadius.circular(12),
+      shape: P.squircle(P.rChip),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
+        customBorder: P.squircle(P.rChip),
         onTap: () => _play(context, e, e.quarkPath.split('/').last),
         onLongPress: () => _episodeMenu(e, e.quarkPath.split('/').last),
         child: Stack(
@@ -1777,26 +1875,30 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
       padding: const EdgeInsets.only(bottom: 8),
       child: Material(
         color: rowBg,
-        borderRadius: BorderRadius.circular(14),
+        shape: P.squircle(P.rTile),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
+          customBorder: P.squircle(P.rTile),
           onTap: () => _play(context, e, name),
           onLongPress: () => _episodeMenu(e, name),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
             child: Row(
               children: [
-                Container(
-                  width: group.seasonCount > 1 ? 36 : 46,
-                  height: 28,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
+                DecoratedBox(
+                  decoration: ShapeDecoration(
                     color: badgeBg,
-                    borderRadius: BorderRadius.circular(8),
+                    shape: P.squircle(9),
                   ),
-                  child: Text(
-                    label,
-                    style: t(11, w: FontWeight.w700, color: badgeFg),
+                  child: SizedBox(
+                    width: group.seasonCount > 1 ? 36 : 46,
+                    height: 28,
+                    child: Center(
+                      child: Text(
+                        label,
+                        style: t(11, w: FontWeight.w700, color: badgeFg),
+                      ),
+                    ),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -1877,28 +1979,48 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
   Future<void> _deleteThisSeries() async {
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: P.bg,
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(P.rCard)),
-        title: Text('删除「${group.meta.title}」？', style: T2.cardTitle),
-        content: Text(
-          '会删除这部剧和它的 ${group.count} 集绑定。\n\n'
-          '网盘里的文件不会被删，只是从片库移除。',
-          style: t(12.5, color: P.ink2),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        child: AppGlassDialogSurface(
+          radius: P.rCardLg,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('删除「${group.meta.title}」？', style: T2.title2),
+              const SizedBox(height: 10),
+              Text(
+                '会删除这部剧和它的 ${group.count} 集绑定。\n\n'
+                '网盘里的文件不会被删，只是从片库移除。',
+                style: T2.footnote.copyWith(color: P.ink2, height: 1.5),
+              ),
+              const SizedBox(height: 20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: Text('取消',
+                        style: T2.subheadline.copyWith(color: P.ink2)),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: P.destructive,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(0, 42),
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                    ),
+                    child: const Text('删除'),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text('取消', style: t(13, color: P.ink3)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('删除',
-                style: t(13, w: FontWeight.w700,
-                    color: const Color(0xFF8B1A1A))),
-          ),
-        ],
       ),
     );
     if (ok != true || !mounted) return;
@@ -1918,71 +2040,79 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
     final action = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: P.bg,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 38,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: P.line,
-                  borderRadius: BorderRadius.circular(999),
+      isScrollControlled: true,
+      builder: (ctx) => Material(
+        color: P.surface,
+        shape: P.squircleTop(P.rSheet),
+        clipBehavior: Clip.antiAlias,
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: P.line,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
                 ),
-              ),
+                const SizedBox(height: 14),
+                Text(
+                  e.title.trim().isEmpty
+                      ? (e.episode > 0 ? '第 ${e.episode} 集' : fileName)
+                      : e.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: T2.cardTitle,
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'S${e.season.toString().padLeft(2, '0')}E${e.episode.toString().padLeft(2, '0')} · ${e.quarkPath}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: T2.caption,
+                ),
+                const SizedBox(height: 16),
+                _menuItem(ctx, 'edit', Icons.tune, '修改季集号 / 标题'),
+                _menuItem(ctx, 'archive', Icons.forum_outlined, '查看本集弹幕 / 聊天归档'),
+                if (canQuarkCache && cacheProg != null)
+                  _menuItem(ctx, 'cache_cancel', Icons.cancel_outlined,
+                      '取消缓存（${(cacheProg * 100).round()}%）')
+                else if (canQuarkCache && cached)
+                  _menuItem(ctx, 'cache_delete', Icons.delete_sweep_outlined,
+                      '删除本地离线缓存',
+                      danger: true)
+                else if (canQuarkCache)
+                  _menuItem(
+                      ctx,
+                      'cache_download',
+                      Icons.download_for_offline_outlined,
+                      '缓存本集到本地（离线/零缓冲）'),
+                _menuItem(
+                  ctx,
+                  'watched_toggle',
+                  e.isWatched ? Icons.remove_done : Icons.done_all,
+                  e.isWatched ? '标记为未看' : '标记为已看完',
+                ),
+                _menuItem(ctx, 'retitle', Icons.cleaning_services_outlined,
+                    '按文件名重洗所有集标题'),
+                _menuItem(ctx, 'normalize_season', Icons.merge_type,
+                    '按文件夹归一季号（一部剧一季）'),
+                _menuItem(ctx, 'renumber', Icons.format_list_numbered,
+                    '按文件夹重编集号（修重复的第一集）'),
+                _menuItem(ctx, 'diagnose', Icons.bug_report_outlined, '诊断集号重复'),
+                _menuItem(ctx, 'remove', Icons.link_off, '从这部剧里移除',
+                    danger: true),
+              ],
             ),
-            const SizedBox(height: 14),
-            Text(
-              e.title.trim().isEmpty
-                  ? (e.episode > 0 ? '第 ${e.episode} 集' : fileName)
-                  : e.title,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: T2.cardTitle,
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'S${e.season.toString().padLeft(2, '0')}E${e.episode.toString().padLeft(2, '0')} · ${e.quarkPath}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: T2.caption,
-            ),
-            const SizedBox(height: 16),
-            _menuItem(ctx, 'edit', Icons.tune, '修改季集号 / 标题'),
-            _menuItem(ctx, 'archive', Icons.forum_outlined, '查看本集弹幕 / 聊天归档'),
-            if (canQuarkCache && cacheProg != null)
-              _menuItem(ctx, 'cache_cancel', Icons.cancel_outlined,
-                  '取消缓存（${(cacheProg * 100).round()}%）')
-            else if (canQuarkCache && cached)
-              _menuItem(ctx, 'cache_delete', Icons.delete_sweep_outlined,
-                  '删除本地离线缓存',
-                  danger: true)
-            else if (canQuarkCache)
-              _menuItem(ctx, 'cache_download', Icons.download_for_offline_outlined,
-                  '缓存本集到本地（离线/零缓冲）'),
-            _menuItem(
-              ctx,
-              'watched_toggle',
-              e.isWatched ? Icons.remove_done : Icons.done_all,
-              e.isWatched ? '标记为未看' : '标记为已看完',
-            ),
-            _menuItem(ctx, 'retitle', Icons.cleaning_services_outlined,
-                '按文件名重洗所有集标题'),
-            _menuItem(ctx, 'normalize_season', Icons.merge_type,
-                '按文件夹归一季号（一部剧一季）'),
-            _menuItem(ctx, 'renumber', Icons.format_list_numbered,
-                '按文件夹重编集号（修重复的第一集）'),
-            _menuItem(ctx, 'diagnose', Icons.bug_report_outlined, '诊断集号重复'),
-            _menuItem(ctx, 'remove', Icons.link_off, '从这部剧里移除',
-                danger: true),
-          ],
+          ),
         ),
       ),
     );
@@ -2064,24 +2194,38 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
       if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: P.surface,
-          title: Text('集号诊断', style: T2.cardTitle),
-          content: SizedBox(
-            width: double.maxFinite,
-            child: list.isEmpty
-                ? Text('没有重复集号', style: T2.caption)
-                : SingleChildScrollView(
-                    child: Text(list.join('\n\n'),
-                        style: t(12, color: P.ink, height: 1.5)),
+        builder: (ctx) => Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
+          insetPadding:
+              const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+          child: AppGlassDialogSurface(
+            radius: P.rCardLg,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('集号诊断', style: T2.title2),
+                const SizedBox(height: 10),
+                Flexible(
+                  child: list.isEmpty
+                      ? Text('没有重复集号', style: T2.caption)
+                      : SingleChildScrollView(
+                          child: Text(list.join('\n\n'),
+                              style: t(12, color: P.ink, height: 1.5)),
+                        ),
+                ),
+                const SizedBox(height: 16),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: Text('关闭', style: t(14, color: P.primary)),
                   ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text('关闭', style: t(14, color: P.primary)),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       );
     } else if (action == 'remove') {
@@ -2094,26 +2238,20 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
 
   Widget _menuItem(BuildContext ctx, String value, IconData icon, String label,
       {bool danger = false}) {
-    final color = danger ? const Color(0xFFBA1A1A) : P.ink;
+    final color = danger ? P.destructive : P.ink;
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
+      child: AppSquircleCard(
+        radius: P.rTile,
+        color: P.surfaceHigh,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         onTap: () => Navigator.pop(ctx, value),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
-          decoration: BoxDecoration(
-            color: P.surface,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Row(
-            children: [
-              Icon(icon, size: 18, color: color),
-              const SizedBox(width: 10),
-              Text(label,
-                  style: t(14, w: FontWeight.w600, color: color)),
-            ],
-          ),
+        child: Row(
+          children: [
+            Icon(icon, size: 18, color: color),
+            const SizedBox(width: 10),
+            Text(label, style: t(14, w: FontWeight.w600, color: color)),
+          ],
         ),
       ),
     );
@@ -2131,72 +2269,66 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-        child: Container(
-          decoration: BoxDecoration(
-            color: P.bg,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-          ),
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: P.line,
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text('编辑这一集', style: T2.cardTitle),
-              const SizedBox(height: 14),
-              Row(
+        child: Material(
+          color: P.surface,
+          shape: P.squircleTop(P.rSheet),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                      child: _field(seasonCtrl, '季',
-                          keyboard: TextInputType.number)),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: _field(episodeCtrl, '集',
-                          keyboard: TextInputType.number)),
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: P.line,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Text('编辑这一集', style: T2.cardTitle),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                          child: _field(seasonCtrl, '季',
+                              keyboard: TextInputType.number)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                          child: _field(episodeCtrl, '集',
+                              keyboard: TextInputType.number)),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  _field(titleCtrl, '这一集的标题'),
+                  const SizedBox(height: 16),
+                  PillButton(
+                    expand: true,
+                    height: 48,
+                    label: '保存',
+                    onTap: () async {
+                      await LibraryStore.I.bindEpisode(
+                        quarkPath: e.quarkPath,
+                        seriesId: e.seriesId,
+                        season:
+                            int.tryParse(seasonCtrl.text.trim()) ?? e.season,
+                        episode:
+                            int.tryParse(episodeCtrl.text.trim()) ?? e.episode,
+                        title: titleCtrl.text.trim(),
+                        durationSeconds: e.durationSeconds,
+                      );
+                      if (ctx.mounted) Navigator.pop(ctx, true);
+                    },
+                  ),
                 ],
               ),
-              const SizedBox(height: 10),
-              _field(titleCtrl, '这一集的标题'),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: Pressable(
-                  onTap: () async {
-                    await LibraryStore.I.bindEpisode(
-                      quarkPath: e.quarkPath,
-                      seriesId: e.seriesId,
-                      season: int.tryParse(seasonCtrl.text.trim()) ?? e.season,
-                      episode:
-                          int.tryParse(episodeCtrl.text.trim()) ?? e.episode,
-                      title: titleCtrl.text.trim(),
-                      durationSeconds: e.durationSeconds,
-                    );
-                    if (ctx.mounted) Navigator.pop(ctx, true);
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    decoration: BoxDecoration(
-                      color: P.primary,
-                      borderRadius: BorderRadius.circular(P.rCard),
-                    ),
-                    child: Center(
-                      child: Text('保存',
-                          style: t(14, w: FontWeight.w700, color: Colors.white)),
-                    ),
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -2318,259 +2450,252 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
       backgroundColor: Colors.transparent,
       builder: (ctx) => Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
-        child: Container(
-          decoration: BoxDecoration(
-            color: P.surface,
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(P.rSheet)),
-          ),
-          padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
-          child: StatefulBuilder(
-            builder: (ctx2, setSheet) {
-              return SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 38,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: P.line,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    Text('编辑剧信息', style: T2.cardTitle),
-                    const SizedBox(height: 14),
-                    _field(titleCtrl, '剧名'),
-                    const SizedBox(height: 10),
-                    Row(
+        child: Material(
+          color: P.surface,
+          shape: P.squircleTop(P.rSheet),
+          clipBehavior: Clip.antiAlias,
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+              child: StatefulBuilder(
+                builder: (ctx2, setSheet) {
+                  return SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(child: _field(yearCtrl, '年份')),
-                        const SizedBox(width: 10),
-                        Expanded(child: _field(posterCtrl, '海报 URL')),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    _field(overviewCtrl, '简介', maxLines: 3),
-                    const SizedBox(height: 12),
-                    Text('标签',
-                        style: t(12.5, w: FontWeight.w600, color: P.ink2)),
-                    const SizedBox(height: 8),
-                    if (editedTags.isNotEmpty) ...[
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          for (final tg in editedTags)
-                            Material(
-                              color: P.primaryContainer,
-                              shape: const StadiumBorder(),
-                              clipBehavior: Clip.antiAlias,
-                              child: InkWell(
-                                onTap: () =>
-                                    setSheet(() => editedTags.remove(tg)),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 5),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(tg,
-                                          style: t(12,
-                                              w: FontWeight.w600,
-                                              color: P.onPrimaryContainer)),
-                                      const SizedBox(width: 4),
-                                      Icon(Icons.close,
-                                          size: 13,
-                                          color: P.onPrimaryContainer),
-                                    ],
-                                  ),
-                                ),
-                              ),
+                        Center(
+                          child: Container(
+                            width: 38,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: P.line,
+                              borderRadius: BorderRadius.circular(999),
                             ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    Row(
-                      children: [
-                        Expanded(
-                            child: _field(tagCtrl, '自定义标签（如 下饭 / 二刷）')),
-                        const SizedBox(width: 8),
-                        FilledButton.tonal(
-                          onPressed: () => setSheet(addTagsFromInput),
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size(0, 42),
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 14),
-                            shape: const StadiumBorder(),
                           ),
-                          child: const Text('添加'),
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final tg in presetTags)
-                          Builder(builder: (_) {
-                            final active = editedTags.contains(tg);
-                            return Material(
-                              color: active
-                                  ? P.primaryContainer
-                                  : P.surfaceHigh,
-                              shape: const StadiumBorder(),
-                              clipBehavior: Clip.antiAlias,
-                              child: InkWell(
-                                onTap: () => setSheet(() {
-                                  if (active) {
-                                    editedTags.remove(tg);
-                                  } else {
-                                    editedTags.add(tg);
-                                  }
-                                }),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 10, vertical: 5),
-                                  child: Text(
-                                    tg,
-                                    style: t(
-                                      11.5,
-                                      w: active
-                                          ? FontWeight.w700
-                                          : FontWeight.w500,
-                                      color: active
-                                          ? P.onPrimaryContainer
-                                          : P.ink2,
+                        const SizedBox(height: 14),
+                        Text('编辑剧信息', style: T2.cardTitle),
+                        const SizedBox(height: 14),
+                        _field(titleCtrl, '剧名'),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(child: _field(yearCtrl, '年份')),
+                            const SizedBox(width: 10),
+                            Expanded(child: _field(posterCtrl, '海报 URL')),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        _field(overviewCtrl, '简介', maxLines: 3),
+                        const SizedBox(height: 12),
+                        Text('标签',
+                            style: t(12.5, w: FontWeight.w600, color: P.ink2)),
+                        const SizedBox(height: 8),
+                        if (editedTags.isNotEmpty) ...[
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final tg in editedTags)
+                                Material(
+                                  color: P.primaryContainer,
+                                  shape: P.squircle(P.rCta),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    customBorder: P.squircle(P.rCta),
+                                    onTap: () =>
+                                        setSheet(() => editedTags.remove(tg)),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10, vertical: 5),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(tg,
+                                              style: t(12,
+                                                  w: FontWeight.w600,
+                                                  color: P.onPrimaryContainer)),
+                                          const SizedBox(width: 4),
+                                          Icon(Icons.close,
+                                              size: 13,
+                                              color: P.onPrimaryContainer),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            );
-                          }),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-
-                    // 重新刮削
-                    Pressable(
-                      onTap: scraping
-                          ? null
-                          : () async {
-                              final kw = titleCtrl.text.trim();
-                              if (kw.isEmpty) {
-                                showToast(context, '先填剧名再刮削');
-                                return;
-                              }
-                              setSheet(() {
-                                scraping = true;
-                                scrapeMsg = '正在搜索…';
-                              });
-                              final list = await Scraper.searchAll(kw);
-                              if (!mounted) return;
-                              setSheet(() {
-                                scraping = false;
-                                if (list.isEmpty) {
-                                  scrapeMsg = '没搜到结果';
-                                } else {
-                                  scrapeMsg = '搜到 ${list.length} 条，点选替换';
-                                }
-                              });
-                              if (list.isNotEmpty && mounted) {
-                                _pickScrape(list, (r) {
-                                  setSheet(() {
-                                    if (r.posterUrl.isNotEmpty) {
-                                      posterCtrl.text = r.posterUrl;
-                                    }
-                                    if (r.overview.isNotEmpty) {
-                                      overviewCtrl.text = r.overview;
-                                    }
-                                    if (r.year.isNotEmpty) {
-                                      yearCtrl.text = r.year;
-                                    }
-                                    if (r.title.isNotEmpty) {
-                                      titleCtrl.text = r.title;
-                                    }
-                                    scrapeMsg =
-                                        '已选《${r.title}》(${r.source == 'bangumi' ? 'Bangumi' : '豆瓣'})';
-                                  });
-                                });
-                              }
-                            },
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 11),
-                        decoration: BoxDecoration(
-                          color: P.surfaceAlt,
-                          borderRadius: BorderRadius.circular(P.rCard),
-                        ),
-                        child: Row(
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                        Row(
                           children: [
-                            if (scraping)
-                              SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: P.primary),
-                              )
-                            else
-                              Icon(Icons.auto_awesome,
-                                  size: 15, color: P.primary),
-                            const SizedBox(width: 8),
                             Expanded(
-                              child: Text(
-                                scrapeMsg.isEmpty ? '联网刮削（豆瓣 + Bangumi）' : scrapeMsg,
-                                style: t(12.5,
-                                    w: FontWeight.w600,
-                                    color: scrapeMsg.isEmpty
-                                        ? P.ink2
-                                        : P.primary),
+                                child: _field(tagCtrl, '自定义标签（如 下饭 / 二刷）')),
+                            const SizedBox(width: 8),
+                            FilledButton.tonal(
+                              onPressed: () => setSheet(addTagsFromInput),
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(0, 42),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 14),
+                                shape: P.squircle(P.rCta),
                               ),
+                              child: const Text('添加'),
                             ),
                           ],
                         ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        onPressed: () async {
-                          final nextTitle = titleCtrl.text.trim();
-                          if (nextTitle.isEmpty) {
-                            showToast(context, '剧名不能为空');
-                            return;
-                          }
-                          addTagsFromInput();
-                          final newId = await LibraryStore.I.updateSeriesInfo(
-                            group.meta.id,
-                            title: nextTitle,
-                            year: yearCtrl.text.trim(),
-                            posterUrl: posterCtrl.text.trim(),
-                            overview: overviewCtrl.text.trim(),
-                            tags: editedTags,
-                          );
-                          // id 可能变了（改了剧名/年份），记录下来供 _refresh 用
-                          _currentId = newId;
-                          if (ctx.mounted) Navigator.pop(ctx, true);
-                        },
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(double.infinity, 48),
-                          shape: const StadiumBorder(),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final tg in presetTags)
+                              Builder(builder: (_) {
+                                final active = editedTags.contains(tg);
+                                return Material(
+                                  color: active
+                                      ? P.primaryContainer
+                                      : P.surfaceHigh,
+                                  shape: P.squircle(P.rCta),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    customBorder: P.squircle(P.rCta),
+                                    onTap: () => setSheet(() {
+                                      if (active) {
+                                        editedTags.remove(tg);
+                                      } else {
+                                        editedTags.add(tg);
+                                      }
+                                    }),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10, vertical: 5),
+                                      child: Text(
+                                        tg,
+                                        style: t(
+                                          11.5,
+                                          w: active
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: active
+                                              ? P.onPrimaryContainer
+                                              : P.ink2,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }),
+                          ],
                         ),
-                        child: const Text('保存'),
-                      ),
+                        const SizedBox(height: 12),
+
+                        // 重新刮削
+                        AppSquircleCard(
+                          radius: P.rBlock,
+                          color: P.surfaceHigh,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 12),
+                          onTap: scraping
+                              ? null
+                              : () async {
+                                  final kw = titleCtrl.text.trim();
+                                  if (kw.isEmpty) {
+                                    showToast(context, '先填剧名再刮削');
+                                    return;
+                                  }
+                                  setSheet(() {
+                                    scraping = true;
+                                    scrapeMsg = '正在搜索…';
+                                  });
+                                  final list = await Scraper.searchAll(kw);
+                                  if (!mounted) return;
+                                  setSheet(() {
+                                    scraping = false;
+                                    if (list.isEmpty) {
+                                      scrapeMsg = '没搜到结果';
+                                    } else {
+                                      scrapeMsg = '搜到 ${list.length} 条，点选替换';
+                                    }
+                                  });
+                                  if (list.isNotEmpty && mounted) {
+                                    _pickScrape(list, (r) {
+                                      setSheet(() {
+                                        if (r.posterUrl.isNotEmpty) {
+                                          posterCtrl.text = r.posterUrl;
+                                        }
+                                        if (r.overview.isNotEmpty) {
+                                          overviewCtrl.text = r.overview;
+                                        }
+                                        if (r.year.isNotEmpty) {
+                                          yearCtrl.text = r.year;
+                                        }
+                                        if (r.title.isNotEmpty) {
+                                          titleCtrl.text = r.title;
+                                        }
+                                        scrapeMsg =
+                                            '已选《${r.title}》(${r.source == 'bangumi' ? 'Bangumi' : '豆瓣'})';
+                                      });
+                                    });
+                                  }
+                                },
+                          child: Row(
+                            children: [
+                              if (scraping)
+                                const LoadingDot(size: 14, stroke: 2)
+                              else
+                                Icon(Icons.auto_awesome,
+                                    size: 15, color: P.primary),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  scrapeMsg.isEmpty
+                                      ? '联网刮削（豆瓣 + Bangumi）'
+                                      : scrapeMsg,
+                                  style: t(12.5,
+                                      w: FontWeight.w600,
+                                      color: scrapeMsg.isEmpty
+                                          ? P.ink2
+                                          : P.primary),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                        PillButton(
+                          expand: true,
+                          height: 48,
+                          label: '保存',
+                          onTap: () async {
+                            final nextTitle = titleCtrl.text.trim();
+                            if (nextTitle.isEmpty) {
+                              showToast(context, '剧名不能为空');
+                              return;
+                            }
+                            addTagsFromInput();
+                            final newId = await LibraryStore.I.updateSeriesInfo(
+                              group.meta.id,
+                              title: nextTitle,
+                              year: yearCtrl.text.trim(),
+                              posterUrl: posterCtrl.text.trim(),
+                              overview: overviewCtrl.text.trim(),
+                              tags: editedTags,
+                            );
+                            // id 可能变了（改了剧名/年份），记录下来供 _refresh 用
+                            _currentId = newId;
+                            if (ctx.mounted) Navigator.pop(ctx, true);
+                          },
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              );
-            },
+                  );
+                },
+              ),
+            ),
           ),
         ),
       ),
@@ -2595,110 +2720,111 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: P.bg,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 38,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: P.line,
-                  borderRadius: BorderRadius.circular(999),
+      builder: (ctx) => Material(
+        color: P.surface,
+        shape: P.squircleTop(P.rSheet),
+        clipBehavior: Clip.antiAlias,
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: P.line,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            const SizedBox(height: 14),
-            Text('选择匹配的条目', style: T2.cardTitle),
-            const SizedBox(height: 10),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: list.length,
-                itemBuilder: (_, i) {
-                  final r = list[i];
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        onPick(r);
-                      },
-                      child: Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: P.surface,
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          children: [
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(6),
-                              child: Container(
-                                width: 40,
-                                height: 58,
-                                color: P.surfaceAlt,
-                                child: r.posterUrl.isEmpty
-                                    ? Icon(Icons.movie_outlined,
-                                        size: 18, color: P.ink3)
-                                    : _Poster(
-                                        url: r.posterUrl,
-                                        fallbackText: r.title,
-                                        fallbackSize: 16,
-                                      ),
+                const SizedBox(height: 14),
+                Text('选择匹配的条目', style: T2.cardTitle),
+                const SizedBox(height: 10),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: list.length,
+                    itemBuilder: (_, i) {
+                      final r = list[i];
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: AppSquircleCard(
+                          radius: P.rTile,
+                          color: P.surfaceHigh,
+                          padding: const EdgeInsets.all(10),
+                          onTap: () {
+                            Navigator.pop(ctx);
+                            onPick(r);
+                          },
+                          child: Row(
+                            children: [
+                              ClipPath(
+                                clipper: ShapeBorderClipper(
+                                    shape: P.squircle(10)),
+                                child: Container(
+                                  width: 40,
+                                  height: 58,
+                                  color: P.surfaceAlt,
+                                  child: r.posterUrl.isEmpty
+                                      ? Icon(Icons.movie_outlined,
+                                          size: 18, color: P.ink3)
+                                      : _Poster(
+                                          url: r.posterUrl,
+                                          fallbackText: r.title,
+                                          fallbackSize: 16,
+                                        ),
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    r.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: t(13.5,
-                                        w: FontWeight.w700, color: P.ink),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    [
-                                      r.source == 'bangumi'
-                                          ? 'Bangumi'
-                                          : '豆瓣',
-                                      if (r.year.isNotEmpty) r.year,
-                                    ].join(' · '),
-                                    style: t(11, color: P.ink3),
-                                  ),
-                                  if (r.overview.isNotEmpty) ...[
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      r.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t(13.5,
+                                          w: FontWeight.w700, color: P.ink),
+                                    ),
                                     const SizedBox(height: 3),
                                     Text(
-                                      r.overview,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: t(11, color: P.ink2, height: 1.3),
+                                      [
+                                        r.source == 'bangumi'
+                                            ? 'Bangumi'
+                                            : '豆瓣',
+                                        if (r.year.isNotEmpty) r.year,
+                                      ].join(' · '),
+                                      style: t(11, color: P.ink3),
                                     ),
+                                    if (r.overview.isNotEmpty) ...[
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        r.overview,
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style:
+                                            t(11, color: P.ink2, height: 1.3),
+                                      ),
+                                    ],
                                   ],
-                                ],
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                    ),
-                  );
-                },
-              ),
+                      );
+                    },
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -2710,18 +2836,26 @@ class _SeriesDetailScreenState extends State<_SeriesDetailScreen> {
       controller: c,
       maxLines: maxLines,
       keyboardType: keyboard,
-      style: t(13, color: P.ink),
+      style: t(13.5, color: P.ink),
       decoration: InputDecoration(
         hintText: hint,
-        hintStyle: t(13, color: P.ink3),
+        hintStyle: t(13.5, color: P.ink3),
         isDense: true,
         filled: true,
-        fillColor: P.surfaceAlt,
+        fillColor: P.surfaceHighest,
         contentPadding:
-            const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(P.rField),
           borderSide: BorderSide.none,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(P.rField),
+          borderSide: BorderSide.none,
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(P.rField),
+          borderSide: BorderSide(color: P.primary, width: 1.6),
         ),
       ),
     );

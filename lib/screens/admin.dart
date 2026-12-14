@@ -221,10 +221,11 @@ class _AdminScreenState extends State<AdminScreen> {
         backgroundColor: P.bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        leading: IconButton(
-          onPressed: () => Navigator.of(context).maybePop(),
-          icon: Icon(Icons.arrow_back, size: 22, color: P.ink),
-        ),
+        leading: Center(child: AppGlassButton(
+          onTap: () => Navigator.of(context).maybePop(),
+          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+          icon: Icons.arrow_back_rounded,
+        )),
         title: Text('房间管理', style: T2.titleLarge),
       ),
       body: SafeArea(
@@ -740,21 +741,10 @@ class _AdminScreenState extends State<AdminScreen> {
   }
 
   Widget _card({required String title, required Widget child}) {
-    return Container(
+    return AppGroupedSection(
+      title: title,
       margin: const EdgeInsets.only(bottom: 14),
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(P.rCardLg),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: T2.cardTitle),
-          const SizedBox(height: 12),
-          child,
-        ],
-      ),
+      children: [Padding(padding: const EdgeInsets.all(16), child: child)],
     );
   }
 
@@ -774,7 +764,8 @@ class _AdminScreenState extends State<AdminScreen> {
             ),
           ),
           const SizedBox(width: 8),
-          Switch(
+          AppSwitch(
+            semanticLabel: title,
             value: value,
             onChanged: onChanged,
           ),
@@ -1079,7 +1070,7 @@ Future<bool> _showConfirmDialog(
     context: context,
     builder: (ctx) => AlertDialog(
       backgroundColor: P.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(P.rCardLg)),
+      shape: P.squircle(P.rCardLg),
       title: Text(title, style: T2.cardTitle),
       content: Text(message, style: t(13.5, color: P.ink2, height: 1.45)),
       actions: [
@@ -1240,7 +1231,7 @@ class _AdminClientLogsScreenState extends State<AdminClientLogsScreen> {
       context: context,
       builder: (ctx) => SimpleDialog(
         backgroundColor: P.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(P.rCardLg)),
+        shape: P.squircle(P.rCardLg),
         title: Text('清理旧日志', style: T2.cardTitle),
         children: [
           Padding(
@@ -1369,16 +1360,17 @@ class _AdminClientLogsScreenState extends State<AdminClientLogsScreen> {
         backgroundColor: P.bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        leading: IconButton(
-          onPressed: () => Navigator.of(context).maybePop(),
-          icon: Icon(Icons.arrow_back, size: 22, color: P.ink),
-        ),
+        leading: Center(child: AppGlassButton(
+          onTap: () => Navigator.of(context).maybePop(),
+          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+          icon: Icons.arrow_back_rounded,
+        )),
         title: Text('客户端日志', style: T2.titleLarge),
         actions: [
-          IconButton(
+          AppGlassButton(
             tooltip: '刷新',
-            onPressed: _loading ? null : () => _loadLogs(reset: true),
-            icon: Icon(Icons.refresh_rounded, color: P.ink),
+            onTap: _loading ? null : () => _loadLogs(reset: true),
+            icon: Icons.refresh_rounded, foregroundColor: P.ink,
           ),
         ],
       ),
@@ -1580,13 +1572,8 @@ class _AdminClientLogsScreenState extends State<AdminClientLogsScreen> {
   }
 
   Widget _buildLogCard(Map<String, dynamic> rawItem, _ClientLogMeta meta) {
-    return Container(
+    return AppSquircleCard(
       margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: P.surface,
-        borderRadius: BorderRadius.circular(P.rCardLg),
-      ),
-      clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: () => _openDetail(rawItem),
         child: Padding(
@@ -1832,21 +1819,22 @@ class _AdminClientLogDetailScreenState
         backgroundColor: P.bg,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        leading: IconButton(
-          onPressed: () => Navigator.of(context).maybePop(),
-          icon: Icon(Icons.arrow_back, size: 22, color: P.ink),
-        ),
+        leading: Center(child: AppGlassButton(
+          onTap: () => Navigator.of(context).maybePop(),
+          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+          icon: Icons.arrow_back_rounded,
+        )),
         title: Text('${meta.displayCode} 日志详情', style: T2.titleLarge),
         actions: [
-          IconButton(
+          AppGlassButton(
             tooltip: '一键复制日志',
-            onPressed: _loading ? null : _copyLogText,
-            icon: Icon(Icons.copy_rounded, color: P.ink),
+            onTap: _loading ? null : _copyLogText,
+            icon: Icons.copy_rounded, foregroundColor: P.ink,
           ),
-          IconButton(
+          AppGlassButton(
             tooltip: '删除日志',
-            onPressed: _deleting ? null : _deleteThisLog,
-            icon: Icon(Icons.delete_outline_rounded, color: P.danger),
+            onTap: _deleting ? null : _deleteThisLog,
+            icon: Icons.delete_outline_rounded, foregroundColor: P.danger,
           ),
         ],
       ),

@@ -175,9 +175,8 @@ Future<void> showVideoCallControlSheet(
                     v.localVideoEnabled ? '点击关闭画面（保留语音）' : '打开后可在小窗右下角看到自己',
                     style: t(12, color: D.text3),
                   ),
-                  trailing: Switch(
+                  trailing: AppSwitch(
                     value: v.localVideoEnabled,
-                    activeThumbColor: D.green,
                     onChanged: (next) async {
                       final ok = await v.setLocalVideo(next);
                       if (next &&
@@ -417,20 +416,11 @@ class _VideoCallOverlayState extends State<VideoCallOverlay> {
                     curve: Curves.easeOutCubic,
                     width: _w,
                     height: _h,
-                    decoration: BoxDecoration(
+                    decoration: ShapeDecoration(
                       color: const Color(0xEE141418),
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.18),
-                        width: 0.9,
-                      ),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Colors.black54,
-                          blurRadius: 16,
-                          offset: Offset(0, 6),
-                        ),
-                      ],
+                      shape: P.squircle(P.rCard, side: BorderSide(
+                        color: Colors.white.withValues(alpha: 0.18), width: 0.9)),
+                      shadows: P.cardShadowsE1,
                     ),
                     clipBehavior: Clip.antiAlias,
                     child: Stack(
@@ -540,13 +530,10 @@ class _VideoCallOverlayState extends State<VideoCallOverlay> {
                                 height: widget.landscape
                                     ? (_expanded ? 34 : 26)
                                     : (_expanded ? 54 : 38),
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: Colors.white.withValues(alpha: 0.5),
-                                    width: 1,
-                                  ),
+                                decoration: ShapeDecoration(
                                   color: Colors.black,
+                                  shape: P.squircle(P.rBlock, side: BorderSide(
+                                    color: Colors.white.withValues(alpha: 0.5))),
                                 ),
                                 clipBehavior: Clip.antiAlias,
                                 child: RTCVideoView(
@@ -570,20 +557,9 @@ class _VideoCallOverlayState extends State<VideoCallOverlay> {
                       : curTop + _h + 6,
                   left: isRightSide ? null : _margin,
                   right: isRightSide ? _margin : null,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: const Color(0xF015181F),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.14),
-                        width: 0.75,
-                      ),
-                      boxShadow: const [
-                        BoxShadow(color: Colors.black45, blurRadius: 10),
-                      ],
-                    ),
+                  child: AppGlassPill(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                    tintColor: Colors.black87,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -636,13 +612,9 @@ class _VideoCallOverlayState extends State<VideoCallOverlay> {
     required Color color,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(999),
-      child: Padding(
-        padding: const EdgeInsets.all(6),
-        child: Icon(icon, size: 16, color: color),
-      ),
+    return AppGlassButton(
+      icon: icon, iconSize: 16, size: 30,
+      foregroundColor: color, tintColor: Colors.black54, onTap: onTap,
     );
   }
 }

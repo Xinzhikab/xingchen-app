@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
+import 'package:prism_ui/theme_data.dart' as prism;
 
 import '../app_theme_color.dart';
 import '../session.dart';
@@ -20,6 +21,13 @@ Future<T?> showAdaptivePlayerPanel<T>(
   final size = MediaQuery.sizeOf(context);
   final landscape = size.width > size.height;
   if (!landscape) {
+    final sheetShape = P.squircleTop(
+      P.rSheet,
+      side: BorderSide(
+        color: Colors.white.withValues(alpha: 0.10),
+        width: 0.67,
+      ),
+    );
     return showModalBottomSheet<T>(
       context: context,
       backgroundColor: Colors.transparent,
@@ -29,18 +37,25 @@ Future<T?> showAdaptivePlayerPanel<T>(
         final topPad = MediaQuery.paddingOf(ctx).top;
         final maxH = (MediaQuery.sizeOf(ctx).height - pad - topPad - 48)
             .clamp(220.0, maxPortraitHeight);
-        return Padding(
-          padding: EdgeInsets.only(bottom: pad),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: maxH),
-            child: Container(
-              margin: const EdgeInsets.fromLTRB(10, 0, 10, 0),
-              decoration: BoxDecoration(
-                color: D.card2,
-                borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(24)),
+        return prism.Theme(
+          data: buildPrismTheme(dark: true),
+          child: Padding(
+            padding: EdgeInsets.only(bottom: pad),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxH),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: D.card2,
+                    shape: sheetShape,
+                  ),
+                  child: ClipPath(
+                    clipper: ShapeBorderClipper(shape: sheetShape),
+                    child: SafeArea(top: false, child: builder(ctx)),
+                  ),
+                ),
               ),
-              child: SafeArea(top: false, child: builder(ctx)),
             ),
           ),
         );
@@ -49,6 +64,15 @@ Future<T?> showAdaptivePlayerPanel<T>(
   }
 
   final panelWidth = (size.width * 0.46).clamp(340.0, 460.0);
+  final drawerShape = RoundedSuperellipseBorder(
+    borderRadius: const BorderRadius.horizontal(
+      left: Radius.circular(P.rSheet),
+    ),
+    side: BorderSide(
+      color: Colors.white.withValues(alpha: 0.12),
+      width: 0.67,
+    ),
+  );
   return showGeneralDialog<T>(
     context: context,
     barrierDismissible: true,
@@ -57,31 +81,28 @@ Future<T?> showAdaptivePlayerPanel<T>(
     transitionDuration: const Duration(milliseconds: 220),
     pageBuilder: (ctx, _, _) {
       final pad = MediaQuery.viewInsetsOf(ctx).bottom;
-      return Align(
-        alignment: Alignment.centerRight,
-        child: Padding(
-          padding: EdgeInsets.only(bottom: pad),
-          child: Material(
-            color: Colors.transparent,
-            child: SizedBox(
-              width: panelWidth,
-              height: double.infinity,
-              child: ClipRRect(
-                borderRadius:
-                    const BorderRadius.horizontal(left: Radius.circular(24)),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: const Color(0xE0121216),
-                      borderRadius: const BorderRadius.horizontal(
-                          left: Radius.circular(24)),
-                      border: Border(
-                        left: BorderSide(
-                            color: Colors.white.withValues(alpha: 0.11)),
+      return prism.Theme(
+        data: buildPrismTheme(dark: true),
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+            padding: EdgeInsets.only(bottom: pad),
+            child: Material(
+              color: Colors.transparent,
+              child: SizedBox(
+                width: panelWidth,
+                height: double.infinity,
+                child: ClipPath(
+                  clipper: ShapeBorderClipper(shape: drawerShape),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                    child: DecoratedBox(
+                      decoration: ShapeDecoration(
+                        color: const Color(0xE0121216),
+                        shape: drawerShape,
                       ),
+                      child: SafeArea(left: false, child: builder(ctx)),
                     ),
-                    child: SafeArea(left: false, child: builder(ctx)),
                   ),
                 ),
               ),
@@ -119,18 +140,15 @@ Widget buildPlayerPanelHeader({
     child: Row(
       children: [
         if (onBack != null) ...[
-          Material(
-            color: Colors.white.withValues(alpha: 0.08),
-            shape: const CircleBorder(),
-            clipBehavior: Clip.antiAlias,
-            child: IconButton(
-              onPressed: onBack,
-              icon: const Icon(Icons.arrow_back_rounded, size: 18),
-              color: Colors.white,
-              tooltip: '返回',
-              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
-              padding: EdgeInsets.zero,
-            ),
+          AppGlassButton(
+            onTap: onBack,
+            icon: Icons.arrow_back_rounded,
+            size: 34,
+            iconSize: 18,
+            preset: AppGlassPreset.tinted,
+            tintColor: const Color(0x26FFFFFF),
+            foregroundColor: Colors.white,
+            tooltip: '返回',
           ),
           const SizedBox(width: 10),
         ],
@@ -208,12 +226,17 @@ Widget _offsetChip({
     behavior: HitTestBehavior.opaque,
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
-      decoration: BoxDecoration(
+      decoration: ShapeDecoration(
         color: active ? accent : Colors.white.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(999),
-        border: active
-            ? null
-            : Border.all(color: Colors.white.withValues(alpha: 0.14)),
+        shape: P.squircle(
+          P.rCta,
+          side: active
+              ? BorderSide.none
+              : BorderSide(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  width: 0.8,
+                ),
+        ),
       ),
       child: Text(
         label,
@@ -401,13 +424,15 @@ class _OnlineSubtitleViewState extends State<OnlineSubtitleView> {
                         style: T2.tabular(t(12, color: D.text3))),
                   ),
                 if (widget.onClose != null)
-                  IconButton(
-                    onPressed: widget.onClose,
-                    icon: const Icon(Icons.close_rounded, size: 18),
-                    color: Colors.white70,
-                    constraints:
-                        const BoxConstraints.tightFor(width: 34, height: 34),
-                    padding: EdgeInsets.zero,
+                  AppGlassButton(
+                    onTap: widget.onClose,
+                    icon: Icons.close_rounded,
+                    size: 34,
+                    iconSize: 18,
+                    preset: AppGlassPreset.tinted,
+                    tintColor: const Color(0x24FFFFFF),
+                    foregroundColor: Colors.white70,
+                    tooltip: '关闭',
                   ),
               ],
             ),
@@ -553,97 +578,95 @@ class _OnlineSubtitleViewState extends State<OnlineSubtitleView> {
                           if (durText.isNotEmpty) durText,
                         ].join(' · ');
 
-                        return Material(
+                        return AppSquircleCard(
+                          radius: P.rBlock,
                           color: Colors.white.withValues(alpha: 0.06),
-                          borderRadius: BorderRadius.circular(14),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            onTap: _downloadingId == null
-                                ? () => _pickAndDownload(item)
-                                : null,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 14, vertical: 11),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                          border: BorderSide(
+                            color: Colors.white.withValues(alpha: 0.09),
+                            width: 0.67,
+                          ),
+                          onTap: _downloadingId == null
+                              ? () => _pickAndDownload(item)
+                              : null,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 14, vertical: 11),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      item.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: t(13.5,
+                                          w: FontWeight.w700,
+                                          color: D.text),
+                                    ),
+                                    if (item.fileName != item.title) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        item.fileName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: t(11, color: D.text3),
+                                      ),
+                                    ],
+                                    const SizedBox(height: 5),
+                                    Row(
                                       children: [
-                                        Text(
-                                          item.title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: t(13.5,
-                                              w: FontWeight.w700,
-                                              color: D.text),
-                                        ),
-                                        if (item.fileName != item.title) ...[
-                                          const SizedBox(height: 2),
-                                          Text(
-                                            item.fileName,
+                                        Flexible(
+                                          child: Text(
+                                            meta,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
-                                            style: t(11, color: D.text3),
+                                            style: T2.tabular(t(11,
+                                                w: FontWeight.w600,
+                                                color: accent)),
+                                          ),
+                                        ),
+                                        if (cached) ...[
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding:
+                                                const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 1.5),
+                                            decoration: ShapeDecoration(
+                                              color: accent.withValues(
+                                                  alpha: 0.18),
+                                              shape: P.squircle(6),
+                                            ),
+                                            child: Text('已缓存',
+                                                style: t(10,
+                                                    w: FontWeight.w700,
+                                                    color: accent)),
                                           ),
                                         ],
-                                        const SizedBox(height: 5),
-                                        Row(
-                                          children: [
-                                            Flexible(
-                                              child: Text(
-                                                meta,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: T2.tabular(t(11,
-                                                    w: FontWeight.w600,
-                                                    color: accent)),
-                                              ),
-                                            ),
-                                            if (cached) ...[
-                                              const SizedBox(width: 8),
-                                              Container(
-                                                padding:
-                                                    const EdgeInsets.symmetric(
-                                                        horizontal: 6,
-                                                        vertical: 1.5),
-                                                decoration: BoxDecoration(
-                                                  color: accent.withValues(
-                                                      alpha: 0.18),
-                                                  borderRadius:
-                                                      BorderRadius.circular(6),
-                                                ),
-                                                child: Text('已缓存',
-                                                    style: t(10,
-                                                        w: FontWeight.w700,
-                                                        color: accent)),
-                                              ),
-                                            ],
-                                          ],
-                                        ),
                                       ],
                                     ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  busy
-                                      ? SizedBox(
-                                          width: 22,
-                                          height: 22,
-                                          child: CircularProgressIndicator(
-                                              strokeWidth: 2.2, color: accent),
-                                        )
-                                      : Icon(
-                                          cached
-                                              ? Icons
-                                                  .play_circle_outline_rounded
-                                              : Icons.download_rounded,
-                                          size: 22,
-                                          color: D.text2,
-                                        ),
-                                ],
+                                  ],
+                                ),
                               ),
-                            ),
+                              const SizedBox(width: 10),
+                              busy
+                                  ? SizedBox(
+                                      width: 22,
+                                      height: 22,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2.2, color: accent),
+                                    )
+                                  : Icon(
+                                      cached
+                                          ? Icons
+                                              .play_circle_outline_rounded
+                                          : Icons.download_rounded,
+                                      size: 22,
+                                      color: D.text2,
+                                    ),
+                            ],
                           ),
                         );
                       },
@@ -803,15 +826,19 @@ class _SubtitleSettingsViewState extends State<SubtitleSettingsView> {
                   alignment: Alignment.bottomCenter,
                   padding: EdgeInsets.only(
                       bottom: (_bottomPadding * 0.24).clamp(4.0, 22.0)),
-                  decoration: BoxDecoration(
+                  decoration: ShapeDecoration(
                     gradient: const LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [Color(0xFF171320), Color(0xFF0A080E)],
                     ),
-                    borderRadius: BorderRadius.circular(14),
-                    border:
-                        Border.all(color: Colors.white.withValues(alpha: 0.10)),
+                    shape: P.squircle(
+                      P.rBlock,
+                      side: BorderSide(
+                        color: Colors.white.withValues(alpha: 0.10),
+                        width: 0.67,
+                      ),
+                    ),
                   ),
                   child: Text(
                     '星辰同步影院 · Subtitle Preview',
@@ -1018,7 +1045,6 @@ class _DanmakuSettingsViewState extends State<DanmakuSettingsView> {
 
   @override
   Widget build(BuildContext context) {
-    final accent = AppThemeColor.primary;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1028,13 +1054,15 @@ class _DanmakuSettingsViewState extends State<DanmakuSettingsView> {
           onBack: widget.onBack,
           actions: [
             if (widget.onClose != null)
-              IconButton(
-                onPressed: widget.onClose,
-                icon: const Icon(Icons.close_rounded, size: 18),
-                color: Colors.white70,
-                constraints:
-                    const BoxConstraints.tightFor(width: 34, height: 34),
-                padding: EdgeInsets.zero,
+              AppGlassButton(
+                onTap: widget.onClose,
+                icon: Icons.close_rounded,
+                size: 34,
+                iconSize: 18,
+                preset: AppGlassPreset.tinted,
+                tintColor: const Color(0x24FFFFFF),
+                foregroundColor: Colors.white70,
+                tooltip: '关闭',
               ),
           ],
         ),
@@ -1088,9 +1116,9 @@ class _DanmakuSettingsViewState extends State<DanmakuSettingsView> {
                       child: Text('屏幕下缘避让（不挡字幕）',
                           style: t(13, w: FontWeight.w600, color: D.text)),
                     ),
-                    Switch(
+                    AppSwitch(
                       value: _bottomArea,
-                      activeColor: accent,
+                      semanticLabel: '屏幕下缘避让',
                       onChanged: (v) {
                         setState(() => _bottomArea = v);
                         _save();

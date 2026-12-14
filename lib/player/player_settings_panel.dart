@@ -1,11 +1,13 @@
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
+import 'package:prism_ui/theme_data.dart' as prism;
 
 import '../app_theme_color.dart';
 import '../log.dart';
 import '../subtitle_service.dart';
 import '../theme.dart';
+import '../widgets.dart';
 import 'player_subtitle_sheets.dart';
 import 'video_scale_mode.dart';
 
@@ -416,13 +418,15 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
               subtitle: widget.episodesSummary,
               onBack: () => setState(() => _page = _PanelPage.main),
               actions: [
-                IconButton(
-                  onPressed: widget.onClose,
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  color: Colors.white70,
-                  constraints:
-                      const BoxConstraints.tightFor(width: 34, height: 34),
-                  padding: EdgeInsets.zero,
+                AppGlassButton(
+                  onTap: widget.onClose,
+                  icon: Icons.close_rounded,
+                  size: 34,
+                  iconSize: 18,
+                  preset: AppGlassPreset.tinted,
+                  tintColor: const Color(0x24FFFFFF),
+                  foregroundColor: Colors.white70,
+                  tooltip: '关闭',
                 ),
               ],
             ),
@@ -442,13 +446,15 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
               subtitle: '共 ${widget.audioTracks.length} 条可用音轨',
               onBack: () => setState(() => _page = _PanelPage.main),
               actions: [
-                IconButton(
-                  onPressed: widget.onClose,
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  color: Colors.white70,
-                  constraints:
-                      const BoxConstraints.tightFor(width: 34, height: 34),
-                  padding: EdgeInsets.zero,
+                AppGlassButton(
+                  onTap: widget.onClose,
+                  icon: Icons.close_rounded,
+                  size: 34,
+                  iconSize: 18,
+                  preset: AppGlassPreset.tinted,
+                  tintColor: const Color(0x24FFFFFF),
+                  foregroundColor: Colors.white70,
+                  tooltip: '关闭',
                 ),
               ],
             ),
@@ -460,41 +466,42 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                 itemBuilder: (_, i) {
                   final tr = widget.audioTracks[i];
                   final active = tr.id == widget.currentAudioTrackId;
-                  return Material(
+                  return AppSquircleCard(
+                    radius: P.rBlock,
                     color: active
                         ? accent.withValues(alpha: 0.18)
                         : Colors.white.withValues(alpha: 0.06),
-                    borderRadius: BorderRadius.circular(14),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: () => widget.onSelectAudioTrack?.call(tr.id),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 12),
-                        child: Row(
-                          children: [
-                            Icon(Icons.audiotrack_rounded,
-                                size: 18,
-                                color: active ? accent : Colors.white70),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Text(
-                                tr.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: t(13.5,
-                                    w: active
-                                        ? FontWeight.w700
-                                        : FontWeight.w500,
-                                    color: active ? accent : Colors.white),
-                              ),
-                            ),
-                            if (active)
-                              Icon(Icons.check_rounded,
-                                  size: 18, color: accent),
-                          ],
+                    border: BorderSide(
+                      color: active
+                          ? accent.withValues(alpha: 0.45)
+                          : Colors.white.withValues(alpha: 0.09),
+                      width: 0.67,
+                    ),
+                    onTap: () => widget.onSelectAudioTrack?.call(tr.id),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
+                    child: Row(
+                      children: [
+                        Icon(Icons.audiotrack_rounded,
+                            size: 18,
+                            color: active ? accent : Colors.white70),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            tr.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t(13.5,
+                                w: active
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: active ? accent : Colors.white),
+                          ),
                         ),
-                      ),
+                        if (active)
+                          Icon(Icons.check_rounded,
+                              size: 18, color: accent),
+                      ],
                     ),
                   );
                 },
@@ -540,66 +547,73 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
         );
     }
 
-    return Stack(
-      children: [
-        // 遮罩：点一下关闭
-        Positioned.fill(
-          child: GestureDetector(
-            onTap: widget.onClose,
-            behavior: HitTestBehavior.opaque,
-            child: Container(color: Colors.black54),
+    final drawerShape = RoundedSuperellipseBorder(
+      borderRadius: const BorderRadius.horizontal(
+        left: Radius.circular(P.rSheet),
+      ),
+      side: BorderSide(
+        color: Colors.white.withValues(alpha: 0.12),
+        width: 0.67,
+      ),
+    );
+
+    return prism.Theme(
+      data: buildPrismTheme(dark: true),
+      child: Stack(
+        children: [
+          // 遮罩：点一下关闭
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: widget.onClose,
+              behavior: HitTestBehavior.opaque,
+              child: Container(color: Colors.black54),
+            ),
           ),
-        ),
-        AnimatedPositioned(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          top: 0,
-          right: 0,
-          bottom: pad,
-          width: panelWidth,
-          child: ClipRRect(
-            borderRadius:
-                const BorderRadius.horizontal(left: Radius.circular(24)),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: Container(
-                decoration: BoxDecoration(
-                  color: const Color(0xDC121216),
-                  borderRadius:
-                      const BorderRadius.horizontal(left: Radius.circular(24)),
-                  border: Border(
-                    left: BorderSide(
-                        color: Colors.white.withValues(alpha: 0.11)),
+          AnimatedPositioned(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            top: 0,
+            right: 0,
+            bottom: pad,
+            width: panelWidth,
+            child: ClipPath(
+              clipper: ShapeBorderClipper(shape: drawerShape),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: DecoratedBox(
+                  decoration: ShapeDecoration(
+                    color: const Color(0xDC121216),
+                    shape: drawerShape,
                   ),
-                ),
-                child: SafeArea(
-                  left: false,
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 180),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    child: currentBody,
+                  child: SafeArea(
+                    left: false,
+                    child: AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 180),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      child: currentBody,
+                    ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
   Widget _header(BuildContext context, Color accent) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 10, 8),
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 8),
       child: Row(
         children: [
           Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
+            width: 32,
+            height: 32,
+            decoration: ShapeDecoration(
               color: accent.withValues(alpha: 0.18),
-              borderRadius: BorderRadius.circular(10),
+              shape: P.squircle(11),
             ),
             child: Icon(Icons.tune_rounded, size: 17, color: accent),
           ),
@@ -607,18 +621,15 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
           Text('播放设置',
               style: t(16, w: FontWeight.w800, color: Colors.white)),
           const Spacer(),
-          Material(
-            color: Colors.white.withValues(alpha: 0.08),
-            shape: const CircleBorder(),
-            clipBehavior: Clip.antiAlias,
-            child: IconButton(
-              onPressed: widget.onClose,
-              icon: const Icon(Icons.close_rounded, size: 18),
-              color: Colors.white70,
-              tooltip: '关闭',
-              constraints: const BoxConstraints.tightFor(width: 34, height: 34),
-              padding: EdgeInsets.zero,
-            ),
+          AppGlassButton(
+            onTap: widget.onClose,
+            icon: Icons.close_rounded,
+            size: 34,
+            iconSize: 18,
+            preset: AppGlassPreset.tinted,
+            tintColor: const Color(0x24FFFFFF),
+            foregroundColor: Colors.white70,
+            tooltip: '关闭',
           ),
         ],
       ),
@@ -627,35 +638,35 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
 
   Widget _section(String title) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 2, 4, 7),
+      padding: const EdgeInsets.fromLTRB(6, 2, 6, 7),
       child: Text(
         title,
         style: t(11.5,
             w: FontWeight.w700,
-            color: Colors.white.withValues(alpha: 0.52),
+            color: Colors.white.withValues(alpha: 0.54),
             ls: 0.4),
       ),
     );
   }
 
   Widget _groupCard(List<Widget> children) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+    return AppSquircleCard(
+      radius: P.rCard,
+      color: Colors.white.withValues(alpha: 0.06),
+      border: BorderSide(
+        color: Colors.white.withValues(alpha: 0.09),
+        width: 0.67,
       ),
-      clipBehavior: Clip.antiAlias,
       child: Column(
         children: [
           for (var i = 0; i < children.length; i++) ...[
             if (i > 0)
               Divider(
-                height: 1,
-                thickness: 1,
+                height: 0.67,
+                thickness: 0.67,
                 indent: 44,
                 endIndent: 12,
-                color: Colors.white.withValues(alpha: 0.07),
+                color: Colors.white.withValues(alpha: 0.08),
               ),
             children[i],
           ],
@@ -664,7 +675,7 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     );
   }
 
-  /// 画面尺寸：五档胶囊按钮 + 当前档说明
+  /// 画面尺寸：五档超椭圆胶囊按钮 + 当前档说明
   Widget _scaleGrid(BuildContext context, Color accent) {
     return Padding(
       padding: const EdgeInsets.all(12),
@@ -685,17 +696,20 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
                     duration: const Duration(milliseconds: 160),
                     padding: const EdgeInsets.symmetric(
                         horizontal: 13, vertical: 7),
-                    decoration: BoxDecoration(
+                    decoration: ShapeDecoration(
                       color: widget.scaleMode == m
                           ? accent
                           : Colors.white.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: widget.scaleMode == m
-                            ? accent
-                            : Colors.white.withValues(alpha: 0.14),
+                      shape: P.squircle(
+                        P.rCta,
+                        side: BorderSide(
+                          color: widget.scaleMode == m
+                              ? accent
+                              : Colors.white.withValues(alpha: 0.14),
+                          width: 0.8,
+                        ),
                       ),
-                      boxShadow: widget.scaleMode == m
+                      shadows: widget.scaleMode == m
                           ? [
                               BoxShadow(
                                 color: accent.withValues(alpha: 0.36),
@@ -796,11 +810,10 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
               child: Text(label,
                   style: t(13, w: FontWeight.w600, color: Colors.white)),
             ),
-            Switch(
+            AppSwitch(
               value: value,
               onChanged: (_) => onToggle(),
-              activeThumbColor: accent,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              semanticLabel: label,
             ),
           ],
         ),

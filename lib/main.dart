@@ -5,6 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:prism_ui/banner.dart' as prism;
+import 'package:prism_ui/liquid_glass.dart' as prism;
+import 'package:prism_ui/measure.dart' as prism;
+import 'package:prism_ui/theme_cross_fade.dart' as prism;
+import 'package:prism_ui/theme_data.dart' as prism;
 
 import 'library_meta.dart';
 import 'log.dart';
@@ -87,11 +92,13 @@ Future<void> main() async {
     }());
   }
 
-  // 状态栏样式交给 SyncWatchApp 里的 AnnotatedRegion 管理：
-  // 那里会跟着夜间模式切换图标明暗，这里只在首帧前给一个安全的初值。
+  // 状态栏与系统导航栏采用透明边缘到边缘底色（适配悬浮玻璃 Dock），
+  // 图标明暗交给 SyncWatchApp 里的 AnnotatedRegion 随夜间模式动态切换。
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
     statusBarIconBrightness: Brightness.dark,
+    systemNavigationBarColor: Colors.transparent,
+    systemNavigationBarContrastEnforced: false,
     systemNavigationBarIconBrightness: Brightness.dark,
   ));
   runApp(const SyncWatchApp());
@@ -111,17 +118,13 @@ class SyncWatchApp extends StatelessWidget {
         valueListenable: AppThemeColor.nightRevision,
         builder: (_, _, _) {
           final night = AppSession.I.nightMode;
+          final glassMode = AppThemeColor.liquidGlassMode;
+          final glassEnabled = glassMode.enabled;
+          final glassQuality =
+              glassMode.quality ?? prism.LiquidGlassQuality.standard;
           return MaterialApp(
             title: '星辰',
             debugShowCheckedModeBanner: false,
-            // 夜间模式走真正的深色 ColorScheme（对照 Kazumi）：
-            //   · 底色由 MD3 dark scheme 生成，不是给整屏盖一层暖色滤镜
-            //   · 文字/图标自动反色，对比度由 MD3 保证
-            //   · 状态栏图标随之切成浅色
-            //
-            // 之前是 ColorFiltered 矩阵（R+ G略降 B大降），
-            // 结果整个 UI 发黄发浑、海报偏色、黑色不够黑，
-            // 而且滤镜会连视频画面一起染——看片时颜色全错。
             theme: buildTheme(),
             darkTheme: buildTheme(),
             themeMode: night ? ThemeMode.dark : ThemeMode.light,
@@ -134,19 +137,49 @@ class SyncWatchApp extends StatelessWidget {
               ),
             ),
             builder: (ctx, child) {
-              // 状态栏/导航栏图标跟随明暗
+              // 边缘到边缘透明状态栏与系统导航栏（图标明暗随夜间模式同步）
               final overlay = night
                   ? SystemUiOverlayStyle.light
                   : SystemUiOverlayStyle.dark;
-              return AnnotatedRegion<SystemUiOverlayStyle>(
+              final prismTheme = buildPrismTheme(dark: night);
+              final content = AnnotatedRegion<SystemUiOverlayStyle>(
                 value: SystemUiOverlayStyle(
                   statusBarColor: Colors.transparent,
                   statusBarIconBrightness: overlay.statusBarIconBrightness,
-                  systemNavigationBarColor: P.bg,
+                  systemNavigationBarColor: Colors.transparent,
+                  systemNavigationBarContrastEnforced: false,
                   systemNavigationBarIconBrightness:
                       overlay.systemNavigationBarIconBrightness,
                 ),
                 child: child ?? const SizedBox.shrink(),
+              );
+              // 严格按 prism_ui/lib/app.dart 嵌套顺序挂载：
+              // Theme -> ThemeCrossFade -> MeasureScope -> LiquidGlassScope -> LiquidGlassHost -> BannerHost -> child
+              return prism.Theme(
+                data: prismTheme,
+                child: prism.ThemeCrossFade(
+                  child: Builder(
+                    builder: (prismCtx) {
+                      final textScale =
+                          MediaQuery.textScalerOf(prismCtx).scale(1.0);
+                      return prism.MeasureScope(
+                        measure: prism.Measure.of(prismCtx, textScale),
+                        child: prism.LiquidGlassScope(
+                          enabled: glassEnabled,
+                          quality: glassQuality,
+                          child: prism.LiquidGlassHost(
+                            enabled: glassEnabled,
+                            child: prism.BannerHost(
+                              stacked: false,
+                              topInset: 0,
+                              child: content,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
               );
             },
           );
