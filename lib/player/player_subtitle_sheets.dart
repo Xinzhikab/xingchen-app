@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:prism_ui/theme_data.dart' as prism;
@@ -9,6 +8,7 @@ import '../session.dart';
 import '../subtitle_service.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'player_panel_surface.dart';
 
 /// 自适应播放器面板容器：
 /// - 横屏时从右侧全高毛玻璃抽屉滑入（宽度充裕，不挤占电影画面高度）
@@ -36,7 +36,7 @@ Future<T?> showAdaptivePlayerPanel<T>(
         final pad = MediaQuery.viewInsetsOf(ctx).bottom;
         final topPad = MediaQuery.paddingOf(ctx).top;
         final maxH = (MediaQuery.sizeOf(ctx).height - pad - topPad - 48)
-            .clamp(220.0, maxPortraitHeight);
+            .clamp(0.0, maxPortraitHeight);
         return prism.Theme(
           data: buildPrismTheme(dark: true),
           child: Padding(
@@ -45,15 +45,9 @@ Future<T?> showAdaptivePlayerPanel<T>(
               constraints: BoxConstraints(maxHeight: maxH),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
-                child: DecoratedBox(
-                  decoration: ShapeDecoration(
-                    color: D.card2,
-                    shape: sheetShape,
-                  ),
-                  child: ClipPath(
-                    clipper: ShapeBorderClipper(shape: sheetShape),
-                    child: SafeArea(top: false, child: builder(ctx)),
-                  ),
+                child: PlayerPanelSurface(
+                  shape: sheetShape,
+                  child: SafeArea(top: false, child: builder(ctx)),
                 ),
               ),
             ),
@@ -63,7 +57,8 @@ Future<T?> showAdaptivePlayerPanel<T>(
     );
   }
 
-  final panelWidth = (size.width * 0.46).clamp(340.0, 460.0);
+  final panelWidth = (size.width * 0.46).clamp(340.0, 460.0)
+      .clamp(0.0, size.width);
   final drawerShape = RoundedSuperellipseBorder(
     borderRadius: const BorderRadius.horizontal(
       left: Radius.circular(P.rSheet),
@@ -92,18 +87,9 @@ Future<T?> showAdaptivePlayerPanel<T>(
               child: SizedBox(
                 width: panelWidth,
                 height: double.infinity,
-                child: ClipPath(
-                  clipper: ShapeBorderClipper(shape: drawerShape),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                    child: DecoratedBox(
-                      decoration: ShapeDecoration(
-                        color: const Color(0xE0121216),
-                        shape: drawerShape,
-                      ),
-                      child: SafeArea(left: false, child: builder(ctx)),
-                    ),
-                  ),
+                child: PlayerPanelSurface(
+                  shape: drawerShape,
+                  child: SafeArea(left: false, child: builder(ctx)),
                 ),
               ),
             ),
@@ -1217,9 +1203,8 @@ class _SyncOffsetViewState extends State<SyncOffsetView> {
               children: [
                 Row(
                   children: [
-                    Text('字幕偏移 (sub-delay)',
-                        style: t(13, w: FontWeight.w700, color: D.text)),
-                    const Spacer(),
+                    Expanded(child: Text('字幕偏移 (sub-delay)',
+                        style: t(13, w: FontWeight.w700, color: D.text))),
                     Text(
                       _fmt(_sub),
                       style: T2.tabular(t(13,
@@ -1252,9 +1237,8 @@ class _SyncOffsetViewState extends State<SyncOffsetView> {
                 const SizedBox(height: 18),
                 Row(
                   children: [
-                    Text('音频偏移 (audio-delay)',
-                        style: t(13, w: FontWeight.w700, color: D.text)),
-                    const Spacer(),
+                    Expanded(child: Text('音频偏移 (audio-delay)',
+                        style: t(13, w: FontWeight.w700, color: D.text))),
                     Text(
                       _fmt(_audio),
                       style: T2.tabular(t(13,

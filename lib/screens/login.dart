@@ -3,11 +3,20 @@ import 'package:flutter/material.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'account_verification_form.dart';
+import 'password_reset.dart';
+import 'quickwin_routes.dart';
+import 'site_notice.dart';
+
+typedef LoginAction = Future<Map<String, dynamic>> Function({
+  required String username, required String password, String roomId, String roomPassword,
+});
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key, required this.onLoggedIn, required this.onChangeServer});
+  const LoginScreen({super.key, required this.onLoggedIn, required this.onChangeServer, this.loginFn});
   final VoidCallback onLoggedIn;
   final VoidCallback onChangeServer;
+  final LoginAction? loginFn;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -17,19 +26,38 @@ class _LoginScreenState extends State<LoginScreen> {
   late final TextEditingController _user;
   late final TextEditingController _pass;
   final _room = TextEditingController();
+  final _roomPassword = TextEditingController();
   bool _busy = false;
+  bool _register = false;
+  final _noticeKey = GlobalKey<SiteNoticePanelState>();
   bool _requestingClear = false;
   String? _err;
+  late String _server;
+  int _serverRevision = 0;
 
   @override
   void initState() {
     super.initState();
     final s = AppSession.I;
     _user = TextEditingController(
-        text: s.savedUsername.isNotEmpty ? s.savedUsername : 'admin');
+        text: s.savedUsername.isNotEmpty ? s.savedUsername : '');
     _pass = TextEditingController(text: s.savedPassword);
+    _server = s.baseUrl;
+    s.addListener(_sessionChanged);
     // 自动登录统一由 RootGate 在静默启动阶段完成，这里只负责把账号密码填好，
     // 避免两处同时提交、把同一个会话顶掉。
+  }
+
+  void _sessionChanged() {
+    if (!mounted) return;
+    setState(() {
+      if (_server != AppSession.I.baseUrl) {
+        _server = AppSession.I.baseUrl;
+        _serverRevision++;
+        _user.clear(); _pass.clear(); _room.clear(); _roomPassword.clear();
+        _busy = false; _requestingClear = false; _register = false; _err = null;
+      }
+    });
   }
 
   // 连接状态切换统一走连接页（widget.onChangeServer），
@@ -38,50 +66,62 @@ class _LoginScreenState extends State<LoginScreen> {
   /// 被登录限流时向内置 admin 提交解除申请
   Future<void> _requestClear() async {
     if (_requestingClear) return;
+    final revision = _serverRevision;
     setState(() => _requestingClear = true);
     final r = await AppSession.I.requestLoginLimitClear(
       _user.text.trim(),
       reason: '手机端登录被限流',
     );
-    if (!mounted) return;
+    if (!mounted || revision != _serverRevision) return;
     setState(() {
       _requestingClear = false;
       if (r['success'] == true) {
         _err = '申请已提交，等待管理员解除后重新登录';
       } else {
-        _err = (r['error'] ?? r['message'] ?? '申请提交失败').toString();
+        _err = '申请未成功，请稍后重试';
       }
     });
   }
 
   @override
   void dispose() {
+    AppSession.I.removeListener(_sessionChanged);
     _user.dispose();
     _pass.dispose();
     _room.dispose();
+    _roomPassword.clear();
+    _roomPassword.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
+    if (_busy) return;
     if (_user.text.trim().isEmpty || _pass.text.isEmpty) {
       setState(() => _err = '账号和密码都要填');
       return;
     }
+    final revision = _serverRevision;
     setState(() {
       _busy = true;
       _err = null;
     });
-    final resp = await AppSession.I.login(
-      username: _user.text.trim(),
-      password: _pass.text,
-      roomId: _room.text.trim(),
-    );
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _err = resp['success'] == true ? null : AppSession.I.lastError;
-    });
-    if (resp['success'] == true) widget.onLoggedIn();
+    final roomId = _room.text.trim();
+    final roomPassword = roomId.isEmpty ? '' : _roomPassword.text;
+    _roomPassword.clear();
+    try {
+      final login = widget.loginFn ?? AppSession.I.login;
+      final resp = await login(
+        username: _user.text.trim(), password: _pass.text,
+        roomId: roomId, roomPassword: roomPassword,
+      );
+      if (!mounted || revision != _serverRevision) return;
+      setState(() => _err = resp['success'] == true ? null : '登录未成功，请核对账号、房间和访问权限后重试');
+      if (resp['success'] == true) widget.onLoggedIn();
+    } catch (_) {
+      if (mounted && revision == _serverRevision) setState(() => _err = '登录失败，请稍后重试');
+    } finally {
+      if (mounted && revision == _serverRevision) setState(() => _busy = false);
+    }
   }
 
   @override
@@ -102,7 +142,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   // 已连接 → 换服务器；未连接 / 连不上 → 也进连接页，
                   // 否则地址写错时没有任何入口可改。
                   AppGlassPill(
-                    onTap: widget.onChangeServer,
+                    onTap: _busy ? null : widget.onChangeServer,
                     preset: s.connected
                         ? AppGlassPreset.pill
                         : AppGlassPreset.tinted,
@@ -142,9 +182,16 @@ class _LoginScreenState extends State<LoginScreen> {
                 ],
               ),
               const SizedBox(height: 36),
+              if (s.maintenance) Text('站点维护中，管理员可从下方独立入口解除维护', style: T2.caption),
+              if (_register) AccountVerificationForm(key: ValueKey((_server, _serverRevision)), reset: false,
+                requestCode: s.requestRegistrationCode, submit: s.registerAccount,
+                onBack: () => setState(() => _register = false))
+              else ...[
               Text('登录放映厅', style: T2.pageTitle),
               const SizedBox(height: 8),
               Text(s.baseUrl, style: t(12.5, w: FontWeight.w500, color: P.ink3)),
+              if (s.singleServerOnly)
+                Text('仅连接所选服务器，不自动回落', style: T2.caption),
               const SizedBox(height: 22),
               AppSquircleCard(
                 radius: P.rCardLg,
@@ -173,9 +220,17 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(height: 14),
                     TicketField(
                       controller: _room,
-                      hint: '留空则先列出可用房间',
+                      hint: '留空恢复上次房间；登录后可使用进房码',
                       label: '房间号（可选）',
                       icon: Icons.tag,
+                    ),
+                    const SizedBox(height: 14),
+                    TicketField(
+                      controller: _roomPassword,
+                      hint: '仅填写指定房间时使用，提交后清空',
+                      label: '房间密码（可选）',
+                      obscure: true,
+                      icon: Icons.meeting_room_outlined,
                     ),
                     const SizedBox(height: 20),
                     SizedBox(
@@ -269,18 +324,17 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 ),
               ],
-              const SizedBox(height: 26),
-              Row(
-                children: [
-                  Expanded(child: Divider(color: P.line, height: 1)),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Text('首次使用 admin / admin888',
-                        style: t(11, w: FontWeight.w500, color: P.ink3)),
-                  ),
-                  Expanded(child: Divider(color: P.line, height: 1)),
-                ],
-              ),
+              ],
+              Wrap(spacing: 4, children: [
+                TextButton(onPressed: _busy ? null : () => setState(() { _register = !_register; _pass.clear(); _roomPassword.clear(); }),
+                  child: Text(_register ? '返回登录' : '注册账号')),
+                TextButton(onPressed: _busy ? null : () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const PasswordResetPage())),
+                  child: const Text('找回密码')),
+                TextButton(onPressed: _busy ? null : () => openSiteAdmin(context), child: const Text('独立管理员入口')),
+                TextButton(onPressed: () => _noticeKey.currentState?.refresh(), child: const Text('刷新站点配置')),
+              ]),
+              SiteNoticePanel(key: _noticeKey, server: s.baseUrl, fetch: s.fetchPublicConfig,
+                liveNotice: s.siteNotice, liveMaintenance: s.maintenance),
             ],
           ),
         ),

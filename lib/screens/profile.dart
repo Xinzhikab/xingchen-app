@@ -5,16 +5,19 @@ import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../app_theme_color.dart';
+import '../library_sources_session.dart';
 import '../session.dart';
 import '../theme.dart';
-import '../update_service.dart';
 import '../widgets.dart';
-import 'admin.dart';
 import 'couple_stats.dart';
-import 'media_archive.dart';
+import 'avatar_frame.dart';
+import 'home_room_panel.dart';
+import 'notifications.dart';
 import 'settings.dart';
-import 'update.dart';
+import 'self_profile_sheet.dart';
 import 'watch_history.dart';
+import 'quickwin_routes.dart';
 
 /// 「我的」页：账号卡 + 观看历史（续播）+ 管理入口
 class ProfileScreen extends StatefulWidget {
@@ -23,10 +26,14 @@ class ProfileScreen extends StatefulWidget {
     required this.onLogout,
     required this.onChangeServer,
     this.onResume,
+    this.onRoomManage,
+    this.onFavorites,
   });
 
   final VoidCallback onLogout;
   final VoidCallback onChangeServer;
+  final VoidCallback? onRoomManage;
+  final VoidCallback? onFavorites;
 
   /// 点历史条目续播。由首页注入（它才有切房间 + 开房间页的能力）。
   ///
@@ -44,12 +51,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
+    LibrarySourceHub.I.addListener(_favoritesChanged);
+    AppSession.I.addListener(_favoritesChanged);
     if (AppSession.I.connected) {
       unawaited(AppSession.I.refreshProfile().then((_) {
         if (mounted) setState(() {});
       }));
     }
   }
+
+  void _favoritesChanged() { if (mounted) setState(() {}); }
+
+  @override
+  void dispose() { LibrarySourceHub.I.removeListener(_favoritesChanged); AppSession.I.removeListener(_favoritesChanged); super.dispose(); }
 
   /// 头像上传前先縮到 384px 宽并转 PNG。
   /// 手机原图动辄几 MB，走公网隧道（cpolar）很容易传到一半超时失败。
@@ -67,39 +81,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } catch (_) {
       return null;
     }
-  }
-
-  /// 删除单条观看历史
-  Future<void> _confirmDeleteHistoryItem(Map<String, dynamic> h) async {
-    final title = resolveHistoryItem(h).title;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: P.surface,
-        title: Text('删除观看记录', style: T2.cardTitle),
-        content: Text('确定删除「$title」的观看进度记录？',
-            style: t(13, color: P.ink2, height: 1.4)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    final resp = await AppSession.I.deleteWatchHistory(items: [h]);
-    if (!mounted) return;
-    showToast(
-      context,
-      resp['success'] == true
-          ? '已删除该记录'
-          : (resp['error'] ?? '删除失败').toString(),
-    );
   }
 
   /// 修改当前账号昵称（displayName）
@@ -703,607 +684,165 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  /// 「我们的记录」副标题：有数据就显示累计时长，没数据就给引导语。
-  ///
-  /// 放这里而不是页面里算：用户一进「我的」就能看到一起看了多久，
-  /// 不用点进去才知道有没有记录。
-  String _coupleSubtitle() {
-    final cs = AppSession.I.coupleStats;
-    final sec = (cs['togetherSeconds'] as num?)?.toInt() ?? 0;
-    if (sec <= 0) return '和 TA 一起看过的都会记在这里';
-    final h = sec ~/ 3600;
-    final m = (sec % 3600) ~/ 60;
-    return h > 0 ? '已经一起看了 $h 小时 $m 分' : '已经一起看了 $m 分钟';
+  void _openAccountSettings() {
+    showModalBottomSheet<void>(context: context, isScrollControlled: true, builder: (ctx) => SafeArea(
+      child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        _row('更换头像', Icons.add_a_photo_outlined, () { Navigator.pop(ctx); _pickAvatar(); }),
+        _row('修改昵称', Icons.edit_outlined, () { Navigator.pop(ctx); _editDisplayNameDialog(); }),
+        _row('个性签名', Icons.notes_outlined, () { Navigator.pop(ctx); _editSignatureDialog(); }),
+        _row('修改密码', Icons.lock_outline, () { Navigator.pop(ctx); _changePasswordDialog(); }),
+        _row('登录设备管理', Icons.devices_outlined, () { Navigator.pop(ctx); _showDevicesSheet(); }),
+        _row('设备名称', Icons.smartphone_outlined, () { Navigator.pop(ctx); _renameDeviceDialog(); }),
+        _row('更换服务器', Icons.dns_outlined, () { Navigator.pop(ctx); widget.onChangeServer(); }),
+        _row('退出登录', Icons.logout, () { Navigator.pop(ctx); widget.onLogout(); }),
+      ])),
+    ));
   }
+
+  void _openSelfProfile() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: P.surface,
+      constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .85),
+      builder: (_) => const SelfProfileSheet(),
+    );
+  }
+
+  Widget _row(String title, IconData icon, VoidCallback? onTap, {String? sub}) =>
+    InkWell(onTap: onTap, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+      child: Row(children: [Icon(icon, size: 20, color: P.primary), const SizedBox(width: 11),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+          if (sub != null) Text(sub, style: T2.caption.copyWith(fontSize: 11)),
+        ])), if (onTap != null) Icon(Icons.chevron_right, size: 18, color: P.ink3),
+      ])));
 
   @override
   Widget build(BuildContext context) {
     final s = AppSession.I;
     final name = (s.me['displayName'] ?? s.me['username'] ?? '').toString();
-    final username = (s.me['username'] ?? '').toString();
+    final couple = isCoupleHomeRoom(s.roomState);
+    final roomId = (s.roomState['id'] ?? s.roomState['roomId'] ?? '').toString();
+    final hasRelation = couple && roomId.isNotEmpty && s.couplePartner.isNotEmpty &&
+      s.partnerRoomId.toUpperCase() == roomId.toUpperCase();
+    void history() => Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => WatchHistoryScreen(onResume: widget.onResume)));
+    void review() {
+      final resume = widget.onResume;
+      showPersonalYearReview(context,
+        onResume: resume == null ? null : (item) => resume(item.raw));
+    }
 
-    return SafeArea(
-      bottom: false,
-      child: RefreshIndicator(
-        color: P.primary,
-        onRefresh: () => AppSession.I.refreshProfile().then((_) {
-          if (mounted) setState(() {});
-        }),
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(
-            P.pageH,
-            8,
-            P.pageH,
-            CapsuleTabBar.floatingBottomSpace(context),
-          ),
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Text('我的', style: T2.pageTitle),
-              const SizedBox(width: 10),
-              AppGlassPill(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                child: Text(username.isEmpty ? '未登录' : username,
-                    style: T2.labelSmall.copyWith(color: P.ink2)),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-
-          // 账号 Hero Tonal Card
-          AppSquircleCard(
-            radius: P.rCardLg,
-            elevated: true,
-            color: P.primaryContainer,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-            child: Row(
-              children: [
-                // 点头像换头像
-                Pressable(
-                  onTap: _pickAvatar,
-                  child: Stack(
-                    children: [
-                      UserAvatar(
-                        displayName: name.isEmpty ? username : name,
-                        avatarUrl: s.myAvatarUrl,
-                        size: 58,
-                        background: P.primary,
-                        foreground: P.onPrimary,
-                      ),
-                      Positioned(
-                        right: 0,
-                        bottom: 0,
-                        child: Container(
-                          width: 22,
-                          height: 22,
-                          decoration: BoxDecoration(
-                            color: P.primary,
-                            shape: BoxShape.circle,
-                            border: Border.all(
-                                color: P.primaryContainer, width: 2),
-                          ),
-                          child: Icon(Icons.edit_rounded,
-                              size: 11, color: P.onPrimary),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      GestureDetector(
-                        onTap: _editDisplayNameDialog,
-                        behavior: HitTestBehavior.opaque,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  name.isEmpty ? username : name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: t(18,
-                                      w: FontWeight.w800,
-                                      color: P.onPrimaryContainer),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Icon(
-                                Icons.edit_outlined,
-                                size: 15,
-                                color: P.onPrimaryContainer
-                                    .withValues(alpha: 0.72),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      GestureDetector(
-                        onTap: _editSignatureDialog,
-                        behavior: HitTestBehavior.opaque,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  (s.me['signature'] ?? '').toString().trim().isEmpty
-                                      ? '点击添加个性签名…'
-                                      : (s.me['signature'] ?? '').toString().trim(),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: t(
-                                    12,
-                                    w: FontWeight.w500,
-                                    color: P.onPrimaryContainer.withValues(
-                                      alpha: (s.me['signature'] ?? '')
-                                              .toString()
-                                              .trim()
-                                              .isEmpty
-                                          ? 0.55
-                                          : 0.82,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 4,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: P.onPrimaryContainer
-                                  .withValues(alpha: 0.10),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              '房间 ${(s.roomState['id'] ?? '--')}',
-                              style: T2.labelSmall
-                                  .copyWith(color: P.onPrimaryContainer),
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 3),
-                            decoration: BoxDecoration(
-                              color: s.connected
-                                  ? P.primary
-                                  : P.onPrimaryContainer
-                                      .withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              s.connected ? '已连接' : '重连中',
-                              style: T2.labelSmall.copyWith(
-                                color: s.connected
-                                    ? P.onPrimary
-                                    : P.onPrimaryContainer,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // 设置 + 我们的记录 合并分组卡（iOS 27 分组列表）
-          AppGroupedSection(
-            radius: P.rCard,
-            dividerIndent: 64,
-            children: [
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const SettingsScreen()),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: ShapeDecoration(
-                            color: P.secondaryContainer,
-                            shape: P.squircle(12),
-                          ),
-                          child: Icon(Icons.settings_outlined,
-                              size: 20, color: P.onSecondaryContainer),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('设置', style: T2.rowTitle),
-                              const SizedBox(height: 2),
-                              Text('主题颜色 · 液态玻璃 · 播放页参数',
-                                  style: t(11.5,
-                                      w: FontWeight.w500, color: P.ink3)),
-                            ],
-                          ),
-                        ),
-                        Icon(Icons.chevron_right_rounded,
-                            size: 20, color: P.ink3),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                        builder: (_) => const CoupleStatsScreen()),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: ShapeDecoration(
-                            color: P.primaryContainer,
-                            shape: P.squircle(12),
-                          ),
-                          child: Center(
-                            child: Icon(Icons.favorite_outline_rounded,
-                                size: 20, color: P.onPrimaryContainer),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('我们的记录', style: T2.rowTitle),
-                              const SizedBox(height: 2),
-                              Text(_coupleSubtitle(),
-                                  style: T2.tabular(t(11.5,
-                                      w: FontWeight.w500, color: P.ink3))),
-                            ],
-                          ),
-                        ),
-                        Icon(Icons.chevron_right_rounded,
-                            size: 20, color: P.ink3),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: _changePasswordDialog,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: ShapeDecoration(
-                            color: P.surfaceHigh,
-                            shape: P.squircle(12),
-                          ),
-                          child: Icon(Icons.lock_outline_rounded,
-                              size: 20, color: P.ink2),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('修改密码', style: T2.rowTitle),
-                              const SizedBox(height: 2),
-                              Text('更新当前账号登录密码',
-                                  style: t(11.5,
-                                      w: FontWeight.w500, color: P.ink3)),
-                            ],
-                          ),
-                        ),
-                        Icon(Icons.chevron_right_rounded,
-                            size: 20, color: P.ink3),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: _showDevicesSheet,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: ShapeDecoration(
-                            color: P.surfaceHigh,
-                            shape: P.squircle(12),
-                          ),
-                          child: Icon(Icons.devices_outlined,
-                              size: 20, color: P.ink2),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('登录设备管理', style: T2.rowTitle),
-                              const SizedBox(height: 2),
-                              Text(
-                                '共 ${(s.me['devices'] is List) ? (s.me['devices'] as List).length : 0} 台已记录设备 · 可查看或踢出',
-                                style: T2.tabular(t(11.5,
-                                    w: FontWeight.w500, color: P.ink3)),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Icon(Icons.chevron_right_rounded,
-                            size: 20, color: P.ink3),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              ListenableBuilder(
-                listenable: UpdateService.I,
-                builder: (context, _) {
-                  final u = UpdateService.I;
-                  final latest = u.latestRelease;
-                  final hasNew = u.hasUpdate && latest != null;
-                  return Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                            builder: (_) => const UpdateScreen()),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                        child: Row(
-                          children: [
-                            Badge(
-                              isLabelVisible: hasNew,
-                              smallSize: 8,
-                              backgroundColor: const Color(0xFFEF4444),
-                              child: Container(
-                                width: 40,
-                                height: 40,
-                                decoration: ShapeDecoration(
-                                  color: hasNew
-                                      ? P.primary.withValues(alpha: 0.14)
-                                      : P.surfaceHigh,
-                                  shape: P.squircle(12),
-                                ),
-                                child: Icon(
-                                  Icons.system_update_rounded,
-                                  size: 20,
-                                  color: hasNew ? P.primary : P.ink2,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Text('检查更新', style: T2.rowTitle),
-                                      if (hasNew) ...[
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                              horizontal: 7, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFEF4444)
-                                                .withValues(alpha: 0.14),
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                          ),
-                                          child: Text(
-                                            'NEW v${latest.version}',
-                                            style: t(
-                                              10.5,
-                                              w: FontWeight.w800,
-                                              color: const Color(0xFFDC2626),
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    hasNew
-                                        ? '发现新版本 v${latest.version} · 点击在线下载升级'
-                                        : (u.currentVersion.isNotEmpty
-                                            ? '当前 v${u.currentVersion} · 查看更新日志与在线升级'
-                                            : '查看更新日志与在线下载安装新版本'),
-                                    style: t(11.5,
-                                        w: FontWeight.w500, color: P.ink3),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Icon(Icons.chevron_right_rounded,
-                                size: 20, color: P.ink3),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ],
-          ),
-          const SizedBox(height: 22),
-
-          // 观看历史（精选前 5 条，点右上角或底部看完整历史与筛选）
-          SectionHeader(
-            title: '观看历史',
-            trailing: s.history.isEmpty ? '' : '全部 (${s.history.length}) ›',
-            onTrailing: s.history.isEmpty
-                ? null
-                : () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            WatchHistoryScreen(onResume: widget.onResume),
-                      ),
-                    ),
-          ),
-          const SizedBox(height: 10),
-          Builder(builder: (_) {
-            final resolved = sortedResolvedHistory();
-            final preview = resolved.take(5).toList();
-            if (preview.isEmpty) {
-              return AppSquircleCard(
-                radius: P.rCard,
-                padding: const EdgeInsets.symmetric(vertical: 22),
-                child: Center(child: Text('还没有观看记录', style: T2.caption)),
-              );
-            }
-            return Column(
-              children: [
-                AppGroupedSection(
-                  radius: P.rCard,
-                  dividerIndent: 76,
-                  children: [
-                    for (final item in preview)
-                      WatchHistoryTile(
-                        item: item,
-                        onLongPress: () => _confirmDeleteHistoryItem(item.raw),
-                        onDelete: () => _confirmDeleteHistoryItem(item.raw),
-                        onTap: () async {
-                          final handler = widget.onResume;
-                          if (handler == null) {
-                            showToast(context, '当前页面无法续播');
-                            return;
-                          }
-                          await handler(item.raw);
-                        },
-                      ),
-                  ],
-                ),
-                if (resolved.length > 5) ...[
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.tonalIcon(
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) =>
-                              WatchHistoryScreen(onResume: widget.onResume),
-                        ),
-                      ),
-                      icon: const Icon(Icons.history_rounded, size: 18),
-                      label: Text('查看全部 ${resolved.length} 条历史 · 搜索/批量清理'),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 44),
-                        shape: const StadiumBorder(),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            );
-          }),
-          const SizedBox(height: 18),
-
-          // 操作
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const AdminScreen()),
-                  ),
-                  icon: const Icon(Icons.tune_rounded),
-                  label: const Text('房间管理'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 48),
-                    shape: const StadiumBorder(),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(
-                        builder: (_) => const MediaArchiveListScreen()),
-                  ),
-                  icon: const Icon(Icons.forum_outlined),
-                  label: const Text('弹幕与聊天归档'),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(0, 48),
-                    shape: const StadiumBorder(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: widget.onChangeServer,
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 48),
-                    side: BorderSide(color: P.line),
-                    shape: const StadiumBorder(),
-                  ),
-                  child: const Text('更换服务器'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton.tonal(
-                  onPressed: widget.onLogout,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: P.errorContainer,
-                    foregroundColor: P.onErrorContainer,
-                    minimumSize: const Size(0, 48),
-                    shape: const StadiumBorder(),
-                  ),
-                  child: const Text('退出登录'),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-        ],
-      ),
+    Widget counter(String label, String value, VoidCallback? action) => Expanded(
+      child: InkWell(
+        onTap: action,
+        borderRadius: BorderRadius.circular(14),
+        child: Column(children: [
+          Text(value, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: P.ink)),
+          Text(label, style: T2.caption.copyWith(fontSize: 11)),
+        ]),
       ),
     );
+    return ListView(padding: EdgeInsets.fromLTRB(17, 0, 17, CapsuleTabBar.floatingBottomSpace(context)), children: [
+      SizedBox(height: 58, child: Row(children: [
+        Text('我的', style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: P.ink)), const Spacer(),
+        AppGlassButton(size: 38, icon: Icons.settings_outlined, tooltip: '设置',
+          onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => SettingsScreen(
+            onAccountSettings: _openAccountSettings)))),
+      ])),
+      Padding(padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 5), child: Row(children: [
+        Tooltip(message: '查看本人资料', child: Semantics(button: true,
+          child: InkWell(onTap: (s.me['username'] ?? '').toString().isEmpty ? null : _openSelfProfile,
+            customBorder: const CircleBorder(), child: FramedAvatar(child: UserAvatar(displayName: name,
+              avatarUrl: s.myAvatarUrl, size: 65))))), const SizedBox(width: 14),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(name.isEmpty ? '未登录' : name, maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          Text((s.me['signature'] ?? '个人资料').toString(), maxLines: 1,
+            overflow: TextOverflow.ellipsis, style: T2.caption.copyWith(fontSize: 12)),
+        ])),
+        AppGlassButton(size: 36, icon: Icons.edit_outlined, tooltip: '个人资料', onTap: _openAccountSettings),
+      ])),
+      AppSquircleCard(radius: 22, padding: const EdgeInsets.symmetric(vertical: 12), child: Row(children: [
+        counter('看过', s.history.isEmpty ? '—' : s.history.length.toString(), history),
+        counter('收藏', LibrarySourceHub.I.favoriteCount?.toString() ?? '—', widget.onFavorites),
+        counter('片单', '—', null),
+      ])),
+      const SizedBox(height: 14),
+      AppGroupedSection(radius: 22, dividerIndent: 12, children: [
+        _row('个人观影记录', Icons.history, history),
+        _row('年度回顾', Icons.calendar_month_outlined, review),
+        _row('我的收藏', Icons.bookmark_outline, widget.onFavorites, sub: LibrarySourceHub.I.notices.isEmpty ? '查看本房已授权收藏' : '${LibrarySourceHub.I.notices.length} 部有更新'),
+        if (hasRelation)
+          _row('我们的记录', Icons.favorite_border_rounded,
+            () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CoupleStatsScreen()))),
+      ]),
+      const SizedBox(height: 14),
+      if (hasRelation) AppCoupleSurface(padding: const EdgeInsets.fromLTRB(16, 10, 4, 10),
+        child: Row(children: [Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('情侣空间', style: T2.titleSmall), const SizedBox(height: 6),
+          Text('相册、日记与心情暂未开放', style: T2.caption.copyWith(fontSize: 11)),
+        ])), const CoupleOrbitDecoration()]))
+      else if (!couple && (s.roomState['id'] ?? s.roomState['roomId'] ?? '').toString().trim().isNotEmpty) AppSquircleCard(radius: 22,
+        padding: const EdgeInsets.fromLTRB(16, 10, 4, 10), onTap: widget.onRoomManage ?? () => openRoomManagement(context),
+        child: Row(children: [Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(canManageCurrentRoom(s) ? '房间管理' : '房间信息', style: T2.titleSmall), const SizedBox(height: 6),
+          Text((s.roomState['name'] ?? s.roomState['id'] ?? s.roomState['roomId']).toString(), maxLines: 1,
+            overflow: TextOverflow.ellipsis, style: T2.caption.copyWith(fontSize: 11)),
+        ])), const CoupleOrbitDecoration(couple: false)])),
+      const SizedBox(height: 14),
+      AppGroupedSection(radius: 22, dividerIndent: 12, children: [
+        _row('等级与签到', Icons.workspace_premium_outlined, s.growthEnabled ? () => openGrowth(context) : null, sub: s.growthEnabled ? '每日签到 · 等级 · 本房榜' : '本房暂未支持成长'),
+        _row('通知', Icons.notifications_none, () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const NotificationsScreen()))),
+      ]),
+    ]);
   }
+}
+
+/// 无交互、无业务语义的静态装饰；语义色随暖粉偏好回退。
+class CoupleOrbitDecoration extends StatelessWidget {
+  const CoupleOrbitDecoration({super.key, this.couple = true});
+  final bool couple;
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: AppThemeColor.revision,
+    builder: (context, _, _) => ExcludeSemantics(child: IgnorePointer(
+      child: SizedBox(width: 96, height: 92,
+        child: CustomPaint(painter: CoupleOrbitPainter(
+          tint: couple ? P.couple : P.primary, surface: couple ? P.coupleContainer : P.primaryContainer, highlight: couple ? P.onCoupleContainer : P.onPrimaryContainer)),
+      ),
+    )),
+  );
+}
+
+class CoupleOrbitPainter extends CustomPainter {
+  const CoupleOrbitPainter({required this.tint, required this.surface, required this.highlight});
+  final Color tint;
+  final Color surface;
+  final Color highlight;
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.translate(size.width * .5, size.height * .5);
+    canvas.rotate(-.42);
+    final ring = Rect.fromCenter(center: Offset.zero, width: 91, height: 29);
+    final orbit = Paint()..style = PaintingStyle.stroke..strokeWidth = 4
+      ..color = highlight.withValues(alpha: .48);
+    canvas.drawOval(ring, orbit);
+    final sphere = Rect.fromCircle(center: Offset.zero, radius: 28);
+    canvas.drawCircle(Offset.zero, 28, Paint()..shader = RadialGradient(
+      center: const Alignment(-.5, -.6), radius: 1.3,
+      colors: [Color.lerp(Colors.white, tint, .18)!, tint, surface],
+    ).createShader(sphere));
+    canvas.drawArc(ring, 0, 3.141592653589793, false, orbit..color = highlight.withValues(alpha: .8));
+    canvas.drawCircle(const Offset(-39, -18), 2.2, Paint()..color = tint);
+    canvas.drawCircle(const Offset(37, 19), 1.2, Paint()..color = highlight);
+    canvas.restore();
+  }
+  @override
+  bool shouldRepaint(covariant CoupleOrbitPainter oldDelegate) =>
+      tint != oldDelegate.tint || surface != oldDelegate.surface || highlight != oldDelegate.highlight;
 }

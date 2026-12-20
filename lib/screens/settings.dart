@@ -7,19 +7,28 @@ import '../hongguo_api.dart';
 import '../hongguo_prefetch.dart';
 import '../log.dart';
 import '../player/player_tuning.dart';
-import '../quark_cache.dart';
 import '../scraper.dart';
 import '../session.dart';
+import '../smoke_config.dart';
 import '../theme.dart';
 import '../update_service.dart';
 import '../widgets.dart';
 import 'update.dart';
+import 'notifications.dart';
+import 'couple_accent_setting.dart';
+import 'avatar_frame.dart';
+import 'festival_palette_setting.dart';
+import 'glass_intensity_setting.dart';
+import 'getting_started.dart';
+import 'quickwin_routes.dart';
+import 'source_settings.dart';
 
 /// 应用级设置页（「我的」页进入）。
 /// 房间内的设置（同步/弹幕/房间管理）留在房间设置 tab，这里专管全局：
 /// 主题色、播放页参数、待接入功能、关于/连接信息。
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.onAccountSettings});
+  final VoidCallback? onAccountSettings;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -29,11 +38,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final s = AppSession.I;
-    final glassDesc = switch (s.liquidGlassMode) {
-      AppLiquidGlassMode.none => '纯实色超椭圆外观，最低 GPU 功耗',
-      AppLiquidGlassMode.standard => '斜面折射 + 双层雾化（推荐日常开启）',
-      AppLiquidGlassMode.ultra => '斜面折射 + 双层雾化 + 额外开启 RGB 色散',
-    };
     return Scaffold(
       backgroundColor: P.bg,
       appBar: AppBar(
@@ -55,6 +59,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(P.pageH, 8, P.pageH, 32),
         children: [
+          if (widget.onAccountSettings != null) ...[
+            AppGroupedSection(title: '账号与连接', children: [
+              _navTile(icon: Icons.manage_accounts_outlined, title: '账号与安全',
+                sub: '资料 · 密码 · 设备 · 更换服务器 · 退出', onTap: widget.onAccountSettings!),
+            ]), const SizedBox(height: 18),
+          ],
           // ---- 外观（iOS 27 分组卡片） ----
           AppGroupedSection(
             title: '外观',
@@ -120,6 +130,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ],
               ),
+              const FestivalPaletteSetting(),
+              const CoupleAccentSetting(),
+              const AvatarFrameSetting(),
+              Material(
+                type: MaterialType.transparency,
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: AppVisualPreferences.I.watermark,
+                  builder: (context, enabled, _) => SwitchListTile(
+                    title: const Text('截图水印'),
+                    subtitle: const Text('使用播放器截图时，在右下角添加「星辰」'),
+                    value: enabled,
+                    onChanged: (value) async {
+                      try {
+                        await AppVisualPreferences.I.setWatermark(value);
+                      } catch (_) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('截图水印保存失败，请重试')),
+                          );
+                        }
+                      }
+                    },
+                  ),
+                ),
+              ),
               // 2. 配色风格 4 档分段选择
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
@@ -151,47 +186,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ],
                 ),
               ),
-              // 3. 液态玻璃 3 档分段选择
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Text('液态玻璃', style: T2.rowTitle),
-                        const Spacer(),
-                        Text(
-                          switch (s.liquidGlassMode) {
-                            AppLiquidGlassMode.none => '关闭',
-                            AppLiquidGlassMode.standard => '标准',
-                            AppLiquidGlassMode.ultra => '满血',
-                          },
-                          style: T2.caption1.copyWith(color: P.ink3),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    _segmentedControl<AppLiquidGlassMode>(
-                      items: const [
-                        (AppLiquidGlassMode.none, '关闭'),
-                        (AppLiquidGlassMode.standard, '标准'),
-                        (AppLiquidGlassMode.ultra, '满血'),
-                      ],
-                      selected: s.liquidGlassMode,
-                      onSelected: (mode) async {
-                        await AppSession.I.setLiquidGlassMode(mode);
-                        if (mounted) setState(() {});
-                      },
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      glassDesc,
-                      style: T2.caption1.copyWith(color: P.ink3),
-                    ),
-                  ],
-                ),
-              ),
+              const GlassIntensitySetting(),
               // 4. 夜间模式 & 纯黑模式
               _switchTile(
                 icon: Icons.dark_mode_outlined,
@@ -227,12 +222,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
             radius: P.rCard,
             dividerIndent: 68,
             children: [
-              _switchTile(
-                icon: Icons.notifications_active_outlined,
-                title: '消息弹窗',
-                sub: '新聊天 / 新弹幕时画面顶部弹提示',
-                value: s.notifyPopups,
-                onChanged: (v) => setState(() => AppSession.I.setNotifyPopups(v)),
+              _navTile(
+                icon: Icons.notifications_none_rounded,
+                title: '通知', sub: '消息弹窗与通知记录',
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => const NotificationsScreen())),
               ),
               _navTile(
                 icon: Icons.tune,
@@ -250,6 +244,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
             radius: P.rCard,
             dividerIndent: 68,
             children: [
+              if (Theme.of(context).platform == TargetPlatform.android)
+                _switchTile(
+                  icon: Icons.shield_outlined,
+                  title: '后台连接保护',
+                  sub: s.persistentRoomConnection
+                      ? '已启用持续保护。返回应用时自动检查连接。'
+                      : '切换应用时显示通知，最多保护房间连接 2 分 30 秒。返回时自动检查连接。',
+                  value: s.backgroundConnectionProtection,
+                  onChanged: (v) =>
+                      setState(() => s.setBackgroundConnectionProtection(v)),
+                ),
+              if (kSmokeBuild && Theme.of(context).platform == TargetPlatform.android)
+                _switchTile(
+                  icon: Icons.cloud_sync_outlined,
+                  title: '持续保持房间连接',
+                  sub: s.backgroundConnectionProtection
+                      ? '切到后台时持续运行并显示通知，会增加耗电。退出登录或划掉应用即停止。'
+                      : '请先开启后台连接保护',
+                  value: s.persistentRoomConnection,
+                  onChanged: s.backgroundConnectionProtection
+                      ? (v) => setState(() => s.setPersistentRoomConnection(v))
+                      : null,
+                ),
               _switchTile(
                 icon: Icons.headphones_rounded,
                 title: '听视频后台音频',
@@ -344,20 +361,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onTap: () => _toast('在看片页底部拖进度条即可打标/跳转'),
               ),
               _navTile(
-                icon: Icons.volume_up_outlined,
-                title: '共享电脑音源',
-                sub: '无片源时同步播放音频（需服务端配合）',
-                onTap: () => _toast('共享音源需服务端支持音频同步，尚未开放'),
-              ),
-              _navTile(
                 icon: Icons.picture_in_picture_alt_outlined,
                 title: '画中画小窗',
                 sub: '全屏播放页右上角菜单可开启悬浮小窗',
                 onTap: () => _toast('进入看片页全屏，点右上角设置即可开启画中画'),
               ),
+              if (s.roomState.containsKey('marqueeEnabled'))
               _navTile(
                 icon: Icons.campaign_outlined,
-                title: '通知 · 屏幕公告',
+                title: '房间公告',
                 sub: '房主向全员发公告',
                 onTap: _openAnnouncement,
               ),
@@ -380,8 +392,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 18),
 
-          // ---- 片库刮削 ----
-          AppGroupedSection(
+          AppGroupedSection(title:'片源与服务',children:[
+            _navTile(icon:Icons.manage_accounts_outlined,title:'第三方账号',sub:'哔哩哔哩 · 直播平台',
+              onTap:()=>Navigator.push(context,MaterialPageRoute<void>(builder:(_)=>const ThirdPartyAccounts()))),
+            _navTile(icon:Icons.movie_filter_outlined,title:'元数据服务',sub:'TMDB · Bangumi · AniList',
+              onTap:()=>Navigator.push(context,MaterialPageRoute<void>(builder:(_)=>const MetadataSettings()))),
+          ]),
+          if(!s.roomEventEnvelopeEnabled&&!kSmokeBuild)AppGroupedSection(
             title: '片库刮削',
             radius: P.rCard,
             dividerIndent: 68,
@@ -418,22 +435,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 sub: _hgCacheSub,
                 onTap: _confirmClearHongguoCache,
               ),
-              _navTile(
-                icon: Icons.download_done_rounded,
-                title: '夸克离线缓存',
-                sub: _quarkCacheSub,
-                onTap: _showQuarkCacheSheet,
-              ),
             ],
           ),
           const SizedBox(height: 18),
 
+          AppGroupedSection(
+            title: '管理员',
+            children: [
+              Material(color: Colors.transparent, child: ListTile(
+                leading: const Icon(Icons.admin_panel_settings_outlined),
+                title: const Text('独立管理员认证'),
+                onTap: () => openSiteAdmin(context),
+                subtitle: const Text('站点公告、维护及账号管理；需独立认证'),
+              )),
+            ],
+          ),
+          const SizedBox(height: 18),
           // ---- 关于 ----
           AppGroupedSection(
             title: '关于',
             radius: P.rCard,
             dividerIndent: 16,
             children: [
+              _navTile(
+                icon: Icons.explore_outlined,
+                title: '新手引导',
+                sub: '随时重看使用方法',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const GettingStartedPage()),
+                ),
+              ),
               ListenableBuilder(
                 listenable: UpdateService.I,
                 builder: (context, _) {
@@ -456,11 +487,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               _navTile(
                 icon: Icons.bug_report_outlined,
-                title: '上传诊断日志',
-                sub: _logSub,
-                onTap: _showClientLogSheet,
+                title: kSmokeBuild ? '本地诊断日志' : '上传诊断日志',
+                sub: kSmokeBuild ? '仅保存在本机 · 可复制本次和上次启动的记录' : _logSub,
+                onTap: kSmokeBuild ? _showLocalLogs : _showClientLogSheet,
               ),
               _infoRow('服务器', s.baseUrl),
+              _infoRow('连接策略', s.singleServerOnly ? '仅所选服务器 · 不自动回落' : '兼容旧版线路策略'),
               _infoRow('账号', (s.me['username'] ?? '未登录').toString()),
               _infoRow('播放内核', 'libmpv (media_kit)'),
               _infoRow('连接', s.connected ? '已连接' : '重连中'),
@@ -487,11 +519,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   int _hgCacheBytes = 0;
   int _hgCacheCount = 0;
 
-  /// 夸克离线缓存摘要
-  String _quarkCacheSub = '计算中…';
-  int _quarkCacheBytes = 0;
-  int _quarkCacheCount = 0;
-
   /// 诊断日志体积摘要
   String _logSub = '计算中…';
 
@@ -501,8 +528,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _checkOpenlist();
     _checkWatchNotify();
     _refreshHongguoCache();
-    _refreshQuarkCache();
-    _refreshLogSizes();
+    if (!kSmokeBuild) _refreshLogSizes();
     UpdateService.I.ensureLoaded().then((_) {
       if (mounted) setState(() {});
     });
@@ -559,184 +585,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _refreshHongguoCache();
     if (!mounted) return;
     _toast('已清理 ${res.removed} 个文件，释放 ${_fmtBytes(res.freedBytes)}');
-  }
-
-  Future<void> _refreshQuarkCache() async {
-    final st = await QuarkCacheService.I.stats();
-    if (!mounted) return;
-    setState(() {
-      _quarkCacheBytes = st.bytes;
-      _quarkCacheCount = st.files;
-      _quarkCacheSub = st.files <= 0
-          ? '暂无离线缓存 · 在片库长按或批量缓存分集'
-          : '${_fmtBytes(st.bytes)}（${st.files} 个离线视频）· 点击管理或清理';
-    });
-  }
-
-  Future<void> _showQuarkCacheSheet() async {
-    await QuarkCacheService.I.init();
-    if (!mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => ListenableBuilder(
-        listenable: QuarkCacheService.I,
-        builder: (ctx, _) {
-          final entries = QuarkCacheService.I.cachedEntries();
-          final totalBytes = entries.fold<int>(
-            0,
-            (sum, e) => sum + ((num.tryParse('${e['size'] ?? 0}') ?? 0).toInt()),
-          );
-          return Container(
-            decoration: BoxDecoration(
-              color: P.surface,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-            ),
-            child: SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('夸克离线缓存', style: T2.sheetTitle),
-                              const SizedBox(height: 2),
-                              Text(
-                                entries.isEmpty
-                                    ? '共 0 个离线视频'
-                                    : '${entries.length} 个离线视频 · 共 ${_fmtBytes(totalBytes)}',
-                                style: T2.caption,
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (entries.isNotEmpty)
-                          TextButton(
-                            onPressed: () async {
-                              Navigator.pop(ctx);
-                              await _confirmClearQuarkCache();
-                            },
-                            child: Text('全部清理',
-                                style: t(13,
-                                    w: FontWeight.w700, color: P.danger)),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    if (entries.isEmpty)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 28),
-                        child: Center(
-                          child: Text(
-                            '暂无离线视频，在片库详情页可批量或单集缓存',
-                            style: T2.caption,
-                          ),
-                        ),
-                      )
-                    else
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxHeight: MediaQuery.of(ctx).size.height * 0.55,
-                        ),
-                        child: ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: entries.length,
-                          separatorBuilder: (_, _) => Divider(
-                            height: 1,
-                            color: P.line.withValues(alpha: 0.4),
-                          ),
-                          itemBuilder: (_, i) {
-                            final item = entries[i];
-                            final title =
-                                (item['title'] ?? item['quarkPath'] ?? '未知视频')
-                                    .toString();
-                            final qpath = (item['quarkPath'] ?? '').toString();
-                            final size =
-                                (num.tryParse('${item['size'] ?? 0}') ?? 0)
-                                    .toInt();
-                            final rawDt =
-                                (item['downloadedAt'] ?? '').toString();
-                            final dtText =
-                                rawDt.length >= 10 ? rawDt.substring(0, 10) : '';
-                            return ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(
-                                title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: t(13.5, w: FontWeight.w600, color: P.ink),
-                              ),
-                              subtitle: Text(
-                                dtText.isEmpty
-                                    ? _fmtBytes(size)
-                                    : '${_fmtBytes(size)} · $dtText',
-                                style: T2.caption,
-                              ),
-                              trailing: IconButton(
-                                icon: Icon(Icons.delete_outline_rounded,
-                                    size: 20, color: P.ink2),
-                                tooltip: '删除该离线文件',
-                                onPressed: () async {
-                                  await QuarkCacheService.I.remove(qpath);
-                                  await _refreshQuarkCache();
-                                },
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-    await _refreshQuarkCache();
-  }
-
-  Future<void> _confirmClearQuarkCache() async {
-    if (_quarkCacheCount <= 0 && _quarkCacheBytes <= 0) {
-      _toast('暂无可清理的夸克离线缓存');
-      return;
-    }
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('清理夸克离线缓存？', style: T2.sheetTitle),
-        content: Text(
-          '当前共占用 ${_fmtBytes(_quarkCacheBytes)}（$_quarkCacheCount 个离线视频）。\n'
-          '清理后仅删除手机本地离线副本，不会影响夸克网盘原文件或片库记录。',
-          style: t(13, color: P.ink2, height: 1.5),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text('清理',
-                style: t(14, w: FontWeight.w700, color: P.primary)),
-          ),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-    final freed = _quarkCacheBytes;
-    final count = await QuarkCacheService.I.clearAll();
-    await _refreshQuarkCache();
-    if (!mounted) return;
-    _toast('已清理 $count 个离线文件，释放 ${_fmtBytes(freed)}');
   }
 
   String _fmtLogBytes(int bytes) {
@@ -1013,6 +861,47 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
       ],
     );
+  }
+
+  Future<void> _showLocalLogs() async {
+    final sizes = await Log.fileSizes();
+    if (!mounted) return;
+    final previous = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 20),
+          children: [
+            Text('本地诊断日志', style: T2.sheetTitle),
+            const SizedBox(height: 8),
+            Text('记录连接、片源请求和播放异常，不含聊天、片名和账号凭据。仅在点击后将最近的日志复制到剪贴板。', style: T2.caption),
+            for (final prev in [false, true])
+              ListTile(
+                leading: const Icon(Icons.copy_rounded),
+                title: Text(prev ? '复制上次启动日志' : '复制本次启动日志'),
+                subtitle: Text(_fmtLogBytes(prev ? sizes.prevBytes : sizes.currentBytes)),
+                enabled: (prev ? sizes.prevBytes : sizes.currentBytes) > 0,
+                onTap: () => Navigator.pop(ctx, prev),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || previous == null) return;
+    try {
+      final text = await Log.readCurrentTextTail(previous: previous);
+      if (!mounted) return;
+      if (text.isEmpty) {
+        _toast('暂无可复制的日志');
+        return;
+      }
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) _toast('已复制最近日志片段');
+    } catch (_) {
+      if (mounted) _toast('复制失败，请重试');
+    }
   }
 
   /// 诊断日志上传面板

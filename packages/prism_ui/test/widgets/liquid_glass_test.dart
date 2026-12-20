@@ -100,6 +100,8 @@ void main() {
         ),
       ),
     );
+    // 等背景捕获及其后续重绘完成，再读取真实裁切像素。
+    await tester.pumpAndSettle();
     final boundary =
         key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
     final image = boundary.toImageSync();
@@ -135,6 +137,7 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
     final boundary =
         key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
     final bare = LiquidGlass.withoutPanes(boundary.toImageSync);

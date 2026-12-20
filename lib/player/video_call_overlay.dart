@@ -8,8 +8,37 @@ import '../app_theme_color.dart';
 import '../theme.dart';
 import '../voice.dart';
 import '../widgets.dart';
+import '../screens/screen_share.dart';
 
 String _activeIncomingVideoPromptId = '';
+
+/// Couple rooms keep this entry visible. Other rooms place it in their chat bar.
+class VoiceCallEntry extends StatelessWidget {
+  const VoiceCallEntry({
+    super.key,
+    required this.isCoupleRoom,
+    this.inChat = false,
+    this.partnerUsername = '',
+  });
+
+  final bool isCoupleRoom;
+  final bool inChat;
+  final String partnerUsername;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!isCoupleRoom && !inChat) return const SizedBox.shrink();
+    return AnimatedBuilder(
+      animation: VoiceService.I,
+      builder: (context, _) => AppGlassButton(
+        icon: Icons.call_rounded,
+        label: VoiceService.I.active ? '通话中' : '音视频',
+        onTap: () => showVideoCallControlSheet(context,
+            partnerUsername: partnerUsername),
+      ),
+    );
+  }
+}
 
 /// 监听到对方发起前置摄像头视频请求时弹出隐私确认弹窗（同一条请求只弹一次）。
 void maybeShowIncomingVideoCallDialog(BuildContext context) {
@@ -22,7 +51,7 @@ void maybeShowIncomingVideoCallDialog(BuildContext context) {
       : v.incomingVideoPromptName;
 
   WidgetsBinding.instance.addPostFrameCallback((_) async {
-    if (!context.mounted) {
+    if (!context.mounted || v.incomingVideoPromptId != id) {
       if (_activeIncomingVideoPromptId == id) {
         _activeIncomingVideoPromptId = '';
       }
@@ -93,6 +122,7 @@ void maybeShowIncomingVideoCallDialog(BuildContext context) {
         _activeIncomingVideoPromptId = '';
       }
     }
+    if (v.incomingVideoPromptId != id) return;
     if (choice == 'video') {
       await v.respondIncomingVideo(acceptVideo: true);
     } else if (choice == 'audio') {
@@ -147,7 +177,7 @@ Future<void> showVideoCallControlSheet(
                       color: v.hasAnyVideo ? D.green : accent,
                     ),
                     const SizedBox(width: 8),
-                    Text('前置视频通话',
+                    Text('语音、视频与共享',
                         style: t(16, w: FontWeight.w800, color: D.text)),
                     const Spacer(),
                     Text(
@@ -161,6 +191,27 @@ Future<void> showVideoCallControlSheet(
                   ],
                 ),
                 const SizedBox(height: 14),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.call_rounded, color: D.text2),
+                  title: Text(v.active ? '语音已连接' : '加入房间语音',
+                      style: t(14, color: D.text)),
+                  onTap: v.busy || v.active ? null : () => v.join(),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(Icons.screen_share_rounded, color: D.text2),
+                  title: Text('一起看屏幕', style: t(14, color: D.text)),
+                  onTap: () {
+                    Navigator.pop(ctx2);
+                    Navigator.of(context).push(MaterialPageRoute<void>(
+                      builder: (_) => const ScreenShareScreen(),
+                    ));
+                  },
+                ),
+                Text('原始画面 · 美颜关闭', style: t(12, color: D.text3)),
+                if (v.lastMessage.isNotEmpty)
+                  Text(v.lastMessage, style: t(12, color: D.text3)),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: Icon(

@@ -26,6 +26,7 @@ class LiveDanmakuPrefs extends ChangeNotifier {
   static const _prefShieldWords = 'live_danmaku_shield_words_v1';
 
   bool _loaded = false;
+  Future<void>? _loadTask;
 
   /// 是否接收直播间实时弹幕（默认开启，关闭后彻底断开直播弹幕长连，零流量）
   bool enabled = true;
@@ -102,6 +103,14 @@ class LiveDanmakuPrefs extends ChangeNotifier {
   Future<void> ensureLoaded() async {
     if (_loaded) return;
     try {
+      await (_loadTask ??= _loadPreferences());
+    } finally {
+      _loadTask = null;
+    }
+  }
+
+  Future<void> _loadPreferences() async {
+    try {
       final p = await SharedPreferences.getInstance();
       enabled = p.getBool(_prefEnabled) ?? true;
       flyOnScreen = p.getBool(_prefFlyOnScreen) ?? true;
@@ -123,6 +132,7 @@ class LiveDanmakuPrefs extends ChangeNotifier {
   }
 
   Future<void> setEnabled(bool v) async {
+    await ensureLoaded();
     if (enabled == v) return;
     enabled = v;
     notifyListeners();
@@ -133,6 +143,7 @@ class LiveDanmakuPrefs extends ChangeNotifier {
   }
 
   Future<void> setFlyOnScreen(bool v) async {
+    await ensureLoaded();
     if (flyOnScreen == v) return;
     flyOnScreen = v;
     notifyListeners();
@@ -209,6 +220,16 @@ class LiveDanmakuMessage {
   final bool isSuperChat;
 }
 
+/// 本机授权后的弹幕适配连接，也可注入合成消息流进行离线验证。
+abstract interface class LiveDanmakuConnection {
+  Stream<LiveDanmakuMessage> get messages;
+  Future<void> close();
+}
+
+typedef LiveDanmakuConnector = Future<LiveDanmakuConnection> Function(
+  LiveRoomInfo room,
+);
+
 /// 原生 Dart 直播间弹幕接收客户端（支持 B站 WBI+WS+zlib 与 抖音 WS+Protobuf+gzip）。
 ///
 /// 零额外第三方依赖：完全基于 `dart:io` 的 `WebSocket` / `HttpClient` / `zlib` / `gzip`
@@ -217,10 +238,13 @@ class LiveDanmakuClient {
   LiveDanmakuClient({
     required this.onMessage,
     this.onStatusChanged,
+    this.connector,
   });
 
   final void Function(LiveDanmakuMessage msg) onMessage;
   final void Function(String status)? onStatusChanged;
+  final LiveDanmakuConnector? connector;
+  LiveDanmakuConnection? _connection;
 
   static const _ua =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
@@ -250,12 +274,14 @@ class LiveDanmakuClient {
   Timer? _hbTimer;
   Timer? _reconnectTimer;
   int _retryCount = 0;
+  bool _connecting = false;
 
   // 限流：高人气直播间可能每秒几十条弹幕，平滑到最多 6 条/秒避免撑爆 UI
   final List<LiveDanmakuMessage> _pending = [];
   Timer? _flushTimer;
 
-  bool get isConnected => _ws != null && _ws!.readyState == WebSocket.open;
+  bool get isConnected =>
+      _connection != null || (_ws != null && _ws!.readyState == WebSocket.open);
   String get activeKey => _activeKey;
 
   Future<void> connect(LiveRoomInfo room) async {
@@ -264,19 +290,23 @@ class LiveDanmakuClient {
         : room.roomId.trim();
     if (realId.isEmpty) return;
     final key = '${room.platform.id}:$realId';
-    if (key == _activeKey && (_ws != null || _reconnectTimer != null)) {
+    if (key == _activeKey &&
+        (_connecting || isConnected || _reconnectTimer != null)) {
       return;
     }
-    await disconnect();
+    final closing = disconnect();
+    final gen = _gen;
+    await closing;
+    if (gen != _gen) return;
     _activeKey = key;
     _retryCount = 0;
-    final gen = ++_gen;
     _startFlushTimer();
     unawaited(_connectLoop(room, realId, gen));
   }
 
   Future<void> disconnect() async {
     _gen++;
+    _connecting = false;
     _activeKey = '';
     _retryCount = 0;
     _reconnectTimer?.cancel();
@@ -288,19 +318,26 @@ class LiveDanmakuClient {
     _pending.clear();
     final s = _sub;
     _sub = null;
+    final w = _ws;
+    _ws = null;
+    final connection = _connection;
+    _connection = null;
+    onStatusChanged?.call('已断开');
     if (s != null) {
       try {
         await s.cancel();
       } catch (_) {}
     }
-    final w = _ws;
-    _ws = null;
     if (w != null) {
       try {
         await w.close();
       } catch (_) {}
     }
-    onStatusChanged?.call('已断开');
+    if (connection != null) {
+      try {
+        await connection.close();
+      } catch (_) {}
+    }
   }
 
   void _startFlushTimer() {
@@ -308,6 +345,7 @@ class LiveDanmakuClient {
     _flushTimer = Timer.periodic(const Duration(milliseconds: 180), (_) {
       if (_pending.isEmpty) return;
       final item = _pending.removeAt(0);
+      if (LiveDanmakuPrefs.I.isShielded(item.text)) return;
       onMessage(item);
     });
   }
@@ -324,6 +362,7 @@ class LiveDanmakuClient {
 
   void _scheduleReconnect(LiveRoomInfo room, String realId, int gen) {
     if (gen != _gen) return;
+    _pending.clear();
     _hbTimer?.cancel();
     _hbTimer = null;
     _retryCount++;
@@ -335,24 +374,56 @@ class LiveDanmakuClient {
     onStatusChanged?.call('${sec}s后重连…');
     _reconnectTimer?.cancel();
     _reconnectTimer = Timer(Duration(seconds: sec), () {
+      _reconnectTimer = null;
       if (gen != _gen) return;
       unawaited(_connectLoop(room, realId, gen));
     });
   }
 
   Future<void> _connectLoop(LiveRoomInfo room, String realId, int gen) async {
+    if (gen != _gen) return;
+    _connecting = true;
     onStatusChanged?.call('连接中…');
     try {
-      if (room.platform == LivePlatform.bilibili) {
+      if (connector != null) {
+        final connection = await connector!(room);
+        if (gen != _gen) {
+          await connection.close();
+          return;
+        }
+        _connection = connection;
+        _retryCount = 0;
+        _sub = connection.messages.listen((message) {
+          if (gen == _gen && _connection == connection) _enqueue(message);
+        }, onError: (Object _) {
+          _onAdapterClosed(connection, room, realId, gen);
+        }, onDone: () {
+          _onAdapterClosed(connection, room, realId, gen);
+        });
+        onStatusChanged?.call('已连接');
+      } else if (room.platform == LivePlatform.bilibili) {
         await _connectBilibili(realId, gen);
       } else {
         await _connectDouyin(room, realId, gen);
       }
     } catch (e) {
       if (gen != _gen) return;
-      Log.i('live_dm', '${room.platform.id}/$realId 连接失败: $e');
+      Log.i('live_dm', '${room.platform.id}/$realId 连接失败');
       _scheduleReconnect(room, realId, gen);
+    } finally {
+      if (gen == _gen) _connecting = false;
     }
+  }
+
+  void _onAdapterClosed(LiveDanmakuConnection connection, LiveRoomInfo room,
+      String realId, int gen) {
+    if (gen != _gen || _connection != connection) return;
+    _connection = null;
+    _pending.clear();
+    unawaited(_sub?.cancel().catchError((Object _) {}));
+    _sub = null;
+    unawaited(connection.close().catchError((Object _) {}));
+    _scheduleReconnect(room, realId, gen);
   }
 
   // ============================================================
@@ -460,19 +531,19 @@ class LiveDanmakuClient {
       });
 
       onStatusChanged?.call('已连接');
-      Log.i('live_dm', 'B站弹幕已连接 room=$roomId host=$wsUrl');
+      Log.i('live_dm', 'B站弹幕已连接');
 
       _sub = ws.listen(
         (data) {
-          if (gen != _gen || data is! List<int>) return;
+          if (gen != _gen || _ws != ws || data is! List<int>) return;
           final parsed = decodeBiliPackets(Uint8List.fromList(data));
           for (final m in parsed) {
             _enqueue(m);
           }
         },
         onError: (e) {
-          if (gen != _gen) return;
-          Log.i('live_dm', 'B站弹幕连接异常: $e');
+          if (gen != _gen || _ws != ws) return;
+          Log.i('live_dm', 'B站弹幕连接异常');
           _ws = null;
           _scheduleReconnect(
             LiveRoomInfo(
@@ -488,7 +559,7 @@ class LiveDanmakuClient {
           );
         },
         onDone: () {
-          if (gen != _gen) return;
+          if (gen != _gen || _ws != ws) return;
           _ws = null;
           _scheduleReconnect(
             LiveRoomInfo(
@@ -579,7 +650,7 @@ class LiveDanmakuClient {
       final clean = (sig ?? '').trim();
       if (clean.isNotEmpty) return clean;
     } catch (e) {
-      Log.i('live_dm', '抖音弹幕原生签名失败: $e');
+      Log.i('live_dm', '抖音弹幕原生签名失败');
     }
     return '';
   }
@@ -684,7 +755,7 @@ class LiveDanmakuClient {
         break;
       } catch (e) {
         lastErr = e;
-        Log.i('live_dm', '抖音弹幕节点 $host 连接失败: $e');
+        Log.i('live_dm', '抖音弹幕节点连接失败');
       }
     }
     if (ws == null) {
@@ -714,7 +785,7 @@ class LiveDanmakuClient {
 
     _sub = ws.listen(
       (data) {
-        if (gen != _gen || data is! List<int>) return;
+        if (gen != _gen || _ws != ws || data is! List<int>) return;
         final res = decodeDouyinPushFrame(Uint8List.fromList(data));
         if (res.needAck && res.internalExt.isNotEmpty) {
           try {
@@ -730,13 +801,13 @@ class LiveDanmakuClient {
         }
       },
       onError: (e) {
-        if (gen != _gen) return;
-        Log.i('live_dm', '抖音弹幕连接异常: $e');
+        if (gen != _gen || _ws != ws) return;
+        Log.i('live_dm', '抖音弹幕连接异常');
         _ws = null;
         _scheduleReconnect(room, realId, gen);
       },
       onDone: () {
-        if (gen != _gen) return;
+        if (gen != _gen || _ws != ws) return;
         _ws = null;
         _scheduleReconnect(room, realId, gen);
       },

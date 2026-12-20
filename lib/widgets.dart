@@ -15,6 +15,158 @@ import 'package:prism_ui/theme_data.dart' as prism;
 import 'app_theme_color.dart';
 import 'theme.dart';
 
+export 'app_visual_preferences.dart';
+
+/// 四页壳层背景。子 Scaffold 使用透明背景，播放页保持独立纯黑画布。
+class AppStarfieldBackground extends StatelessWidget {
+  const AppStarfieldBackground({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: AppThemeColor.revision,
+    builder: (context, _, _) {
+      final cs = _appGlassScheme(context);
+      final dark = cs.brightness == Brightness.dark;
+      final quiet = MediaQuery.highContrastOf(context) ||
+          (dark && AppThemeColor.pureBlack);
+      return Stack(
+        fit: StackFit.passthrough,
+        children: [
+          Positioned.fill(
+            child: ExcludeSemantics(
+              child: IgnorePointer(
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _StarfieldPainter(
+                      base: quiet && dark ? Colors.black : cs.surface,
+                      dark: dark,
+                      quiet: quiet,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          child,
+        ],
+      );
+    },
+  );
+}
+
+class _StarfieldPainter extends CustomPainter {
+  const _StarfieldPainter({required this.base, required this.dark, required this.quiet});
+  final Color base;
+  final bool dark;
+  final bool quiet;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    canvas.drawRect(rect, Paint()..color = base);
+    if (quiet || size.isEmpty) return;
+    // 原稿 360×752 的光场比例随画布缩放；不是随时间变化的粒子层。
+    canvas.drawRect(rect, Paint()..shader = LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: dark
+          ? const [Color(0xFF101437), Color(0xFF151C46), Color(0xFF0B1029), Color(0xFF111530)]
+          : const [Color(0xFFF1F5FF), Color(0xFFE5EEFF), Color(0xFFF8FBFF), Color(0xFFEBEEFA)],
+      stops: const [0, 0.47, 0.73, 1],
+    ).createShader(rect));
+    for (final light in <(Offset, Size, Color)>[
+      (Offset(size.width * 1.04, 0), Size(size.width, size.height * 0.46), Color(dark ? 0x897251B4 : 0x25A494E0)),
+      (Offset(size.width * 0.06, size.height * 0.26), Size(size.width * 0.91, size.height * 0.47), Color(dark ? 0x9C24479C : 0x327AA8EA)),
+      (Offset(size.width * 0.95, size.height * 0.97), Size(size.width * 0.94, size.height * 0.33), Color(dark ? 0x85433C89 : 0x258F87CC)),
+    ]) {
+      canvas.save();
+      canvas.translate(light.$1.dx, light.$1.dy);
+      canvas.scale(light.$2.width, light.$2.height);
+      canvas.drawCircle(Offset.zero, 1, Paint()..shader = RadialGradient(
+        colors: [light.$3, light.$3.withValues(alpha: 0)],
+      ).createShader(const Rect.fromLTRB(-1, -1, 1, 1)));
+      canvas.restore();
+    }
+    canvas.save();
+    canvas.scale(size.width / 360, size.height / 752);
+    // 斜向椭圆星轨穿过顶部光晕，保留两条疏朗细弧。
+    canvas.translate(187, 130);
+    canvas.rotate(-32 * math.pi / 180);
+    for (final orbit in [
+      const Rect.fromLTWH(-265, -70, 530, 140),
+      const Rect.fromLTWH(-302, -89, 604, 178),
+    ]) {
+      canvas.drawOval(orbit, Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.7
+        ..color = Color(dark ? 0x25ADBFFF : 0x208394C8));
+    }
+    canvas.restore();
+    // 固定疏密分布，尺寸与亮度分级，少数四角星芒；没有 timer/动画。
+    for (var i = 0; i < 113; i++) {
+      final x = ((i * 73 + 19) % 359) / 360 * size.width;
+      final y = ((i * i * 17 + i * 53 + 11) % 751) / 752 * size.height;
+      final alpha = dark ? (i % 11 == 0 ? 0.72 : 0.18 + (i % 5) * 0.075) : 0.12;
+      final star = Paint()..color = (dark ? const Color(0xFFDDE8FF) : const Color(0xFF667FB4))
+          .withValues(alpha: alpha);
+      canvas.drawCircle(Offset(x, y), i % 11 == 0 ? 1 : 0.45, star);
+      if (i % 37 == 0) {
+        final reach = 3.2 * math.min(size.width / 360, 1.5);
+        canvas.drawLine(Offset(x - reach, y), Offset(x + reach, y), star..strokeWidth = 0.6);
+        canvas.drawLine(Offset(x, y - reach), Offset(x, y + reach), star);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_StarfieldPainter oldDelegate) =>
+      base != oldDelegate.base || dark != oldDelegate.dark || quiet != oldDelegate.quiet;
+}
+
+/// 暖粉只作用于调用方确认可见的情侣模块，避免将普通内容和播放画布染色。
+class AppCoupleSurface extends StatelessWidget {
+  const AppCoupleSurface({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(16),
+    this.radius = P.rCard,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<int>(
+    valueListenable: AppThemeColor.revision,
+    builder: (context, _, _) {
+      final cs = _appGlassScheme(context);
+      final dark = cs.brightness == Brightness.dark;
+      final mode = AppThemeColor.coupleAccentMode;
+      final expanded = mode == AppCoupleAccentMode.expanded &&
+          !MediaQuery.highContrastOf(context);
+      final card = prism.SurfaceLevel.card.colorOf(cs);
+      final pink = dark ? const Color(0xFFFFA5BC) : const Color(0xFFA52D56);
+      return AppSquircleCard(
+        radius: radius,
+        padding: padding,
+        color: expanded ? Color.alphaBlend(pink.withValues(alpha: dark ? 0.16 : 0.10), card) : card,
+        border: BorderSide(
+          color: mode == AppCoupleAccentMode.none
+              ? cs.outlineVariant
+              : Color.alphaBlend(pink.withValues(alpha: 0.4), card),
+          width: MediaQuery.highContrastOf(context) ? 1.5 : 0.67,
+        ),
+        child: DefaultTextStyle.merge(
+          style: TextStyle(color: cs.onSurface),
+          child: IconTheme.merge(data: IconThemeData(color: cs.onSurface), child: child),
+        ),
+      );
+    },
+  );
+}
+
 // ------------------------------------------------------------
 //  液态玻璃原语（prism_ui GLSL 着色器 + 无玻璃模式优雅降级）
 // ------------------------------------------------------------
@@ -40,24 +192,46 @@ enum AppGlassPreset {
   tinted,
 }
 
+prism.ColorScheme _appGlassScheme(BuildContext context) {
+  final theme = prism.Theme.of(context);
+  return context.findAncestorWidgetOfExactType<prism.Theme>() == null
+      ? P.prismScheme
+      : theme.colorScheme;
+}
+
+// prism 的染色预设会重设 alpha，先将低透明度叠色落到局部实色表面。
+Color _appGlassTint(
+  AppGlassPreset preset,
+  prism.ColorScheme scheme,
+  Color tint,
+) => Color.alphaBlend(
+  tint,
+  preset == AppGlassPreset.banner
+      ? prism.SurfaceLevel.card.colorOf(scheme)
+      : scheme.chromeSurface,
+);
+
 /// 根据预设与当前色板解析对应的 prism_ui LiquidGlassStyle
 prism.LiquidGlassStyle resolveAppGlassStyle(
   AppGlassPreset preset,
   prism.ColorScheme colorScheme, {
   Color? tintColor,
-}) =>
-    switch (preset) {
-      AppGlassPreset.regular => prism.LiquidGlassStyle.regular(colorScheme),
-      AppGlassPreset.pill => prism.LiquidGlassStyle.pill(colorScheme),
-      AppGlassPreset.menu => prism.LiquidGlassStyle.menu(colorScheme),
-      AppGlassPreset.alert => prism.LiquidGlassStyle.alert(colorScheme),
-      AppGlassPreset.banner =>
-        prism.LiquidGlassStyle.banner(colorScheme, fill: tintColor),
-      AppGlassPreset.tinted => prism.LiquidGlassStyle.tinted(
-          colorScheme,
-          tintColor ?? colorScheme.primary,
-        ),
-    };
+}) => switch (preset) {
+  AppGlassPreset.regular => prism.LiquidGlassStyle.regular(colorScheme),
+  AppGlassPreset.pill => prism.LiquidGlassStyle.pill(colorScheme),
+  AppGlassPreset.menu => prism.LiquidGlassStyle.menu(colorScheme),
+  AppGlassPreset.alert => prism.LiquidGlassStyle.alert(colorScheme),
+  AppGlassPreset.banner => prism.LiquidGlassStyle.banner(
+    colorScheme,
+    fill: tintColor == null
+        ? null
+        : _appGlassTint(preset, colorScheme, tintColor),
+  ),
+  AppGlassPreset.tinted => prism.LiquidGlassStyle.tinted(
+    colorScheme,
+    _appGlassTint(preset, colorScheme, tintColor ?? colorScheme.primary),
+  ),
+};
 
 /// 通用液态玻璃容器：
 /// - 液态玻璃开启（`LiquidGlassScope.of(context) == true`）时走真 GLSL `prism.LiquidGlass`
@@ -106,36 +280,48 @@ class AppGlassSurface extends StatelessWidget {
         AppGlassPreset.banner => P.rCard,
         AppGlassPreset.regular ||
         AppGlassPreset.pill ||
-        AppGlassPreset.tinted =>
-          P.rCta,
+        AppGlassPreset.tinted => P.rCta,
       };
 
   @override
   Widget build(BuildContext context) {
-    final cs = P.prismScheme;
-    final glassOn = prism.LiquidGlassScope.of(context);
-    final inner =
-        padding != null ? Padding(padding: padding!, child: child) : child;
-    final effectiveShadows = shadows ??
+    final cs = _appGlassScheme(context);
+    final glassOn = prism.LiquidGlassScope.of(context) &&
+        !MediaQuery.highContrastOf(context);
+    final inner = padding != null
+        ? Padding(padding: padding!, child: child)
+        : child;
+    final effectiveShadows =
+        shadows ??
         switch (preset) {
-          AppGlassPreset.menu || AppGlassPreset.alert => P.menuShadows,
+          AppGlassPreset.menu || AppGlassPreset.alert => prism.menuShadows(cs),
           _ => const <BoxShadow>[],
         };
 
     if (!glassOn) {
       final r = _effectiveRadius;
       final defaultFallback = switch (preset) {
-        AppGlassPreset.tinted => tintColor ?? cs.primary,
-        AppGlassPreset.alert || AppGlassPreset.menu =>
-          prism.SurfaceLevel.floatingOf(cs).colorOf(cs),
-        AppGlassPreset.banner => tintColor ?? P.surface,
+        AppGlassPreset.tinted => _appGlassTint(
+          preset,
+          cs,
+          tintColor ?? cs.primary,
+        ),
+        AppGlassPreset.alert ||
+        AppGlassPreset.menu => prism.SurfaceLevel.floatingOf(cs).colorOf(cs),
+        AppGlassPreset.banner =>
+          tintColor == null
+              ? prism.SurfaceLevel.card.colorOf(cs)
+              : _appGlassTint(preset, cs, tintColor!),
         AppGlassPreset.regular || AppGlassPreset.pill => cs.chromeSurface,
       };
-      final border = fallbackBorder ??
+      final border =
+          fallbackBorder ??
           BorderSide(
             color: preset == AppGlassPreset.tinted
                 ? Colors.transparent
-                : cs.outlineVariant.withValues(alpha: P.isNight ? 0.45 : 0.7),
+                : cs.outlineVariant.withValues(
+                    alpha: cs.brightness == Brightness.dark ? 0.45 : 0.7,
+                  ),
             width: 0.67,
           );
       final shape = P.squircle(r, side: border);
@@ -153,7 +339,8 @@ class AppGlassSurface extends StatelessWidget {
     }
 
     final style = resolveAppGlassStyle(preset, cs, tintColor: tintColor);
-    final effectiveRim = rim ??
+    final effectiveRim =
+        rim ??
         switch (preset) {
           AppGlassPreset.alert => prism.LiquidGlassRim.alert(cs),
           AppGlassPreset.menu => prism.LiquidGlassRim.menu(cs),
@@ -323,9 +510,9 @@ class AppGlassButton extends StatefulWidget {
     this.padding,
     this.tooltip,
   }) : assert(
-          icon != null || label != null || child != null,
-          'AppGlassButton requires icon, label, or child',
-        );
+         icon != null || label != null || child != null,
+         'AppGlassButton requires icon, label, or child',
+       );
 
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
@@ -351,11 +538,24 @@ class _AppGlassButtonState extends State<AppGlassButton> {
   @override
   Widget build(BuildContext context) {
     final enabled = widget.onTap != null || widget.onLongPress != null;
-    final fg = widget.foregroundColor ??
-        (widget.preset == AppGlassPreset.tinted ? P.onPrimary : P.ink);
+    final cs = _appGlassScheme(context);
+    final tint = widget.tintColor;
+    final solidTint = _appGlassTint(widget.preset, cs, tint ?? cs.primary);
+    final tintedBackground = prism.LiquidGlassScope.of(context) &&
+            !MediaQuery.highContrastOf(context)
+        ? Color.alphaBlend(solidTint.withValues(alpha: 0.82), cs.chromeSurface)
+        : solidTint;
+    final fg = widget.foregroundColor ?? switch (widget.preset) {
+      AppGlassPreset.tinted when tint == null => cs.onPrimary,
+      AppGlassPreset.tinted => tintedBackground.computeLuminance() > 0.179
+          ? Colors.black
+          : Colors.white,
+      _ => cs.onSurface,
+    };
     final isIconOnly = widget.child == null && widget.label == null;
 
-    final Widget body = widget.child ??
+    final Widget body =
+        widget.child ??
         Row(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
@@ -375,7 +575,8 @@ class _AppGlassButtonState extends State<AppGlassButton> {
           ],
         );
 
-    final effectivePadding = widget.padding ??
+    final effectivePadding =
+        widget.padding ??
         (isIconOnly
             ? EdgeInsets.zero
             : const EdgeInsets.symmetric(horizontal: 14));
@@ -493,7 +694,7 @@ class AppGlassDialogSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = P.prismScheme;
+    final cs = _appGlassScheme(context);
     final rim = preset == AppGlassPreset.menu
         ? prism.LiquidGlassRim.menu(cs)
         : prism.LiquidGlassRim.alert(cs);
@@ -501,10 +702,16 @@ class AppGlassDialogSurface extends StatelessWidget {
       preset: preset,
       radius: radius,
       rim: rim,
-      shadows: P.menuShadows,
+      shadows: prism.menuShadows(cs),
       padding: padding,
       steadyFrost: true,
-      child: child,
+      child: DefaultTextStyle.merge(
+        style: TextStyle(color: cs.onSurface),
+        child: IconTheme.merge(
+          data: IconThemeData(color: cs.onSurface),
+          child: child,
+        ),
+      ),
     );
   }
 }
@@ -548,7 +755,14 @@ class _AppSquircleCardState extends State<AppSquircleCard> {
   @override
   Widget build(BuildContext context) {
     final interactive = widget.onTap != null || widget.onLongPress != null;
-    final shape = P.squircle(widget.radius, side: widget.border ?? BorderSide.none);
+    final cs = _appGlassScheme(context);
+    final dark = cs.brightness == Brightness.dark;
+    final contrast = MediaQuery.highContrastOf(context);
+    final atmospheric = dark && !AppThemeColor.pureBlack && !contrast && widget.color == null;
+    final shape = P.squircle(widget.radius, side: widget.border ?? BorderSide(
+      color: contrast ? cs.outline : dark ? const Color(0x42DCE5FF) : const Color(0xB8FFFFFF),
+      width: contrast ? 1.5 : 0.7,
+    ));
     final effectiveShadows =
         widget.shadows ?? (widget.elevated ? P.cardShadowsE1 : const <BoxShadow>[]);
 
@@ -573,7 +787,13 @@ class _AppSquircleCardState extends State<AppSquircleCard> {
 
     Widget card = DecoratedBox(
       decoration: ShapeDecoration(
-        color: widget.color ?? P.surface,
+        color: atmospheric ? null : widget.color ?? prism.SurfaceLevel.card.colorOf(cs),
+        gradient: atmospheric ? const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF333E69), Color(0xFF242D51), Color(0xFF2B3156)],
+          stops: [0, 0.56, 1],
+        ) : null,
         shape: shape,
         shadows: effectiveShadows,
       ),
@@ -661,10 +881,13 @@ class AppGroupedSection extends StatelessWidget {
           radius: radius,
           color: color ?? P.surface,
           elevated: elevated,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: rows,
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
+            ),
           ),
         ),
         if (footer != null && footer!.isNotEmpty)
@@ -708,15 +931,24 @@ class AppSwitch extends StatelessWidget {
   }
 }
 
+/// 公共线性图标入口，与 Dock 的矢量轮廓对应。
+abstract final class AppIcons {
+  static const watchTogether = Icons.monitor_outlined;
+  static const library = Icons.video_library_outlined;
+  static const source = Icons.explore_outlined;
+  static const profile = Icons.person_outline;
+  static const settings = Icons.settings_outlined;
+  static const couple = Icons.favorite_border;
+}
+
 /// 4 个星辰专属 24×24 矢量 Glyph（供 prism.NavigationDock 自动完成空心→实心折射形变）
 abstract final class AppGlyphs {
   /// 一起看：圆角放映荧幕 + 播放三角镂空 + 底座线
   static const watchTogether = prism.Glyph([
-    prism.GlyphBox(2.8, 4.2, 21.2, 16.4, 3.4),
+    prism.GlyphBox(2.8, 4.2, 21.2, 16.4, 3.4, role: prism.GlyphRole.line),
     prism.GlyphPath(
       'M10.2 7.8L15.4 10.3L10.2 12.8Z',
-      role: prism.GlyphRole.detail,
-      solid: true,
+      role: prism.GlyphRole.line,
     ),
     prism.GlyphPolyline(
       [prism.GlyphVertex(8.5, 19.6), prism.GlyphVertex(15.5, 19.6)],
@@ -726,11 +958,10 @@ abstract final class AppGlyphs {
 
   /// 片库：堆叠影碟片盒 + 播放标镂空
   static const library = prism.Glyph([
-    prism.GlyphBox(3.5, 6.4, 20.5, 19.6, 3.2),
+    prism.GlyphBox(3.5, 6.4, 20.5, 19.6, 3.2, role: prism.GlyphRole.line),
     prism.GlyphPath(
       'M10.4 10.4L15.0 13.0L10.4 15.6Z',
-      role: prism.GlyphRole.detail,
-      solid: true,
+      role: prism.GlyphRole.line,
     ),
     prism.GlyphPolyline(
       [prism.GlyphVertex(6.8, 3.4), prism.GlyphVertex(17.2, 3.4)],
@@ -740,20 +971,20 @@ abstract final class AppGlyphs {
 
   /// 片源：发现指南针（外圆填充 + 菱形指针镂空）
   static const source = prism.Glyph([
-    prism.GlyphCircle(12, 12, 8.6),
+    prism.GlyphCircle(12, 12, 8.6, role: prism.GlyphRole.line),
     prism.GlyphPath(
       'M15.4 8.6L13.3 13.3L8.6 15.4L10.7 10.7Z',
-      role: prism.GlyphRole.detail,
-      solid: true,
+      role: prism.GlyphRole.line,
     ),
   ]);
 
   /// 我的：圆润头像 + 肩膀轮廓
   static const profile = prism.Glyph([
-    prism.GlyphCircle(12, 7.6, 3.6),
+    prism.GlyphCircle(12, 7.6, 3.6, role: prism.GlyphRole.line),
     prism.GlyphPath(
       'M4.6 19.2C4.6 15.6 7.8 13.6 12 13.6C16.2 13.6 19.4 15.6 19.4 19.2'
       'C19.4 20.0 18.8 20.6 18.0 20.6H6.0C5.2 20.6 4.6 20.0 4.6 19.2Z',
+      role: prism.GlyphRole.line,
     ),
   ]);
 }
@@ -1288,24 +1519,69 @@ class TicketCard extends StatelessWidget {
 }
 
 /// 悬浮液态玻璃胶囊底部导航（升级为真 `prism.NavigationDock`：果冻弹簧 + 透镜折射选中态）
+class _DockChromePainter extends CustomPainter {
+  const _DockChromePainter({
+    required this.dark,
+    required this.quiet,
+    this.outline = false,
+    required this.height,
+  });
+  final bool dark;
+  final bool quiet;
+  final bool outline;
+  final double height;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (!dark || quiet || size.width <= 42) return;
+    final width = math.min(size.width - 42, 360.0);
+    final rect = Rect.fromLTWH((size.width - width) / 2, 8, width, height);
+    final pill = RRect.fromRectAndRadius(rect, const Radius.circular(1000));
+    if (!outline) {
+      canvas.drawRRect(pill, Paint()..shader = const LinearGradient(
+        begin: Alignment.topLeft, end: Alignment.bottomRight,
+        colors: [Color(0xAA535C87), Color(0xCD292E51), Color(0xCC41436A)],
+      ).createShader(rect));
+      return;
+    }
+    // 浮层边沿光与低饱和月蓝选中光，只绘制装饰，不拦截 prism 的命中/拖动。
+    canvas.drawRRect(pill, Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.8
+      ..shader = const LinearGradient(
+        begin: Alignment.topCenter, end: Alignment.bottomCenter,
+        colors: [Color(0x81F7FCFF), Color(0x30DAE3FF)],
+      ).createShader(rect));
+    // 选中透镜完全由 prism.NavigationDock 的真实文字/弹簧布局绘制。
+    // 这里不再叠加四等分胶囊，否则与原生透镜重叠时会露出黑月牙。
+  }
+
+  @override
+  bool shouldRepaint(_DockChromePainter oldDelegate) =>
+      dark != oldDelegate.dark || quiet != oldDelegate.quiet ||
+      outline != oldDelegate.outline || height != oldDelegate.height;
+}
+
 class CapsuleTabBar extends StatelessWidget {
   const CapsuleTabBar({
     super.key,
     required this.index,
     required this.onChanged,
     this.showProfileDot = false,
+    this.showSource=true,
   });
 
   final int index;
   final ValueChanged<int> onChanged;
   final bool showProfileDot;
+  final bool showSource;
 
   /// 兼容保留的图标列表
   static const items = <(IconData, String)>[
-    (Icons.monitor_outlined, '一起看'),
-    (Icons.video_library_outlined, '片库'),
-    (Icons.explore_outlined, '片源'),
-    (Icons.person_outline, '我的'),
+    (AppIcons.watchTogether, '一起看'),
+    (AppIcons.library, '片库'),
+    (AppIcons.source, '片源'),
+    (AppIcons.profile, '我的'),
   ];
 
   static const filledItems = <IconData>[
@@ -1344,11 +1620,42 @@ class CapsuleTabBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final selected = index.clamp(0, destinations.length - 1);
-    final dock = prism.NavigationDock(
-      destinations: destinations,
+    final visible = showSource ? destinations : [destinations[0],destinations[1],destinations[3]];
+    final selected = (!showSource && index==3 ? 2 : index).clamp(0,visible.length-1);
+    final cs = _appGlassScheme(context);
+    final dark = cs.brightness == Brightness.dark;
+    final contrast = MediaQuery.highContrastOf(context);
+    final quiet = contrast || (dark && AppThemeColor.pureBlack);
+    // 仅 Dock 使用月蓝/冷白，不把导航选中态的冷光写回用户种子色。
+    final dockScheme = dark && !quiet ? cs.copyWith(
+      primary: const Color(0xFFF1F6FF),
+      onSurface: const Color(0xFFF3F6FF),
+      onSurfaceVariant: const Color(0xFFC5CBE7),
+      secondary: const Color(0xFFA7BCF0),
+      surfaceContainerLow: const Color(0xFF252B4A),
+      surfaceContainerHigh: const Color(0xFF303756),
+      surfaceContainerHighest: const Color(0xFF414C73),
+    ) : cs;
+    Widget dock = prism.NavigationDock(
+      destinations: visible,
       selectedIndex: selected,
-      onSelected: onChanged,
+      onSelected: (i)=>onChanged(!showSource && i==2 ? 3 : i),
+    );
+    if (contrast) {
+      dock = prism.LiquidGlassScope(enabled: false, child: dock);
+    }
+    dock = prism.Theme(
+      data: prism.Theme.of(context).copyWith(colorScheme: dockScheme),
+      child: CustomPaint(
+        painter: _DockChromePainter(
+          dark: dark, quiet: quiet, height: prism.NavigationDock.heightOf(context),
+        ),
+        foregroundPainter: _DockChromePainter(
+          dark: dark, quiet: quiet, outline: true,
+          height: prism.NavigationDock.heightOf(context),
+        ),
+        child: dock,
+      ),
     );
 
     if (!showProfileDot) return dock;
@@ -1364,14 +1671,14 @@ class CapsuleTabBar extends StatelessWidget {
               builder: (ctx, constraints) {
                 const edgeMargin = 21.0;
                 const shadowRoom = 8.0;
-                const maxDockWidth = 4 * 86.0 + 16.0;
+                final maxDockWidth = visible.length * 86.0 + 16.0;
                 final barWidth = math.min(
                   math.max(0.0, constraints.maxWidth - edgeMargin * 2),
                   maxDockWidth,
                 );
                 final barLeft = (constraints.maxWidth - barWidth) / 2;
-                final cellWidth = barWidth / destinations.length;
-                final dotLeft = barLeft + cellWidth * 3.5 + 10;
+                final cellWidth = barWidth / visible.length;
+                final dotLeft = barLeft + cellWidth * (visible.length - .5) + 10;
                 return Stack(
                   children: [
                     Positioned(

@@ -3,25 +3,49 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:prism_ui/theme_data.dart' as prism;
 import 'package:gal/gal.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../log.dart';
+import '../library_sources_session.dart';
+import '../player/source_versions.dart';
 import '../voice.dart';
 import '../player/danmaku_sticker_store.dart';
 import '../player/live_danmaku_client.dart';
 import '../player/live_shield_sheet.dart';
-import '../player/player_adjustment_hud.dart';
 import 'player/player_page.dart';
 import '../player/player_settings_panel.dart';
+import '../player/sleep_timer_picker.dart';
+import '../player/screenshot_watermark.dart';
 import '../player/player_subtitle_sheets.dart';
 import '../player/video_call_overlay.dart';
 import '../player/video_scale_mode.dart';
 import '../player/player_tuning.dart';
+import '../player/player_interaction_surface.dart';
+import '../player/player_gesture_preferences.dart';
+import '../player/player_room_danmaku_preferences.dart';
+import '../player/player_room_layout.dart';
+import '../player/player_chat_display.dart';
+import '../player/player_platform_stream.dart';
+import '../player/player_resume_intent.dart';
+import '../player/player_change_vote_panel.dart';
+import '../player/player_room_policy.dart';
+import '../player/player_source_playback.dart';
+import '../player/playable_source.dart';
+import '../player/player_direct_ranges.dart';
+import '../player/player_local_measurements.dart';
+import '../player/player_playback_target.dart';
+import '../player/player_audio_selection.dart';
+import '../player/player_official_content.dart';
+import '../platform_content_open.dart';
+import '../source_v2.dart';
+import '../platform_stream.dart';
 import '../app_theme_color.dart';
 import '../home_tab.dart';
 import '../hongguo_api.dart';
@@ -46,11 +70,21 @@ class RoomScreen extends StatefulWidget {
     this.entry = 'unknown',
     this.resumeSeconds = 0,
     this.resumeKey = '',
+    this.streamResolver,
+    this.localMeasurements,
+    this.measurementRoomRun,
+    this.measurementReceiver = false,
+    this.officialContentOpener,
   });
 
   final String entry;
   final double resumeSeconds;
   final String resumeKey;
+  final PlatformStreamResolver? streamResolver;
+  final PlayerLocalMeasurements? localMeasurements;
+  final Object? measurementRoomRun;
+  final bool measurementReceiver;
+  final OfficialContentOpener? officialContentOpener;
 
   @override
   State<RoomScreen> createState() => _RoomScreenState();
@@ -63,13 +97,179 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
   final _input = TextEditingController();
   _Mp? _vc;
+  _Mp? _retainedSourcePlayer;
+  DirectRanges? _ranges;
+  bool _lowMemory = false;
+  Object? _rangeRetryScope;
+  Object? _softwareScope;
+  Object get _decoderScope => (_currentPlatformIdentity(),
+      AppSession.I.selectionVersion, _versions.current);
+  Future<void> _playerOpenQueue = Future<void>.value();
+  final _versions = SourceVersions();
+  int _choiceEpoch = 0;
+  late final _sourcePlayback = PlayerSourcePlayback(
+    resolve: (id) async {
+      final session = _currentPlatformIdentity();
+      final timer = Stopwatch()..start();
+      final r = await AppSession.I.sourceV2Post('resolve', body: {'resourceId': id});
+      if (mounted && session == _currentPlatformIdentity() && id == _versions.current && r['success'] == true) {
+        _versions.latency[id] = timer.elapsedMilliseconds;
+      }
+      return r;
+    },
+    roomFileTicket: _roomFileTicket,
+    invalidate: () {
+      _loadSeq++;
+      _stallDeadline?.cancel();
+      _ranges?.close();
+      _ranges = null;
+    },
+    suspend: () {
+      _retainedSourcePlayer = _vc;
+      _vc = null;
+      unawaited(_retainedSourcePlayer?.pause());
+      if (mounted) setState(() {});
+    },
+    stop: () {
+      final old = _vc;
+      final retained = _retainedSourcePlayer;
+      _vc = null;
+      _retainedSourcePlayer = null;
+      _loadingKey = null;
+      _loadedSourceKey = '';
+      if (old != null) {
+        if (mounted) setState(() {});
+        unawaited(Future<void>.delayed(const Duration(milliseconds: 32),
+            () => _safeDisposePlayer(old.player, old)));
+      }
+      if (retained != null && !identical(retained, old)) {
+        unawaited(_safeDisposePlayer(retained.player, retained));
+      }
+    },
+    open: (authorization, live, position, current) async {
+      if (!current()) return false;
+      final s = AppSession.I;
+      final source = PlayableSource.authorized(authorization, live: live);
+      final seq = _loadSeq;
+      final scope = _decoderScope;
+      final provider = source.canUseRanges && Platform.isAndroid;
+      final key = 'source-v2:${_versions.current}:${s.selectionVersion}';
+      bool valid() => mounted && current() && seq == _loadSeq && scope == _decoderScope;
+      Future<bool> play(PlayableSource input) => _openPlayer(input, key,
+          seq, recoveryPosition: position,
+          decoder: provider ? (_softwareScope == scope ? 'no' : 'mediacodec-copy') : null);
+      if (provider && scope == _rangeRetryScope) {
+        _rangeRetryScope = null;
+        final reader = _ranges = DirectRanges();
+        if (_lowMemory) reader.reduceMemory();
+        final local = await reader.prepare(Uri.parse(source.url));
+        if (local != null && valid()) {
+          Log.event(Diag.playerRangeStart, id: seq);
+          if (await play(source.relay(local)) && valid() && !reader.failed) return true;
+        }
+        reader.close();
+        if (identical(_ranges, reader)) _ranges = null;
+        if (!valid()) return false;
+        Log.event(Diag.playerRangeFallback, id: seq);
+      }
+      return valid() && await play(source);
+    },
+  );
+  String _platformIdentity = '';
+
+  Future<SourceRoomFileAuthorization?> _roomFileTicket(String fileId) async {
+    final s = AppSession.I;
+    final identity = _currentPlatformIdentity();
+    final ticket = await s.mediaTicket(fileId);
+    if (!mounted || identity != _currentPlatformIdentity() || ticket['success'] != true) return null;
+    final url = Uri.tryParse((ticket['url'] ?? '').toString());
+    final expiry = ticket['expiresAt'];
+    if (url == null || expiry is! int) return null;
+    return SourceRoomFileAuthorization(url, DateTime.fromMillisecondsSinceEpoch(expiry));
+  }
+  Map<String, dynamic>? _receivedPlayback;
+  final _playbackReceiptClock = Stopwatch();
+  final _playbackSeekTracker = PlayerPlaybackSeekTracker();
+  int? _reportedPastEndLoad;
+  final _stallWatch = PlaybackStallWatch();
+  final _stallClock = Stopwatch()..start();
+  Timer? _stallDeadline;
+  bool _showBufferRetry = false;
+
+  void _checkStall(_Mp vc, bool waiting) {
+    _stallDeadline?.cancel();
+    final session = AppSession.I;
+    final key = (_loadSeq, _playbackOperation(session));
+    _showBufferRetry = _stallWatch.update(
+      key, _stallClock.elapsed, vc.position, waiting,
+      active: session.localChatHistory && _sourcePlayback.ready && !_seeking &&
+          !_isLivePlaying && session.playback['isPlaying'] == true,
+    );
+    final delay = _stallWatch.retryAfter;
+    final recoverable = vc.decoder != null || vc.hlsVod;
+    if (delay != null && recoverable) {
+      _stallDeadline = Timer(delay, () {
+        if (!mounted || !identical(vc, _vc) ||
+            key != (_loadSeq, _playbackOperation(AppSession.I))) {
+          return;
+        }
+        _checkStall(vc, vc.value.isBuffering);
+      });
+    }
+    if (_ranges?.failed == true && _sourcePlayback.ready && session.connected) {
+      Log.event(Diag.playerRangeFallback, id: _loadSeq);
+      unawaited(_syncNewServerMedia(recover: true, retry: true));
+    } else if (_showBufferRetry && recoverable && session.connected &&
+        !_audioOnly && _stallWatch.takeAutomaticRetry(_decoderScope)) {
+      _showBufferRetry = false;
+      Log.event(Diag.playerStallRetry, id: _loadSeq);
+      if (vc.hlsVod) {
+        unawaited(_syncNewServerMedia(recover: true, retry: true,
+            failed: _sourcePlayback.recovery() == PlaybackRecovery.fallback));
+      } else {
+        unawaited(_recoverStarvedSource());
+      }
+    }
+  }
+
+  Object _playbackOperation(AppSession s) => (_currentPlatformIdentity(),
+      s.selectionVersion, s.playback['revision'], s.playback['operationId']);
+
+  void _markPlaybackReceipt() {
+    final snapshot = AppSession.I.playback;
+    if (!identical(_receivedPlayback, snapshot)) {
+      _receivedPlayback = snapshot;
+      _playbackReceiptClock..reset()..start();
+    }
+  }
+  final _fallbackOfficialOpener = OfficialContentOpener.forDevice();
+  OfficialContentOpener get _officialOpener => widget.officialContentOpener ?? _fallbackOfficialOpener;
+
+  void _beginLocalMeasurement(String operation) {
+    final scope = widget.measurementRoomRun;
+    if (scope != null) widget.localMeasurements?.begin(operation, scope);
+  }
+
+  int? _peerMeasurement() {
+    final scope = widget.measurementRoomRun;
+    final operation = AppSession.I.playback['operationId'];
+    if (!widget.measurementReceiver || scope == null || operation is! String) {
+      return null;
+    }
+    return widget.localMeasurements?.peerState(operation, scope);
+  }
+
+  String _currentPlatformIdentity() {
+    final s = AppSession.I;
+    return '${s.baseUrl}|${s.me['id'] ?? s.me['username']}|'
+        '${s.roomState['id'] ?? s.roomState['roomId']}|${s.roomGeneration}|${s.connected}|${s.socket?.id}';
+  }
   /// libmpv 日志订阅，切换源时需要释放
   final List<StreamSubscription> _mpvSubs = [];
   /// 正在加载的 sourceKey，防止并发加载产生多个 Player 实例（双声根源）
   String? _loadingKey;
   /// 加载代次：每次发起加载自增，异步结果回来时代次不符即丢弃
   int _loadSeq = 0;
-  String? _loadedFileId;
   /// 已加载的「文件 + 清晰度」组合，清晰度变化时触发重新选源
   String _loadedSourceKey = '';
   /// 首页/历史续播带过来的待恢复进度（秒）
@@ -141,17 +341,11 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   /// 每个 fileId 上次主动补直链的时间，防止重复换链。
   /// 夸克直链约 3 小时过期，所以超过 10 分钟允许再换。
   final Map<String, DateTime> _relinkAt = {};
-  /// 片库命中诊断只打一次
-  bool _libLookupDiagDone = false;
   int _tab = 0; // 0 聊天 / 1 片库 / 2 设置
   Timer? _ticker;
   bool _seeking = false;
   double _seekPreview = 0;
   bool _busyMedia = false;
-  bool _uploading = false;
-  double _uploadProgress = 0;
-  String _uploadName = '';
-  String _uploadResult = '';
 
   // ---- 一起看直播（独立通道状态）----
   LiveRoomInfo? _liveRoom;
@@ -163,10 +357,22 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   bool _liveDanmakuTab = false;
   String _liveDanmakuStatus = '';
   bool get _isLivePlaying =>
+      AppSession.I.localChatHistory ? AppSession.I.playback['isLive'] == true :
       _loadedSourceKey.startsWith('live:') || AppSession.I.isLivePlayback;
 
   // ---- 弹幕（把聊天消息飘过画面，双向实时可见）----
-  bool _danmakuOn = true;
+  final _roomDanmakuPreferences = RoomDanmakuPreferences();
+  bool get _danmakuOn => _roomDanmakuPreferences.enabled;
+  void _onRoomDanmakuChanged() {
+    _flying.clear();
+    _chatSeen = AppSession.I.chat.length;
+    _danmakuSeen = AppSession.I.danmaku.length;
+    if (mounted) setState(() {});
+  }
+  Future<void> _setRoomDanmaku(bool enabled) async {
+    try { await _roomDanmakuPreferences.setEnabled(enabled); }
+    catch (_) { if (mounted) _toast('聊天飘屏设置未保存，请重试'); }
+  }
   int _chatSeen = 0;
   int _danmakuSeen = 0;
   /// 上次发送弹幕选的颜色，下次打开输入框默认沿用
@@ -211,7 +417,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
   void _toggleMute() {
     setState(() => _muted = !_muted);
-    _vc?.setVolume(_muted ? 0.0 : 1.0);
+    _vc?.setVolume(_muted ? 0.0 : _volume);
   }
 
   /// 播放页参数：生成模板文件 / 从文件重载
@@ -291,6 +497,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   /// 已飘过的弹幕指纹，防止同一条经 danmaku / chat 两条通道各飘一次
   final List<String> _danmakuDedup = [];
   Timer? _progressTimer;
+  Object? _lastCheckpoint;
 
   /// 全屏右侧设置面板是否打开
   bool _settingsPanelOpen = false;
@@ -299,18 +506,22 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   VideoScaleMode get _scaleMode => AppSession.I.videoScaleMode;
 
   // ---- 手势播放（参考 Kazumi 的交互设计）----
-  String _hud = '';
-  IconData _hudIcon = Icons.fast_forward;
-  Timer? _hudTimer;
-  bool _hudVisible = false;
-  Offset? _doubleTapPos;
-  double _dragSeekTarget = 0;
   double _volume = 1.0;
   double _brightness = 1.0;
-  bool _longPressBoost = false;
+  double _videoZoom = 1;
+  final _gesturePreferences = PlayerGesturePreferences();
+  PlayerInteractionOptions get _interactionOptions => _gesturePreferences.options;
+  void _onGesturePreferencesChanged() {
+    if (mounted) setState(() {});
+  }
+  String? _temporaryRateOperation;
+  String? _temporaryRateIdentity;
   bool _locked = false;
   bool _autoSync = true;
-  bool _showSystem = true;
+  final _chatDisplay = ChatDisplayPreferences();
+  void _onChatDisplayChanged() {
+    if (mounted) setState(() {});
+  }
   double _syncThreshold = 3;
   bool _audioOnly = false;
   bool _bgVideoSuspended = false;
@@ -371,26 +582,24 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     }
   }
 
-  // ---- Kazumi 风格的手势 HUD ----
-  // 进度拖动不再弹椭圆 HUD：手势被系统中断时 onEnd 不触发，
-  // 那个提示会永久卡在画面上，干脆不在 UI 上渲染。
-  bool _hudShown = false;
-  PlayerAdjustmentHudType _hudType = PlayerAdjustmentHudType.volume;
-  double _hudValue = 1.0;
-  bool _wasPlayingBeforeSeek = false;
-  double _dragSeekStart = 0;
-
   /// 上一次 ticker 看到的播放状态指纹，用于跳过无谓重建。
   String _lastTickSig = '';
 
   @override
   void initState() {
     super.initState();
+    _chatDisplay.addListener(_onChatDisplayChanged);
+    unawaited(_chatDisplay.load());
+    _gesturePreferences.addListener(_onGesturePreferencesChanged);
+    unawaited(_gesturePreferences.load());
+    _roomDanmakuPreferences.addListener(_onRoomDanmakuChanged);
+    unawaited(_roomDanmakuPreferences.load());
+    _platformIdentity = _currentPlatformIdentity();
     WidgetsBinding.instance.addObserver(this);
     _instId = ++_nextInstId;
     _aliveCount++;
     Log.i('room', 'init inst=#$_instId alive=$_aliveCount entry=${widget.entry}');
-    if (widget.resumeSeconds >= 5 && widget.resumeKey.isNotEmpty) {
+    if (!AppSession.I.localChatHistory && widget.resumeSeconds >= 5 && widget.resumeKey.isNotEmpty) {
       _pendingResumeSec = widget.resumeSeconds;
       _pendingResumeKey = widget.resumeKey;
       _pendingResumeAt = DateTime.now();
@@ -440,7 +649,15 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
             _lastKnownPositionSec = pSec;
           }
         }
-        final sig = '${v.position.inMilliseconds}|${v.duration.inMilliseconds}'
+        final session = AppSession.I;
+        if (session.localChatHistory && _sourcePlayback.ready && !_isLivePlaying &&
+            _playbackSeekTracker.sampleProgress(v.position,
+                buffering: v.isBuffering || _seeking || !v.isPlaying,
+                now: _stallClock.elapsed, rate: v.playbackSpeed)) {
+          _applyRemoteState();
+        }
+        _checkStall(vc, v.isBuffering);
+        final sig = '$_showBufferRetry|${v.position.inMilliseconds}|${v.duration.inMilliseconds}'
             '|${v.isPlaying}|${v.isBuffering}|${v.aspectRatio}';
         if (sig != _lastTickSig) {
           _lastTickSig = sig;
@@ -531,7 +748,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       }
       _lastAudioRecoveryAt = now;
       Log.i('player', 'audio self-heal reload reason=$reason playing=${mp.value.isPlaying}');
-      unawaited(mp.reloadAudio(muted: _muted, audioDelay: _audioDelay));
+      unawaited(mp.reloadAudio(muted: _muted, volume: _volume, audioDelay: _audioDelay));
     });
   }
 
@@ -547,7 +764,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     _lastSelfHealAt = now;
     Log.i('player', 'playback self-heal reason=$reason live=$_isLivePlaying');
     unawaited(() async {
-      await mp.reloadAudio(muted: _muted, audioDelay: _audioDelay);
+      await mp.reloadAudio(muted: _muted, volume: _volume, audioDelay: _audioDelay);
       if (!mounted || _vc != mp || _isLivePlaying || _seeking) return;
       if (reason == 'av-desync' && mp.value.isPlaying) {
         final pos = mp.position;
@@ -878,6 +1095,31 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   ///
   /// 为什么用「读完就清空」：ValueNotifier 是全局的，不清空的话
   /// 下次手动进房间还会重复触发同一条记录的续播。
+  Future<void> _consumeNewServerResume(Map<String, dynamic> target) async {
+    final s = AppSession.I;
+    final identity = _currentPlatformIdentity();
+    final room = (s.roomState['id'] ?? s.roomState['roomId'] ?? '').toString();
+    bool current() =>
+        mounted && s.localChatHistory && identity == _currentPlatformIdentity();
+    final response = await submitRoomResume(
+      intent: target,
+      roomId: room,
+      generation: s.roomGeneration,
+      isCurrent: current,
+      propose: (candidate, version) => s.proposeSelection(
+        candidate,
+        selectionVersion: version,
+        operationId: s.newOperationId(),
+      ),
+    );
+    if (!current()) return;
+    _pendingResumeSec = null;
+    _pendingResumeKey = '';
+    _pendingResumeAt = null;
+    _toast(response['success'] == true ? '已发起换片投票' : '续播记录无效、已过期或换片能力尚未就绪');
+    unawaited(_syncMedia());
+  }
+
   void _consumeResumeTarget() {
     final target = homeResumeTarget.value;
     if (target == null) {
@@ -886,6 +1128,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       return;
     }
     homeResumeTarget.value = null;
+    if (AppSession.I.localChatHistory) {
+      unawaited(_consumeNewServerResume(Map<String, dynamic>.from(target)));
+      return;
+    }
 
     final fileId = (target['fileId'] ?? '').toString();
     final source = (target['source'] ?? '').toString();
@@ -1008,7 +1254,44 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   }
 
   @override
+  void didHaveMemoryPressure() {
+    _lowMemory = true;
+    _ranges?.reduceMemory();
+    final native = _vc?.player.platform;
+    if (native is NativePlayer) {
+      unawaited(native.setProperty('demuxer-max-bytes', '33554432')
+          .catchError((Object _) {}));
+      if (_vc?.hlsVod == true) {
+        for (final key in ['cache-secs', 'demuxer-readahead-secs']) {
+          unawaited(native.setProperty(key, '20').catchError((Object _) {}));
+        }
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    // Capture the final position before releasing the player and leaving the room.
+    final old = _vc;
+    if (old != null &&
+        old.value.isInitialized &&
+        !_isLivePlaying &&
+        old.value.duration > Duration.zero) {
+      _reportNow(
+        old,
+        overrideFileId:
+            _activeReportFileId.isNotEmpty ? _activeReportFileId : null,
+      );
+    }
+    _roomDanmakuPreferences.removeListener(_onRoomDanmakuChanged);
+    _roomDanmakuPreferences.dispose();
+    _gesturePreferences.removeListener(_onGesturePreferencesChanged);
+    _gesturePreferences.dispose();
+    _chatDisplay.removeListener(_onChatDisplayChanged);
+    _chatDisplay.dispose();
+    _officialOpener.invalidateRoom();
+    _sourcePlayback.dispose();
+    widget.streamResolver?.invalidateRoom();
     WidgetsBinding.instance.removeObserver(this);
     unawaited(PipService.I.setAutoPip(enabled: false));
     unawaited(PipService.I.stopBgAudio());
@@ -1031,6 +1314,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     unawaited(VoiceNoteService.I.cancelRecord());
     unawaited(VoiceNoteService.I.stopPlay());
     _ticker?.cancel();
+    _stallDeadline?.cancel();
     _progressTimer?.cancel();
     _audioRecoveryTimer?.cancel();
     for (final sub in _mpvSubs) {
@@ -1041,19 +1325,12 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       unawaited(SystemChrome.setPreferredOrientations([]));
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
     }
-    final old = _vc;
-    // 退出播放页前同步补报一次最终进度，保证返回首页瞬间本地 history 已更新且同步给服务端
-    if (old != null &&
-        old.value.isInitialized &&
-        !_isLivePlaying &&
-        old.value.duration > Duration.zero) {
-      _reportNow(
-        old,
-        overrideFileId:
-            _activeReportFileId.isNotEmpty ? _activeReportFileId : null,
-      );
-    }
     _vc = null;
+    final retained = _retainedSourcePlayer;
+    _retainedSourcePlayer = null;
+    if (retained != null && !identical(retained, old)) {
+      unawaited(_safeDisposePlayer(retained.player, retained));
+    }
     if (old != null) {
       unawaited(_safeDisposePlayer(old.player, old));
     }
@@ -1084,6 +1361,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     return [
       s.roomState['id'],
       s.roomState['name'] ?? s.roomState['roomName'],
+      s.roomState['activeVote'].toString(),
       s.roomState['ownerUsername'],
       s.roomState['controlLocked'],
       s.myPermissions['control'],
@@ -1108,7 +1386,31 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
   void _onSession() {
     if (!mounted) return;
+    final identity = _currentPlatformIdentity();
+    if (identity != _platformIdentity) {
+      _officialOpener.invalidateRoom();
+      _sourcePlayback.clear();
+      _playbackSeekTracker.reset();
+      _platformIdentity = identity;
+      widget.streamResolver?.invalidateRoom();
+      ++_loadSeq;
+      _resumeInFlight = false;
+      _pendingResumeSec = null;
+      _pendingResumeKey = '';
+      _pendingResumeAt = null;
+      _temporaryRateOperation = null;
+      _temporaryRateIdentity = null;
+      final old = _vc;
+      _vc = null;
+      unawaited(old?.dispose());
+      _liveRoom = null;
+      _livePlay = null;
+      _loadingKey = null;
+      _loadedSourceKey = '';
+    }
     final s = AppSession.I;
+    _peerMeasurement();
+    _markPlaybackReceipt();
     if (s.permissionNoticeSeq != _seenPermNoticeSeq) {
       _seenPermNoticeSeq = s.permissionNoticeSeq;
       if (s.lastPermissionNotice.isNotEmpty) {
@@ -1411,6 +1713,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     if (type == 'announcement' || type == 'system' || type == 'notice') {
       return true;
     }
+    if (m['channel'] == 'chat-message' || m['channel'] == 'danmaku') return false;
     final from = (m['from'] ?? '').toString().toLowerCase();
     if (from == 'system' || from == 'server') return true;
     // 兜底：老版本服务端不带 type，但文案是固定的系统提示
@@ -1781,11 +2084,86 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     );
   }
 
+  VoidCallback _decoderAction(_Mp player, Object scope) => () {
+    if (!mounted || scope != _decoderScope || !identical(player, _vc) ||
+        !_sourcePlayback.ready || _audioOnly) {
+      return;
+    }
+    _softwareScope = player.decoder == 'no' ? null : scope;
+    unawaited(_syncNewServerMedia(recover: true, retry: true));
+  };
+
+  Future<void> _recoverStarvedSource() async {
+    final scope = _rangeRetryScope = _decoderScope;
+    try {
+      await _syncNewServerMedia(recover: true, retry: true);
+    } finally {
+      if (_rangeRetryScope == scope) _rangeRetryScope = null;
+    }
+  }
+
   /// 按服务端 playback.fileId 决定当前该播哪个文件
+  Future<void> _syncNewServerMedia({
+    bool recover = false,
+    bool retry = false,
+    double? position,
+    String? choose,
+    Map<String,dynamic>? resolvedVersion,
+    bool failed = false,
+  }) async {
+    final s = AppSession.I;
+    _markPlaybackReceipt();
+    final selected = (s.playback['fileId'] ?? '').toString();
+    final identity = _currentPlatformIdentity();
+    final version = s.selectionVersion;
+    final resume = position ?? (_vc?.value.isInitialized == true ? _localSeconds : null);
+    final previous = _versions.current;
+    final oldDuration = _durationSeconds;
+    _versions.bind((identity,version), selected, s.files);
+    if (choose != null && !_versions.choose(choose)) return;
+    if (failed && _sourcePlayback.ready && !_versions.fallback()) {
+      _sourcePlayback.failPlayback();
+      if (mounted) setState(() {});
+      return;
+    }
+    do {
+      final target = PlayerPlaybackTarget.fromSnapshot(s.playback, DateTime.now(),
+          sinceReceived: _playbackReceiptClock.elapsed).position;
+      final id = _versions.current;
+      final pending = _sourcePlayback.sync(
+        scope: identity, mediaId: id, selectionVersion: version,
+        enabled: s.sourceV2Enabled && s.connected,
+        isLive: s.playback['isLive'] == true,
+        position: _versions.toMedia(recover && resume != null ? resume : target),
+        recoveryPosition: resume == null ? null : _versions.toMedia(resume),
+        recover: recover, retry: retry,
+        resolvedVersion: id==choose?resolvedVersion:null,
+      );
+      if (retry && mounted) setState(() {});
+      await pending;
+      if (!mounted || identity != _currentPlatformIdentity() || version != s.selectionVersion ||
+          selected != s.playback['fileId'] || id != _versions.current) {
+        return;
+      }
+      if (!_sourcePlayback.canFallback || !_versions.fallback()) break;
+    } while (true);
+    _reportDuration(s);
+    if (_sourcePlayback.ready && previous != _versions.current && (recover || choose != null)) {
+      _toast(oldDuration > 0 && (_durationSeconds - oldDuration).abs() > 1
+          ? '已换源，版本时长不同，画面可能不同步' : '已切换本机片源');
+    }
+    if (mounted && AppSession.I.localChatHistory) _applyRemoteState();
+    if (mounted) setState(() {});
+  }
+
   Future<void> _syncMedia() async {
     // 首页/详情页续播发起阶段禁止被旧 roomState 抢加载，避免消费掉 _pendingResumeSec 并跳回片头
     if (_resumeInFlight) return;
     final s = AppSession.I;
+    if (s.localChatHistory) {
+      await _syncNewServerMedia();
+      return;
+    }
 
     // ---- 优先处理服务端推来的云端直链播放 ----
     //
@@ -1865,7 +2243,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
             _toast('本集解密失败，可让房主换一集');
             return;
           }
-          await _openPlayer('file://$local', key, seq, const {});
+          await _openPlayer(PlayableSource('file://$local'), key, seq);
           return;
         }
         _applyRemoteState();
@@ -1896,14 +2274,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         if (cachedLocal != null) {
           Log.i('player',
               'load cached quark seq=$seq inst=#$_instId alive=$_aliveCount path=$cachedLocal');
-          await _openPlayer('file://$cachedLocal', remoteKey, seq, const {});
+          await _openPlayer(PlayableSource('file://$cachedLocal'), remoteKey, seq);
           return;
         }
         Log.i('player',
-            'load remote seq=$seq inst=#$_instId alive=$_aliveCount name=${rp['name']} url=${remoteUrl.substring(0, remoteUrl.length.clamp(0, 80))}');
+            'load remote seq=$seq inst=#$_instId alive=$_aliveCount');
         // 云端直链是完整公网 URL，不需要再拼 token，也不需要 mediaHeaders
         unawaited(_probeMedia(remoteUrl));
-        await _openPlayer(remoteUrl, remoteKey, seq, const {});
+        await _openPlayer(PlayableSource(remoteUrl), remoteKey, seq);
         return;
       }
       // 同一个源，只同步播放状态
@@ -1961,7 +2339,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           _toast('本集解密失败，可让房主换一集');
           return;
         }
-        await _openPlayer('file://$local', key, seq, const {});
+        await _openPlayer(PlayableSource('file://$local'), key, seq);
         return;
       }
       // 刚换过链就别再换：playRemote 成功后会 notifyListeners，
@@ -2065,7 +2443,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     _loadingKey = qKey;
     final seq = ++_loadSeq;
 
-    _loadedFileId = fileId;
     // 注意：_loadedSourceKey 只在成功后提交，失败可重试
     _busyMedia = true;
     setState(() {});
@@ -2078,7 +2455,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         'rawHost=${Uri.tryParse(raw)?.host} qkeys=[${u?.queryParametersAll.keys.join(",")}]');
     // 先探一次直链头部，确认有没有异常前缀（诊断用）
     unawaited(_probeMedia(mediaUrl));
-    await _openPlayer(mediaUrl, qKey, seq, s.mediaHeaders);
+    await _openPlayer(PlayableSource(mediaUrl, headers: s.mediaHeadersFor(raw)), qKey, seq);
   }
 
   /// 停播 + 销毁，吞掉 libmpv 析构期的异常
@@ -2134,10 +2511,51 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
   /// 把服务端 playback 状态应用到本地播放器（偏差超过 0.8s 才 seek）
   void _applyRemoteState({bool force = false, bool? forcePlay}) {
-    if (_isLivePlaying) return;
+    final live = _isLivePlaying;
     final vc = _vc;
     if (vc == null || !vc.value.isInitialized || _seeking) return;
     final s = AppSession.I;
+    if (s.localChatHistory) {
+      final now = DateTime.now();
+      _markPlaybackReceipt();
+      final target = PlayerPlaybackTarget.fromSnapshot(s.playback, now,
+        sinceReceived: _playbackReceiptClock.elapsed);
+      final expired = target.pastEnd(_durationSeconds);
+      if (expired && _reportedPastEndLoad != _loadSeq) {
+        _reportedPastEndLoad = _loadSeq;
+        Log.event(Diag.playerClockPastEnd, id: _loadSeq);
+      }
+      final seek = _playbackSeekTracker.next(
+        operation: _playbackOperation(s),
+        target: target,
+        current: _localSeconds,
+        duration: _durationSeconds,
+        buffering: vc.value.isBuffering,
+        cooling: _lastSeekAt != null && now.difference(_lastSeekAt!) < const Duration(seconds: 3),
+        force: force,
+      );
+      if (seek != null) {
+        Log.event(Diag.playerSyncSeek, id: _loadSeq);
+        _lastSeekAt = now;
+        unawaited(() async {
+          try {
+            await vc.seekTo(Duration(milliseconds: (_versions.toMedia(seek.position) * 1000).round()));
+          } catch (_) {
+            // A newer snapshot or a manual retry can recover without logging media details.
+          } finally {
+            if (_playbackSeekTracker.complete(seek.token) && mounted && identical(vc, _vc)) {
+              _applyRemoteState();
+            }
+          }
+        }());
+      }
+      if (target.playing != vc.value.isPlaying &&
+          !(expired && target.playing && vc.player.state.completed)) {
+        unawaited(target.playing ? vc.play() : vc.pause());
+      }
+      if (vc.player.state.rate != target.rate) unawaited(vc.setPlaybackSpeed(target.rate));
+      return;
+    }
     // 服务端只在「点播放/暂停/拖进度/换片」时广播一次 playback-state，
     // 播放过程中什么都不推。所以 s.playback['currentTime'] 是**上次事件那一刻**
     // 的快照，冻住不动（日志实测：本地播到 85s，这里一直是 29.241s）。
@@ -2183,7 +2601,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     final limit = advancing ? 3.0 : 2.0;
 
     final needSeek = force ? drift > 0.8 : drift > limit;
-    if (needSeek && !buffering && cooled) {
+    if (!live && needSeek && !buffering && cooled) {
       _lastSeekAt = now;
       vc.seekTo(Duration(milliseconds: (remoteSec * 1000).round()));
     }
@@ -2237,10 +2655,26 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   /// notifyListeners 互相触发成死循环
   DateTime? _lastLoadFilesAt;
 
-  double get _localSeconds =>
-      (_vc?.value.position.inMilliseconds ?? 0) / 1000.0;
+  double _roomTime(int? milliseconds) {
+    if (milliseconds == null) return 0;
+    final value = milliseconds / 1000.0;
+    return AppSession.I.localChatHistory ? _versions.toRoom(value) : value;
+  }
+  double get _localSeconds => _roomTime(_vc?.value.position.inMilliseconds);
+  double get _durationSeconds => _roomTime(_vc?.value.duration.inMilliseconds);
 
-  double get _durationSeconds => (_vc?.value.duration.inMilliseconds ?? 0) / 1000.0;
+  // A locally substituted cut must never shorten the room's selected movie.
+  void _reportDuration(AppSession s) {
+    final id = s.playback['fileId'], rev = s.playback['revision'];
+    final selected = s.selectionVersion;
+    if (id is! String || rev is! int || selected == null ||
+        _versions.current != id || _vc?.value.isInitialized != true ||
+        !_sourcePlayback.matchesSelection(_currentPlatformIdentity(), selected)) return;
+    final duration = _durationSeconds;
+    if (s.playback['duration'] != duration) {
+      s.reportPlaybackDuration(id, rev, selected, duration);
+    }
+  }
 
   Future<void> _togglePlay() async {
     final vc = _vc;
@@ -2299,28 +2733,30 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
   // ---------- 手势播放：双击 / 横滑 / 纵滑 / 长按倍速 ----------
 
-  void _showHud(IconData icon, String text) {
-    _hudTimer?.cancel();
-    setState(() {
-      _hudIcon = icon;
-      _hud = text;
-      _hudVisible = true;
-    });
-    _hudTimer = Timer(const Duration(milliseconds: 900), () {
-      if (mounted) setState(() => _hudVisible = false);
-    });
+  void _startRoomTemporaryRate(double rate) {
+    final s = AppSession.I;
+    if (!roomPlaybackCapability(s.roomEventEnvelopeEnabled, s.roomState, 'temporaryRate') || _temporaryRateOperation != null) return;
+    final operation = s.newOperationId();
+    _temporaryRateOperation = operation;
+    _temporaryRateIdentity = _currentPlatformIdentity();
+    unawaited(s.startTemporaryRate(rate, operationId: operation));
   }
 
-
-
+  void _endRoomTemporaryRate() {
+    final operation = _temporaryRateOperation;
+    final identity = _temporaryRateIdentity;
+    _temporaryRateOperation = null;
+    _temporaryRateIdentity = null;
+    final s = AppSession.I;
+    if (operation == null || identity != _currentPlatformIdentity() || !roomPlaybackCapability(s.roomEventEnvelopeEnabled, s.roomState, 'temporaryRate')) return;
+    unawaited(s.restoreTemporaryRate(operation, operationId: s.newOperationId()));
+  }
 
   Future<void> _onLongPressStart() async {
     if (_isLivePlaying) return;
     final vc = _vc;
     if (vc == null || !vc.value.isInitialized) return;
-    setState(() => _longPressBoost = true);
     await vc.setPlaybackSpeed(2.0);
-    _showHud(Icons.fast_forward, '2.0x 倍速播放中');
   }
 
   Future<void> _onLongPressEnd() async {
@@ -2329,8 +2765,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     if (vc == null) return;
     final rate = double.tryParse('${AppSession.I.playback['playbackRate'] ?? 1}') ?? 1;
     await vc.setPlaybackSpeed(rate);
-    setState(() => _longPressBoost = false);
-    setState(() => _hudVisible = false);
   }
 
 
@@ -2339,11 +2773,22 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       _toast('直播中不支持拖动进度');
       return;
     }
+    final session = AppSession.I;
+    final expiry = _sourcePlayback.expiresAt;
+    if (session.localChatHistory && expiry != null && !expiry.isAfter(DateTime.now())) {
+      final identity = _currentPlatformIdentity();
+      final result = await session.playbackCommand('seek', currentTime: seconds);
+      if (mounted && identity == _currentPlatformIdentity() && result['success'] == true) {
+        await _syncNewServerMedia(recover: true, retry: true, position: seconds);
+      }
+      return;
+    }
     // 用户主动拖动进度：取消续播保护窗口并同步最近进度，允许主动拖回 0s
     _activeResumeTargetSec = null;
     _activeResumeAt = null;
     _lastKnownPositionSec = seconds < 0 ? 0.0 : seconds;
-    await _vc?.seekTo(Duration(milliseconds: (seconds * 1000).round()));
+    final mediaSeconds = AppSession.I.localChatHistory ? _versions.toMedia(seconds) : seconds;
+    await _vc?.seekTo(Duration(milliseconds: (mediaSeconds * 1000).round()));
     final resp = await AppSession.I.playbackCommand('seek', currentTime: seconds);
     if (!mounted) return;
     if (resp['success'] == false) {
@@ -2470,12 +2915,37 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     required int seq,
     String qualityKey = '',
   }) async {
-    final res = await LiveService.I.resolvePlayStream(
-      platform,
-      roomId,
+    final identity = _currentPlatformIdentity();
+    final resolver = widget.streamResolver;
+    final generation = resolver?.roomGeneration;
+    bool current() => mounted && seq == _loadSeq &&
+        identity == _currentPlatformIdentity() &&
+        identical(resolver, widget.streamResolver) &&
+        generation == resolver?.roomGeneration;
+    final resolved = await resolvePlayerLiveStream(
+      resolver: widget.streamResolver,
+      platform: platform,
+      contentId: roomId,
       qualityKey: qualityKey,
     );
-    if (!mounted || seq != _loadSeq) return;
+    if (!current()) return;
+    if (resolved.status != PlatformStreamStatus.ready) {
+      if (resolved.status == PlatformStreamStatus.cancelled) return;
+      await _vc?.pause();
+      if (!current()) return;
+      setState(() {
+        _busyMedia = false;
+        _loadingKey = null;
+        _livePlay = null;
+      });
+      _toast(resolved.error.isEmpty ? '当前设备未获平台播放授权' : resolved.error);
+      return;
+    }
+    final quality = LiveQualityOption(key: qualityKey, label: '授权线路', streams: resolved.streams);
+    final res = resolved.livePlay ?? LivePlayResult(
+      room: LiveRoomInfo(platform: platform, roomId: roomId, title: '', anchorName: '', living: true),
+      qualities: [quality], activeQuality: quality,
+    );
     _liveRoom = res.room;
     _livePlay = res;
     if (res.activeStreams.isEmpty) {
@@ -2490,23 +2960,21 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     }
 
     var opened = false;
-    for (final cand in res.activeStreams) {
-      if (!mounted || seq != _loadSeq) return;
+    for (final cand in resolved.streams) {
+      if (!current()) return;
       Log.i('live',
           '尝试线路 ${cand.format} q=${res.activeQuality?.label} host=${Uri.tryParse(cand.url)?.host}');
       final ok = await _openPlayer(
-        cand.url,
+        PlayableSource(cand.url, headers: cand.headers, live: true, format: cand.format),
         key,
         seq,
-        cand.headers,
-        isLive: true,
       );
       if (ok) {
         opened = true;
         break;
       }
     }
-    if (!mounted || seq != _loadSeq) return;
+    if (!current()) return;
     if (opened) {
       _liveQualityKey = res.activeQuality?.key ?? qualityKey;
       final qLabel = res.activeQuality?.label ?? '';
@@ -2692,7 +3160,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     await AppSession.I.sendChat(text);
     // 聊天和弹幕是两个通道，服务端不会把 chat 转成 danmaku，
     // 这里补发一条，竖屏/全屏的其他人也能看到飘屏。
-    if (_danmakuOn) {
+    if (_danmakuOn && !AppSession.I.localChatHistory) {
       await AppSession.I.sendDanmaku(
         text,
         color: danmakuColorToHex(_lastDanmakuColor),
@@ -2711,7 +3179,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       _pushDanmaku(text, sender: me, color: _lastDanmakuColor);
     }
     await AppSession.I.sendChat(text);
-    if (_danmakuOn) {
+    if (_danmakuOn && !AppSession.I.localChatHistory) {
       await AppSession.I.sendDanmaku(
         text,
         color: danmakuColorToHex(_lastDanmakuColor),
@@ -2774,6 +3242,88 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         : '${two(d.inMinutes)}:${two(d.inSeconds % 60)}';
   }
 
+  Widget _officialContentOverlay() {
+    final content = _sourcePlayback.appContent;
+    if (content == null) return const SizedBox.shrink();
+    return Positioned.fill(
+      child: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 400),
+              child: PlayerOfficialContent(
+                key: ValueKey(
+                  '${_currentPlatformIdentity()}:${content.contentId}',
+                ),
+                content: content,
+                opener: _officialOpener,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget? _roomVote(AppSession s,{bool compact=false}) {
+    final raw = s.roomState['activeVote'];
+    if (!roomPlaybackCapability(
+          s.roomEventEnvelopeEnabled,
+          s.roomState,
+          'selectionVote',
+        ) ||
+        raw is! Map ||
+        raw['status'] != 'pending' ||
+        raw['roomId'] != (s.roomState['id'] ?? s.roomState['roomId']) ||
+        raw['voteId'] is! String ||
+        raw['selectionVersion'] is! int ||
+        raw['deadline'] is! num) {
+      return null;
+    }
+    final voteId = raw['voteId'] as String;
+    final version = raw['selectionVersion'] as int;
+    final voters = raw['voters'];
+    final mine = voters is List
+        ? voters
+              .whereType<Map>()
+              .where((v) => v['username'] == s.me['username'])
+              .firstOrNull
+        : null;
+    final identity = _currentPlatformIdentity();
+    return ConstrainedBox(
+      constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(context).height*.28),
+      child:SingleChildScrollView(child:PlayerChangeVotePanel(
+                  compact: compact,
+                  key: ValueKey('$identity:$voteId'),
+                  proposalId: voteId,
+                  title: '房间换片请求',
+                  deadline: DateTime.fromMillisecondsSinceEpoch(
+                    (raw['deadline'] as num).toInt(),
+                  ),
+                  canVote: mine != null,
+                  voted:
+                      mine?['choice'] == 'agree' || mine?['choice'] == 'reject',
+                  onVote: (id, agree) async {
+                    if (identity != _currentPlatformIdentity()) {
+                      throw StateError('stale');
+                    }
+                    final result = await s.castSelectionVote(
+                      id,
+                      selectionVersion: version,
+                      operationId: s.newOperationId(),
+                      agree: agree,
+                    );
+                    if (!mounted ||
+                        identity != _currentPlatformIdentity() ||
+                        result['success'] != true) {
+                      throw StateError('vote failed');
+                    }
+                  },
+      )),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppSession.I;
@@ -2806,8 +3356,12 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           children: [
             ColoredBox(
               color: Colors.black,
-              child: _player(playing),
+              child: LayoutBuilder(builder: (context, box) =>
+                box.maxWidth > box.maxHeight
+                    ? PlayerRoomLayout(video: _player(playing), chat: _drawer(s),vote:_roomVote(s))
+                    : Column(children:[Expanded(child:_player(playing)),?_roomVote(s,compact:true)])),
             ),
+            _officialContentOverlay(),
             VideoCallOverlay(
               initialTop: MediaQuery.paddingOf(context).top + 16,
               partnerLabel: _partnerVideoLabel(s),
@@ -2830,7 +3384,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         if (!didPop) _exitRoom();
       },
       child: Scaffold(
-        backgroundColor: s.lightsOn ? D.bg : Colors.black,
+        backgroundColor: Colors.black,
         // 键盘弹出时不要压缩整个页面。
         //
         // 默认 resizeToAvoidBottomInset=true 会把整个 Scaffold 高度减去键盘
@@ -2845,9 +3399,18 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           children: [
             SafeArea(
               bottom: false,
-              child: Column(
+              child: LayoutBuilder(builder: (context, box) {
+                if (box.maxWidth > box.maxHeight) {
+                  return PlayerRoomLayout(
+                    video: _player(playing, expand: true),
+                    vote: _roomVote(s),
+                    chat: _drawer(s),
+                  );
+                }
+                return Column(
                 children: [
                   _player(playing),
+                  ?_roomVote(s,compact:true),
                   // 播放器（纯黑）与聊天区（D.bg 近黑带主题色）直接相接
                   // 会有一道生硬的横向切边，用一条极淡的线把过渡柔化。
                   Container(
@@ -2862,8 +3425,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                     ),
                   ),
                 ],
-              ),
+                );
+              }),
             ),
+            _officialContentOverlay(),
             VideoCallOverlay(
               initialTop: MediaQuery.sizeOf(context).width *
                       UiTuning.I.playerHeightRatio +
@@ -3503,7 +4068,38 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     await _playHongguoEpisode(s, g, next);
   }
 
+  Future<Map<String, dynamic>> _selectRoomCandidate(String candidate) {
+    final s = AppSession.I;
+    if (!s.localChatHistory) return s.selectFile(candidate);
+    final version = s.selectionVersion;
+    if (!roomPlaybackCapability(s.roomEventEnvelopeEnabled, s.roomState, 'selectionVote') || version is! int) {
+      return Future.value({'success': false, 'error': '换片投票能力尚未就绪'});
+    }
+    final operation = s.newOperationId();
+    _beginLocalMeasurement(operation);
+    return s.proposeSelection(candidate, selectionVersion: version, operationId: operation)
+        .then((result) {
+          if (result['success'] != true) widget.localMeasurements?.failed(operation);
+          return result;
+        });
+  }
+
   Future<void> _playNext() async {
+    if (AppSession.I.localChatHistory) {
+      final s = AppSession.I;
+      final current = (s.playback['fileId'] ?? '').toString();
+      final index = s.queue.indexOf(current);
+      if (index < 0 || index + 1 >= s.queue.length) {
+        _toast('没有可投票的下一集');
+        return;
+      }
+      final identity = _currentPlatformIdentity();
+      final result = await _selectRoomCandidate(s.queue[index + 1]);
+      if (mounted && identity == _currentPlatformIdentity() && result['success'] != true) {
+        _toast('发起换片投票失败');
+      }
+      return;
+    }
     final s = AppSession.I;
 
     // ---- 红果：走虚拟地址，服务端没有 playlist，得自己从片库算下一集 ----
@@ -3622,7 +4218,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   void _toggleLock() {
     setState(() {
       _locked = !_locked;
-      _hudVisible = false;
       // 每次进出锁定都让侧边钮回到可见，否则收起状态下解锁后
       // 会以为按钮丢了
       _lockedChipsVisible = true;
@@ -3640,9 +4235,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     // 锁定状态下手势一律不生效：否则锁了还能拖动进度、调音量，
     // 「锁定」就形同虚设（防误触的意义全没了）。
     if (_locked) return;
-    _dragSeekTarget = _localSeconds;
-    _dragSeekStart = _localSeconds;
-    _wasPlayingBeforeSeek = _vc?.value.isPlaying ?? false;
     _vc?.pause();
   }
 
@@ -3650,22 +4242,9 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
 
 
-  Widget _hudLayer() {
-    if (!_hudShown) return const SizedBox.shrink();
-    return IgnorePointer(
-      child: Center(
-        child: PlayerAdjustmentHud(
-          visible: _hudShown,
-          type: _hudType,
-          value: _hudValue,
-        ),
-      ),
-    );
-  }
-
   // ================= 沉浸式播放器（对照深色客户端重构） =================
 
-  Widget _player(bool playing) {
+  Widget _player(bool playing, {bool expand = false}) {
     final s = AppSession.I;
     final dur = _durationSeconds;
     final pos = _seeking ? _seekPreview : _localSeconds;
@@ -3673,7 +4252,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     final title = s.currentTitle;
     final media = MediaQuery.of(context);
     final width = media.size.width;
-    final baseHeight = width * UiTuning.I.playerHeightRatio;
+    final baseHeight = width * 9 / 16;
     final maxVerticalH = media.size.height * 0.60;
     final minVerticalH = baseHeight < maxVerticalH ? baseHeight : maxVerticalH;
     final portraitHeight = _fullscreen
@@ -3684,8 +4263,35 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
     return AnimatedBuilder(
       animation: PlayerTuning.I,
-      builder: (_, __) => PlayerPage(
+      builder: (_, _) => PlayerPage(
       controller: _vc?.controller,
+      expand: expand,
+      interactionOptions: _interactionOptions,
+      playbackRate: rate,
+      onTemporaryRateStart: roomPlaybackCapability(s.roomEventEnvelopeEnabled, s.roomState, 'temporaryRate') ? _startRoomTemporaryRate : null,
+      onTemporaryRateEnd: roomPlaybackCapability(s.roomEventEnvelopeEnabled, s.roomState, 'temporaryRate') ? _endRoomTemporaryRate : null,
+      videoZoom: _videoZoom,
+      onBrightnessDelta: (delta) => setState(() {
+        _brightness = (_brightness + delta).clamp(0.05, 1);
+      }),
+      onVolumeDelta: (delta) {
+        setState(() => _volume = (_volume + delta).clamp(0, 1));
+        unawaited(_vc?.setVolume(_muted ? 0 : _volume));
+      },
+      onZoom: (scale) => setState(() => _videoZoom = scale),
+      onSeekBy: (seconds) => _seekTo((_localSeconds + seconds).clamp(0, dur)),
+      onGestureSeekStart: () => setState(() {
+        _seeking = true;
+        _seekPreview = _localSeconds;
+      }),
+      onGestureSeekUpdate: (delta) => setState(() {
+        _seekPreview = (_seekPreview + delta * 0.25).clamp(0, dur);
+      }),
+      onGestureSeekEnd: (cancelled) {
+        final target = _seekPreview;
+        setState(() => _seeking = false);
+        if (!cancelled) unawaited(_seekTo(target));
+      },
       aspectRatio: _effectiveAspectRatio,
       initialized: _vc?.value.isInitialized ?? false,
       height: portraitHeight,
@@ -3697,6 +4303,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       audioOnly: _audioOnly,
       onToggleAudioOnly: _toggleAudioOnly,
       playing: playing,
+      roomPaused: s.localChatHistory && _sourcePlayback.ready &&
+          _vc?.value.isInitialized == true && !_isLivePlaying && s.playback['isPlaying'] == false,
       // 竖屏和全屏都跟随 _controlsVisible（用户要求：竖屏也要自动隐藏）。
       //
       // 注意这里**不能**写成 `_fullscreen ? _controlsVisible : true`：
@@ -3704,7 +4312,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       // false 也没用，点画面切换同样失效（两个功能一起哑掉）。
       controlsVisible: _controlsVisible,
       lockedChipsVisible: _lockedChipsVisible,
-      buffering: _vc?.value.isBuffering ?? false,
+      buffering: (_vc?.value.isBuffering ?? false) &&
+          (!s.localChatHistory || s.playback['isPlaying'] == true),
       locked: _locked,
       danmakuOn: _danmakuOn,
       muted: _muted,
@@ -3717,6 +4326,11 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       subtitle: _episodeSubtitle(s, title),
       mediaInfo: _mediaInfo,
       statusBadges: _playerStatusBadges(s),
+      errorText: s.localChatHistory && _sourcePlayback.status.isNotEmpty
+          ? _sourcePlayback.status
+          : _showBufferRetry && _sourcePlayback.ready && _vc?.value.isBuffering == true &&
+              s.localChatHistory && s.playback['isPlaying'] == true
+              ? '缓冲时间较长' : null,
       progress: pos,
       maxProgress: dur,
       onSeekStart: _onSeekStart,
@@ -3732,11 +4346,11 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       onPlayPause: _togglePlay,
       onNext: _playNext,
       onSeekBackward: () {
-        final target = (_localSeconds - 15).clamp(0, dur).toDouble();
+        final target = (_localSeconds - _interactionOptions.doubleTapSeconds).clamp(0, dur).toDouble();
         _seekTo(target);
       },
       onSeekForward: () {
-        final target = (_localSeconds + 15).clamp(0, dur).toDouble();
+        final target = (_localSeconds + _interactionOptions.doubleTapSeconds).clamp(0, dur).toDouble();
         _seekTo(target);
       },
       onToggleFullscreen: _toggleFullscreen,
@@ -3851,14 +4465,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                       }
                     },
               danmakuOn: _danmakuOn,
-              onDanmakuToggle: () => setState(() {
-                _danmakuOn = !_danmakuOn;
-                if (!_danmakuOn) {
-                  _flying.clear();
-                  _chatSeen = AppSession.I.chat.length;
-                  _danmakuSeen = AppSession.I.danmaku.length;
-                }
-              }),
+              onDanmakuToggle: () => unawaited(_setRoomDanmaku(!_danmakuOn)),
               onDanmakuSettings: () {
                 setState(() => _settingsPanelOpen = false);
                 _openDanmakuSettings();
@@ -3889,21 +4496,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                         (id: tr.id, label: _audioTrackLabel(tr)),
                     ],
               currentAudioTrackId: _vc?.player.state.track.audio.id ?? '',
-              onSelectAudioTrack: (id) async {
-                final mp = _vc;
-                if (mp == null) return;
-                for (final tr in mp.player.state.tracks.audio) {
-                  if (tr.id == id) {
-                    await mp.player.setAudioTrack(tr);
-                    final label = _audioTrackLabel(tr);
-                    _mediaInfo = '音轨: $label';
-                    if (mounted) {
-                      setState(() {});
-                    }
-                    break;
-                  }
-                }
-              },
+              onSelectAudioTrack: _selectCurrentAudioTrack,
               onSubtitle: () {
                 setState(() => _settingsPanelOpen = false);
                 _showSubtitle();
@@ -3943,14 +4536,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
               locked: _locked,
             )
           : null,
-      onDanmakuToggle: () => setState(() {
-        _danmakuOn = !_danmakuOn;
-        if (!_danmakuOn) {
-          _flying.clear();
-          _chatSeen = AppSession.I.chat.length;
-                              _danmakuSeen = AppSession.I.danmaku.length;
-        }
-      }),
+      onDanmakuToggle: () => unawaited(_setRoomDanmaku(!_danmakuOn)),
       onDanmakuSettings: _openDanmakuSettings,
       onDanmakuSend: _sendDanmakuDialog,
       onBack: () {
@@ -3966,7 +4552,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           _exitRoom();
         }
       },
+      softwareDecoder: _vc?.decoder == 'no',
+      onChangeDecoder: _vc?.decoder != null && _sourcePlayback.ready && !_audioOnly
+          ? _decoderAction(_vc!, _decoderScope) : null,
       onSync: () async {
+        if (s.localChatHistory) {
+          await _syncNewServerMedia(recover: true, retry: true);
+          return;
+        }
         await s.playbackCommand('force-sync');
       },
       onChat: () => setState(() => _tab = 0),
@@ -3985,7 +4578,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
             _showLiveChannelsDrawer();
           } else {
             Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const LiveScreen(inRoom: true)),
+              MaterialPageRoute(builder: (_) => LiveScreen(inRoom: true, streamResolver: widget.streamResolver)),
             );
           }
           return;
@@ -4003,7 +4596,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       onFlag: _addMarker,
       onJumpFlag: _jumpToMarker,
         danmakuLayer: _danmakuLayer(),
-        hudLayer: _hudLayer(),
         // 锁定/解锁按钮已内置在 PlayerPage（左侧居中），不再用外部 lockLayer
         // lockLayer: _lockLayer(),
       ),
@@ -4061,13 +4653,50 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
 
 
+  Widget _conversationHeader(AppSession s) => ColoredBox(
+    color: const Color(0xFF0B0C13),
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(14, 6, 2, 0),
+      child: Row(children: [
+        const Expanded(child: Text('房间聊天', style: TextStyle(color: Colors.white,
+            fontSize: 17, fontWeight: FontWeight.w700))),
+        IconButton(tooltip: '语音与视频',
+          onPressed: () => showVideoCallControlSheet(context,
+              partnerUsername: currentRoomCallPartner(s.roomState, s.users,
+                  (s.me['username'] ?? '').toString())),
+          icon: const Icon(Icons.mic_none_rounded, size: 20, color: Color(0xFFE2E4F1))),
+        TextButton(onPressed: () => setState(() => _tab = 1),
+          child: const Text('换片投票 ›', style: TextStyle(fontSize: 12, color: Color(0xFFC4CBF6)))),
+        PopupMenuButton<int>(tooltip: '房间更多',
+          icon: const Icon(Icons.more_vert, size: 18, color: Color(0xFFB1B4CA)),
+          onSelected: (value) {
+            if (value == 4) {
+              showModalBottomSheet<void>(context: context,
+                backgroundColor: const Color(0xFF171B35),
+                isScrollControlled: true,
+                builder: (_) => SafeArea(child: SingleChildScrollView(
+                  child: ChatDisplaySettings(preferences: _chatDisplay))));
+            } else {
+              setState(() => _tab = value);
+            }
+          },
+          itemBuilder: (_) => const [PopupMenuItem(value: 2, child: Text('房间成员')),
+            PopupMenuItem(value: 4, child: Text('聊天显示')),
+            PopupMenuItem(value: 3, child: Text('房间设置'))]),
+      ]),
+    ),
+  );
+
   Widget _drawer(AppSession s) {
     return Column(
         children: [
-          _roomBar(s),
+          prism.Theme(
+            data: buildPrismTheme(dark: true),
+            child: _tab == 0 ? _conversationHeader(s) : _roomBar(s),
+          ),
           Expanded(
             child: ColoredBox(
-              color: D.bg,
+              color: const Color(0xFF0B0C13),
               // 只构建当前 tab，不要用 IndexedStack。
               //
               // IndexedStack 会保留全部 4 个 tab 的子树并让它们参与布局
@@ -4228,7 +4857,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                         if (_isLivePlaying) {
                           Navigator.of(context).push(
                             MaterialPageRoute(
-                              builder: (_) => const LiveScreen(inRoom: true),
+                              builder: (_) => LiveScreen(inRoom: true, streamResolver: widget.streamResolver),
                             ),
                           );
                         } else {
@@ -4275,76 +4904,12 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
               ),
             ),
             const SizedBox(width: 6),
-            // 前置视频通话快捷按钮：常态紧凑圆钮，呼叫中/通话中展示紧凑状态胶囊
-            AnimatedBuilder(
-              animation: VoiceService.I,
-              builder: (_, __) {
-                final v = VoiceService.I;
-                final live = v.hasAnyVideo;
-                final pending = v.videoInviteOutgoing;
-                final showLabel = live || pending;
-                final accent = AppThemeColor.primary;
-                final color = live
-                    ? D.green
-                    : (pending ? accent : D.text2);
-                final bg = live
-                    ? D.greenDim
-                    : (pending ? accent.withValues(alpha: 0.18) : idlePillBg);
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOutCubic,
-                  decoration: BoxDecoration(
-                    color: bg,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: live
-                          ? D.green.withValues(alpha: 0.4)
-                          : (pending
-                              ? accent.withValues(alpha: 0.45)
-                              : idleBorder),
-                    ),
-                  ),
-                  child: Material(
-                    color: Colors.transparent,
-                    shape: const StadiumBorder(),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: () => _onTapPortraitVideo(s),
-                      child: SizedBox(
-                        height: pt.voiceH,
-                        width: showLabel ? null : pt.voiceH,
-                        child: Padding(
-                          padding: showLabel
-                              ? const EdgeInsets.symmetric(horizontal: 8)
-                              : EdgeInsets.zero,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                live
-                                    ? Icons.videocam_rounded
-                                    : Icons.videocam_outlined,
-                                size: 15,
-                                color: color,
-                              ),
-                              if (showLabel) ...[
-                                const SizedBox(width: 3),
-                                Text(
-                                  live ? '视频' : '呼叫',
-                                  style:
-                                      t(11.5, w: FontWeight.w700, color: color),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
+            if (s.roomState['type'] == 'couple')
+              VoiceCallEntry(
+                isCoupleRoom: true,
+                partnerUsername: currentRoomCallPartner(s.roomState, s.users,
+                    (s.me['username'] ?? '').toString()),
+              ),
             const SizedBox(width: 5),
             // 影院关灯快捷开关（与全屏菜单同步）
             AppGlassButton(
@@ -4365,65 +4930,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                 },
             ),
             const SizedBox(width: 5),
-            // 语音胶囊：未接入时点开面板，已接入时显示紧凑实时状态（避免窄屏右端裁剪）
-            AnimatedBuilder(
-              animation: VoiceService.I,
-              builder: (_, __) {
-                final v = VoiceService.I;
-                final on = v.active;
-                final compactLabel = !on
-                    ? '语音'
-                    : (v.peers.isEmpty
-                        ? '等待'
-                        : (v.connectedCount == 0 ? '连接' : '已通'));
-                final color = on ? D.green : D.text2;
-                final bg = on ? D.greenDim : idlePillBg;
-                return AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  decoration: BoxDecoration(
-                    color: bg,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: on
-                          ? D.green.withValues(alpha: 0.4)
-                          : idleBorder,
-                    ),
-                  ),
-                  child: Material(
-                    key: _layoutKeys['voice'],
-                    color: Colors.transparent,
-                    shape: const StadiumBorder(),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: _openVoicePanel,
-                      child: Container(
-                        height: pt.voiceH,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              on
-                                  ? (v.micMuted
-                                      ? Icons.mic_off_rounded
-                                      : Icons.mic_rounded)
-                                  : Icons.mic_none,
-                              size: 14,
-                              color: color,
-                            ),
-                            const SizedBox(width: 3),
-                            Text(
-                              compactLabel,
-                              style: t(11.5, w: FontWeight.w700, color: color),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              },
-            ),
           ],
         ),
       ),
@@ -4468,10 +4974,46 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     final list = s.playableFiles;
     return Column(
       children: [
+        if (s.localChatHistory && _versions.options.length > 1)
+          TextButton.icon(icon: const Icon(Icons.swap_horiz), label: const Text('切换本机片源'),
+            onPressed: () async {
+              final scope = (_currentPlatformIdentity(), s.selectionVersion, s.playback['fileId']);
+              final id = await showModalBottomSheet<String>(context: context, builder: (ctx) =>
+                SafeArea(child: ListView(shrinkWrap: true, children: [
+                  const ListTile(title: Text('仅本机换源'), subtitle: Text('时长或剪辑不同可能导致画面不同步')),
+                  if(s.roomState['capabilities']?['smartResolution']==true)
+                    ListTile(leading: const Icon(Icons.speed), title: const Text('按解析速度择优'),
+                      subtitle:const Text('仅比较同集最多 3 个版本，解析耗时不代表带宽'),
+                      onTap:()=>Navigator.pop(ctx,'@smart')),
+                  for (final f in _versions.options)
+                    ListTile(title: Text('${f["provider"] == "openlist" ? "网盘" : f["provider"]} ${f["versionTags"] ?? ""}'),
+                      subtitle: Text(_versions.failed.contains(f['id']) ? '上次播放失败' :
+                        _versions.latency[f['id']] == null ? '尚未测速' : '解析耗时 ${_versions.latency[f["id"]]} ms'),
+                      selected: f['id'] == _versions.current, onTap: () => Navigator.pop(ctx, f['id'])),
+                ])));
+              if (mounted && id != null && scope == (_currentPlatformIdentity(), s.selectionVersion, s.playback['fileId'])) {
+                final choice = ++_choiceEpoch;
+                if(id!='@smart'){
+                  await _syncNewServerMedia(choose: id, recover: true, retry: true);
+                  return;
+                }
+                final before=_versions.current;
+                _toast('正在比较同集片源');
+                final result=await s.sourceV2Post('resolve-version',body:{
+                  'smart':true,'fileId':scope.$3,'selectionVersion':scope.$2,'resourceId':before,
+                });
+                if(!mounted||choice!=_choiceEpoch||before!=_versions.current||
+                    scope!=(_currentPlatformIdentity(), s.selectionVersion, s.playback['fileId'])) {
+                  return;
+                }
+                final winner=_versions.smartWinner(result);
+                if(winner==null){_toast('暂时无法比较，请手动选源');return;}
+                if(winner==before&&_sourcePlayback.ready){_toast('当前片源解析最快');return;}
+                await _syncNewServerMedia(choose:winner,recover:true,retry:true,resolvedVersion:result);
+              }
+            }),
         _libraryToolbar(s),
         _queueStrip(s),
-        _uploadResultBar(),
-        if (_uploading) _uploadBar(),
         Expanded(child: _libraryBody(s, list)),
       ],
     );
@@ -4702,6 +5244,30 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     String? overrideFileId,
     bool? isLiveOverride,
   }) {
+    final session=AppSession.I;
+    if(session.localChatHistory){
+      if (identical(mp, _vc)) _reportDuration(session);
+      final id=session.playback['fileId'], rev=session.playback['revision'];
+      if (id is String && rev is int && session.connected &&
+          session.roomState['capabilities']?['libraryActivity']==true &&
+          !session.isLivePlayback && _sourcePlayback.matchesSelection(_currentPlatformIdentity(),session.selectionVersion) && identical(mp,_vc) &&
+          mp.value.isInitialized && mp.value.position.inSeconds>0 &&
+          (overrideFileId==null||overrideFileId==id)) {
+        // Checkpoints store the projected server time, not the device position.
+        // Do not replace valid history with an out-of-file time.
+        final target = PlayerPlaybackTarget.fromSnapshot(session.playback, DateTime.now(),
+            sinceReceived: _playbackReceiptClock.elapsed);
+        if (_seeking || mp.value.isBuffering || target.pastEnd(_durationSeconds) ||
+            (target.position - _localSeconds).abs() > 3) return;
+        final key=(session.roomMembershipEpoch,id,rev,mp.value.position.inSeconds);
+        if(_lastCheckpoint!=key){
+          _lastCheckpoint=key;
+          unawaited(LibrarySourceHub.I.checkpoint(id,rev,session.myPermissions['control']==true,
+              _durationSeconds));
+        }
+      }
+      return;
+    }
     final live = isLiveOverride ?? _isLivePlaying;
     if (live) return;
     final id = (overrideFileId != null && overrideFileId.isNotEmpty)
@@ -4751,7 +5317,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
   /// 把服务端的 playback.fileId 换成适合写进观看历史的 id。
   ///
-  /// 红果：服务端存的是 remote:<uuid>，历史要用 hongguo:<vid> 才能反查片库。
+  /// 红果：服务端存的是 `remote:<uuid>`，历史要用 `hongguo:<vid>` 才能反查片库。
   /// 夸克/本地文件：原样返回。
   String _historyIdFor(String rawId) {
     // 0) 本机刚加载的源最准。
@@ -5050,9 +5616,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     );
   }
 
-  /// 从房间片库面板点红果的某一集：取流 → 上传 → 切播。
+  /// 从房间片库面板点红果的某一集：取流 → 本机解密 → 同步切播。
   Future<void> _playHongguoEpisode(
       AppSession s, SeriesGroup g, EpisodeMeta e) async {
+    if (s.localChatHistory) {
+      _toast('此平台仅支持授权 App 同步，请从本房片源发起换片投票');
+      return;
+    }
+    final identity = _currentPlatformIdentity();
     // 老数据（2.9.x 收藏）没有 vid 字段，只有 quarkPath 里的
     // `hongguo:<sid>/<vid>`，现场反解，不能直接判空。
     final vid = e.vid.isNotEmpty ? e.vid : _vidFromKey(e.quarkPath);
@@ -5064,6 +5635,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     final eps = [...g.episodes]..sort((a, b) => a.episode.compareTo(b.episode));
 
     final localPath = await _decryptHongguoVid(vid, e.episode);
+    if (!mounted || identity != _currentPlatformIdentity() || s.localChatHistory) return;
     if (localPath == null) {
       if (mounted) _toast('第 ${e.episode} 集解密失败（网络问题，可再点一次）');
       return;
@@ -5086,7 +5658,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     final fake = HongguoApi.fakeUrl(sid, vid);
     Log.i('hongguo', '播放 第${e.episode}集 sid=${sid.isEmpty ? "(空)" : sid} vid=$vid url=$fake');
     await s.playRemote(url: fake, name: '${g.meta.title} 第${e.episode}集');
-    if (!mounted) return;
+    if (!mounted || identity != _currentPlatformIdentity() || s.localChatHistory) return;
 
     // 本机立刻播本地文件，不等服务器、不下载
     HongguoPrefetch.remember(vid, localPath);
@@ -5095,8 +5667,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     // （_checkAutoNext 里的兜底重置依赖 dur 已经刷新，新集刚加载时
     //   dur 还是旧值，靠不住，所以这里显式清。）
     _autoNextFired = false;
-    await _openPlayer('file://$localPath', 'hongguo:$vid', ++_loadSeq,
-        const {});
+    await _openPlayer(PlayableSource('file://$localPath'), 'hongguo:$vid', ++_loadSeq);
 
     // 预取后面 3 集（只解密，不上传）
     HongguoPrefetch.I.schedule(
@@ -5154,35 +5725,13 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     return index ~/ _remotePageSize;
   }
 
-  String _partnerUsernameInRoom(AppSession s) {
-    final me = (s.me['username'] ?? '').toString();
-    for (final u in s.users) {
-      final uname = (u['username'] ?? '').toString();
-      if (uname.isNotEmpty && uname != me) return uname;
-    }
-    return s.couplePartner;
-  }
-
   String _partnerVideoLabel(AppSession s) {
     for (final p in VoiceService.I.peers.values) {
       if (p.name.isNotEmpty) return p.name;
     }
-    final name = s.partnerDisplayName.trim();
-    return name.isEmpty ? 'TA' : name;
-  }
-
-  Future<void> _onTapPortraitVideo(AppSession s) async {
-    final v = VoiceService.I;
-    final target = _partnerUsernameInRoom(s);
-    if (v.hasAnyVideo || v.videoInviteOutgoing) {
-      await showVideoCallControlSheet(context, partnerUsername: target);
-      return;
-    }
-    await v.requestVideoCall(partnerUsername: target);
-    if (!mounted) return;
-    if (v.lastMessage.isNotEmpty) {
-      _toast(v.lastMessage);
-    }
+    final partner = currentRoomCallPartner(s.roomState, s.users,
+        (s.me['username'] ?? '').toString());
+    return partner.isEmpty ? '通话' : partner;
   }
 
   /// 退出房间：停止播放 + 清本地播放状态 + 返回首页。
@@ -5911,6 +6460,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   /// 播放列表里点某一集
   Future<void> _playRemoteAt(
       AppSession s, Map<String, dynamic> item, String name) async {
+    if (s.localChatHistory) {
+      _toast('请从本房片源发起换片投票');
+      return;
+    }
     final qp = (item['quarkPath'] ?? '').toString();
     if (qp.isEmpty) {
       _toast('这一集没有路径信息');
@@ -5942,6 +6495,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   /// 只有序号时（没有完整 playlist），走 remote-next 逐集推进太慢，
   /// 这里用序号请求服务端按 index 切集。
   Future<void> _playRemoteByIndex(AppSession s, int index) async {
+    if (s.localChatHistory) {
+      _toast('请从本房片源发起换片投票');
+      return;
+    }
     // 服务端 remote-next 只支持「下一集」，所以这里先算差值：
     // 如果目标就是下一集，直接调；否则提示用户用片库页切。
     final curIdx = (s.remotePlayback['index'] is num)
@@ -6038,14 +6595,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
                       itemCount: q.length,
-                      separatorBuilder: (_, __) => const SizedBox(width: 6),
+                      separatorBuilder: (_, _) => const SizedBox(width: 6),
                       itemBuilder: (_, i) {
                         final f = q[i];
                         final id = (f['id'] ?? '').toString();
                         final isCur = id == (s.playback['fileId'] ?? '').toString();
                         return GestureDetector(
                           onTap: () async {
-                            final resp = await s.selectFile(id);
+                            final resp = await _selectRoomCandidate(id);
                             if (resp['success'] == false && mounted) {
                               _toast((resp['error'] ?? '播放失败').toString());
                             }
@@ -6088,29 +6645,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       child: Row(
         children: [
           GestureDetector(
-            onTap: _uploading ? null : _pickAndUpload,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: _uploading ? D.card2 : D.green,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(_uploading ? Icons.hourglass_top : Icons.upload_file,
-                      size: 15, color: _uploading ? D.text3 : Colors.white),
-                  const SizedBox(width: 6),
-                  Text(_uploading ? '上传中…' : '上传到房间',
-                      style: t(12.5,
-                          w: FontWeight.w700,
-                          color: _uploading ? D.text3 : Colors.white)),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          GestureDetector(
             onTap: () => s.loadFiles(),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -6127,139 +6661,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         ],
       ),
     );
-  }
-
-  Widget _uploadResultBar() {
-    if (_uploadResult.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-      child: Row(
-        children: [
-          Icon(Icons.info_outline, size: 13, color: D.text3),
-          const SizedBox(width: 5),
-          Expanded(
-            child: Text(_uploadResult,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: t(11, w: FontWeight.w500, color: D.text2, height: 1.35)),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _uploadBar() {
-    final pct = (_uploadProgress * 100).clamp(0, 100).toStringAsFixed(0);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(_uploadName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(11.5, w: FontWeight.w600, color: D.text2)),
-              ),
-              Text('$pct%',
-                  style: t(11.5, w: FontWeight.w700, color: D.green)),
-            ],
-          ),
-          const SizedBox(height: 5),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(999),
-            child: LinearProgressIndicator(
-              value: _uploadProgress,
-              minHeight: 4,
-              backgroundColor: D.line,
-              color: D.green,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _pickAndUpload() async {
-    FilePickerResult? picked;
-    try {
-      picked = await FilePicker.platform.pickFiles(
-        allowMultiple: false,
-        withData: false,
-        withReadStream: true,
-      );
-    } catch (e) {
-      if (mounted) _toast('打不开文件选择器：$e');
-      return;
-    }
-    final file = (picked != null && picked.files.isNotEmpty) ? picked.files.first : null;
-    if (file == null) {
-      setState(() => _uploadResult = '没选到文件（选择器返回空）');
-      return;
-    }
-
-    final hasPath = (file.path ?? '').isNotEmpty;
-    final hasStream = file.readStream != null;
-    if (!hasPath && !hasStream) {
-      setState(() => _uploadResult = '拿不到文件句柄：${file.name}');
-      return;
-    }
-    setState(() => _uploadResult = '准备上传 ${file.name}（path=$hasPath stream=$hasStream）');
-
-    setState(() {
-      _uploading = true;
-      _uploadProgress = 0;
-      _uploadName = file.name;
-    });
-    Log.i('upload',
-        'start name=${file.name} size=${file.size} path=$hasPath stream=$hasStream');
-    try {
-      final Map<String, dynamic> resp;
-      if (hasPath) {
-        resp = await AppSession.I.uploadFile(
-          file.path!,
-          displayName: file.name,
-          onProgress: (sent, total) {
-            if (total > 0 && mounted) setState(() => _uploadProgress = sent / total);
-          },
-        );
-      } else {
-        resp = await AppSession.I.uploadStream(
-          file.readStream!,
-          file.name,
-          length: file.size,
-          onProgress: (sent, total) {
-            if (total > 0 && mounted) setState(() => _uploadProgress = sent / total);
-          },
-        );
-      }
-      if (!mounted) return;
-      Log.i('upload', 'result ${resp['success']} pending=${resp['pending']} err=${resp['error'] ?? AppSession.I.lastError}');
-      if (resp['success'] == true) {
-        setState(() => _uploadResult =
-            '上传成功：${file.name}${resp['pending'] == true ? '（待审核）' : ''}');
-        _toast(resp['pending'] == true ? '上传完成，等待房主审核' : '上传完成');
-      } else {
-        setState(() => _uploadResult =
-            '上传失败：${AppSession.I.lastError ?? resp.toString()}');
-        _toast(AppSession.I.lastError ?? '上传失败');
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _uploadResult = '上传异常：$e');
-        _toast('上传中断：$e');
-      }
-    } finally {
-      // 无论成功、失败还是异常，都必须复位，否则按钮会永远停在「上传中…」
-      if (mounted) {
-        setState(() {
-          _uploading = false;
-          _uploadProgress = 0;
-        });
-      }
-    }
   }
 
   Future<void> _showMediaInfo() async {
@@ -6343,11 +6744,13 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     _busyMedia = true;
     if (mounted) setState(() {});
     try {
-      final bytes = await vc.screenshot();
-      if (bytes == null || bytes.isEmpty) {
+      final watermark = AppVisualPreferences.I.watermark.value;
+      final source = await vc.screenshot();
+      if (source == null || source.isEmpty) {
         _toast('截图失败：内核未返回画面');
         return;
       }
+      final bytes = await screenshotBytes(source, enabled: watermark);
       final name = 'SyncWatch_${DateTime.now().millisecondsSinceEpoch}.png';
 
       // 必须写进系统相册（MediaStore），不能只放 App 私有目录：
@@ -6479,7 +6882,20 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           Future<void> refreshNow() async {
             if (refreshing) return;
             setPanel(() => refreshing = true);
-            await LiveService.I.refreshFavoritesStatus();
+            final identity = _currentPlatformIdentity();
+            for (final info in LiveService.I.favorites.toList()) {
+              final result = await resolvePlayerLiveStream(
+                resolver: widget.streamResolver, platform: info.platform,
+                contentId: info.roomId,
+              );
+              if (!ctx2.mounted || identity != _currentPlatformIdentity()) return;
+              if (result.status != PlatformStreamStatus.ready) {
+                _toast(result.error.isEmpty ? '当前设备未获平台播放授权' : result.error);
+                break;
+              }
+              final room = result.livePlay?.room;
+              if (room != null) await LiveService.I.upsertFavoriteMeta(room);
+            }
             if (ctx2.mounted) setPanel(() => refreshing = false);
           }
 
@@ -6488,6 +6904,19 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
             if (switchingKey != null) return;
             setPanel(() => switchingKey = k);
             try {
+              final identity = _currentPlatformIdentity();
+              final result = await resolvePlayerLiveStream(
+                resolver: widget.streamResolver, platform: info.platform,
+                contentId: info.roomId,
+              );
+              if (!ctx2.mounted || identity != _currentPlatformIdentity()) return;
+              if (result.status != PlatformStreamStatus.ready || AppSession.I.localChatHistory) {
+                setPanel(() => switchingKey = null);
+                _toast(result.status != PlatformStreamStatus.ready
+                    ? (result.error.isEmpty ? '当前设备未获平台播放授权' : result.error)
+                    : '换片投票接口尚未接入');
+                return;
+              }
               final fakeUrl = LiveService.fakeUrl(info.platform, info.roomId);
               final qDesc =
                   LiveService.quarkDescriptor(info.platform, info.roomId);
@@ -6577,7 +7006,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                       if (!mounted) return;
                       await Navigator.of(context).push(
                         MaterialPageRoute(
-                          builder: (_) => const LiveScreen(inRoom: true),
+                          builder: (_) => LiveScreen(inRoom: true, streamResolver: widget.streamResolver),
                         ),
                       );
                     },
@@ -6817,6 +7246,26 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _selectCurrentAudioTrack(String id) async {
+    final mp = _vc;
+    if (mp == null) return;
+    final identity = _currentPlatformIdentity();
+    final tracks = mp.player.state.tracks.audio;
+    final track = tracks.where((t) => t.id == id).firstOrNull;
+    if (track == null) return;
+    final applied = await applyPlayerAudioSelection(
+      trackId: id,
+      availableIds: tracks.map((t) => t.id).toSet(),
+      current: () =>
+          mounted &&
+          identical(_vc, mp) &&
+          identity == _currentPlatformIdentity(),
+      apply: (_) => mp.player.setAudioTrack(track),
+    );
+    if (!applied) return;
+    setState(() => _mediaInfo = '音轨: ${_audioTrackLabel(track)}');
+  }
+
   Future<void> _showAudioTrack() async {
     final mp = _vc;
     if (mp == null) {
@@ -6904,10 +7353,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (picked == null || !mounted) return;
-    await mp.player.setAudioTrack(picked);
-    final label = _audioTrackLabel(picked);
-    _mediaInfo = '音轨: $label';
+    if (picked == null || !mounted || !identical(mp, _vc)) return;
+    await _selectCurrentAudioTrack(picked.id);
   }
 
   /// 当前可用的字幕列表（内嵌 + 外挂）
@@ -7577,180 +8024,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   // ============================================================
   //  语音面板
   // ============================================================
-  void _openVoicePanel() {
-    // 来电由 HomeScreen 全局弹窗处理，这里只管面板
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (_) => AnimatedBuilder(
-        animation: VoiceService.I,
-        builder: (ctx, __) => _voicePanelSheet(ctx),
-      ),
-    );
-  }
-
-  Widget _voicePanelSheet(BuildContext ctx) {
-    final v = VoiceService.I;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: D.card,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      padding: const EdgeInsets.fromLTRB(18, 10, 18, 20),
-      child: SafeArea(
-        top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 38,
-                height: 4,
-                margin: const EdgeInsets.only(bottom: 14),
-                decoration: BoxDecoration(
-                  color: D.line,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-            ),
-            Row(
-              children: [
-                Icon(
-                  v.active ? Icons.graphic_eq_rounded : Icons.mic_none,
-                  size: 18,
-                  color: v.active ? D.green : D.text2,
-                ),
-                const SizedBox(width: 8),
-                Text('语音', style: t(16, w: FontWeight.w700, color: D.text)),
-                const Spacer(),
-                Text(v.statusText, style: t(12, color: D.text2)),
-              ],
-            ),
-            const SizedBox(height: 14),
-
-            // 加入 / 退出
-            _voiceRow(
-              icon: Icons.groups_rounded,
-              title: '全麦语音',
-              subtitle: v.active
-                  ? (v.peers.isEmpty
-                      ? '已加入 · 等对方加入'
-                      : '已加入 · ${v.connectedCount}/${v.peers.length} 人已通')
-                  : '两人同时加入即可通话',
-              trailing: v.active
-                  ? TextButton(
-                      onPressed: () async {
-                        await VoiceService.I.leave();
-                      },
-                      child: Text('退出',
-                          style: t(13, w: FontWeight.w600, color: D.text2)),
-                    )
-                  : FilledButton(
-                      onPressed: v.busy
-                          ? null
-                          : () async {
-                              await VoiceService.I.join();
-                              if (!mounted) return;
-                              _toast(VoiceService.I.lastMessage);
-                            },
-                      style: FilledButton.styleFrom(
-                          backgroundColor: D.green,
-                          minimumSize: const Size(64, 32)),
-                      child: Text('加入',
-                          style:
-                              t(13, w: FontWeight.w700, color: Colors.white)),
-                    ),
-            ),
-
-            // 麦克风
-            if (v.active) ...[
-              const SizedBox(height: 8),
-              _voiceRow(
-                icon: v.micMuted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                title: '麦克风',
-                subtitle: v.micMuted ? '已静音，对方听不到你' : '正常收音（外放）',
-                trailing: AppSwitch(
-                  value: !v.micMuted,
-                  onChanged: (_) => VoiceService.I.toggleMic(),
-                ),
-              ),
-            ],
-
-            // 在麦成员
-            if (v.peers.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              Text('在麦成员', style: t(12, w: FontWeight.w600, color: D.text2)),
-              const SizedBox(height: 6),
-              for (final p in v.peers.values)
-                _voiceRow(
-                  icon: p.connected
-                      ? Icons.volume_up_rounded
-                      : Icons.hourglass_top_rounded,
-                  title: p.name,
-                  subtitle: p.connected ? '已接通' : '连接中…',
-                  trailing: IconButton(
-                    onPressed: () => VoiceService.I.togglePeerMute(p.socketId),
-                    icon: Icon(
-                      p.muted
-                          ? Icons.volume_off_rounded
-                          : Icons.volume_up_rounded,
-                      size: 18,
-                      color: p.muted ? D.text2 : D.green,
-                    ),
-                  ),
-                ),
-            ],
-
-            const SizedBox(height: 10),
-            Text(
-              '语音走 WebRTC 点对点直连，服务端只转发信令、不中转音频。'
-              '同一个 WiFi 下基本都能通；一个在家一个在外面时，'
-              '若运营商是严格 NAT 可能一直停在「连接中」。',
-              style: t(11, color: D.text2, height: 1.5),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _voiceRow({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    Widget? trailing,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        children: [
-          Icon(icon, size: 17, color: D.text2),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(13, w: FontWeight.w600, color: D.text)),
-                const SizedBox(height: 1),
-                Text(subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(11, color: D.text2)),
-              ],
-            ),
-          ),
-          if (trailing != null) trailing,
-        ],
-      ),
-    );
-  }
-
   static String _fmtDelay(double sec) {
     if (sec.abs() < 0.05) return '0.0s';
     final sign = sec > 0 ? '+' : '';
@@ -7829,69 +8102,26 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _showSleepTimerSheet() async {
-    final options = <({String label, String key, int minutes})>[
-      (label: '关闭定时', key: 'off', minutes: 0),
-      (label: '播完本集后暂停', key: 'episode', minutes: 0),
-      (label: '15 分钟后暂停', key: 'm15', minutes: 15),
-      (label: '30 分钟后暂停', key: 'm30', minutes: 30),
-      (label: '45 分钟后暂停', key: 'm45', minutes: 45),
-      (label: '60 分钟后暂停', key: 'm60', minutes: 60),
-      (label: '90 分钟后暂停', key: 'm90', minutes: 90),
-    ];
-    await showModalBottomSheet<void>(
+    final choice = await showModalBottomSheet<SleepChoice>(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: const BoxDecoration(
-          color: Color(0xFF1A1A1A),
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('定时关闭（双方同步暂停）',
-                    style: t(16, w: FontWeight.w800, color: Colors.white)),
-                const SizedBox(height: 8),
-                for (final opt in options)
-                  ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(opt.label,
-                        style: t(14, w: FontWeight.w600, color: Colors.white)),
-                    trailing: ((opt.key == 'off' &&
-                                !_sleepAfterEpisode &&
-                                _sleepUntil == null) ||
-                            (opt.key == 'episode' && _sleepAfterEpisode))
-                        ? Icon(Icons.check_rounded, color: P.primary, size: 18)
-                        : null,
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      setState(() {
-                        if (opt.key == 'off') {
-                          _sleepAfterEpisode = false;
-                          _sleepUntil = null;
-                        } else if (opt.key == 'episode') {
-                          _sleepAfterEpisode = true;
-                          _sleepUntil = null;
-                        } else {
-                          _sleepAfterEpisode = false;
-                          _sleepUntil = DateTime.now()
-                              .add(Duration(minutes: opt.minutes));
-                        }
-                      });
-                    },
-                  ),
-              ],
-            ),
-          ),
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1A1A1A),
+      builder: (ctx) => Theme(
+        data: ThemeData.dark(),
+        child: SleepTimerPicker(
+          until: _sleepUntil,
+          afterEpisode: _sleepAfterEpisode,
+          onPick: (value) => Navigator.pop(ctx, value),
         ),
       ),
     );
+    if (!mounted || choice == null) return;
+    setState(() {
+      _sleepAfterEpisode = choice.afterEpisode;
+      _sleepUntil = choice.minutes == 0
+          ? null
+          : DateTime.now().add(Duration(minutes: choice.minutes));
+    });
   }
 
   String _abLoopLabel() {
@@ -8076,7 +8306,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
               const SizedBox(height: 10),
               Text('房间里还没有片', style: t(14.5, w: FontWeight.w700)),
               const SizedBox(height: 6),
-              Text('让房主在网页端上传，或稍后下拉刷新',
+              Text('可贴链接解析播放，或刷新已有片库',
                   textAlign: TextAlign.center, style: t(12, w: FontWeight.w500, color: D.text2, height: 1.35)),
               const SizedBox(height: 14),
               GestureDetector(
@@ -8099,7 +8329,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
       itemCount: list.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (_, i) {
         final f = list[i];
         final name = (f['originalName'] ?? f['storedName'] ?? '未命名').toString();
@@ -8111,7 +8341,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         final thumb = (f['thumbnailUrl'] ?? '').toString();
         return GestureDetector(
           onTap: () async {
-            final resp = await s.selectFile((f['id'] ?? '').toString());
+            final resp = await _selectRoomCandidate((f['id'] ?? '').toString());
             if (!mounted) return;
             if (resp['success'] == false) {
               ScaffoldMessenger.of(context)
@@ -8147,7 +8377,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                             s.mediaUrlWithToken(thumb),
                             headers: s.mediaHeaders,
                             fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => Container(
+                            errorBuilder: (_, _, _) => Container(
                               color: const Color(0xFF1B1F1A),
                               child: const Icon(Icons.movie_outlined,
                                   size: 18, color: Colors.white38),
@@ -8225,98 +8455,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   }
 
   /// 聊天空态：轻毛玻璃引导卡，层次简洁不空洞
-  Widget _chatEmpty(AppSession s) {
-    final playing = s.currentTitle == '未选片' ? '' : s.currentTitle;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 24, 20, 10),
-      children: [
-        Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 340),
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(20, 22, 20, 20),
-              decoration: BoxDecoration(
-                color: Colors.white.withValues(alpha: 0.035),
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.075),
-                ),
-              ),
-              child: Column(
-                children: [
-                  Container(
-                    width: 48,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: D.green.withValues(alpha: 0.14),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: D.green.withValues(alpha: 0.28),
-                      ),
-                    ),
-                    child: Icon(Icons.forum_rounded, size: 22, color: D.green),
-                  ),
-                  const SizedBox(height: 12),
-                  Text('发一句同步飘过画面',
-                      style: t(14.5, w: FontWeight.w700, color: D.text)),
-                  const SizedBox(height: 6),
-                  Text(
-                    playing.isEmpty
-                        ? '房主选片后双方自动同步进度'
-                        : '当前正在看《$playing》',
-                    textAlign: TextAlign.center,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: t(12, w: FontWeight.w500, color: D.text3, height: 1.45),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _chatEmptyChip(Icons.bolt_rounded, '打个招呼',
-                          () => _sendQuickChat('👋')),
-                      const SizedBox(width: 8),
-                      _chatEmptyChip(Icons.sync_rounded, '请求同步', () async {
-                        await AppSession.I.playbackCommand('force-sync');
-                      }),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _chatEmptyChip(IconData icon, String label, VoidCallback onTap) {
-    return Material(
-      color: D.green.withValues(alpha: 0.14),
-      shape: StadiumBorder(
-        side: BorderSide(color: D.green.withValues(alpha: 0.25)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 14, color: D.green),
-              const SizedBox(width: 5),
-              Text(label, style: t(12, w: FontWeight.w700, color: D.green)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget _chatEmpty(AppSession s) => const Center(child: Text('还没有消息，聊聊正在看的画面吧', style: TextStyle(color: Color(0xFF85889F), fontSize: 12)));
+  Widget _chatEmptyChip(IconData icon, String label, VoidCallback onTap) =>
+      TextButton.icon(onPressed: onTap, icon: Icon(icon, size: 16), label: Text(label));
+  bool _chatToolsExpanded = false;
 
   Widget _chat(AppSession s) {
     final pt = PlayerTuning.I;
-    final msgs = _mergedChatMessages(s);
+    final msgs = _mergedChatMessages(s).where(_chatDisplay.visible).toList();
     final softer = Colors.white.withValues(alpha: 0.055);
     final btnSize = (pt.inputH - 4).clamp(36.0, 40.0);
     final hasArchive = _activeMediaFileId(s).isNotEmpty;
@@ -8324,10 +8470,11 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     final showLiveFeed = showLiveBar && _liveDanmakuTab;
     return Column(
       children: [
+
         if (showLiveBar) _liveDanmakuBar(),
         Expanded(
           child: ColoredBox(
-            color: D.bg,
+            color: const Color(0xFF0B0C13),
             child: showLiveFeed
                 ? _liveDanmakuListView()
                 : (msgs.isEmpty
@@ -8358,11 +8505,12 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           ),
         ),
         // 反应栏：带极细描边的轻玻璃圆球，触感统一
-        Padding(
+        if (_chatToolsExpanded) Padding(
           key: _layoutKeys['emoji'],
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          child: Wrap(
+            spacing: 4,
+            runSpacing: 4,
             children: [
               for (final e in _effectiveReactions())
                 Material(
@@ -8472,7 +8620,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                             focusedBorder: InputBorder.none,
                             contentPadding:
                                 const EdgeInsets.symmetric(vertical: 10.5),
-                            hintText: '聊两句，发弹幕…',
+                            hintText: '发聊天，也发弹幕…',
                             hintStyle:
                                 t(13, w: FontWeight.w500, color: D.text3),
                           ),
@@ -8502,6 +8650,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
+              if (_chatToolsExpanded) ...[
               const SizedBox(width: 6),
               Material(
                 color: _recordingVoice
@@ -8525,7 +8674,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                             padding: const EdgeInsets.all(10),
                             child: CircularProgressIndicator(
                               strokeWidth: 2,
-                              color: D.green,
+                              color: const Color(0xFF535CCB),
                             ),
                           )
                         : Icon(
@@ -8561,10 +8710,15 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                 ),
               ),
               const SizedBox(width: 6),
+              ],
+              IconButton(tooltip: _chatToolsExpanded ? '收起表情与附件' : '表情与附件',
+                onPressed: () => setState(() => _chatToolsExpanded = !_chatToolsExpanded),
+                icon: Icon(_chatToolsExpanded ? Icons.remove_circle_outline : Icons.add_circle_outline,
+                    color: const Color(0xFFB1B4CA), size: 20), visualDensity: VisualDensity.compact),
               ValueListenableBuilder<TextEditingValue>(
                 valueListenable: _input,
                 builder: (_, val, _) {
-                  final hasText = val.text.trim().isNotEmpty;
+
                   return Material(
                     key: _layoutKeys['send'],
                     color: D.green,
@@ -8576,8 +8730,8 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
                         width: btnSize,
                         height: btnSize,
                         child: Icon(
-                          hasText ? Icons.arrow_upward_rounded : Icons.favorite,
-                          size: hasText ? 19 : 17,
+                          Icons.arrow_upward_rounded,
+                          size: 19,
                           color: D.onAccent,
                         ),
                       ),
@@ -8828,9 +8982,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     final from = (m['from'] ?? m['username'] ?? m['sender'] ?? '').toString();
     final fromName =
         (m['fromName'] ?? m['displayName'] ?? m['name'] ?? from).toString();
-    final isSystem = (m['type'] ?? '').toString() == 'system' ||
-        from.toLowerCase() == 'system' ||
-        from.toLowerCase() == 'server';
+    final isSystem = ChatDisplayPreferences.isSystem(m);
     // 弹幕消息（全屏发的）镜像进聊天流后，加个小标区分普通聊天
     final isDanmaku = (m['type'] ?? '').toString() == 'danmaku' ||
         (m['channel'] ?? '').toString() == 'danmaku';
@@ -8886,13 +9038,17 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       );
     }
 
-    final bubble = ChatBubble(
-      isMine: self,
+    final bubble = Container(
+      margin: const EdgeInsets.symmetric(vertical: 7), padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.62),
+      decoration: BoxDecoration(color: self ? const Color(0xFF485998) : const Color(0xFF171925),
+        border: Border.all(color: const Color(0xFF3B3F54)),
+        borderRadius: BorderRadius.only(topLeft: Radius.circular(self ? 15 : 5), topRight: Radius.circular(self ? 5 : 15), bottomLeft: const Radius.circular(15), bottomRight: const Radius.circular(15))),
       child: Column(
         crossAxisAlignment:
             self ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
-          if (!self && fromName.isNotEmpty)
+          if (_chatDisplay.nicknames && fromName.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: 3),
               child: Row(
@@ -9050,7 +9206,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
 
     // 自己靠右纯气泡；对面带头像靠左
     if (self) {
-      return Align(alignment: Alignment.centerRight, child: interactiveBubble);
+      return Align(alignment: Alignment.centerRight, child: Row(mainAxisSize: MainAxisSize.min, children: [Flexible(child: interactiveBubble), if (_chatDisplay.avatars) ...[const SizedBox(width: 8), UserAvatar(displayName: (s.me['displayName'] ?? me).toString(), avatarUrl: s.avatarUrl(s.me['avatar'] ?? ''), size: 31)]]));
     }
     return Align(
       alignment: Alignment.centerLeft,
@@ -9058,8 +9214,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          UserAvatar(displayName: fromName, avatarUrl: otherAvatar, size: 32),
-          const SizedBox(width: 8),
+          if (_chatDisplay.avatars) ...[
+            UserAvatar(displayName: fromName, avatarUrl: otherAvatar, size: 32),
+            const SizedBox(width: 8),
+          ],
           Flexible(child: interactiveBubble),
         ],
       ),
@@ -9142,7 +9300,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
       itemCount: rows.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (_, i) {
         final m = rows[i];
         final name = m['username'] ?? '';
@@ -9228,6 +9386,21 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
     );
   }
 
+  Widget _interactionSlider(String label, double value, double min, double max,
+      int divisions, PlayerInteractionOptions Function(double) update) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('$label · ${value.toStringAsFixed(1)}', style: t(13, color: D.text)),
+        Slider(value: value, min: min, max: max, divisions: divisions,
+          onChanged: (v) async {
+            try { await _gesturePreferences.save(update(v)); }
+            catch (_) { if (mounted) _toast('手势设置未保存，请重试'); }
+          }),
+      ]),
+    );
+  }
+
   Widget _settings(AppSession s) {
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
@@ -9254,6 +9427,28 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         ),
         const SizedBox(height: 4),
         // ---- 同步与播放 ----
+        _groupTitle('聊天显示'),
+        Material(color: Colors.transparent,
+          child: ChatDisplaySettings(preferences: _chatDisplay)),
+        _groupTitle('播放手势'),
+        _card([
+          _interactionSlider('手势灵敏度', _interactionOptions.sensitivity, 0.5, 3, 5,
+              (v) => PlayerInteractionOptions(sensitivity: v,
+                doubleTapSeconds: _interactionOptions.doubleTapSeconds,
+                holdRate: _interactionOptions.holdRate)),
+          _interactionSlider('双击快进退（秒）', _interactionOptions.doubleTapSeconds, 5, 30, 5,
+              (v) => PlayerInteractionOptions(sensitivity: _interactionOptions.sensitivity,
+                doubleTapSeconds: v, holdRate: _interactionOptions.holdRate)),
+          _interactionSlider('长按速率', _interactionOptions.holdRate, 1.5, 3, 3,
+              (v) => PlayerInteractionOptions(sensitivity: _interactionOptions.sensitivity,
+                doubleTapSeconds: _interactionOptions.doubleTapSeconds, holdRate: v)),
+          Padding(padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+            child: Text(roomPlaybackCapability(s.roomEventEnvelopeEnabled, s.roomState, 'temporaryRate')
+                ? '长按临时倍速已获房间支持；仍受播放控制权限与直播限制。'
+                : '当前房间未提供临时倍速能力，不会发送倍速指令。',
+              style: t(12, color: D.text3))),
+        ]),
+        const SizedBox(height: 12),
         _groupTitle('同步与播放'),
         _card([
           _switchTile(
@@ -9271,14 +9466,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
             title: '聊天弹幕',
             sub: '聊天消息飘过画面',
             value: _danmakuOn,
-            onChanged: (v) => setState(() {
-              _danmakuOn = v;
-              if (!v) {
-                _flying.clear();
-                _chatSeen = s.chat.length;
-                            _danmakuSeen = s.danmaku.length;
-              }
-            }),
+            onChanged: (v) => unawaited(_setRoomDanmaku(v)),
           ),
           _divider(),
           _switchTile(
@@ -9311,14 +9499,6 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
               onTap: () => unawaited(showLiveShieldWordsSheet(context)),
             ),
           ],
-          _divider(),
-          _switchTile(
-            icon: Icons.info_outline,
-            title: '显示系统消息',
-            sub: '进出房间等提示',
-            value: _showSystem,
-            onChanged: (v) => setState(() => _showSystem = v),
-          ),
           _divider(),
           _switchTile(
             icon: Icons.headphones_rounded,
@@ -9502,7 +9682,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           _navTile(
             icon: Icons.tune,
             title: '房间设置',
-            sub: '名称 / 人数 / 上传审核',
+            sub: '名称 / 人数 / 访问设置',
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute(builder: (_) => const AdminScreen()),
             ),
@@ -9561,7 +9741,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   Widget _card(List<Widget> children) {
     return AppSquircleCard(
       color: D.card,
-      child: Column(children: children),
+      child: Material(color: Colors.transparent, child: Column(children: children)),
     );
   }
 
@@ -9831,13 +10011,34 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
   /// 现在云端直链（服务端换好的）和房间文件（要拼 token）都走这里，
   /// 避免两套加载代码各自演化出 bug。
   Future<bool> _openPlayer(
-    String mediaUrl,
+    PlayableSource source,
     String sourceKey,
-    int seq,
-    Map<String, String> headers, {
-    bool isLive = false,
+    int seq, {
+    double? recoveryPosition,
+    String? decoder,
+  }) {
+    final result = _playerOpenQueue.then<bool>((_) {
+      if (!mounted || seq != _loadSeq) return false;
+      return _openPlayerSerial(source, sourceKey, seq,
+          recoveryPosition: recoveryPosition, decoder: decoder);
+    });
+    _playerOpenQueue = result.then<void>((_) {}, onError: (Object error, StackTrace stack) {});
+    return result;
+  }
+
+  Future<bool> _openPlayerSerial(
+    PlayableSource source,
+    String sourceKey,
+    int seq, {
+    double? recoveryPosition,
+    String? decoder,
   }) async {
+    final isLive = source.live;
     final s = AppSession.I;
+    _playbackSeekTracker.reset();
+    _showBufferRetry = false;
+    final openingOperation = _playbackOperation(s);
+    _Mp? openingPlayer;
     try {
       // 先取消订阅并让 Video widget 从树上卸载、释放 Surface，再销毁 libmpv，
       // 避免 libmpv 析构与渲染线程并发触发 pthread_mutex_lock destroyed SIGABRT
@@ -9845,7 +10046,10 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         await sub.cancel();
       }
       _mpvSubs.clear();
-      final old = _vc;
+      final old = _vc ?? _retainedSourcePlayer;
+      _retainedSourcePlayer = null;
+      final reuse = old != null && !old._disposed && old.decoder == decoder &&
+          canReuseSourcePlayer(_loadedSourceKey, sourceKey);
       final oldIsLive = _loadedSourceKey.startsWith('live:');
       // 切集销毁旧播放器前，同步补报上一集的最终进度，避免不足 10 秒的观看进度丢失
       if (old != null &&
@@ -9880,20 +10084,22 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         _lastVideoVertical = true;
       }
       _vc = null;
-      if (old != null) {
+      if (old != null && !reuse) {
         if (mounted) setState(() {});
         await Future.delayed(const Duration(milliseconds: 32));
         await _safeDisposePlayer(old.player, old);
       }
-      final isLocalFile = mediaUrl.startsWith('file://') ||
-          mediaUrl.startsWith('/') ||
-          RegExp(r'^[a-zA-Z]:[\\/]').hasMatch(mediaUrl);
-      final player = Player(
+      if (!mounted || seq != _loadSeq) {
+        if (reuse) await _safeDisposePlayer(old.player, old);
+        return false;
+      }
+      final isLocalFile = source.local;
+      final player = reuse ? old.player : Player(
         configuration: PlayerConfiguration(
           title: '星辰',
           // 64MB：夸克直链吞吐不稳，32MB 时日志里反复「buffer 100% -> 0%」
           // 等 4~8 秒。1080p 高码率需要更大余量。
-          bufferSize: 64 * 1024 * 1024,
+          bufferSize: (_lowMemory ? 32 : 64) * 1024 * 1024,
           // Android libmpv 未编入 Lua OSC，默认 osc:false 会让 media_kit 反复触发
           // property not found _setProperty(osc, 1)；Android 跳过 osc 设置并显式关 osd-level。
           osc: Platform.isAndroid,
@@ -9901,7 +10107,28 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           logLevel: MPVLogLevel.warn,
         ),
       );
-      final mp = _Mp(player);
+      final mp = reuse ? old : _Mp(player, decoder);
+      mp.hlsVod = source.hlsVod;
+      if (decoder != null) {
+        Log.event(decoder == 'no' ? Diag.playerSoftware : Diag.playerCopy, id: seq);
+      }
+      openingPlayer = mp;
+      // The controller's first-frame Future is per instance, not per open.
+      if (!reuse && sourceKey.startsWith('source-v2:') && hasVerifiedPlayerFrameSignal(
+          web: kIsWeb, android: defaultTargetPlatform == TargetPlatform.android)) {
+        unawaited(mp.controller.waitUntilFirstFrameRendered.then<void>((_) {
+          if (mounted && seq == _loadSeq && !mp._disposed) {
+            Log.event(Diag.playerFirstFrame, id: seq);
+          }
+        }, onError: (Object _) {}));
+        final ticket = _peerMeasurement();
+        if (ticket != null) {
+          unawaited(widget.localMeasurements!.firstRenderedFrame(
+            ticket, mp.controller.waitUntilFirstFrameRendered,
+            () => mounted && seq == _loadSeq,
+          ));
+        }
+      }
       _mpvUnderrunHits.clear();
       _mpvImageReaderHits.clear();
       // 打开媒体前配置音频缓冲、内存缓存与音画同步参数，避免 OpenSL ES 频繁 underrun
@@ -9913,14 +10140,17 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
           isLocalFile: isLocalFile,
           isAndroid: Platform.isAndroid,
         );
+        runtimeProps.addAll(source.cacheOptions(lowMemory: _lowMemory));
         for (final entry in runtimeProps.entries) {
           try {
+            if (decoder != null && entry.key == 'vd-lavc-dr') continue;
             await npInit.setProperty(entry.key, entry.value);
           } catch (_) {}
         }
       }
       // 仅记录去噪且限频后的 warn/error 日志，并在持续 underrun / 音画漂移时触发自愈
       final subLog = player.stream.log.listen((l) {
+        if (sourceKey.startsWith('source-v2:')) return;
         final t = l.text.trim();
         if (t.isEmpty) return;
         final now = DateTime.now();
@@ -9955,18 +10185,84 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         }
       });
       final subErr = player.stream.error.listen((e) {
+        if (seq == _loadSeq && mounted) Log.event(Diag.playerError, id: seq);
+        if (sourceKey.startsWith('source-v2:')) {
+          if (seq == _loadSeq && mounted && _sourcePlayback.ready) {
+            final ranged = _ranges != null;
+            if (ranged) Log.event(Diag.playerRangeFallback, id: seq);
+            final fallback = !ranged &&
+                _sourcePlayback.recovery() == PlaybackRecovery.fallback;
+            unawaited(_syncNewServerMedia(recover: true, failed: fallback, retry: true));
+          }
+          return;
+        }
         final formatted = _mpvLogLimiter.formatIfAllowed('ERROR: $e');
         if (formatted != null) {
           Log.i('mpv', formatted);
         }
       });
+      bool waiting = false;
+      final bufferTimer = Stopwatch();
+      final subBuffer = player.stream.buffering.listen((buffering) {
+        if (!sourceKey.startsWith('source-v2:') || !mounted || seq != _loadSeq ||
+            buffering == waiting) {
+          return;
+        }
+        waiting = buffering;
+        if (identical(mp, _vc)) _checkStall(mp, buffering);
+        if (seq != _loadSeq) return;
+        if (waiting) {
+          _sourcePlayback.interrupted();
+          bufferTimer..reset()..start();
+          _playbackSeekTracker.bufferingStarted();
+          Log.event(Diag.bufferStart, id: seq);
+        } else {
+          Log.event(Diag.bufferEnd, id: seq, ms: bufferTimer.elapsedMilliseconds);
+          _applyRemoteState();
+        }
+      });
       _mpvSubs
         ..clear()
-        ..addAll([subLog, subErr]);
-      await player.open(
-        Media(mediaUrl, httpHeaders: headers),
-        play: true,
+        ..addAll([subLog, subErr, subBuffer]);
+      if (sourceKey.startsWith('source-v2:')) {
+        final progressLog = Stopwatch();
+        Duration? previous;
+        _mpvSubs.add(player.stream.position.listen((position) {
+          if (!mounted || seq != _loadSeq) return;
+          if (!player.state.playing || player.state.buffering) {
+            _sourcePlayback.interrupted();
+            return;
+          }
+          if (previous != null && position > previous! &&
+              (!progressLog.isRunning || progressLog.elapsed >= const Duration(seconds: 10))) {
+            progressLog..reset()..start();
+            _sourcePlayback.noteProgress();
+            Log.event(Diag.playerProgress, id: seq);
+          }
+          previous = position;
+        }));
+      }
+      if (!mounted || seq != _loadSeq || !source.canOpen(DateTime.now())) {
+        await _safeDisposePlayer(player, mp);
+        if (mounted && seq == _loadSeq) {
+          setState(() {
+            _loadingKey = null;
+            _busyMedia = false;
+          });
+        }
+        return false;
+      }
+      Log.event(Diag.playerOpen, id: seq);
+      final opening = player.open(
+        Media(source.url, httpHeaders: source.headers,
+            start: playbackStartOffset(recoveryPosition, live: isLive)),
+        play: !s.localChatHistory || s.playback['isPlaying'] == true,
       );
+      if (sourceKey.startsWith('source-v2:')) {
+        await opening.timeout(const Duration(seconds: 20));
+      } else {
+        await opening;
+      }
       // 等元数据就绪（最多 20 秒），避免黑屏卡住；直播流没有总时长，只要求视频宽高就绪。
       var lastWaitSig = '';
       for (var i = 0; i < 200; i++) {
@@ -10011,6 +10307,14 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       final failed = isLive
           ? (st.width ?? 0) == 0
           : (st.duration == Duration.zero || (st.width ?? 0) == 0);
+      Log.event(failed ? Diag.playerTimeout : Diag.playerReady, id: seq);
+      if (!failed && sourceKey.startsWith('source-v2:')) {
+        if (s.playback['isPlaying'] != true) {
+          Log.event(Diag.playerPaused, id: seq);
+        } else if (st.buffering) {
+          Log.event(Diag.playerWaiting, id: seq);
+        }
+      }
       if (failed) {
         Log.i('player',
             'DIAG 元数据缺失（live=$isLive）。seq=$seq');
@@ -10047,7 +10351,7 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         _loadingKey = null;
         _loadedSourceKey = sourceKey; // 仅成功时提交，失败可重试
       });
-      unawaited(mp.setVolume(_muted ? 0.0 : 1.0));
+      unawaited(mp.setVolume(_muted ? 0.0 : _volume));
       if (_audioOnly && !isLive) {
         try {
           final np = mp.player.platform;
@@ -10128,7 +10432,25 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
         }
       }
       // forcePlay: 新加载的片源一定要真的播起来；若刚做了续播定位，不再强制拉回服务端旧时间。
-      _applyRemoteState(force: !didResumeSeek, forcePlay: true);
+      if (recoveryPosition != null && !isLive) {
+        if (openingOperation == _playbackOperation(s)) {
+          // Duration was unknown when Media.start was set. Some decoders
+          // land at EOF for an expired snapshot, others already start at zero.
+          if (s.localChatHistory && !didResumeSeek &&
+              shouldResetExpiredStart(recoveryPosition, st.duration,
+                  st.position, completed: st.completed)) {
+            await mp.seekTo(Duration.zero);
+            if (!mounted || seq != _loadSeq || !identical(mp, _vc)) return false;
+          }
+          // Opening already applied this snapshot. Don't flush the new buffer
+          // again for the same operation while the position stream catches up.
+          _playbackSeekTracker.markAligned(openingOperation);
+          _lastSeekAt = DateTime.now();
+        }
+        _applyRemoteState(force: false, forcePlay: false);
+      } else {
+        _applyRemoteState(force: !didResumeSeek, forcePlay: true);
+      }
       // 开播后启动控件自动隐藏计时。
       //
       // 之前只在「点画面唤出」「点播放/暂停」「进出全屏」时启动，
@@ -10144,12 +10466,17 @@ class _RoomScreenState extends State<RoomScreen> with WidgetsBindingObserver {
       );
       _dumpLayout();
       // 字幕：播放器就绪后再挂载（内嵌轨要等媒体加载完才能读到）
-      unawaited(_attachSubtitles(mp, s));
+      if (!s.localChatHistory) unawaited(_attachSubtitles(mp, s));
       // 二刷回放归档弹幕：加载同片历史归档弹幕随进度飘屏
-      unawaited(_loadArchiveReplay(mp, s));
+      if (!s.localChatHistory) unawaited(_loadArchiveReplay(mp, s));
       return true;
     } catch (e, st) {
+      Log.event(Diag.playerError, id: seq, error: e, stack: st);
       Log.e('player', 'init failed', st);
+      if (openingPlayer != null) {
+        if (identical(_vc, openingPlayer)) _vc = null;
+        await _safeDisposePlayer(openingPlayer.player, openingPlayer);
+      }
       if (mounted) {
         setState(() {
           _busyMedia = false;
@@ -10187,18 +10514,26 @@ class _MpValue {
   final bool isBuffering;
 }
 
-class _Mp {
-  /// hwdec 用 mediacodec（零拷贝）而非 auto 退化出的 mediacodec-copy：
-  /// copy 模式每帧要把 4K nv12 回拷到 CPU（约 9MB/帧 × 24fps ≈ 223MB/s），
-  /// 4K 片源会因此严重掉帧。零拷贝直接输出到 Android surface。
-  _Mp(this.player)
-      : controller = VideoController(
-          player,
-          configuration: const VideoControllerConfiguration(
-            hwdec: 'mediacodec',
-          ),
-        );
+@visibleForTesting
+VideoControllerConfiguration roomVideoConfiguration(String? decoder) {
+  if (decoder == null) {
+    return const VideoControllerConfiguration(hwdec: 'mediacodec');
+  }
+  return VideoControllerConfiguration(
+    vo: 'gpu',
+    hwdec: decoder,
+    enableHardwareAcceleration: decoder != 'no',
+    androidAttachSurfaceAfterVideoParameters: false,
+  );
+}
 
+class _Mp {
+  _Mp(this.player, this.decoder)
+      : controller = VideoController(player,
+            configuration: roomVideoConfiguration(decoder));
+
+  final String? decoder;
+  bool hlsVod = false;
   final Player player;
   final VideoController controller;
   bool _disposed = false;
@@ -10236,7 +10571,7 @@ class _Mp {
 
   /// 清晰度功能已从产品里移除（这台设备的 libmpv 没有 scale 滤镜，
   /// 所有降档写法都无效，只会刷出 "No such filter: 'scale'" 之类错误）。
-  /// 这里只保证原画状态：清掉历史遗留的滤镜，恢复零拷贝硬解。
+  /// 这里只保证原画状态：清掉历史遗留的滤镜，保留当前解码设置。
   Future<void> applyMaxHeight(int maxHeight) async {
     if (_disposed || maxHeight > 0) return;
     try {
@@ -10245,7 +10580,7 @@ class _Mp {
       // 旧版本可能残留过 vf / skiploopfilter，加载时清一次即可
       await p.setProperty('vf', '');
       await p.setProperty('vd-lavc-skiploopfilter', 'default');
-      await p.setProperty('hwdec', 'mediacodec');
+      // Decoder selection belongs to VideoController. Reapplying hwdec here can reset video output.
     } catch (_) {
       // 清属性失败不影响播放，静默
     }
@@ -10275,6 +10610,7 @@ class _Mp {
   /// 避免 Android OpenSL ES 陷入假播放无声状态。
   Future<void> reloadAudio({
     required bool muted,
+    double volume = 1,
     double audioDelay = 0.0,
   }) async {
     if (_disposed) return;
@@ -10283,7 +10619,7 @@ class _Mp {
       if (p is NativePlayer) {
         await p.command(['ao-reload']);
       }
-      await setVolume(muted ? 0.0 : 1.0);
+      await setVolume(muted ? 0.0 : volume);
       if (audioDelay.abs() >= 0.05) {
         await setAudioDelay(audioDelay);
       }
@@ -10297,7 +10633,6 @@ class _Mp {
       try {
         await player.stop();
       } catch (_) {}
-      await Future.delayed(const Duration(milliseconds: 50));
       try {
         await player.dispose();
       } catch (e) {
@@ -11248,6 +11583,7 @@ bool _isSystemMessageRecord(Map<String, dynamic> m) {
   if (kind == 'announcement' || kind == 'system' || kind == 'notice') {
     return true;
   }
+  if (m['channel'] == 'chat-message' || m['channel'] == 'danmaku') return false;
   final from = (m['from'] ?? m['username'] ?? m['sender'] ?? '')
       .toString()
       .toLowerCase();

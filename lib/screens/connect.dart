@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../session.dart';
+import '../smoke_config.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
@@ -21,12 +22,9 @@ class ConnectScreen extends StatefulWidget {
 }
 
 class _ConnectScreenState extends State<ConnectScreen> {
-  late final TextEditingController _ctrl = TextEditingController(
-    text: AppSession.I.recents.isNotEmpty
-        ? AppSession.I.recents.first
-        : '192.168.5.20:20311',
-  );
+  final TextEditingController _ctrl = TextEditingController();
   bool _busy = false;
+  bool _allowLanHttp = false;
   String? _err;
 
   @override
@@ -49,33 +47,39 @@ class _ConnectScreenState extends State<ConnectScreen> {
   Future<void> _connect([String? value]) async {
     if (_busy) return;
     if (value != null) _ctrl.text = value;
+    if (kSmokeBuild && _ctrl.text.trim() != kSmokeServerUrl) {
+      setState(() => _err = kRemoteSmoke ? '小测包仅连接指定远程小测地址' : '小测包仅连接本机小测地址');
+      return;
+    }
     setState(() {
       _busy = true;
       _err = null;
     });
     var ok = false;
     try {
-      final fn = widget.connectFn ?? AppSession.I.connectServer;
+      final fn = widget.connectFn ??
+          (String url) => AppSession.I.connectTrustedServer(
+              url, allowLanHttp: _allowLanHttp);
       ok = await fn(_ctrl.text);
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() {
         _busy = false;
-        _err = e.toString();
+        _err = '连接失败，请检查地址后重试';
       });
       return;
     }
     if (!mounted) return;
     setState(() {
       _busy = false;
-      _err = ok ? null : AppSession.I.lastError;
+      _err = ok ? null : (AppSession.I.lastError ?? '连接失败，请检查地址后重试');
     });
     if (ok) widget.onConnected();
   }
 
   @override
   Widget build(BuildContext context) {
-    final recents = AppSession.I.recents;
+    final recents = kSmokeBuild ? <String>[] : AppSession.I.recents;
     final statusText = AppSession.I.status.trim();
     return Scaffold(
       backgroundColor: P.bg,
@@ -90,7 +94,7 @@ class _ConnectScreenState extends State<ConnectScreen> {
               const SizedBox(height: 34),
               Text('把你的放映厅\n装进手机', style: T2.pageTitle.copyWith(fontSize: 30, height: 1.24)),
               const SizedBox(height: 10),
-              Text('填服务器地址，直接连你自己 NAS 上的 SyncWatch',
+              Text('选择独立新服地址；连接失败不会尝试最近连接中的其他服务器',
                   style: T2.muted.copyWith(height: 1.5)),
               const SizedBox(height: 56),
               AppSquircleCard(
@@ -105,13 +109,29 @@ class _ConnectScreenState extends State<ConnectScreen> {
                   children: [
                     TicketField(
                       controller: _ctrl,
-                      hint: '192.168.5.20:20311',
+                      hint: 'https://server.example 或回环测试地址',
                       label: '服务器地址',
                       keyboard: TextInputType.url,
                       icon: Icons.dns_outlined,
                       onSubmitted: _busy ? null : (v) => _connect(v),
                     ),
                     const SizedBox(height: 14),
+                    TextButton.icon(
+                      onPressed: _busy ? null : () => setState(() {
+                        _ctrl.text = kSmokeServerUrl;
+                        _allowLanHttp = !kRemoteSmoke;
+                        _err = null;
+                      }),
+                      icon: const Icon(Icons.science_outlined),
+                      label: const Text(kRemoteSmoke ? '填入远程小测地址' : '填入本机小测地址'),
+                    ),
+                    Material(color: Colors.transparent, child: CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('允许局域网 HTTP 调试'),
+                      subtitle: const Text('仅用于已授权的本地测试；默认要求 HTTPS'),
+                      value: _allowLanHttp,
+                      onChanged: _busy ? null : (v) => setState(() => _allowLanHttp = v ?? false),
+                    )),
                     SizedBox(
                       width: double.infinity,
                       child: PillButton(

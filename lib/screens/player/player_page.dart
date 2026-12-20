@@ -2,8 +2,11 @@ import 'dart:ui' show FontFeature;
 
 import 'package:flutter/material.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:prism_ui/theme_data.dart' as prism;
 
 import '../../player/player_gesture_detector.dart';
+import '../../player/player_interaction_surface.dart';
+import '../../player/player_seek_button.dart';
 import '../../player/video_scale_mode.dart';
 import '../../theme.dart';
 import '../../player/player_tuning.dart';
@@ -30,6 +33,7 @@ class PlayerPage extends StatelessWidget {
     required this.height,
     required this.playing,
     required this.buffering,
+    this.roomPaused = false,
     required this.controlsVisible,
     this.lockedChipsVisible = true,
     required this.locked,
@@ -69,6 +73,8 @@ class PlayerPage extends StatelessWidget {
     this.danmakuComposer,
     required this.onBack,
     required this.onSync,
+    this.onChangeDecoder,
+    this.softwareDecoder = false,
     required this.onChat,
     required this.onPiP,
     required this.onSettings,
@@ -92,15 +98,44 @@ class PlayerPage extends StatelessWidget {
     this.errorText,
     this.mediaInfo = '',
     this.statusBadges = const [],
+    this.interactionOptions,
+    this.playbackRate = 1,
+    this.onSeekBy,
+    this.onInteractionRate,
+    this.onBrightnessDelta,
+    this.onVolumeDelta,
+    this.onZoom,
+    this.videoZoom = 1,
+    this.expand = false,
+    this.onGestureSeekStart,
+    this.onGestureSeekUpdate,
+    this.onGestureSeekEnd,
+    this.onTemporaryRateStart,
+    this.onTemporaryRateEnd,
   });
 
   final VideoController? controller;
+  final PlayerInteractionOptions? interactionOptions;
+  final double playbackRate;
+  final ValueChanged<double>? onSeekBy;
+  final ValueChanged<double>? onInteractionRate;
+  final ValueChanged<double>? onBrightnessDelta;
+  final ValueChanged<double>? onVolumeDelta;
+  final ValueChanged<double>? onZoom;
+  final double videoZoom;
+  final bool expand;
+  final VoidCallback? onGestureSeekStart;
+  final ValueChanged<double>? onGestureSeekUpdate;
+  final ValueChanged<bool>? onGestureSeekEnd;
+  final ValueChanged<double>? onTemporaryRateStart;
+  final VoidCallback? onTemporaryRateEnd;
   final double aspectRatio;
   final bool initialized;
   final double height;
 
   final bool playing;
   final bool buffering;
+  final bool roomPaused;
   final bool controlsVisible;
 
   /// 锁定状态下左侧「解锁」和右侧「截图」两个悬浮钮是否显示。
@@ -161,6 +196,8 @@ class PlayerPage extends StatelessWidget {
   final Widget? danmakuComposer;
   final VoidCallback onBack;
   final VoidCallback onSync;
+  final VoidCallback? onChangeDecoder;
+  final bool softwareDecoder;
   final VoidCallback onChat;
   final VoidCallback onPiP;
   final VoidCallback onSettings;
@@ -188,7 +225,10 @@ class PlayerPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final showUi = controlsVisible && !locked;
-    final inner = _buildStack(context, showUi);
+    final inner = prism.Theme(
+      data: buildPrismTheme(dark: true),
+      child: _buildStack(context, showUi),
+    );
     if (fullscreen) {
       // 全屏时系统返回 = 退出全屏，而不是退出房间
       return PopScope(
@@ -199,7 +239,7 @@ class PlayerPage extends StatelessWidget {
         child: SizedBox.expand(child: inner),
       );
     }
-    return SizedBox(height: height, child: inner);
+    return expand ? SizedBox.expand(child: inner) : SizedBox(height: height, child: inner);
   }
 
   String _clockNowText() {
@@ -210,6 +250,7 @@ class PlayerPage extends StatelessWidget {
   }
 
   Widget _buildStack(BuildContext context, bool showUi) {
+    final portraitFullscreen = usesPortraitFullscreenLayout(fullscreen, MediaQuery.sizeOf(context).width);
     final sideVisible = fullscreen &&
         settingsPanel == null &&
         (locked ? lockedChipsVisible : controlsVisible);
@@ -305,9 +346,9 @@ class PlayerPage extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    _topControls(),
-                    if (initialized && controller != null) _centerControls(),
-                    _bottomControls(context),
+                    if (portraitFullscreen) _topControls() else _compactTopControls(),
+                    if (portraitFullscreen && initialized && controller != null) _centerControls(),
+                    if (portraitFullscreen) _bottomControls(context) else _compactBottomControls(),
                   ],
                 ),
               ),
@@ -372,8 +413,19 @@ class PlayerPage extends StatelessWidget {
                 ),
               ),
             ),
+          if (roomPaused && !playing && !locked && !audioOnly &&
+              !(portraitFullscreen && showUi && initialized && controller != null) &&
+              (errorText?.isEmpty ?? true))
+            Center(
+              child: IconButton.filled(
+                tooltip: '播放房间视频',
+                style: IconButton.styleFrom(backgroundColor: Colors.black54),
+                icon: const Icon(Icons.play_arrow_rounded, size: 38, color: Colors.white),
+                onPressed: onPlayPause,
+              ),
+            ),
           // 缓冲提示胶囊：仅在控制栏隐藏时居中显示，控制栏显示时改为中心按钮光环+底栏提示，互不遮挡
-          if (buffering && !locked && !showUi)
+          if (buffering && !locked && !showUi && (errorText?.isEmpty ?? true))
             IgnorePointer(
               child: Center(
                 child: Container(
@@ -411,11 +463,12 @@ class PlayerPage extends StatelessWidget {
             Positioned(
               left: 16,
               right: 16,
-              bottom: 96,
-              child: IgnorePointer(
+              top: 0,
+              bottom: 0,
+              child: Center(
                 child: Container(
                   padding: const EdgeInsets.symmetric(
-                      horizontal: 14, vertical: 10),
+                      horizontal: 12, vertical: 4),
                   decoration: BoxDecoration(
                     color: const Color(0xFF1C1B1F).withValues(alpha: 0.92),
                     borderRadius: BorderRadius.circular(12),
@@ -430,13 +483,19 @@ class PlayerPage extends StatelessWidget {
                       Expanded(
                         child: Text(
                           errorText!,
-                          maxLines: 2,
+                          maxLines: 3,
                           overflow: TextOverflow.ellipsis,
                           style: t(12,
                               w: FontWeight.w500,
                               color: const Color(0xFFF2B8B5)),
                         ),
                       ),
+                      if (!locked)
+                        TextButton(
+                          onPressed: onSync,
+                          style: TextButton.styleFrom(foregroundColor: Colors.white),
+                          child: const Text('重试'),
+                        ),
                     ],
                   ),
                 ),
@@ -454,6 +513,7 @@ class PlayerPage extends StatelessWidget {
   // ══════════════════════════════════════════
   Widget _mediaLayer() {
     if (!initialized || controller == null) {
+      if (roomPaused || errorText?.isNotEmpty == true) return const SizedBox.shrink();
       return Center(
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -483,15 +543,17 @@ class PlayerPage extends StatelessWidget {
     }
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      onDoubleTap: locked ? null : onDoubleTap,
-      onLongPressStart: locked ? null : (_) => onLongPressStart(),
-      onLongPressEnd: locked ? null : (_) => onLongPressEnd(),
+      onTap: interactionOptions == null ? onTap : null,
+      onDoubleTap: locked || interactionOptions != null ? null : onDoubleTap,
+      onLongPressStart: locked || interactionOptions != null ? null : (_) => onLongPressStart(),
+      onLongPressEnd: locked || interactionOptions != null ? null : (_) => onLongPressEnd(),
       child: Stack(
         fit: StackFit.expand,
         children: [
           Positioned.fill(
-            child: Video(
+            child: ClipRect(child: Transform.scale(
+              scale: videoZoom,
+              child: Video(
               controller: controller!,
               controls: NoVideoControls,
               // 后台播放/听视频的生命周期由 RoomScreen.didChangeAppLifecycleState 统一接管，
@@ -502,7 +564,8 @@ class PlayerPage extends StatelessWidget {
                   (aspectRatio > 0 ? aspectRatio : 16 / 9),
               fill: Colors.black,
               subtitleViewConfiguration: subtitleConfig,
-            ),
+              ),
+            )),
           ),
           if (brightness < 1)
             Positioned.fill(
@@ -514,7 +577,32 @@ class PlayerPage extends StatelessWidget {
             ),
           if (!locked)
             Positioned.fill(
-              child: PlayerGestureDetector(
+              child: interactionOptions != null
+                  ? PlayerInteractionSurface(
+                      options: interactionOptions!,
+                      playbackRate: playbackRate,
+                      zoom: videoZoom,
+                      temporaryRateEnabled: onInteractionRate != null ||
+                          (onTemporaryRateStart != null && onTemporaryRateEnd != null),
+                      onHoldStart: onTemporaryRateStart,
+                      onHoldEnd: onTemporaryRateEnd,
+                      portrait: !fullscreen,
+                      isLive: isLive,
+                      onTap: onTap,
+                      onSeekStart: onGestureSeekStart ?? onSeekStart,
+                      onSeekUpdate: onGestureSeekUpdate ?? onSeekUpdate,
+                      onSeekEnd: onGestureSeekEnd ?? (cancelled) {
+                        if (!cancelled) onSeekEnd(progress);
+                      },
+                      onSeekBy: (seconds) => onSeekBy?.call(seconds),
+                      onRate: (rate) => onInteractionRate?.call(rate),
+                      onBrightness: (delta) => onBrightnessDelta?.call(delta),
+                      onVolume: (delta) => onVolumeDelta?.call(delta),
+                      onFullscreen: onToggleFullscreen,
+                      onZoom: (scale) => onZoom?.call(scale),
+                      child: const SizedBox.expand(),
+                    )
+                  : PlayerGestureDetector(
                 onSeekStart: onSeekStart,
                 onSeekUpdate: (delta, cancelPending) {
                   if (!cancelPending) onSeekUpdate(delta);
@@ -532,6 +620,93 @@ class PlayerPage extends StatelessWidget {
   // ══════════════════════════════════════════
   //  第 2 层 TopControls
   // ══════════════════════════════════════════
+  Widget _compactTopControls() => Positioned(
+    left: 4, right: 4, top: 0,
+    child: SafeArea(top: fullscreen, bottom: false, child: Row(children: [
+      IconButton(tooltip: '返回', onPressed: onBack,
+          icon: const Icon(Icons.chevron_left, color: Colors.white)),
+      Expanded(child: Text(title, textAlign: TextAlign.center, maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700))),
+      PopupMenuButton<String>(
+        tooltip: '播放工具',
+        icon: const Icon(Icons.more_horiz, color: Colors.white),
+        onSelected: (value) {
+          switch (value) {
+            case 'settings': onSettings();
+            case 'rate': onCycleRate();
+            case 'audio': onToggleAudioOnly?.call();
+            case 'pip': onPiP();
+            case 'subtitle': onSubtitle();
+            case 'track': onTrack();
+            case 'danmaku': onDanmakuToggle();
+            case 'next': onNext();
+            case 'mute': onToggleMute();
+            case 'sync': onSync();
+            case 'decoder': onChangeDecoder?.call();
+            case 'select': onSelect();
+            case 'backward': onSeekBackward();
+            case 'forward': onSeekForward();
+          }
+        },
+        itemBuilder: (_) => [
+          const PopupMenuItem(value: 'settings', child: Text('播放设置')),
+          if (onChangeDecoder != null)
+            PopupMenuItem(value: 'decoder',
+              child: Text(softwareDecoder ? '恢复硬解' : '黑屏时切换软解')),
+          PopupMenuItem(value: 'rate', child: Text('倍速 $rateLabel')),
+          const PopupMenuItem(value: 'audio', child: Text('仅听声音 / 恢复画面')),
+          const PopupMenuItem(value: 'pip', child: Text('画中画')),
+          const PopupMenuItem(value: 'subtitle', child: Text('字幕')),
+          const PopupMenuItem(value: 'track', child: Text('音轨')),
+          const PopupMenuItem(value: 'danmaku', child: Text('弹幕开关')),
+          PopupMenuItem(value: 'mute', child: Text(muted ? '开启声音' : '静音')),
+          const PopupMenuItem(value: 'sync', child: Text('同步播放')),
+          const PopupMenuItem(value: 'select', child: Text('选集 / 换片')),
+          if (!isLive && initialized && controller != null) ...[
+            const PopupMenuItem(value: 'backward', child: Text('快退')),
+            const PopupMenuItem(value: 'forward', child: Text('快进')),
+          ],
+          if (!isLive) const PopupMenuItem(value: 'next', child: Text('下一集')),
+        ],
+      ),
+    ])),
+  );
+
+  Widget _compactBottomControls() => Positioned(
+    left: 4, right: 4, bottom: 0,
+    child: Container(
+      decoration: const BoxDecoration(gradient: LinearGradient(
+        begin: Alignment.topCenter, end: Alignment.bottomCenter,
+        colors: [Colors.transparent, Color(0xDD000000)])),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        if (fullscreen && onDanmakuSend != null)
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 48, vertical: 2),
+            child: AppGlassPill(onTap: onDanmakuSend,
+              preset: AppGlassPreset.tinted, tintColor: const Color(0xFF171925),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+              child: const SizedBox(width: double.infinity,
+                child: Text('发条弹幕一起聊…', style: TextStyle(color: Color(0xFFB1B4CA), fontSize: 12))))),
+      Row(children: [
+        IconButton(tooltip: playing ? '暂停' : '播放', onPressed: onPlayPause,
+          icon: Icon(playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.white, size: 23)),
+        Text(isLive ? 'LIVE' : positionText, style: const TextStyle(color: Colors.white, fontSize: 11)),
+        Expanded(child: isLive ? const SizedBox() : SliderTheme(
+          data: const SliderThemeData(trackHeight: 2, thumbShape: RoundSliderThumbShape(enabledThumbRadius: 4),
+              activeTrackColor: Color(0xFFBECBF4), inactiveTrackColor: Colors.white24, thumbColor: Colors.white),
+          child: Slider(value: maxProgress <= 0 ? 0 : progress.clamp(0, maxProgress),
+            max: maxProgress <= 0 ? 1 : maxProgress,
+            onChangeStart: (_) => onSeekStart(), onChanged: onSeekUpdate, onChangeEnd: onSeekEnd))),
+        if (!isLive) Text(durationText, style: const TextStyle(color: Colors.white, fontSize: 11)),
+        if (isLive && onRefreshLive != null) IconButton(tooltip: '重连最新流', onPressed: onRefreshLive,
+            icon: const Icon(Icons.refresh, color: Colors.white, size: 20)),
+        IconButton(tooltip: '全屏', onPressed: onToggleFullscreen,
+            icon: const Icon(Icons.fullscreen, color: Colors.white, size: 22)),
+      ]),
+      ]),
+    ),
+  );
+
   Widget _topControls() {
     return Positioned(
       left: 0,
@@ -630,7 +805,7 @@ class PlayerPage extends StatelessWidget {
                     padding: const EdgeInsets.only(top: 10),
                     child: AppGlassPill(
                       preset: AppGlassPreset.tinted,
-                      tintColor: const Color(0x99121216),
+                      tintColor: const Color(0xFF121216),
                       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                       child: Text(
                         _clockNowText(),
@@ -705,12 +880,12 @@ class PlayerPage extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (!isLive) ...[
-            _seekBtn(
+            PlayerSeekButton(
               icon: Icons.fast_rewind_rounded,
-              label: '15s',
+              label: '${interactionOptions?.doubleTapSeconds.toStringAsFixed(0) ?? "15"}s',
               size: seekSize,
               onTap: onSeekBackward,
-              tooltip: '快退 15 秒',
+              tooltip: '快退 ${interactionOptions?.doubleTapSeconds.toStringAsFixed(0) ?? "15"} 秒',
             ),
             SizedBox(width: gap),
           ],
@@ -767,12 +942,12 @@ class PlayerPage extends StatelessWidget {
           ),
           if (!isLive) ...[
             SizedBox(width: gap),
-            _seekBtn(
+            PlayerSeekButton(
               icon: Icons.fast_forward_rounded,
-              label: '15s',
+              label: '${interactionOptions?.doubleTapSeconds.toStringAsFixed(0) ?? "15"}s',
               size: seekSize,
               onTap: onSeekForward,
-              tooltip: '快进 15 秒',
+              tooltip: '快进 ${interactionOptions?.doubleTapSeconds.toStringAsFixed(0) ?? "15"} 秒',
             ),
           ],
         ],
@@ -1242,75 +1417,33 @@ class PlayerPage extends StatelessWidget {
     return GestureDetector(
       onTap: onDanmakuSend,
       behavior: HitTestBehavior.opaque,
-      child: Container(
-        height: h,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(h / 2),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.22),
-            width: 0.8,
-          ),
-        ),
-        child: Row(
-          children: [
-            Icon(Icons.edit_rounded,
-                size: 15, color: Colors.white.withValues(alpha: 0.82)),
-            const SizedBox(width: 7),
-            Expanded(
-              child: Text(
-                '发条弹幕一起聊…',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.72),
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 快退/快进：响应式磨砂玻璃圆形按钮 + 15s 标记
-  Widget _seekBtn({
-    required IconData icon,
-    required String label,
-    required double size,
-    required VoidCallback onTap,
-    String? tooltip,
-  }) {
-    final btn = GestureDetector(
-      onTap: onTap,
-      behavior: HitTestBehavior.opaque,
-      child: SizedBox(
-        width: size + 8,
-        height: size + 8,
-        child: Center(
-          child: Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              color: const Color(0x80101014),
-              shape: BoxShape.circle,
-              border:
-                  Border.all(color: Colors.white.withValues(alpha: 0.16)),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
+      child: AppGlassSurface(
+        preset: AppGlassPreset.tinted,
+        tintColor: const Color(0xFF25252B),
+        fallbackColor: const Color(0xFF25252B),
+        radius: h / 2,
+        child: SizedBox(
+          height: h,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
               children: [
-                Icon(icon, size: size * 0.48, color: Colors.white),
-                Text(
-                  label,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.85),
-                    fontSize: size >= 42 ? 9.5 : 8.5,
-                    fontWeight: FontWeight.w700,
-                    height: 1.0,
+                Icon(
+                  Icons.edit_rounded,
+                  size: 15,
+                  color: Colors.white.withValues(alpha: 0.82),
+                ),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    '发条弹幕一起聊…',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.72),
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ],
@@ -1319,7 +1452,6 @@ class PlayerPage extends StatelessWidget {
         ),
       ),
     );
-    return tooltip == null ? btn : Tooltip(message: tooltip, child: btn);
   }
 
   /// 小按钮：视觉细腻边框，激活态带主题高亮与光晕
@@ -1382,7 +1514,7 @@ class PlayerPage extends StatelessWidget {
       iconSize: size,
       radius: P.rField,
       preset: AppGlassPreset.tinted,
-      tintColor: const Color(0x99121216),
+      tintColor: const Color(0xFF121216),
       foregroundColor: foreground,
     );
   }

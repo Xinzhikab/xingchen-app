@@ -156,7 +156,7 @@ void main() {
       expect(zipRes.skippedOther, 2);
     });
 
-    test('exportShareCode and importShareCode round-trip for partner sync', () async {
+    test('sharing preserves follows and never transfers credentials', () async {
       SharedPreferences.setMockInitialValues({});
       final svc = LiveService.I;
       await svc.ensureLoaded();
@@ -179,21 +179,46 @@ void main() {
 
       final code = await svc.exportShareCode();
       expect(code.startsWith('SWLIVE1:'), isTrue);
+      final payload = LiveService.previewShareCode(code)!;
+      expect(payload.containsKey('cookies'), isFalse);
+      expect(payload.containsKey('webdav'), isFalse);
+      final oldOptions = LiveService.previewShareCode(await svc.exportShareCode(
+        includeCookies: true, includeWebDav: true,
+      ))!;
+      expect(oldOptions.containsKey('cookies'), isFalse);
+      expect(oldOptions.containsKey('webdav'), isFalse);
 
       // Simulate partner phone importing the share code
       svc.favorites = [];
       await svc.saveWebDavConfig(url: '', dir: '/simple_live_app', user: '', pass: '');
-      await svc.saveCookies(bilibili: '', douyin: '');
+      await svc.saveCookies(bilibili: 'local-bili', douyin: 'local-douyin');
 
-      final imported = await svc.importShareCode('快复制这段：$code');
+      // Old share codes may carry credentials. Only public follows are imported.
+      final legacyPayload = {...payload,
+        'cookies': {'bilibili': 'foreign-bili', 'douyin': 'foreign-douyin'},
+        'webdav': {'url': 'https://synthetic.invalid', 'user': 'foreign', 'pass': 'foreign'},
+      };
+      final legacyCode = 'SWLIVE1:${base64UrlEncode(zlib.encode(utf8.encode(jsonEncode(legacyPayload))))}';
+
+      final imported = await svc.importShareCode('快复制这段：$legacyCode');
       expect(imported.error, isEmpty);
-      expect(imported.hasWebDav, isTrue);
-      expect(imported.hasCookies, isTrue);
+      expect(imported.hasWebDav, isFalse);
+      expect(imported.hasCookies, isFalse);
       expect(imported.summary?.biliCount, 1);
-      expect(svc.biliCookie, 'SESSDATA=abc');
-      expect(svc.douyinCookie, 'ttwid=xyz');
-      expect(svc.webdavUrl, 'https://dav.example.com/dav');
+      expect(svc.biliCookie, 'local-bili');
+      expect(svc.douyinCookie, 'local-douyin');
+      expect(svc.webdavUrl, isEmpty);
       expect(svc.favorites.single.roomId, '21452505');
+
+      final backup = await svc.importFromSimpleLiveBytes(Uint8List.fromList(
+        utf8.encode(jsonEncode(legacyPayload)),
+      ));
+      expect(backup.summary?.cookiesImported, isNot(isTrue));
+      expect(svc.biliCookie, 'local-bili');
+      expect(svc.douyinCookie, 'local-douyin');
+      final saved = await SharedPreferences.getInstance();
+      expect(saved.getString('live_cookie_bilibili'), isNull);
+      expect(saved.getString('live_cookie_douyin'), isNull);
     });
 
     test('AppSession detects live playback and preserves live title', () {

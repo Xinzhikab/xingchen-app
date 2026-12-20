@@ -16,8 +16,8 @@ void main() {
     savedStatus = AppSession.I.status;
     savedLastError = AppSession.I.lastError;
     AppSession.I.recents = [
-      'https://watch.xzkb0703.xyz',
-      'http://192.168.5.20:20311',
+      'https://synthetic-one.test',
+      'https://synthetic-two.test',
     ];
     AppSession.I.status = '';
     AppSession.I.lastError = null;
@@ -53,15 +53,15 @@ void main() {
       ),
     );
 
-    final firstRecent = find.text('https://watch.xzkb0703.xyz').last;
-    final secondRecent = find.text('http://192.168.5.20:20311');
+    final firstRecent = find.text('https://synthetic-one.test').last;
+    final secondRecent = find.text('https://synthetic-two.test');
     final connectButton = find.byType(PillButton);
 
     // 1. 首次点击「最近连接」卡片，发起第 1 次连接
     await tester.ensureVisible(firstRecent);
     await tester.tap(firstRecent);
     await tester.pump();
-    expect(calledUrls, ['https://watch.xzkb0703.xyz']);
+    expect(calledUrls, ['https://synthetic-one.test']);
     expect(find.text('正在连接服务器…'), findsOneWidget);
 
     // 2. 连接过程中疯狂连点最近连接卡片、另一条最近连接、主按钮、键盘提交
@@ -124,14 +124,14 @@ void main() {
       ),
     );
 
-    final firstRecent = find.text('https://watch.xzkb0703.xyz').last;
-    final secondRecent = find.text('http://192.168.5.20:20311');
+    final firstRecent = find.text('https://synthetic-one.test').last;
+    final secondRecent = find.text('https://synthetic-two.test');
 
     // 1. 首次连接发起
     await tester.ensureVisible(firstRecent);
     await tester.tap(firstRecent);
     await tester.pump();
-    expect(calledUrls, ['https://watch.xzkb0703.xyz']);
+    expect(calledUrls, ['https://synthetic-one.test']);
 
     // 连接中「最近连接」卡片视觉降透明（opacity < 1）
     final recentOpacityFinder = find.ancestor(
@@ -164,8 +164,8 @@ void main() {
     await tester.pump();
 
     expect(calledUrls, [
-      'https://watch.xzkb0703.xyz',
-      'http://192.168.5.20:20311',
+      'https://synthetic-one.test',
+      'https://synthetic-two.test',
     ]);
     // 再次连接时旧错误条已清空并展示进度提示
     expect(find.text('连接超时，请检查网络或隧道状态'), findsNothing);

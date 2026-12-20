@@ -16,6 +16,7 @@ class SeriesMeta {
     this.year = '',
     this.posterUrl = '',
     this.overview = '',
+    this.aliases = const [],
     this.tags = const [],
     this.source = 'quark',
     this.sourceId = '',
@@ -29,6 +30,7 @@ class SeriesMeta {
   String year;
   String posterUrl;
   String overview;
+  final List<String> aliases;
   List<String> tags;
 
   /// 片源类型：
@@ -67,6 +69,7 @@ class SeriesMeta {
         'year': year,
         'posterUrl': posterUrl,
         'overview': overview,
+        if (aliases.isNotEmpty) 'aliases': aliases,
         'tags': tags,
         'source': source,
         'sourceId': sourceId,
@@ -80,6 +83,10 @@ class SeriesMeta {
         year: (j['year'] ?? '').toString(),
         posterUrl: (j['posterUrl'] ?? '').toString(),
         overview: (j['overview'] ?? '').toString(),
+        aliases: j['aliases'] is List
+            ? (j['aliases'] as List).whereType<String>().map((v) => v.trim())
+                .where((v) => v.isNotEmpty).toSet().toList()
+            : const [],
         tags: ((j['tags'] as List?) ?? const [])
             .map((e) => e.toString())
             .toList(),

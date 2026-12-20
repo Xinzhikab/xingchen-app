@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:prism_ui/color.dart' as prism;
 import 'package:prism_ui/liquid_glass.dart' as prism;
 import 'package:prism_ui/surface.dart' as prism;
@@ -71,39 +72,44 @@ prism.ColorScheme _generatePrismScheme({
     brightness: dark ? Brightness.dark : Brightness.light,
     style: style,
   );
-  return base.toPureBlack(pureBlack);
+  // 鲜明风格承载一期固定表面，其他风格继续使用各自的染色/柔和/单色规则。
+  if (style != prism.ColorStyle.vivid) return base.toPureBlack(pureBlack);
+  final surfaces = dark
+      ? base.copyWith(
+          surface: const Color(0xFF101437),
+          surfaceDim: const Color(0xFF0B1029),
+          surfaceBright: const Color(0xFF3A426A),
+          surfaceContainerLowest: const Color(0xFF0B1029),
+          surfaceContainerLow: const Color(0xFF1C2449),
+          surfaceContainer: const Color(0xFF283158),
+          surfaceContainerHigh: const Color(0xFF303961),
+          surfaceContainerHighest: const Color(0xFF3B446F),
+          onSurface: const Color(0xFFF3F5FF),
+          onSurfaceVariant: const Color(0xFFC3CBE9),
+          outline: const Color(0xFF939DBF),
+          outlineVariant: const Color(0xFF4B547A),
+        )
+      : base.copyWith(
+          surface: const Color(0xFFF8FBFF),
+          surfaceDim: const Color(0xFFDDE6F2),
+          surfaceBright: const Color(0xFFFFFFFF),
+          surfaceContainerLowest: const Color(0xFFFFFFFF),
+          surfaceContainerLow: const Color(0xFFF2F7FE),
+          surfaceContainer: const Color(0xFFEBF2FC),
+          surfaceContainerHigh: const Color(0xFFE3ECF8),
+          surfaceContainerHighest: const Color(0xFFDAE5F4),
+        );
+  return surfaces.toPureBlack(pureBlack);
 }
 
 /// 星辰液态玻璃设计令牌（FlClash / prism_ui HCT 配色 + iOS 27 超椭圆 + 表面层级）
 class P {
   static prism.ColorScheme? _prismSchemeCache;
   static ColorScheme? _schemeCache;
-  static int _cacheRev = -1;
-  static bool _cacheDark = false;
-  static prism.ColorStyle _cacheStyle = prism.ColorStyle.vivid;
-  static bool _cachePureBlack = false;
 
   static void _ensureSchemeCache() {
-    final rev = AppThemeColor.revision.value;
-    final dark = AppThemeColor.nightMode;
-    final style = AppThemeColor.colorStyle;
-    final pureBlack = AppThemeColor.pureBlack;
-    if (_prismSchemeCache == null ||
-        _schemeCache == null ||
-        _cacheRev != rev ||
-        _cacheDark != dark ||
-        _cacheStyle != style ||
-        _cachePureBlack != pureBlack) {
-      _cacheRev = rev;
-      _cacheDark = dark;
-      _cacheStyle = style;
-      _cachePureBlack = pureBlack;
-      final ps = _generatePrismScheme(
-        seedColor: AppThemeColor.primary,
-        dark: dark,
-        style: style,
-        pureBlack: pureBlack,
-      );
+    final ps = buildPrismTheme(dark: AppThemeColor.nightMode).colorScheme;
+    if (!identical(_prismSchemeCache, ps) || _schemeCache == null) {
       _prismSchemeCache = ps;
       _schemeCache = _bridgeColorScheme(ps);
     }
@@ -176,6 +182,27 @@ class P {
   // ---- 主题 ----
   static Color get primary => scheme.primary;
   static Color get onPrimary => scheme.onPrimary;
+  /// 情侣专用的小面积暖粉强调，独立于用户选择的全局种子色。
+  static Color get couple => AppThemeColor.coupleAccentMode == AppCoupleAccentMode.none
+      ? primary
+      : isNight
+      ? const Color(0xFFFFA5BC)
+      : const Color(0xFFA52D56);
+  static Color get onCouple => AppThemeColor.coupleAccentMode == AppCoupleAccentMode.none
+      ? onPrimary
+      : isNight
+      ? const Color(0xFF481126)
+      : Colors.white;
+  static Color get coupleContainer => AppThemeColor.coupleAccentMode == AppCoupleAccentMode.none
+      ? surface
+      : isNight
+      ? const Color(0xFF3B2033)
+      : const Color(0xFFFFE8EF);
+  static Color get onCoupleContainer => AppThemeColor.coupleAccentMode == AppCoupleAccentMode.none
+      ? ink
+      : isNight
+      ? const Color(0xFFFFD9E4)
+      : const Color(0xFF651B38);
   static Color get primaryContainer => scheme.primaryContainer;
   static Color get onPrimaryContainer => scheme.onPrimaryContainer;
   static Color get secondaryContainer => scheme.secondaryContainer;
@@ -324,7 +351,8 @@ class P {
   static const gapXl = 24.0;
 }
 
-const kFont = 'subfont';
+/// null 让 Flutter 使用平台系统字体，不强制加载自定义正文字体。
+const String? kFont = null;
 const kFallback = <String>[
   'Noto Color Emoji',
   'Apple Color Emoji',
@@ -353,12 +381,7 @@ TextStyle t(
       letterSpacing: ls,
     );
 
-/// 聊天/弹幕正文用的样式：和 t() 一样，但把 emoji 字体放在 fontFamily。
-///
-/// 为什么需要单独一个：subfont.ttf 自带 U+2764（❤）这类单色字形，
-/// 用 t() 时主字体直接命中，Flutter 不会走 fontFamilyFallback，
-/// 结果 ❤️ 被画成深色线条心——在深色气泡/圆底上等于看不见。
-/// 只有把 emoji 字体设成 fontFamily 本身，才能强制彩色字形。
+/// 聊天/弹幕保留彩色 emoji 优先，中文和 ASCII 使用系统字体回退。
 TextStyle tEmoji(
   double size, {
   FontWeight w = FontWeight.w400,
@@ -371,8 +394,6 @@ TextStyle tEmoji(
       fontFamilyFallback: const [
         'Apple Color Emoji',
         'Segoe UI Emoji',
-        // 中文/ASCII 落到 subfont，和全站字形保持一致
-        kFont,
         'Noto Sans CJK SC',
         'sans-serif',
       ],
@@ -448,23 +469,37 @@ class T2 {
       base.copyWith(fontFeatures: const [FontFeature.tabularFigures()]);
 }
 
+// 仅保留当前外观的浅、深两份主题，播放器与全局交错读取时也复用 HCT/elevated。
+(Color, prism.ColorStyle, bool, TargetPlatform)? _prismThemeAppearance;
+final _prismThemes = <bool, prism.ThemeData>{};
+
 /// 构建供 prism.Theme 使用的主题对象（深色自动挂载 elevatedColorScheme）
 prism.ThemeData buildPrismTheme({required bool dark}) {
-  final ps = dark == P.isNight
-      ? P.prismScheme
-      : _generatePrismScheme(
-          seedColor: AppThemeColor.primary,
-          dark: dark,
-          style: AppThemeColor.colorStyle,
-          pureBlack: AppThemeColor.pureBlack,
-        );
-  return prism.ThemeData(
-    colorScheme: ps,
-    fontFamily: kFont,
-    fontFamilyFallback: kFallback,
-    scaffoldBackgroundColor: prism.SurfaceLevel.page.colorOf(ps),
-    elevatedColorScheme: dark ? ps.elevated : null,
+  final appearance = (
+    AppThemeColor.primary,
+    AppThemeColor.colorStyle,
+    AppThemeColor.pureBlack,
+    defaultTargetPlatform,
   );
+  if (_prismThemeAppearance != appearance) {
+    _prismThemeAppearance = appearance;
+    _prismThemes.clear();
+  }
+  return _prismThemes.putIfAbsent(dark, () {
+    final ps = _generatePrismScheme(
+      seedColor: appearance.$1,
+      dark: dark,
+      style: appearance.$2,
+      pureBlack: appearance.$3,
+    );
+    return prism.ThemeData(
+      colorScheme: ps,
+      fontFamily: kFont,
+      fontFamilyFallback: kFallback,
+      scaffoldBackgroundColor: prism.SurfaceLevel.page.colorOf(ps),
+      elevatedColorScheme: dark ? ps.elevated : null,
+    );
+  });
 }
 
 ThemeData buildTheme() {
@@ -712,9 +747,9 @@ ThemeData buildTheme() {
   );
 }
 
-/// 深色观影界面色板（保持不动，只在播放页用）
+/// 深色观影界面色板；画布纯黑，控制面板继续使用暗色层级。
 class D {
-  static Color get bg => AppThemeColor.bg;
+  static const Color bg = Colors.black;
   static Color get bgSoft => AppThemeColor.bgSoft;
   static Color get card => AppThemeColor.card;
   static Color get card2 => AppThemeColor.card2;

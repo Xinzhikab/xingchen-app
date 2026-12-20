@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'log.dart';
+import 'smoke_config.dart';
 
 /// 单条 GitHub Release 信息
 class AppReleaseInfo {
@@ -67,7 +68,7 @@ class UpdateService extends ChangeNotifier {
   String currentVersion = '';
   int currentBuild = 0;
   bool useMirror = true;
-  bool autoCheckEnabled = true;
+  bool autoCheckEnabled = !kSmokeBuild;
   String ignoredVersion = '';
   List<AppReleaseInfo> releases = const [];
   DateTime? lastCheckedAt;
@@ -104,7 +105,7 @@ class UpdateService extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       useMirror = prefs.getBool(_prefUseMirror) ?? true;
-      autoCheckEnabled = prefs.getBool(_prefAutoCheck) ?? true;
+      autoCheckEnabled = !kSmokeBuild && (prefs.getBool(_prefAutoCheck) ?? true);
       ignoredVersion = (prefs.getString(_prefIgnoredVersion) ?? '').trim();
     } catch (_) {}
     await loadCurrentVersion();
@@ -121,6 +122,7 @@ class UpdateService extends ChangeNotifier {
   }
 
   Future<void> setAutoCheckEnabled(bool v) async {
+    if (kSmokeBuild) return;
     autoCheckEnabled = v;
     notifyListeners();
     try {
@@ -158,6 +160,7 @@ class UpdateService extends ChangeNotifier {
     bool force = false,
     String repo = defaultRepo,
   }) async {
+    if (kSmokeBuild) return null;
     await ensureLoaded();
     if (!autoCheckEnabled && !force) return null;
     final last = lastCheckedAt;
@@ -177,6 +180,7 @@ class UpdateService extends ChangeNotifier {
   Future<({List<AppReleaseInfo> releases, String error})> fetchReleases({
     String repo = defaultRepo,
   }) async {
+    if (kSmokeBuild) return (releases: const <AppReleaseInfo>[], error: '小测包已停用公网更新');
     await ensureLoaded();
     String apiErr = '';
 
@@ -465,6 +469,7 @@ class UpdateService extends ChangeNotifier {
 
   /// 检查某个版本是否已在本地下载完整
   Future<File?> findDownloadedApk(AppReleaseInfo release) async {
+    if (kSmokeBuild) return null;
     try {
       final f = await _apkFileFor(release);
       if (!await f.exists()) return null;
@@ -483,6 +488,7 @@ class UpdateService extends ChangeNotifier {
     required void Function(int received, int total) onProgress,
     CancelToken? cancelToken,
   }) async {
+    if (kSmokeBuild) return (path: null, error: '小测包已停用公网更新', cancelled: false);
     if (!release.hasApk) {
       return (path: null, error: '该版本暂未附带 APK 安装包', cancelled: false);
     }
@@ -548,6 +554,7 @@ class UpdateService extends ChangeNotifier {
 
   /// 清理已下载的 APK 缓存
   Future<void> clearDownloadedApk(AppReleaseInfo release) async {
+    if (kSmokeBuild) return;
     try {
       final f = await _apkFileFor(release);
       if (await f.exists()) await f.delete();
@@ -558,6 +565,7 @@ class UpdateService extends ChangeNotifier {
   Future<({bool ok, bool needPermission, String error})> installApk(
     String path,
   ) async {
+    if (kSmokeBuild) return (ok: false, needPermission: false, error: '小测包已停用更新安装');
     try {
       final res = await _ch.invokeMapMethod<String, dynamic>(
         'installApk',
@@ -577,6 +585,7 @@ class UpdateService extends ChangeNotifier {
   }
 
   Future<bool> openUrl(String url) async {
+    if (kSmokeBuild) return false;
     try {
       return await _ch.invokeMethod<bool>('openUrl', {'url': url}) ?? false;
     } catch (_) {

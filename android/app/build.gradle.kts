@@ -1,5 +1,6 @@
 import java.io.FileInputStream
 import java.util.Properties
+import java.util.Base64
 
 plugins {
     id("com.android.application")
@@ -7,6 +8,31 @@ plugins {
     id("org.jetbrains.kotlin.android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// 仅显式 -PsmokeBuild=true 启用独立本机小测包。
+val smokeBuildValue = providers.gradleProperty("smokeBuild").orElse("false").get()
+require(smokeBuildValue == "true" || smokeBuildValue == "false") {
+    "smokeBuild must be true or false"
+}
+val smokeBuild = smokeBuildValue == "true"
+if (smokeBuild) {
+    androidComponents.onVariants { variant ->
+        variant.sources.manifests.addStaticManifestFile("src/smoke/AndroidManifest.xml")
+    }
+}
+val dartDefines = providers.gradleProperty("dart-defines").orElse("").get()
+    .split(',').filter { it.isNotBlank() }
+val smokeDefinePrefix = "XC_SMOKE="
+val otherDefines = dartDefines.filterNot {
+    String(Base64.getDecoder().decode(it), Charsets.UTF_8).startsWith(smokeDefinePrefix)
+}
+require(smokeBuild || otherDefines.size == dartDefines.size) {
+    "XC_SMOKE is controlled by -PsmokeBuild=true"
+}
+if (smokeBuild) {
+    val flag = Base64.getEncoder().encodeToString("XC_SMOKE=true".toByteArray(Charsets.UTF_8))
+    extensions.extraProperties.set("dart-defines", (otherDefines + flag).joinToString(","))
 }
 
 val keystoreProperties = Properties()
@@ -30,6 +56,9 @@ android {
 
     defaultConfig {
         applicationId = "top.syncwe.sw_app"
+        if (smokeBuild) applicationIdSuffix = ".smoke"
+        manifestPlaceholders["appLabel"] = if (smokeBuild) "星辰小测" else "星辰"
+        manifestPlaceholders["appAllowBackup"] = if (smokeBuild) "false" else "true"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode

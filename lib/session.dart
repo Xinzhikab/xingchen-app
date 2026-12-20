@@ -12,8 +12,12 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import 'app_theme_color.dart';
 import 'live_service.dart';
+import 'local_room_chat.dart';
 import 'log.dart';
+import 'session_admin.dart';
+import 'smoke_config.dart';
 import 'player/video_scale_mode.dart';
+import 'player/source_request.dart';
 import 'scraper.dart';
 import 'update_service.dart';
 
@@ -74,11 +78,565 @@ class AppSession extends ChangeNotifier {
   AppSession._();
   static final AppSession I = AppSession._();
 
+  @visibleForTesting
+  AppSession.forTesting();
+
+  late final SessionAdmin adminSession = SessionAdmin(() => baseUrl, onChanged: notifyListeners);
+  String siteNotice = '';
+  bool maintenance = false;
+  int _siteEpoch = 0;
+  int _siteRevision = 0;
+  int _siteRequest = 0;
+  bool get roomModerationEnabled => _roomEventEnvelope &&
+      roomState['capabilities'] is Map && roomState['capabilities']['roomModeration'] == true;
+  bool get growthEnabled => _roomEventEnvelope &&
+      roomState['capabilities'] is Map && roomState['capabilities']['growth'] == true;
+
+  Future<Map<String, dynamic>> _quickRoomRequest(String event, Map<String, dynamic> payload) async {
+    final result = await _ack(event, {...payload, 'operationId': newOperationId()});
+    if (result['success'] != true) {
+      return {'success': false,
+        'code': result['_stale'] == true ? 'STALE_REQUEST' : 'ROOM_REQUEST_REJECTED'};
+    }
+    return {'success': true, if (result['profile'] is Map) 'profile': result['profile'],
+      if (result['ranking'] is List) 'ranking': result['ranking']};
+  }
+
+  Future<Map<String, dynamic>> moderateRoom(String action, {String? username, String? text}) async {
+    if (!roomModerationEnabled || !const {'announce', 'mute', 'unmute', 'kick', 'grant', 'revoke'}.contains(action)) {
+      return {'success': false, 'code': 'UNSUPPORTED_EVENT'};
+    }
+    return _quickRoomRequest('room-moderate', {'action': action,
+      'username': ?username, 'text': ?text});
+  }
+
+  Future<Map<String, dynamic>> growth(String action) async {
+    if (!growthEnabled || !const {'get', 'check-in', 'ranking'}.contains(action)) {
+      return {'success': false, 'code': 'UNSUPPORTED_EVENT'};
+    }
+    return _quickRoomRequest('growth', {'action': action});
+  }
+
+  Future<Map<String, dynamic>> requestPasswordReset({required String username, required String email}) async {
+    final result = await _ack('password-reset-request', {'username': username, 'email': email});
+    return {'success': result['success'] == true,
+      if (result['success'] != true) 'code': 'RESET_REQUEST_REJECTED'};
+  }
+
+  Future<Map<String, dynamic>> confirmPasswordReset({required String username, required String email,
+      required String emailVerificationCode, required String password}) async {
+    final result = await _ack('password-reset-confirm', {'username': username, 'email': email,
+      'emailVerificationCode': emailVerificationCode, 'password': password});
+    return {'success': result['success'] == true,
+      if (result['success'] != true) 'code': 'RESET_CONFIRM_REJECTED'};
+  }
+
+  Future<Map<String, dynamic>> fetchPublicConfig() async {
+    final base = baseUrl;
+    if (!SessionAdmin.trusted(base)) return {'success': false, 'code': 'UNTRUSTED_SERVER'};
+    final epoch = _siteEpoch, revision = _siteRevision, request = ++_siteRequest;
+    final source = socket, socketId = socket?.id;
+    final client = Dio(BaseOptions(baseUrl: base, followRedirects: false,
+      connectTimeout: const Duration(seconds: 8), receiveTimeout: const Duration(seconds: 10)));
+    try {
+      final response = await client.get('/api/public-config');
+      if (baseUrl != base || epoch != _siteEpoch || revision != _siteRevision ||
+          request != _siteRequest || !identical(source, socket) || socketId != socket?.id) {
+        return {'success': false, 'code': 'STALE_REQUEST'};
+      }
+      final data = _asMap(response.data);
+      siteNotice = data['siteNotice'] is String ? data['siteNotice'] as String : '';
+      maintenance = data['maintenance'] == true;
+      notifyListeners();
+      return {'success': true, 'siteNotice': siteNotice, 'maintenance': maintenance};
+    } catch (_) {
+      return {'success': false, 'code': 'PUBLIC_CONFIG_UNAVAILABLE'};
+    } finally { client.close(force: true); }
+  }
+
+  bool get localChatHistory => _localChatHistory;
+  bool _singleServerOnly = false;
+  bool get singleServerOnly => _singleServerOnly;
+
+  Future<bool> connectTrustedServer(String rawUrl, {bool allowLanHttp = false}) async {
+    final url = normalize(rawUrl);
+    if (kSmokeBuild && url != normalize(kSmokeServerUrl)) return false;
+    final uri = Uri.tryParse(url);
+    if (uri == null || uri.host.isEmpty || uri.userInfo.isNotEmpty ||
+        uri.hasQuery || uri.hasFragment ||
+        (uri.scheme != 'https' && !(allowLanHttp && uri.scheme == 'http' && _localDebugHost(uri.host)))) {
+      lastError = '请使用 HTTPS 地址，调试 HTTP 仅允许显式局域网或回环地址';
+      notifyListeners();
+      return false;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('single_server_only', true);
+    await prefs.setString('baseUrl', url);
+    await prefs.setString('server_url', url);
+    _singleServerOnly = true;
+    if (baseUrl != url) {
+      _cookie = null;
+      _clearRoomSession(clearIdentity: true);
+    }
+    baseUrl = url;
+    return connectServer(url, allowFallback: false);
+  }
+
+  static bool _localDebugHost(String host) {
+    if (host == 'localhost' || host == '::1') return true;
+    final ip = InternetAddress.tryParse(host);
+    if (ip == null) return false;
+    final bytes = ip.rawAddress;
+    if (ip.type == InternetAddressType.IPv6) return bytes[0] & 0xfe == 0xfc;
+    return bytes[0] == 127 || bytes[0] == 10 ||
+        (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+        (bytes[0] == 192 && bytes[1] == 168);
+  }
+  bool _localChatHistory = false;
+  String? _resumeToken;
+  String? _resumeServer;
+  Future<void>? _restoringSession;
+  Future<void>? _foregroundCheck;
+  int _missedProbes = 0;
+  bool _serverDisconnected = false;
+  bool _sessionExpired = false;
+  bool get serverDisconnected => _serverDisconnected;
+  bool get sessionExpired => _sessionExpired;
+  bool get _canResumeByToken => _resumeToken?.isNotEmpty == true &&
+      _resumeToken == sessionToken && _resumeServer == baseUrl;
+  bool get recoveringRoom => !_serverDisconnected && !_sessionExpired &&
+      _canResumeByToken && me.isNotEmpty && _activeRoom.isEmpty &&
+      (!connected || !identical(socket, _authenticatedRoomSocket) ||
+          socket?.id != _authenticatedSocketId);
+  int? _roomGeneration;
+  int? get roomGeneration => _roomGeneration;
+  int? get selectionVersion {
+    final live = playback['selectionVersion'];
+    final snapshot = roomState['selectionVersion'];
+    if (live is int && live >= 0 && snapshot is int && snapshot >= 0) {
+      return max(live, snapshot);
+    }
+    if (live is int && live >= 0) return live;
+    return snapshot is int && snapshot >= 0 ? snapshot : null;
+  }
+  bool get roomEventEnvelope => _roomEventEnvelope;
+  bool get roomEventEnvelopeEnabled => _roomEventEnvelope;
+  bool get roomAccessEnabled => _roomEventEnvelope &&
+      roomState['capabilities'] is Map && roomState['capabilities']['roomAccess'] == true;
+  bool get sourceV2Enabled => _roomEventEnvelope &&
+      roomState['capabilities'] is Map && roomState['capabilities']['sourceV2'] == true;
+
+  String newOperationId() {
+    final random = Random.secure();
+    return List.generate(16,
+        (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  Future<Map<String, dynamic>> mediaTicket(String fileId) async {
+    final origin = Uri.tryParse(baseUrl);
+    final local = const {'127.0.0.1', '::1', 'localhost'}.contains(origin?.host);
+    if (!_roomEventEnvelope || _joining || _roomGeneration == null ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(fileId) || origin == null ||
+        origin.userInfo.isNotEmpty || origin.hasQuery || origin.hasFragment ||
+        (origin.scheme != 'https' && !(origin.scheme == 'http' && local)) ||
+        socket?.connected != true || !identical(socket, _authenticatedRoomSocket) ||
+        socket?.id != _authenticatedSocketId || baseUrl != _authenticatedBaseUrl ||
+        _activeRoom.isEmpty || sessionToken == null || sessionToken!.isEmpty) {
+      return {'success': false, 'code': 'FORBIDDEN'};
+    }
+    final epoch = _roomEpoch, memberGeneration = _roomGeneration;
+    final memberRoom = _activeRoom, currentBase = baseUrl, token = sessionToken;
+    final currentSocket = socket, currentId = socket?.id;
+    final client = Dio(BaseOptions(baseUrl: currentBase, followRedirects: false,
+      validateStatus: (_) => true, connectTimeout: const Duration(seconds: 8),
+      receiveTimeout: const Duration(seconds: 10)));
+    try {
+      final response = await client.post('/api/media-ticket',
+        data: {'roomId': memberRoom, 'generation': memberGeneration, 'fileId': fileId},
+        options: Options(headers: {'Authorization': 'Bearer $token'}));
+      if (epoch != _roomEpoch || currentBase != baseUrl || token != sessionToken ||
+          !identical(socket, currentSocket) || socket?.id != currentId || socket?.connected != true) {
+        return {'success': false, 'code': 'STALE_REQUEST'};
+      }
+      final data = _asMap(response.data);
+      final url = data['url'] is String ? Uri.tryParse(data['url'] as String) : null;
+      final expires = data['expiresAt'];
+      final methods = data['methods'];
+      if (response.statusCode != 200 || data['success'] != true ||
+          data['mode'] != 'same-origin-ticket' || data['fileId'] != fileId ||
+          data['roomId'] != memberRoom || data['generation'] is! int || data['generation'] != memberGeneration ||
+          expires is! int || expires <= DateTime.now().millisecondsSinceEpoch ||
+          expires > DateTime.now().millisecondsSinceEpoch + 120000 ||
+          methods is! List || methods.length != 2 || !methods.contains('GET') || !methods.contains('HEAD') ||
+          url == null || url.hasScheme || url.hasAuthority || url.hasFragment ||
+          url.path != '/api/files/$fileId/download' || url.queryParametersAll.length != 1 ||
+          url.queryParametersAll['media_ticket']?.length != 1 ||
+          !RegExp(r'^[a-f0-9]{64}$').hasMatch(url.queryParameters['media_ticket'] ?? '')) {
+        return {'success': false, 'code': 'INVALID_MEDIA_TICKET'};
+      }
+      return {'success': true, 'mode': 'same-origin-ticket', 'fileId': fileId,
+        'roomId': memberRoom, 'generation': memberGeneration,
+        'url': origin.resolveUri(url).toString(), 'expiresAt': expires, 'methods': ['GET', 'HEAD']};
+    } catch (_) {
+      return {'success': false, 'code': 'MEDIA_TICKET_FAILED'};
+    } finally { client.close(force: true); }
+  }
+
+  /// Bind the form to the membership that opened it, including A → B → A.
+  Future<Map<String, dynamic>> Function(Map<String, dynamic>) tmdbKeyAccess() {
+    final epoch = _roomEpoch;
+    return (body) async {
+      if (epoch != _roomEpoch || !isRoomOwner) {
+        return {'success': false, 'code': 'STALE_REQUEST'};
+      }
+      return sourceV2Post('tmdb-key', body: body);
+    };
+  }
+
+  /// Only the current authenticated server receives the session token.
+  Future<Map<String, dynamic>> sourceV2Post(String action,
+      {Map<String, dynamic> body = const {}}) async {
+    final id = kSmokeBuild ? Log.nextId() : 0;
+    final timer = kSmokeBuild ? (Stopwatch()..start()) : null;
+    final op = body['action'] ?? body['op'];
+    Log.event(Diag.request, id: id, action: action, op: op);
+    Map<String, dynamic> finish(Map<String, dynamic> value,
+        {int? status, Object? code, Object? error}) {
+      Log.event(Diag.response, id: id, action: action, op: op, status: status,
+          ms: timer?.elapsedMilliseconds, error: error,
+          code: code ?? (value['success'] == true ? 'OK' : value['code'] ?? 'INVALID_RESPONSE'));
+      return value;
+    }
+
+    final origin = Uri.tryParse(baseUrl);
+    final loopback = const {'127.0.0.1', '::1', 'localhost'}.contains(origin?.host);
+    if (socket?.connected != true || !identical(socket, _authenticatedRoomSocket) ||
+        socket?.id != _authenticatedSocketId || baseUrl != _authenticatedBaseUrl ||
+        _activeRoom.isEmpty || origin == null || origin.userInfo.isNotEmpty ||
+        (origin.scheme != 'https' && !(origin.scheme == 'http' && loopback))) {
+      return finish({'success': false, 'code': 'FORBIDDEN'});
+    }
+    if (!sourceV2Enabled || _joining || _roomGeneration == null ||
+        const {'metadata','library','resolve-version','playlists','tmdb-key', 'kazumi-plus', 'room-drive', 'providers', 'configure', 'browse', 'catalog', 'content', 'import', 'probe', 'list', 'resolve'}.contains(action) == false) {
+      return finish({'success': false, 'code': 'SOURCE_NOT_CONFIGURED'});
+    }
+    if ((action == 'configure' || action == 'tmdb-key') && !isRoomOwner) {
+      return finish({'success': false, 'code': 'FORBIDDEN'});
+    }
+    const fields = {
+      'metadata': {'op','work','slot'},
+      'library': {'op','id','name','items','changes','add','remove','works','notices','work','after','query','genre','year','country','type','season','episodeId','enabled','notice','resourceId','revision','scope'},
+      'playlists': {'op','id','title','works','revision'},
+      'resolve-version': {'fileId','resourceId','selectionVersion','fallback','smart'},
+      'tmdb-key': {'op', 'key', 'type', 'id', 'query'},
+      'providers': <String>{},
+      'kazumi-plus': {'query', 'series'},
+      'room-drive': {'action', 'drive', 'flow', 'folder', 'page', 'name', 'scan', 'items', 'metadata', 'rule', 'ruleId', 'expectedVersion','enabled', 'candidate','query','season','episode','offset','work','after','priority','delayMs','resourceId','mode'},
+      'configure': {'providerId', 'platform', 'credentials'},
+      'content': {'providerId', 'contentId', 'title'},
+      'import': {'entryIds'},
+      'browse': {'entryId', 'page', 'perPage'},
+      'catalog': {'providerId', 'query'},
+      'probe': <String>{}, 'list': <String>{}, 'resolve': {'resourceId'},
+    };
+    if (body.keys.any((key) => !fields[action]!.contains(key))) {
+      return finish({'success': false, 'code': 'FORBIDDEN'});
+    }
+    final token = sessionToken;
+    if (token == null || token.isEmpty) return finish({'success': false, 'code': 'FORBIDDEN'});
+    final epoch = _roomEpoch;
+    final currentSocket = socket;
+    final currentId = socket?.id;
+    final currentBase = baseUrl;
+    final selection = selectionVersion;
+    final payload = {...body, 'roomId': _activeRoom, 'generation': _roomGeneration};
+    bool current() => epoch == _roomEpoch && identical(socket, currentSocket) &&
+        socket?.id == currentId && socket?.connected == true && token == sessionToken &&
+        currentBase == baseUrl && (action != 'resolve' || selection == selectionVersion);
+    final client = Dio(BaseOptions(baseUrl: currentBase,
+      connectTimeout: Duration(seconds: action == 'resolve' ? 5 : 20),
+      receiveTimeout: Duration(seconds: action=='metadata'||action=='resolve-version'?65:25),
+      followRedirects: false, validateStatus: (_) => true));
+    try {
+      var attempts = 0;
+      final result = await sendSourceRequest(action, current, () {
+        if (++attempts > 1) Log.event(Diag.resolveRetry, id: id);
+        return client.post('/api/source-v2/$action', data: payload,
+            options: Options(headers: {'Authorization': 'Bearer $token'}));
+      });
+      if (!current()) {
+        return finish({'success': false, 'code': 'STALE_REQUEST'}, status: result.statusCode);
+      }
+      if (action == 'tmdb-key' && !isRoomOwner) {
+        return finish({'success': false, 'code': 'STALE_REQUEST'}, status: result.statusCode);
+      }
+      if (result.statusCode == 200) return finish(_asMap(result.data), status: result.statusCode);
+      final code = _asMap(result.data)['code'];
+      const allowed = {'FORBIDDEN', 'STALE_REQUEST', 'STALE_SOURCE', 'NOT_FOUND',
+        'TMDB_ACCESS_DENIED','IMAGE_UNAVAILABLE','IMAGE_RETRY_LATER','IMAGE_BUSY','REVISION_CONFLICT','TITLE_EXISTS','PROBE_BUSY','STALE_SELECTION','TMDB_CREDENTIALS', 'TMDB_MISSING', 'TMDB_LIMITED', 'TMDB_BUSY', 'TMDB_INVALID', 'TMDB_NETWORK',
+        'BUSY', 'DUPLICATE_NAME', 'INVALID_INPUT', 'QR_UNAVAILABLE', 'QUARK_DEVICE_LIMIT',
+        'OPENLIST_SIGNING_NOT_CONFIGURED', 'OPENLIST_PLAYBACK_NOT_CONFIGURED',
+        'OPENLIST_DIRECT_UNAVAILABLE', 'OPENLIST_DIRECT_UNVERIFIED', 'OPENLIST_MEDIA_UNSUPPORTED',
+        'OPENLIST_SIGN_INVALID', 'OPENLIST_SIGN_EXPIRED',
+        'CREDENTIAL_STORE_UNAVAILABLE', 'SOURCE_CREDENTIALS_REQUIRED', 'SOURCE_NOT_CONFIGURED', 'OPENLIST_NOT_CONFIGURED',
+        'SOURCE_UPSTREAM_FAILED', 'DIRECT_PLAYBACK_UNAVAILABLE', 'LIMIT_REACHED'};
+      return finish({'success': false, 'code': allowed.contains(code) ? code : 'SOURCE_UPSTREAM_FAILED'},
+          status: result.statusCode, code: code);
+    } catch (e) {
+      return finish({'success': false, 'code': 'SOURCE_UPSTREAM_FAILED'},
+          code: e is DioException ? e.type.name : null, error: e);
+    } finally { client.close(force: true); }
+  }
+
+  Future<Map<String, dynamic>> proposeSelection(String candidateId,
+      {required int selectionVersion, required String operationId}) =>
+      _ack('selection-vote-start', {'candidateId': candidateId,
+        'selectionVersion': selectionVersion, 'operationId': operationId});
+
+  Future<Map<String, dynamic>> castSelectionVote(String voteId,
+      {required int selectionVersion, required String operationId, required bool agree}) =>
+      _ack('selection-vote-cast', {'voteId': voteId, 'selectionVersion': selectionVersion,
+        'operationId': operationId, 'choice': agree ? 'agree' : 'reject'});
+
+  Future<Map<String, dynamic>> startTemporaryRate(double rate, {required String operationId}) =>
+      playbackCommand('rate-start', rate: rate, operationId: operationId);
+
+  Future<Map<String, dynamic>> restoreTemporaryRate(String startOperationId,
+      {required String operationId}) => playbackCommand('rate-end',
+        operationId: operationId, startOperationId: startOperationId);
+  bool _roomEventEnvelope = false;
+  io.Socket? _authenticatedRoomSocket;
+  String? _authenticatedSocketId;
+  String? _authenticatedBaseUrl;
+
+  /// Returns null when a room event belongs to a retired membership.
+  /// Legacy peers retain their original payload shape until negotiation succeeds.
+  dynamic decodeRoomEvent(io.Socket source, dynamic data) {
+    if (!identical(source, socket) || !source.connected || _joining) return null;
+    if (!_roomEventEnvelope) return data;
+    if (!identical(source, _authenticatedRoomSocket) ||
+        source.id != _authenticatedSocketId || _activeRoom.isEmpty ||
+        data is! Map || data['roomId'] != _activeRoom ||
+        data['generation'] is! int || data['generation'] != _roomGeneration ||
+        !data.containsKey('payload')) {
+      return null;
+    }
+    return data['payload'];
+  }
+  int _roomEpoch = 0;
+  int get roomMembershipEpoch => _roomEpoch;
+  int _transition = 0;
+  bool _joining = false;
+  String _account = '';
+  String _activeHistoryKey = '';
+  String _activeRoom = '';
+  List<Map<String, dynamic>>? _loadingChat;
+  final _historyMerges = <String, Future<void>>{};
+
+  @visibleForTesting
+  Future<void> get currentHistoryReady =>
+      _historyMerges[_activeHistoryKey] ?? Future<void>.value();
+  final _chatStore = LocalRoomChat(() async {
+    try {
+      return await const MethodChannel('top.syncwe.sw_app/device')
+          .invokeMethod<String>('getChatNoBackupDir');
+    } catch (_) { return null; }
+  });
+
+  String _roomId(Map<String, dynamic> room) =>
+      (room['id'] ?? room['roomId'] ?? '').toString().toUpperCase();
+  String _lastRoomKey(String account) =>
+      'last_room_v2:${LocalRoomChat.identity(_normalize(baseUrl), account)}';
+
+  void _clearRoomSession({bool clearIdentity = false}) {
+    Log.event(Diag.roomClear, id: _roomEpoch);
+    _roomEpoch++;
+    history.removeWhere((row)=>row['libraryEpisode'] == true);
+    _foregroundCheck = null;
+    _missedProbes = 0;
+    _activeRoom = '';
+    _loadingChat = null;
+    _activeHistoryKey = '';
+    _roomGeneration = null;
+    roomState = {};
+    chat = [];
+    danmaku = [];
+    users = [];
+    files = [];
+    playback = {};
+    remotePlayback = {};
+    queue = [];
+    queueMode = 'sequential';
+    myPermissions = {};
+    lastUndoablePlaybackChange = null;
+    _lastLocalPlaybackCmdAt = null;
+    skipSettings = {'enabled': false, 'introSeconds': 0, 'outroSeconds': 0};
+    if (clearIdentity) {
+      _serverDisconnected = false;
+      _sessionExpired = false;
+      _restoringSession = null;
+      unawaited(_syncRoomProtection(false));
+      adminSession.clear();
+      _resumeToken = null;
+      _resumeServer = null;
+      _account = '';
+      _localChatHistory = false;
+      _roomEventEnvelope = false;
+      _authenticatedRoomSocket = null;
+      _authenticatedSocketId = null;
+      _authenticatedBaseUrl = null;
+      me = {};
+      sessionToken = null;
+      lastRoomId = '';
+      couplePartner = '';
+      couplePartnerProfile = {};
+      coupleRoomId = '';
+      coupleBindRequests = [];
+      coupleStats = {};
+      history = [];
+    }
+  }
+
+  void _saveLocalChat() {
+    if (_localChatHistory && _activeHistoryKey.isNotEmpty && _loadingChat == null) {
+      unawaited(_chatStore.write(_activeHistoryKey, chat));
+    }
+  }
+
+  void _acceptRoomAck(Map<String, dynamic> response, String? account) {
+    _serverDisconnected = false;
+    _sessionExpired = false;
+    _missedProbes = 0;
+    if (account != null) _account = account;
+    if (account != null || response.containsKey('chatHistoryMode')) {
+      _localChatHistory = response['chatHistoryMode'] == 'local';
+    }
+    final raw = response['roomState'] ?? response['room'];
+    if (raw is! Map) return;
+    final room = _asMap(raw);
+    final id = _roomId(room);
+    final generation = response['generation'] ?? room['generation'];
+    final key = LocalRoomChat.identity(_normalize(baseUrl), _account, id);
+    if (key != _activeHistoryKey || generation != _roomGeneration ||
+        _loadingChat != null) {
+      _clearRoomSession();
+      _activeRoom = id;
+      _activeHistoryKey = key;
+      Log.event(Diag.roomReady, id: _roomEpoch);
+      _roomGeneration = generation is int ? generation : null;
+      if (_localChatHistory && id.isNotEmpty && _account.isNotEmpty) {
+        final live = <Map<String, dynamic>>[];
+        _loadingChat = live;
+        // A rapid return to the same room must see its previous live buffer.
+        // Other rooms and identities can still restore independently.
+        final previous = _historyMerges[key];
+        Future<void> restore() async {
+          if (previous != null) await previous;
+          final history = await _chatStore.read(key);
+          final liveIds = live.map(_chatMessageId).where((s) => s.isNotEmpty).toSet();
+          final merged = [...history.where((m) => !liveIds.contains(_chatMessageId(m))), ...live];
+          // Persist the captured membership's messages even if another room is now active.
+          unawaited(_chatStore.write(key, merged));
+          if (key != _activeHistoryKey || !identical(_loadingChat, live)) return;
+          _loadingChat = null;
+          chat = merged;
+          notifyListeners();
+        }
+        final merge = restore();
+        _historyMerges[key] = merge;
+        unawaited(merge.whenComplete(() {
+          if (identical(_historyMerges[key], merge)) _historyMerges.remove(key);
+        }));
+      }
+    }
+    roomState = room;
+    if (response.containsKey('roomEventEnvelope')) {
+      _roomEventEnvelope = response['roomEventEnvelope'] == 1;
+    } else if (!identical(socket, _authenticatedRoomSocket) ||
+        socket?.id != _authenticatedSocketId || baseUrl != _authenticatedBaseUrl) {
+      _roomEventEnvelope = false;
+    }
+    _authenticatedRoomSocket = socket;
+    _authenticatedSocketId = socket?.id;
+    _authenticatedBaseUrl = baseUrl;
+    unawaited(_syncRoomProtection(backgroundConnectionProtection));
+    _pullFromRoomState();
+    _syncMyPermissionsFromUsers();
+    if (response['permissions'] is Map) {
+      myPermissions = _asMap(response['permissions']);
+    }
+    unawaited(_rememberLastRoom());
+  }
+
+  bool _acceptRoomEvent(io.Socket source, dynamic data, {bool global = false}) {
+    if (!identical(source, socket) || !source.connected) return false;
+    if (global) return true;
+    if (_joining) return false; // room-state may arrive before the ACK.
+    if (!_localChatHistory) return true;
+    if (_activeRoom.isEmpty) return false;
+    if (data is Map && data['roomId'] != null &&
+        data['roomId'].toString().toUpperCase() != _activeRoom) {
+      return false;
+    }
+    return true;
+  }
+
+  dynamic _roomPayload(String event, dynamic payload) {
+    if (_roomEventEnvelope && _roomGeneration != null &&
+        const {'room-switch', 'room-create'}.contains(event)) {
+      return {
+        if (payload is Map) ...Map<String, dynamic>.from(payload),
+        if (event == 'room-create') 'roomId': _activeRoom,
+        'generation': _roomGeneration,
+      };
+    }
+    if (_roomGeneration == null || const {
+      'user-login', 'guest-login', 'room-switch', 'room-create',
+      'session-resume', 'admin-action', 'login-limit-clear-request',
+    }.contains(event)) {
+      return payload;
+    }
+    return {
+      if (payload is Map) ...Map<String, dynamic>.from(payload)
+      else if (event == 'toggle-lights') 'on': payload,
+      'roomId': _activeRoom,
+      'generation': _roomGeneration,
+    };
+  }
+
+  void _emitRoom(String event, Map<String, dynamic> payload) {
+    final s = socket;
+    if (s == null || !s.connected || _joining) return;
+    s.emit(event, _roomPayload(event, payload));
+  }
+
+  void reportPlaybackDuration(String fileId, int revision, int selected, double duration) {
+    if (!localChatHistory || !connected || isLivePlayback ||
+        myPermissions['control'] != true || playback['fileId'] != fileId ||
+        playback['revision'] != revision || selectionVersion != selected ||
+        !duration.isFinite || duration <= 0 || duration > 2592000) return;
+    _emitRoom('playback-progress', {
+      'fileId': fileId,
+      'revision': revision,
+      'selectionVersion': selected,
+      'duration': duration,
+    });
+  }
+
   int _connectGen = 0;
   String? _connectingUrl;
   Future<bool>? _connecting;
 
-  String baseUrl = '';
+  String _baseUrl = '';
+  String get baseUrl => _baseUrl;
+  set baseUrl(String value) {
+    if (value == _baseUrl) return;
+    _baseUrl = value;
+    _siteEpoch++;
+    siteNotice = '';
+    maintenance = false;
+    notifyListeners();
+  }
   String? _cookie;
   Dio? dio;
   io.Socket? socket;
@@ -89,10 +647,6 @@ class AppSession extends ChangeNotifier {
   /// 服务端会话令牌：user-login 的 ack 里返回，HTTP 接口用
   /// `Authorization: Bearer <token>` 认证（requireSession 优先读它）
   String? sessionToken;
-
-  /// 本次 socket 生命周期内是否已连上过一次。
-  /// 首次连接由启动流程自己登录，之后每次连上都视为「重连」需要补登录。
-  bool _hadConnectedOnce = false;
 
   bool get connected => socket?.connected ?? false;
   bool get hasServer => baseUrl.isNotEmpty;
@@ -220,6 +774,64 @@ class AppSession extends ChangeNotifier {
 
   /// 新消息/新弹幕弹窗通知开关
   bool notifyPopups = true;
+
+  bool backgroundConnectionProtection = true;
+  bool _persistentRoomConnection = false;
+  bool get persistentRoomConnection =>
+      kSmokeBuild && backgroundConnectionProtection && _persistentRoomConnection;
+  static const _persistentRoomKey = 'smoke_persistent_room_connection';
+  static const _deviceChannel = MethodChannel('top.syncwe.sw_app/device');
+  // Keep the original boolean protocol for short protection and disarming.
+  Object _protectionMode = false;
+
+  Future<void> _syncRoomProtection(bool enabled) async {
+    final Object mode = enabled && persistentRoomConnection ? 'persistent' : enabled;
+    if (defaultTargetPlatform != TargetPlatform.android || _protectionMode == mode) return;
+    _protectionMode = mode;
+    try {
+      await _deviceChannel.invokeMethod<void>('setRoomProtection', mode);
+    } on MissingPluginException {
+      if (_protectionMode == mode) _protectionMode = false;
+      // Older Android hosts still recover the socket on resume.
+    } on PlatformException {
+      if (_protectionMode == mode) _protectionMode = false;
+      Log.i('resume', '系统未启用后台连接保护');
+    }
+  }
+
+  void setPersistentRoomConnection(bool enabled) {
+    if (!kSmokeBuild || !backgroundConnectionProtection ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        _persistentRoomConnection == enabled) {
+      return;
+    }
+    _persistentRoomConnection = enabled;
+    _prefs?.setBool(_persistentRoomKey, enabled);
+    unawaited(_syncRoomProtection(connected && _activeRoom.isNotEmpty));
+    if (enabled) unawaited(_requestRoomNotifications());
+    notifyListeners();
+  }
+
+  Future<void> _requestRoomNotifications() async {
+    try {
+      await _deviceChannel.invokeMethod<void>('requestRoomNotifications');
+    } on MissingPluginException {
+      return;
+    } on PlatformException {
+      Log.i('resume', '无法请求房间连接通知权限');
+    }
+  }
+
+  void setBackgroundConnectionProtection(bool enabled) {
+    backgroundConnectionProtection = enabled;
+    _prefs?.setBool('background_connection_protection', enabled);
+    if (!enabled && kSmokeBuild) {
+      _persistentRoomConnection = false;
+      _prefs?.remove(_persistentRoomKey);
+    }
+    unawaited(_syncRoomProtection(enabled && connected && _activeRoom.isNotEmpty));
+    notifyListeners();
+  }
 
   /// 后台继续播放（息屏/切后台时保活播放，默认开启）
   bool backgroundPlay = true;
@@ -486,7 +1098,8 @@ class AppSession extends ChangeNotifier {
       await _prefs?.setString('client_device_name', trimmed);
     }
     notifyListeners();
-    if (connected && savedUsername.isNotEmpty && savedPassword.isNotEmpty) {
+    if (connected && (kRemoteSmoke ? me.isNotEmpty :
+        savedUsername.isNotEmpty && savedPassword.isNotEmpty)) {
       await refreshPartnerPresence();
       await refreshProfile();
     }
@@ -583,11 +1196,12 @@ class AppSession extends ChangeNotifier {
     _prefs = p;
     recents = p.getStringList('recents') ?? [];
     baseUrl = p.getString('server_url') ?? p.getString('baseUrl') ?? '';
+    _singleServerOnly = p.getBool('single_server_only') ?? false;
     savedUsername = p.getString('login_user') ?? '';
     savedPassword = p.getString('login_pass') ?? '';
     rememberAccount = p.getBool('remember_account') ?? true;
     sessionToken = p.getString('session_token');
-    lastRoomId = p.getString('last_room') ?? '';
+    lastRoomId = p.getString(_lastRoomKey(savedUsername)) ?? '';
     clientDeviceId = p.getString('client_device_id') ?? '';
     if (clientDeviceId.isEmpty) {
       clientDeviceId =
@@ -656,10 +1270,13 @@ class AppSession extends ChangeNotifier {
     );
     AppThemeColor.setLiquidGlassMode(liquidGlassMode);
     // 新增偏好：夜间模式 / 弹窗通知 / 自定义表情 / 弹幕高亮 / 标记点
-    nightMode = p.getBool('night_mode') ?? false;
+    nightMode = p.getBool('night_mode') ?? true;
     // 启动时也要同步到主题层，否则冷启动会是浅色、进设置再开关一次才变深色
     AppThemeColor.nightMode = nightMode;
     notifyPopups = p.getBool('notify_popups') ?? true;
+    backgroundConnectionProtection = p.getBool('background_connection_protection') ?? true;
+    _persistentRoomConnection = kSmokeBuild && backgroundConnectionProtection &&
+        (p.getBool(_persistentRoomKey) ?? false);
     backgroundPlay = p.getBool('bg_play') ?? true;
     backgroundAudioOnly = p.getBool('bg_audio_only') ?? false;
     autoPip = p.getBool('auto_pip') ?? true;
@@ -695,7 +1312,50 @@ class AppSession extends ChangeNotifier {
         }
       }
     } catch (_) {}
+    _resetSmokeIdentity();
     notifyListeners();
+  }
+
+  void _resetSmokeIdentity() {
+    if (!kSmokeBuild) return;
+    _singleServerOnly = true;
+    // 只恢复本次远程小测明确选过的地址。通用登录信息没有来源标记。
+    final trusted = kRemoteSmoke && baseUrl == kSmokeServerUrl &&
+        _prefs?.getString('baseUrl') == kSmokeServerUrl &&
+        _prefs?.getString('server_url') == kSmokeServerUrl;
+    baseUrl = trusted ? kSmokeServerUrl : '';
+    recents = [];
+    _cookie = null;
+    savedUsername = '';
+    savedPassword = '';
+    quarkBase = ''; quarkUser = ''; quarkPass = ''; quarkToken = null;
+    _clearRoomSession(clearIdentity: true);
+  }
+
+  static const _remoteSessionKey = 'smoke_resume_v1:$kSmokeServerUrl';
+
+  String? get _rememberedToken => kRemoteSmoke && rememberAccount &&
+      baseUrl == kSmokeServerUrl ? _prefs?.getString(_remoteSessionKey) : null;
+
+  bool get hasRememberedSession => _rememberedToken?.isNotEmpty == true;
+
+  Future<void> _saveRemoteSession() async {
+    final prefs = _prefs;
+    if (!kRemoteSmoke || prefs == null || baseUrl != kSmokeServerUrl) return;
+    final token = sessionToken;
+    if (rememberAccount && token != null && token.isNotEmpty &&
+        token == _resumeToken && _resumeServer == baseUrl) {
+      await prefs.setString(_remoteSessionKey, token);
+    } else {
+      await prefs.remove(_remoteSessionKey);
+    }
+  }
+
+  // 首次连接完成后才发送令牌，不给探测请求附加旧身份。
+  Future<bool> resumeRememberedSession() async {
+    final token = _rememberedToken;
+    if (token == null || token.isEmpty || !connected || _joining) return false;
+    return _resumeByToken(token, cold: true);
   }
 
   Future<void> saveCredentials(String username, String password) async {
@@ -704,6 +1364,11 @@ class AppSession extends ChangeNotifier {
       return;
     }
     savedUsername = username;
+    if (kRemoteSmoke) {
+      savedPassword = '';
+      // 开关也会调用此方法。只有登录成功后才能写入可恢复的会话。
+      return;
+    }
     savedPassword = password;
     await _prefs?.setString('login_user', username);
     await _prefs?.setString('login_pass', password);
@@ -712,6 +1377,7 @@ class AppSession extends ChangeNotifier {
   Future<void> clearCredentials() async {
     savedUsername = '';
     savedPassword = '';
+    if (kRemoteSmoke) await _prefs?.remove(_remoteSessionKey);
     await _prefs?.remove('login_user');
     await _prefs?.remove('login_pass');
   }
@@ -743,6 +1409,7 @@ class AppSession extends ChangeNotifier {
   /// 建立 HTTP 会话（拿 connect.sid）并连上 socket.io
   Future<bool> connectServer(String rawUrl, {bool allowFallback = true}) {
     final url = normalize(rawUrl);
+    if (kSmokeBuild && url != normalize(kSmokeServerUrl)) return Future.value(false);
     if (_connectingUrl == url && _connecting != null) return _connecting!;
     if (url.isEmpty) {
       if (_connecting == null) {
@@ -766,11 +1433,11 @@ class AppSession extends ChangeNotifier {
     lastError = null;
     status = '正在连接服务器…';
     try {
-      final routes = allowFallback ? buildConnectCandidates(primary, recents) : [primary];
+    final routes = allowFallback && !_singleServerOnly ? buildConnectCandidates(primary, recents) : [primary];
       for (final url in routes) {
         if (url != primary) {
           status = '主地址不通，正在尝试备用线路…';
-          Log.i('conn', 'primary failed, fallback → ${Uri.tryParse(url)?.originSafe}');
+          Log.i('conn', 'primary failed, fallback requested');
         }
         notifyListeners();
         if (gen != _connectGen) return false;
@@ -807,7 +1474,7 @@ class AppSession extends ChangeNotifier {
   Future<bool?> _tryConnectOnce(String url, int gen, bool probe) async {
     final elapsed = Stopwatch()..start();
     int? http;
-    void fail(String reason) => Log.e('conn', 'gen=$gen url=${Uri.tryParse(url)?.originSafe} '
+    void fail(String reason) => Log.e('conn', 'gen=$gen server=<redacted> '
         'elapsedMs=${elapsed.elapsedMilliseconds} http=$http $reason');
     try {
       dio?.close(force: true);
@@ -816,6 +1483,11 @@ class AppSession extends ChangeNotifier {
       if (url != baseUrl) _cookie = null;
       final sendSavedToken = url == baseUrl;
       final previousToken = sessionToken;
+      _transition++;
+      _joining = false;
+      final retainedToken = sendSavedToken ? sessionToken : null;
+      _clearRoomSession(clearIdentity: true);
+      sessionToken = retainedToken;
       dio = Dio(BaseOptions(
         baseUrl: url,
         connectTimeout: Duration(seconds: probe ? 3 : 20),
@@ -926,10 +1598,70 @@ class AppSession extends ChangeNotifier {
   }
 
   /// 重连后用保存的账号静默重新登录（保持房间不变）
-  Future<void> _relogin() async {
+  Future<void> _relogin() {
+    if (_sessionExpired || _serverDisconnected) return Future.value();
+    final pending = _restoringSession;
+    if (pending != null) return pending;
+    final future = _restoreSession();
+    _restoringSession = future;
+    return future.whenComplete(() {
+      if (identical(_restoringSession, future)) _restoringSession = null;
+    });
+  }
+
+  Future<bool> _resumeByToken(String token, {bool cold = false}) async {
+    final server = baseUrl;
+    final pending = _ack('session-resume', {
+      'token': token, ..._deviceLoginPayload,
+      'foreground': _foreground, 'inRoom': _inRoom,
+    });
+    final transition = _transition;
+    final response = await pending;
+    if (response['_stale'] == true || transition != _transition ||
+        server != baseUrl || (cold && token != _rememberedToken)) return false;
+    if (response['success'] != true) {
+      final expired = response['error'] == '登录已失效' ||
+          response['code'] == 'SESSION_EXPIRED';
+      lastError = expired ? '登录已失效，请重新登录' : '暂时无法恢复登录，请稍后重试';
+      if (expired) {
+        if (!cold) {
+          _sessionExpired = true;
+          _clearRoomSession();
+        }
+        unawaited(_syncRoomProtection(false));
+      }
+      if (expired && token == _rememberedToken) {
+        await _prefs?.remove(_remoteSessionKey);
+      }
+      notifyListeners();
+      return false;
+    }
+    if (_resumeToken == null || _resumeServer != server) return false;
+    final user = response['user'] ?? response['account'];
+    if (user is Map) me = _asMap(user);
+    if (cold) savedUsername = _account;
+    sessionToken = (response['token'] is String) ? response['token'] as String : token;
+    _resumeToken = sessionToken;
+    if (kRemoteSmoke && sessionToken != token) unawaited(_saveRemoteSession());
+    _applyCoupleFields(response);
+    lastError = null;
+    _emitForeground();
+    notifyListeners();
+    await loadFiles();
+    return transition == _transition && server == baseUrl && me.isNotEmpty;
+  }
+
+  Future<void> _restoreSession() async {
+    final token = _resumeToken;
+    if (token != null && token.isNotEmpty && _resumeServer == baseUrl && token == sessionToken) {
+      await _resumeByToken(token);
+      return;
+    }
+    if (_localChatHistory || _resumeToken != null) return;
     if (savedUsername.isEmpty || savedPassword.isEmpty) return;
     // 两个键都要看：服务端不同接口返回的字段名不一致（id / roomId）
-    final room = (roomState['id'] ?? roomState['roomId'] ?? '')
+    final room = (roomState['id'] ?? roomState['roomId'] ??
+        _prefs?.getString(_lastRoomKey(savedUsername)) ?? '')
         .toString()
         .toUpperCase();
     var resp = await _ack('user-login', {
@@ -952,9 +1684,7 @@ class AppSession extends ChangeNotifier {
       final err = (resp['error'] ?? resp['message'] ?? '').toString();
       if (_roomGoneError(err)) {
         Log.i('socket', 'relogin 失败（$err），清掉失效房间 $room 后重试');
-        roomState = {};
-        files = [];
-        _pullFromRoomState();
+        _clearRoomSession();
         await clearLastRoom();
         resp = await _ack('user-login', {
           'username': savedUsername,
@@ -983,7 +1713,7 @@ class AppSession extends ChangeNotifier {
       final tok = resp['token'];
       if (tok is String && tok.isNotEmpty) {
         sessionToken = tok;
-        await _prefs?.setString('session_token', tok);
+        unawaited(_prefs?.setString('session_token', tok));
       }
       final rs = resp['roomState'] ?? resp['room'];
       if (rs is Map) {
@@ -1083,10 +1813,24 @@ class AppSession extends ChangeNotifier {
         'inRoom=${couplePartnerProfile['inRoom']}');
   }
 
-  Future<bool> _openSocket({void Function(String)? onFailure}) async {
-    socket?.dispose();
-    // 新建 socket 后必须重置：否则换服务器/重连场景会误判成「重连」而跳过登录
-    _hadConnectedOnce = false;
+  Future<bool> _openSocket({
+    void Function(String)? onFailure,
+    bool resumeOnConnect = false,
+  }) async {
+    _transition++;
+    _restoringSession = null;
+    _joining = false;
+    _clearRoomSession();
+    // Replacing a stalled socket must not stop Android's running protection.
+    // Detach it before dispose emits "io client disconnect" synchronously.
+    final previous = socket;
+    socket = null;
+    previous?.dispose();
+    // 启动时由登录流程接管。前台重建则由这个 socket 的首次成功连接恢复，
+    // 即使第一次握手已报错或超时，后续自动重试也不能丢掉恢复意图。
+    final openingTransition = _transition;
+    final openingServer = baseUrl;
+    var firstConnect = true;
     socketGeneration++;
     final opts = io.OptionBuilder()
         .setTransports(['websocket', 'polling'])
@@ -1106,39 +1850,58 @@ class AppSession extends ChangeNotifier {
     }
 
     s.onConnect((_) {
+      if (!identical(s, socket)) return;
+      Log.event(Diag.connected, id: socketGeneration);
       Log.i('socket', 'connected gen=$socketGeneration');
-      settle(true);
-      notifyListeners();
-      // 断线重连后 socket 会话是新的，必须重新登录，否则所有操作都报「请先登录」。
-      //
-      // 注意：不能用 s.on('reconnect')。socket_io_client 的 Socket.subEvents()
-      // 只订阅 open/packet/error/close 四个 Manager 事件，'reconnect' 是 Manager
-      // 自己 emit 的，Socket 层收不到——写了也永远不触发，这正是「退出软件过久
-      // 就掉登录」的原因。onConnect 每次连上都回调（含重连），才是正确挂载点。
-      //
-      // 首次连接由调用方（_boot / login 流程）自己完成登录，这里跳过，避免双登。
-      if (_hadConnectedOnce) {
-        Log.i('socket', 'reconnected, re-login with saved account');
+      final restore = !firstConnect ||
+          (resumeOnConnect && openingTransition == _transition);
+      firstConnect = false;
+      if (restore && openingServer == baseUrl && !_joining && me.isNotEmpty) {
+        Log.event(Diag.restoring);
+        Log.i('socket', 'reconnected, restoring session');
         unawaited(_relogin());
       }
-      _hadConnectedOnce = true;
+      settle(true);
+      notifyListeners();
     });
     // 服务端判定会话失效/未登录时（session 被踢、服务器重启等）会发 auth-error，
     // 但 socket 本身不一定会断开。收到它就补登一次，避免一直卡在「伪登录」。
     s.on('auth-error', (_) async {
+      if (!identical(s, socket)) return;
+      Log.event(Diag.authError);
       Log.i('socket', 'auth-error, re-login with saved account');
       await _relogin();
     });
-    s.onDisconnect((_) {
+    s.onDisconnect((reason) {
+      if (!identical(s, socket)) return;
+      // Another device signing in can deliberately end this socket.
+      if (reason == 'io server disconnect') _serverDisconnected = true;
+      // Explicit disconnects do not trigger Socket.IO's transport retries.
+      if (reason == 'io server disconnect' || reason == 'io client disconnect') {
+        unawaited(_syncRoomProtection(false));
+      }
+      _restoringSession = null;
+      _transition++;
+      _joining = false;
+      _clearRoomSession();
+      Log.event(Diag.disconnected, code: reason);
       Log.i('socket', 'disconnected');
       notifyListeners();
     });
     s.onConnectError((e) {
+      if (!identical(s, socket)) return;
+      Log.event(Diag.connectError, error: e);
       onFailure?.call('connect_error ${formatConnectError(e)}');
       settle(false);
       notifyListeners();
     });
-    s.onError((e) => debugPrint('[socket] error ${formatConnectError(e)}'));
+    s.onError((e) {
+      if (kSmokeBuild) {
+        Log.event(Diag.socketError, error: e);
+      } else {
+        debugPrint('[socket] error ${formatConnectError(e)}');
+      }
+    });
 
     _bindRoomEvents(s);
     notifyListeners();
@@ -1149,19 +1912,6 @@ class AppSession extends ChangeNotifier {
     });
   }
 
-  /// 从后台回到前台时调用：检查 socket 是否还活着，死了就重建并补登录。
-  ///
-  /// 为什么必须有这个：
-  ///   安卓在应用进入后台一段时间后会冻结进程（Doze / App Standby），
-  ///   socket_io_client 的自动重连定时器在冻结期间根本不跑。回到前台时
-  ///   socket 对象还挂在内存里、`connected` 可能仍是 true，但 TCP 连接早被
-  ///   系统或中间设备静默掐断了。此时任何 emit 都不会有 ack，服务端也认不出
-  ///   会话，表现就是「退出软件过久就掉登录」。
-  ///
-  /// 探测方式：直接用 user-login 探。
-  ///   服务端没有轻量 ping 事件（index.js 里没有 `socket.on('ping')`），
-  ///   而 user-login 本身既验证连接通不通、又顺带把会话补上，一次调用
-  ///   同时解决「僵尸连接」和「会话过期」两个问题，不必额外加协议。
   /// 刷新伴侣在线状态（首页 15 秒轮询 / 手动刷新调用）。
   ///
   /// 注意：**绝对不能**在这里调 `user-login`：
@@ -1171,7 +1921,7 @@ class AppSession extends ChangeNotifier {
   Future<bool> refreshPartnerPresence() async {
     _ensureActiveForeground();
     if (baseUrl.isEmpty) return false;
-    if (savedUsername.isEmpty || savedPassword.isEmpty) return false;
+    if (kRemoteSmoke ? me.isEmpty : savedUsername.isEmpty || savedPassword.isEmpty) return false;
     final s = socket;
     if (s == null || !s.connected) return false;
     try {
@@ -1192,16 +1942,60 @@ class AppSession extends ChangeNotifier {
     }
   }
 
-  Future<void> ensureConnected() async {
-    if (baseUrl.isEmpty) return;
-    if (savedUsername.isEmpty || savedPassword.isEmpty) return;
+  // Reuse the home timer and the profile read. Only token sessions can be
+  // repaired automatically without reissuing credentials or picking a room.
+  Future<void> maintainConnection() async {
+    if (!_foreground && !persistentRoomConnection) return;
+    if (me.isEmpty || _joining || _serverDisconnected || _sessionExpired) return;
+    if (!_canResumeByToken) {
+      if (_foreground && connected && couplePartner.isNotEmpty) {
+        await refreshProfile();
+      }
+      return;
+    }
+    final manager = socket?.io;
+    if (!connected && manager != null &&
+        (manager.reconnecting || manager.readyState == 'opening')) {
+      return;
+    }
+    await _runConnectionCheck(periodic: true);
+  }
 
-    final s = socket;
+  Future<void> reconnectManually() {
+    _serverDisconnected = false;
+    return ensureConnected();
+  }
+
+  Future<void> ensureConnected() {
+    if (_sessionExpired || _serverDisconnected) return Future.value();
+    return _runConnectionCheck(periodic: false);
+  }
+
+  Future<void> _runConnectionCheck({required bool periodic}) {
+    final pending = _foregroundCheck ?? _restoringSession;
+    if (pending != null) return pending;
+    final check = _checkConnection(periodic: periodic);
+    _foregroundCheck = check;
+    return check.whenComplete(() {
+      if (identical(_foregroundCheck, check)) _foregroundCheck = null;
+    });
+  }
+
+  Future<void> _checkConnection({required bool periodic}) async {
+    if (baseUrl.isEmpty || _joining || me.isEmpty) return;
+    final canResume = _canResumeByToken;
+    if (!canResume && (savedUsername.isEmpty || savedPassword.isEmpty)) return;
+    final s = socket, server = baseUrl, transition = _transition;
     if (s == null || !s.connected) {
-      Log.i('resume', 'socket 不存在或已断开（${s == null ? "null" : "disconnected"}），重建');
-      final ok = await _openSocket();
-      Log.i('resume', 'reconnect result=$ok');
-      if (ok) await _relogin();
+      await _reconnectForResume(server);
+      return;
+    }
+    if (canResume && _activeRoom.isEmpty) {
+      // Retry only after transport replacement. A removed room on an
+      // otherwise authenticated socket must not trigger repeated joins.
+      if (recoveringRoom) {
+        await _relogin();
+      }
       return;
     }
 
@@ -1209,25 +2003,54 @@ class AppSession extends ChangeNotifier {
     // 导致服务端重建会话并把当前进行中的语音/视频通话强行踢断。
     Map<String, dynamic>? probe;
     try {
-      probe = await refreshProfile().timeout(
-        const Duration(seconds: 8),
+      final first = refreshProfile();
+      probe = await first.timeout(
+        Duration(seconds: periodic ? 6 : 3),
         onTimeout: () => <String, dynamic>{'success': false, '_timeout': true},
       );
+      if (!periodic && probe['_timeout'] == true && _foreground &&
+          identical(s, socket) && s.connected && transition == _transition &&
+          server == baseUrl && !_joining) {
+        // A short pause can delay a healthy response. Keep the existing
+        // membership if either read succeeds during this second window.
+        Log.event(Diag.probeTimeout, id: socketGeneration, ms: 3000);
+        probe = await Future.any([first, refreshProfile()]).timeout(
+          const Duration(seconds: 4),
+          onTimeout: () => <String, dynamic>{'success': false, '_timeout': true},
+        );
+      }
     } catch (e) {
       Log.i('resume', 'probe 异常 $e');
     }
 
-    if (probe == null || probe['_timeout'] == true) {
+    if (!identical(s, socket) || transition != _transition || server != baseUrl ||
+        _joining || probe?['_stale'] == true ||
+        (!_foreground && !(periodic && persistentRoomConnection))) {
+      return;
+    }
+    if (probe == null || probe['_timeout'] == true || !s.connected) {
+      Log.event(Diag.probeTimeout, id: socketGeneration, ms: periodic ? 6000 : 7000);
+      // One delayed profile response should not interrupt a call or playback.
+      if (periodic && s.connected && ++_missedProbes < 2) return;
       Log.i('resume', '探活超时，视为僵尸连接，重建 socket');
-      final ok = await _openSocket();
-      if (ok) await _relogin();
+      await _reconnectForResume(server);
       return;
     }
 
+    _missedProbes = 0;
+    if (periodic) {
+      if (probe['error'] == '请先登录' || probe['code'] == 'STALE_REQUEST' ||
+          probe['code'] == 'SESSION_EXPIRED') {
+        await _relogin();
+      }
+      return;
+    }
     if (probe['success'] == true) {
       _emitForeground();
       Log.i('resume', '探活成功，在线会话保持正常');
-      if (roomState.isEmpty) {
+      if (roomState.isEmpty && canResume) {
+        await _relogin();
+      } else if (roomState.isEmpty) {
         await loadOnlineRooms();
         final fallback = pickFallbackRoom(preferUsername: savedUsername);
         if (fallback.isNotEmpty) {
@@ -1245,6 +2068,15 @@ class AppSession extends ChangeNotifier {
     return;
   }
 
+  Future<void> _reconnectForResume(String server) async {
+    final opening = _openSocket(resumeOnConnect: true);
+    final opened = socket;
+    if (await opening && identical(socket, opened) && opened?.connected == true &&
+        server == baseUrl) {
+      await _restoringSession;
+    }
+  }
+
   void _syncMyPermissionsFromUsers() {
     final myName = (me['username'] ?? savedUsername).toString().trim();
     if (myName.isEmpty) return;
@@ -1257,19 +2089,92 @@ class AppSession extends ChangeNotifier {
     }
   }
 
+  void _receiveLocalMessage(Map<String, dynamic> message) {
+    if (message.isEmpty || _isSystemChatMessage(message)) return;
+    if ((message['roomId'] ?? '').toString().toUpperCase() != _activeRoom) return;
+    final generation = message['generation'];
+    if (generation != null && generation != _roomGeneration) return;
+    final id = _chatMessageId(message);
+    if (id.isNotEmpty && chat.any((m) => _chatMessageId(m) == id)) return;
+    chat = [...chat, message];
+    _loadingChat?.add(message);
+    if ((message['text'] ?? '').toString().trim().isNotEmpty ||
+        (message['imageUrl'] ?? '').toString().isNotEmpty) {
+      danmaku = [...danmaku, message];
+    }
+    _saveLocalChat();
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void bindSocketForTesting(io.Socket s) {
+    socket = s;
+    _bindRoomEvents(s);
+  }
+
+  bool _acceptPlaybackRevision(Map<String, dynamic> incoming) {
+    if (!_roomEventEnvelope) return true;
+    final next = incoming['revision'];
+    final current = playback['revision'];
+    return next is int && (current is! int || next >= current);
+  }
+
   void _bindRoomEvents(io.Socket s) {
-    s.on('room-state', (d) {
-      roomState = _asMap(d);
+    final siteEpoch = ++_siteEpoch;
+    final siteBase = baseUrl;
+    s.on('site-settings', (raw) {
+      if (!identical(s, socket) || !s.connected || siteEpoch != _siteEpoch || baseUrl != siteBase) return;
+      final data = _asMap(raw);
+      if (data['siteNotice'] is! String || data['maintenance'] is! bool) return;
+      _siteRevision++;
+      siteNotice = data['siteNotice'] as String;
+      maintenance = data['maintenance'] as bool;
+      notifyListeners();
+    });
+    void onRoom(String event, void Function(dynamic) handler) {
+      s.on(event, (raw) {
+        final data = decodeRoomEvent(s, raw);
+        if (data == null) return;
+        handler(data);
+      });
+    }
+    onRoom('library-updates-changed', (_) => libraryUpdates.value++);
+    onRoom('playlists-changed', (_) => playlistChanges.value++);
+    onRoom('selection-vote', (d) {
+      final event = _asMap(d);
+      if (event['voteId'] is! String) return;
+      if (event['type'] == 'vote-decided') {
+        final current = roomState['activeVote'];
+        if (current is Map && current['voteId'] != event['voteId']) return;
+        roomState = {...roomState, 'activeVote': null};
+      } else if (const {'vote-started', 'vote-updated'}.contains(event['type'])) {
+        roomState = {...roomState, 'activeVote': event};
+      } else {
+        return;
+      }
+      notifyListeners();
+    });
+    onRoom('room-state', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
+      final incoming = _asMap(d);
+      if (_localChatHistory && (_roomId(incoming) != _activeRoom ||
+          (incoming['generation'] != null &&
+              incoming['generation'] != _roomGeneration))) {
+        return;
+      }
+      roomState = incoming;
       _pullFromRoomState();
       _syncMyPermissionsFromUsers();
       notifyListeners();
     });
-    s.on('users-list', (d) {
-      users = _asList(d);
+    onRoom('users-list', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
+      users = _asList(d is Map ? d['users'] : d);
       _syncMyPermissionsFromUsers();
       notifyListeners();
     });
-    s.on('permissions-changed', (d) {
+    onRoom('permissions-changed', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       final m = _asMap(d);
       if (m.isEmpty) return;
       final perms = m['permissions'];
@@ -1285,8 +2190,13 @@ class AppSession extends ChangeNotifier {
           'permissions-changed control=${myPermissions['control']} msg=$msg');
       notifyListeners();
     });
-    s.on('chat-message', (d) {
+    onRoom('chat-message', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       final m = _asMap(d);
+      if (_localChatHistory) {
+        _receiveLocalMessage(m);
+        return;
+      }
       if (m.isNotEmpty) {
         // 系统消息（「XX 进入了房间」「XX 离开了房间」）不进聊天流。
         //
@@ -1313,8 +2223,13 @@ class AppSession extends ChangeNotifier {
     // 同时镜像一份进 chat：竖屏聊天栏只渲染 chat，而服务端的 danmaku 事件
     // 从不写 chat（sendDanmaku → 'danmaku'，sendChat → 'chat-message'，
     // 两条通道完全独立）。不镜像的话，全屏发的弹幕在竖屏聊天栏里永远不出现。
-    s.on('danmaku', (d) {
+    onRoom('danmaku', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       final m = _asMap(d);
+      if (_localChatHistory) {
+        _receiveLocalMessage(m);
+        return;
+      }
       if (m.isNotEmpty) {
         danmaku = [...danmaku, m];
         final text = (m['text'] ?? '').toString().trim();
@@ -1363,7 +2278,9 @@ class AppSession extends ChangeNotifier {
         notifyListeners();
       }
     });
-    s.on('chat-history', (d) {
+    onRoom('chat-history', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
+      if (_localChatHistory) return;
       final list = _asList(d);
       if (list.isNotEmpty) {
         chat = list;
@@ -1373,6 +2290,7 @@ class AppSession extends ChangeNotifier {
     // 房间目录变更：别人建房/删房/改名时服务端会推这个事件。
     // 收到就重拉一次列表，首页卡片立刻更新，不用等 15 秒轮询。
     s.on('room-directory-updated', (_) {
+      if (!_acceptRoomEvent(s, null, global: true)) return;
       Log.i('room', 'room-directory-updated，重拉房间列表');
       unawaited(loadOnlineRooms());
     });
@@ -1382,7 +2300,8 @@ class AppSession extends ChangeNotifier {
     // 注意：这里不能直接 import LibraryStore —— library_meta.dart 已经
     // import 了 session.dart，反向再 import 会成环。改用回调注册：
     // LibraryStore 自己把「重载」方法挂到 libraryReloader 上。
-    s.on('library-updated', (d) {
+    onRoom('library-updated', (d) {
+      if (!_acceptRoomEvent(s, d, global: true)) return;
       final m = d is Map ? d : const {};
       Log.i('library',
           'library-updated rev=${m['revision']} '
@@ -1392,7 +2311,8 @@ class AppSession extends ChangeNotifier {
     });
     // 云端直链播放：服务端换好链后广播，客户端直接拿来播。
     // 关键：url 是服务端换的，客户端不需要（也无法）自己连 OpenList。
-    s.on('remote-playback', (d) {
+    onRoom('remote-playback', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       final m = d is Map ? Map<String, dynamic>.from(d) : <String, dynamic>{};
 
       // 保留上一次的 playlist。
@@ -1420,7 +2340,9 @@ class AppSession extends ChangeNotifier {
           'openlist=${m['viaOpenlist']} urlLen=${(m['url'] ?? '').toString().length}');
       notifyListeners();
     });
-    s.on('playback-state', (d) {
+    onRoom('playback-state', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
+      if (!_acceptPlaybackRevision(_asMap(d))) return;
       playback = _asMap(d);
       final curFid = (playback['fileId'] ?? '').toString();
       if (lastUndoablePlaybackChange != null &&
@@ -1429,9 +2351,11 @@ class AppSession extends ChangeNotifier {
       }
       notifyListeners();
     });
-    s.on('playback-command', (d) {
+    onRoom('playback-command', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       final m = _asMap(d);
       if (m.isEmpty) return;
+      if (!_acceptPlaybackRevision(m)) return;
       playback = {...playback, ...m};
       final curFid = (playback['fileId'] ?? '').toString();
       if (lastUndoablePlaybackChange != null &&
@@ -1440,7 +2364,8 @@ class AppSession extends ChangeNotifier {
       }
       notifyListeners();
     });
-    s.on('playback-change', (d) {
+    onRoom('playback-change', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       final m = _asMap(d);
       if (m.isEmpty) return;
       final act = (m['action'] ?? '').toString();
@@ -1457,18 +2382,21 @@ class AppSession extends ChangeNotifier {
         notifyListeners();
       }
     });
-    s.on('access-password-changed', (d) {
+    onRoom('access-password-changed', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       final m = _asMap(d);
       if (m.containsKey('required')) {
         roomState = {...roomState, 'passwordRequired': m['required'] == true};
         notifyListeners();
       }
     });
-    s.on('lights-status', (d) {
-      roomState = {...roomState, 'lightsOn': d == true};
+    onRoom('lights-status', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
+      roomState = {...roomState, 'lightsOn': d is Map ? d['lightsOn'] == true : d == true};
       notifyListeners();
     });
-    s.on('queue-state', (d) {
+    onRoom('queue-state', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       if (d is List) {
         queue = d.map((e) => e.toString()).toList();
       } else {
@@ -1479,10 +2407,12 @@ class AppSession extends ChangeNotifier {
       }
       notifyListeners();
     });
-    s.on('playback-sync', (d) {
+    onRoom('playback-sync', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       final m = _asMap(d);
       if (m.isEmpty) return;
-      if (_lastLocalPlaybackCmdAt != null &&
+      if (!_acceptPlaybackRevision(m)) return;
+      if (!_roomEventEnvelope && _lastLocalPlaybackCmdAt != null &&
           DateTime.now().difference(_lastLocalPlaybackCmdAt!) <
               const Duration(seconds: 3)) {
         return;
@@ -1495,6 +2425,7 @@ class AppSession extends ChangeNotifier {
     });
     // 解除登录限制：管理员收到申请
     s.on('login-limit-clear-requested', (d) {
+      if (!_acceptRoomEvent(s, d, global: true)) return;
       final m = _asMap(d);
       if (m.isEmpty) return;
       final id = (m['id'] ?? '').toString();
@@ -1504,6 +2435,7 @@ class AppSession extends ChangeNotifier {
     });
     // 解除登录限制：申请方收到审批结果
     s.on('login-limit-clear-resolved', (d) {
+      if (!_acceptRoomEvent(s, d, global: true)) return;
       final m = _asMap(d);
       if (m.isEmpty) return;
       lastLimitResolved = m;
@@ -1518,7 +2450,8 @@ class AppSession extends ChangeNotifier {
     // ---- 伴侣绑定 / 在线状态 ----
 
     // 对方把我们绑上了（对方发起的手动改绑）
-    s.on('couple-bound', (d) {
+    onRoom('couple-bound', (d) {
+      if (!_acceptRoomEvent(s, d, global: true)) return;
       final m = _asMap(d);
       if (m.isEmpty) return;
       Log.i('couple', '被对方绑定 partner=${m['partner']}');
@@ -1527,7 +2460,8 @@ class AppSession extends ChangeNotifier {
     });
 
     // 对方解除了绑定
-    s.on('couple-unbound', (d) {
+    onRoom('couple-unbound', (d) {
+      if (!_acceptRoomEvent(s, d, global: true)) return;
       final m = _asMap(d);
       Log.i('couple', '对方解除绑定 by=${m['by']}');
       couplePartner = '';
@@ -1540,7 +2474,8 @@ class AppSession extends ChangeNotifier {
     //
     // 服务端只在「是好友或管理员」时才推这个事件（隐私设计）。
     // 绑定伴侣时会把双方写进 friends，所以这里能收到。
-    s.on('account-presence-changed', (d) {
+    onRoom('account-presence-changed', (d) {
+      if (!_acceptRoomEvent(s, d, global: true)) return;
       final m = _asMap(d);
       if (m.isEmpty) return;
       final who = (m['username'] ?? '').toString();
@@ -1560,7 +2495,8 @@ class AppSession extends ChangeNotifier {
     });
 
     // 跳过片头片尾设置更新
-    s.on('room-skip-settings-updated', (d) {
+    onRoom('room-skip-settings-updated', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       final m = _asMap(d);
       final ss = m['skipSettings'];
       if (ss is Map) {
@@ -1570,13 +2506,15 @@ class AppSession extends ChangeNotifier {
     });
 
     // 聊天记录被删除时同步清理本地列表
-    s.on('chat-records-changed', (d) {
+    onRoom('chat-records-changed', (d) {
+      if (!_acceptRoomEvent(s, d, global: false)) return;
       final m = _asMap(d);
       if (m['action'] == 'delete' && m['ids'] is List) {
         final ids = (m['ids'] as List).map((e) => e.toString()).toSet();
         chat = chat
             .where((c) => !ids.contains((c['id'] ?? '').toString()))
             .toList();
+        _saveLocalChat();
         danmaku = danmaku
             .where((c) => !ids.contains((c['id'] ?? '').toString()))
             .toList();
@@ -1624,9 +2562,9 @@ class AppSession extends ChangeNotifier {
     final u = rs['users'] ?? rs['members'];
     if (u is List) users = _asList(u);
     final c = rs['chat'] ?? rs['messages'];
-    if (c is List) chat = _asList(c);
+    if (!_localChatHistory && c is List) chat = _asList(c);
     final pb = rs['playback'] ?? rs['player'];
-    if (pb is Map) playback = _asMap(pb);
+    if (pb is Map && _acceptPlaybackRevision(_asMap(pb))) playback = _asMap(pb);
     final name = rs['name'] ?? rs['roomName'];
     if (name is String) serverName = name;
     final ss = rs['skipSettings'];
@@ -1716,16 +2654,100 @@ class AppSession extends ChangeNotifier {
   }
 
   Future<Map<String, dynamic>> _ack(String event, dynamic payload) async {
+    if (const {'selection-vote-start', 'selection-vote-cast'}.contains(event) && !_roomEventEnvelope) {
+      return {'success': false, 'code': 'UNSUPPORTED_EVENT'};
+    }
+    if (_localChatHistory && const {
+      'openlist-config', 'openlist-list', 'openlist-subtitles', 'openlist-raw-url',
+      'play-remote', 'add-remote-video',
+      'select-file', 'remote-next', 'playback-ended',
+    }.contains(event)) {
+      return {'success': false, 'code': 'ROOM_SOURCE_REQUIRED',
+        'message': '请使用当前房间片源与媒体标识'};
+    }
     final s = socket;
     if (s == null || !s.connected) {
       return {'success': false, 'message': '未连接到服务器'};
     }
+    final transitionEvent = const {'user-login', 'guest-login', 'room-switch',
+      'room-create', 'couple-room-ensure', 'session-resume'}.contains(event);
+    if (transitionEvent) {
+      _transition++;
+      _roomEpoch++;
+      _joining = true;
+      if (event == 'user-login' || event == 'guest-login') {
+        final account = payload is Map ? (payload['username'] ?? '').toString() : '';
+        if (account != _account) _clearRoomSession(clearIdentity: true);
+      }
+    } else if (_joining) {
+      return {'success': false, 'message': '正在切换房间'};
+    }
+    final transition = _transition;
+    final epoch = _roomEpoch;
     final done = Completer<Map<String, dynamic>>();
-    s.emitWithAck(event, payload, ack: (resp) {
-      if (!done.isCompleted) done.complete(_asMap(resp));
+    final clock = kSmokeBuild && transitionEvent ? (Stopwatch()..start()) : null;
+    if (clock != null) Log.event(Diag.roomRequest, id: transition, action: event);
+    final outgoing = const {'user-login', 'guest-login', 'session-resume'}.contains(event) && payload is Map
+        ? {...payload, 'clientCapabilities': {'roomEventEnvelope': 1}}
+        : payload;
+    s.emitWithAck(event, _roomPayload(event, outgoing), ack: (raw) {
+      if (done.isCompleted) return;
+      if (!identical(s, socket) || !s.connected || transition != _transition ||
+          (!transitionEvent && epoch != _roomEpoch)) {
+        done.complete({'success': false, '_stale': true, 'message': '会话已变更'});
+        return;
+      }
+      final response = _asMap(raw);
+      if (response['success'] == true &&
+          (response['chatHistoryMode'] == 'local' || response['roomEventEnvelope'] == 1)) {
+        final room = _asMap(response['roomState'] ?? response['room']);
+        if (_roomId(room).isEmpty ||
+            (response['generation'] ?? room['generation']) is! int) {
+          response['success'] = false;
+          response['message'] = '房间身份不完整';
+        }
+      }
+      if (transitionEvent) {
+        _joining = false;
+        final coldResume = event == 'session-resume' && _account.isEmpty;
+        final user = response['user'];
+        final resumedName = user is Map ? user['username'] : null;
+        if (coldResume && response['success'] == true &&
+            (resumedName is! String || resumedName.isEmpty ||
+             response['chatHistoryMode'] != 'local' ||
+             response['token'] is! String || response['token'] == '' ||
+             payload['token'] != _rememberedToken)) {
+          done.complete({'success': false, 'message': '无法确认会话身份'});
+          return;
+        }
+        if (response['success'] == true) {
+          final account = (event == 'user-login' || event == 'guest-login') && payload is Map
+              ? payload['username']?.toString() : coldResume ? resumedName as String : null;
+          _acceptRoomAck(response, account);
+          if (response['chatHistoryMode'] == 'local' && response['token'] is String) {
+            _resumeToken = response['token'] as String;
+            _resumeServer = baseUrl;
+          }
+        }
+      }
+      done.complete(response);
     });
-    return done.future.timeout(const Duration(seconds: 20),
-        onTimeout: () => {'success': false, 'message': '服务器无响应'});
+    var timedOut = false;
+    final result = await done.future.timeout(const Duration(seconds: 20),
+        onTimeout: () {
+          timedOut = true;
+          if (transition == _transition && transitionEvent) {
+            _joining = false;
+            _transition++;
+          }
+          return {'success': false, 'message': '服务器无响应'};
+        });
+    if (clock != null) {
+      Log.event(Diag.roomResponse, id: transition, action: event, ms: clock.elapsedMilliseconds,
+          code: timedOut ? 'TIMEOUT' : result['_stale'] == true ? 'STALE_REQUEST'
+              : result['success'] == true ? 'OK' : result['code'] ?? 'FAILED');
+    }
+    return result;
   }
 
   Future<Map<String, dynamic>> login({
@@ -1734,12 +2756,13 @@ class AppSession extends ChangeNotifier {
     String roomId = '',
     String roomPassword = '',
   }) async {
+    lastRoomId = _prefs?.getString(_lastRoomKey(username)) ?? '';
     busy = true;
     lastError = null;
     lastLoginCode = '';
     lastRetryAfterSeconds = 0;
     notifyListeners();
-    Log.i('login', 'user-login user=$username room=${roomId.isEmpty ? "(空)" : roomId}');
+    Log.i('login', 'user-login requested');
     final resp = await _ack('user-login', {
       'username': username,
       'password': password,
@@ -1750,13 +2773,13 @@ class AppSession extends ChangeNotifier {
       'inRoom': _inRoom,
     });
     Log.i('login',
-        'ack success=${resp['success']} error=${resp['error'] ?? resp['message']} token=${(resp['token'] ?? '').toString().length}');
+        'ack success=${resp['success']}');
     busy = false;
     if (resp['success'] == true) {
       final tok = resp['token'];
       if (tok is String && tok.isNotEmpty) {
         sessionToken = tok;
-        await _prefs?.setString('session_token', tok);
+        if (!kRemoteSmoke) unawaited(_prefs?.setString('session_token', tok));
       }
       final user = resp['user'] ?? resp['account'];
       if (user is Map) me = _asMap(user);
@@ -1781,6 +2804,16 @@ class AppSession extends ChangeNotifier {
       // 服务端只在收到 client-foreground 之前默认把人当作在线，
       // 如果 App 是被系统从后台唤醒进来的，这里要把「我在前台」说清楚。
       _emitForeground();
+      if (kRemoteSmoke) {
+        await Future.wait([
+          _saveRemoteSession(),
+          if (_prefs != null) ...[
+            _prefs!.remove('session_token'),
+            _prefs!.remove('login_user'),
+            _prefs!.remove('login_pass'),
+          ],
+        ]);
+      }
       await saveCredentials(username, password);
       await loadFiles();
       unawaited(refreshProfile());
@@ -1981,41 +3014,84 @@ class AppSession extends ChangeNotifier {
     return resp;
   }
 
-  /// 删除指定观看历史记录或全部清空
+  final libraryUpdates = ValueNotifier<int>(0);
+  final playlistChanges = ValueNotifier<int>(0);
+  void Function(List<Map<String,dynamic>>)? onEpisodesRemoved;
+
+  void replaceLibraryHistory(List<Map<String,dynamic>> rows) {
+    history = [...history.where((r)=>r['libraryEpisode']!=true),...rows.reversed];
+    notifyListeners();
+  }
+
+  /// 与 account-action/history-delete 的主键一致，不按文件名或片名扩大范围。
+  static String historyRecordId(Map<String, dynamic> row) {
+    final id = (row['id'] ?? '').toString().trim();
+    if (id.isNotEmpty) return id;
+    final file = (row['fileId'] ?? '').toString().trim();
+    final time = (row['lastWatchTime'] ?? '').toString().trim();
+    return file.isEmpty || time.isEmpty ? '' : '$file:$time';
+  }
+
   Future<Map<String, dynamic>> deleteWatchHistory({
     List<Map<String, dynamic>> items = const [],
     bool clearAll = false,
   }) async {
-    final ids = [
-      for (final h in items)
-        (h['id'] ?? '').toString().trim().isNotEmpty
-            ? h['id'].toString().trim()
-            : '${h['fileId'] ?? ''}:${h['lastWatchTime'] ?? ''}',
-    ].where((e) => e.isNotEmpty && e != ':').toList();
-    final fileIds = [
-      for (final h in items) (h['fileId'] ?? '').toString().trim(),
-    ].where((e) => e.isNotEmpty).toList();
+    // 只操作确认时的快照。新服使用作品、单集和更新时间，旧服使用记录 ID。
+    final targets = clearAll ? history : items;
+    if (targets.any((e)=>e['libraryEpisode']==true)) {
+      Object version(Map<String,dynamic> e)=>(e['membership'],e['roomId'],e['seriesKey'],e['episodeId'],e['lastWatchTime']);
+      final existing=history.where((e)=>e['libraryEpisode']==true).map(version).toSet();
+      if (targets.map(version).toSet().length!=targets.length ||
+          !targets.every((e)=>e['libraryEpisode']==true && existing.contains(version(e)) &&
+          e['membership']==_roomEpoch && e['roomId']==_activeRoom)) {
+        return {'success':false,'error':'记录已变化，请重新选择'};
+      }
+      final epoch=_roomEpoch;
+      final pending=List.of(targets);
+      while(pending.isNotEmpty){
+        final batch=pending.take(50).toList();
+        final snapshot=[for(final row in batch) <String,dynamic>{
+          'work':row['seriesKey'],'episodeId':row['episodeId'],'updated':row['lastWatchTime']}];
+        final result=await sourceV2Post('library',body:{'op':'history-delete','items':snapshot});
+        if(epoch!=_roomEpoch || result['success']!=true){
+          return {'success':false,'error':'部分记录未能删除，请刷新后核对'};
+        }
+        final deleted=batch.map(version).toSet();
+        history.removeWhere((e)=>e['libraryEpisode']==true&&deleted.contains(version(e)));
+        onEpisodesRemoved?.call(snapshot);
+        pending.removeRange(0,batch.length);
+        notifyListeners();
+      }
+      return {'success':true};
+    }
+    final ids = targets.map(historyRecordId).toSet();
+    final versions = {
+      for (final row in targets)
+        (historyRecordId(row), row['lastWatchTime'], row['progress']),
+    };
+    // 本地适配脚本会截断超过 80 字符的请求 ID，不允许误删同前缀记录。
+    if (ids.isEmpty || ids.any((id) => id.isEmpty || id.length > 80)) {
+      return {'success': false, 'error': '记录标识无效或过长，未删除'};
+    }
+    final current = history.where((row) => ids.contains(historyRecordId(row)));
+    if (ids.length != targets.length || current.length != ids.length ||
+        !current.every((row) => versions.contains(
+          (historyRecordId(row), row['lastWatchTime'], row['progress'])))) {
+      return {'success': false, 'error': '观看记录已变化，请重新选择'};
+    }
     final resp = await _ack('account-action', {
       'action': 'history-delete',
-      'clearAll': clearAll,
-      'ids': ids,
-      'fileIds': fileIds,
+      'ids': ids.toList(),
     });
     if (resp['success'] == true) {
-      if (clearAll) {
-        history = [];
-      } else {
-        final idSet = ids.toSet();
-        final fidSet = fileIds.toSet();
-        history = history.where((item) {
-          final id1 = (item['id'] ?? '').toString().trim();
-          final id2 = '${item['fileId'] ?? ''}:${item['lastWatchTime'] ?? ''}';
-          final fid = (item['fileId'] ?? '').toString().trim();
-          return !idSet.contains(id1) &&
-              !idSet.contains(id2) &&
-              !fidSet.contains(fid);
-        }).toList();
+      // 旧适配脚本即使匹配到零条也返回 success。不能把未删记录从界面抹掉。
+      final count = RegExp(r'^已删除\s*(\d+)\s*条观影记录')
+          .firstMatch((resp['message'] ?? '').toString())?.group(1);
+      if (count != null && int.tryParse(count) != ids.length) {
+        return {'success': false, 'error': '服务器删除了 $count 条，记录有变化，请重新同步后核对'};
       }
+      history = history.where((row) => !versions.contains(
+        (historyRecordId(row), row['lastWatchTime'], row['progress']))).toList();
       notifyListeners();
     }
     return resp;
@@ -2077,7 +3153,12 @@ class AppSession extends ChangeNotifier {
       final tok = (resp['token'] ?? '').toString().trim();
       if (tok.isNotEmpty) {
         sessionToken = tok;
-        await _prefs?.setString('session_token', tok);
+        if (kRemoteSmoke) {
+          _resumeToken = tok;
+          await _saveRemoteSession();
+        } else {
+          unawaited(_prefs?.setString('session_token', tok));
+        }
       }
       if (rememberAccount) {
         final uname = (me['username'] ?? savedUsername).toString();
@@ -2151,7 +3232,21 @@ class AppSession extends ChangeNotifier {
   }
 
   /// 切房间用 room-switch，不要用 login 重发空密码（服务端会直接拒）
-  Future<Map<String, dynamic>> switchRoom(String roomId, {String roomPassword = ''}) async {
+  Future<Map<String, dynamic>> requestRegistrationCode({required String username, required String email}) =>
+      _ack('registration-email-code-request', {'username': username, 'email': email});
+
+  Future<Map<String, dynamic>> registerAccount({required String username, required String email,
+      required String password, required String emailVerificationCode, String? registrationCode}) =>
+      _ack('user-register', {'username': username, 'email': email, 'password': password,
+        'emailVerificationCode': emailVerificationCode,
+        if (registrationCode != null) 'inviteCode': registrationCode});
+
+  Future<Map<String, dynamic>> joinRoomByCode(String inviteCode) =>
+      switchRoom('', inviteCode: inviteCode);
+
+  Future<Map<String, dynamic>> shareRoom() => _ack('room-share', {});
+
+  Future<Map<String, dynamic>> switchRoom(String roomId, {String roomPassword = '', String? inviteCode}) async {
     _ensureActiveForeground();
     busy = true;
     lastError = null;
@@ -2159,9 +3254,11 @@ class AppSession extends ChangeNotifier {
     final prevRoomId =
         (roomState['id'] ?? roomState['roomId'] ?? '').toString().toUpperCase();
     final resp = await _ack('room-switch', {
-      'roomId': roomId.toUpperCase(),
+      if (roomId.isNotEmpty || inviteCode == null) 'roomId': roomId.toUpperCase(),
       'roomPassword': roomPassword,
+      if (inviteCode != null) 'inviteCode': inviteCode,
     });
+    if (resp['_stale'] == true) return resp;
     busy = false;
     if (resp['success'] == true) {
       final rs = resp['roomState'] ?? resp['room'];
@@ -2189,9 +3286,8 @@ class AppSession extends ChangeNotifier {
       final gone = _roomGoneError(lastError ?? '');
       if (gone) {
         Log.i('room', 'room $roomId 已不存在（$lastError），清理本地房间状态');
-        roomState = {};
-        files = [];
-        _pullFromRoomState();
+        _clearRoomSession();
+        unawaited(_syncRoomProtection(false));
         if (lastRoomId.toUpperCase() == roomId.toUpperCase()) {
           await clearLastRoom();
         }
@@ -2215,12 +3311,14 @@ class AppSession extends ChangeNotifier {
   /// 房间媒体库（GET /api/files 直接返回数组）
   Future<void> loadFiles() async {
     final d = dio;
-    if (d == null) {
+    final epoch = _roomEpoch;
+    if (d == null || _joining) {
       filesDebug = '没有建立 HTTP 会话';
       return;
     }
     try {
       final r = await d.get('/api/files');
+      if (epoch != _roomEpoch || !identical(d, dio)) return;
       final body = r.data;
       if (body is List) {
         files = _asList(body);
@@ -2237,11 +3335,13 @@ class AppSession extends ChangeNotifier {
       }
       notifyListeners();
     } on DioException catch (e) {
+      if (epoch != _roomEpoch || !identical(d, dio)) return;
       filesDebug =
           'HTTP ${e.response?.statusCode ?? '-'} · ${e.response?.data is Map ? (e.response!.data['error'] ?? '') : e.message}';
       Log.e('files', e);
       notifyListeners();
     } catch (e) {
+      if (epoch != _roomEpoch || !identical(d, dio)) return;
       filesDebug = '异常：$e';
       Log.e('files', e);
       notifyListeners();
@@ -2274,6 +3374,8 @@ class AppSession extends ChangeNotifier {
     required String roomName,
     String customRoomId = '',
     int maxUsers = 8,
+    String? inviteCode,
+    String? roomType,
   }) async {
     busy = true;
     lastError = null;
@@ -2282,7 +3384,10 @@ class AppSession extends ChangeNotifier {
       'roomName': roomName,
       'customRoomId': customRoomId.trim().toUpperCase(),
       'maxUsers': maxUsers,
+      if (inviteCode != null) 'inviteCode': inviteCode,
+      if (roomType != null) 'roomType': roomType,
     });
+    if (resp['_stale'] == true) return resp;
     busy = false;
     if (resp['success'] == true) {
       final rs = resp['roomState'] ?? resp['room'];
@@ -2305,7 +3410,7 @@ class AppSession extends ChangeNotifier {
     final id = (roomState['id'] ?? roomState['roomId'] ?? '').toString();
     if (id.isEmpty || id == lastRoomId) return;
     lastRoomId = id;
-    await _prefs?.setString('last_room', id);
+    await _prefs?.setString(_lastRoomKey(_account.isNotEmpty ? _account : savedUsername), id);
     Log.i('room', 'remember last room = $id');
   }
 
@@ -2314,68 +3419,14 @@ class AppSession extends ChangeNotifier {
     if (lastRoomId.isEmpty) return;
     Log.i('room', 'clear last room = $lastRoomId');
     lastRoomId = '';
-    await _prefs?.remove('last_room');
+    await _prefs?.remove(_lastRoomKey(_account.isNotEmpty ? _account : savedUsername));
   }
 
-  /// 登录后回到上次的房间；失败就当没发生（房间可能已被删除）
-  /// 上次的房间已被删除时，挑一个能进的房间兜底。
-  ///
-  /// **必须优先正式房间，绝不能用临时房间。**
-  /// 服务端对临时房间的处理（index.js:4867 `deleteTemporaryRoomIfEmpty`）：
-  /// socket 一断线，10 秒宽限期（MEMBER_DISCONNECT_GRACE_MS）一过，
-  /// 服务端就把这个临时房间整个 dissolveRoom 删掉。手机切后台时安卓会
-  /// 冻结进程导致 socket 断开，所以用临时房间的人只要离开超过 10 秒，
-  /// 房间就没了——回来时 lastRoom 报「房间号不存在」，看起来就是掉登录。
-  ///
-  /// 临时房间天生是一次性的，不能当日常房间用。
+  /// 只恢复当前服务器与账号保存的房间，不从公开目录猜测私人房间。
   String pickFallbackRoom({String preferUsername = ''}) {
-    if (onlineRooms.isEmpty) return '';
-    String idOf(Map<String, dynamic> r) =>
-        (r['id'] ?? r['roomId'] ?? '').toString().toUpperCase();
-    String ownerOf(Map<String, dynamic> r) =>
-        (r['owner'] ?? r['ownerUsername'] ?? r['createdBy'] ?? '').toString();
-    bool isTemp(Map<String, dynamic> r) =>
-        r['temporary'] == true ||
-        (r['name'] ?? r['roomName'] ?? '').toString().contains('临时');
-    int usersOf(Map<String, dynamic> r) {
-      for (final k in ['userCount', 'memberCount', 'onlineCount', 'users']) {
-        final v = r[k];
-        if (v is num) return v.toInt();
-        if (v is List) return v.length;
-      }
-      return 0;
-    }
-
-    final formal = onlineRooms.where((r) => !isTemp(r)).toList();
-
-    // 1) 自己的正式房间
-    if (preferUsername.isNotEmpty) {
-      for (final r in formal) {
-        if (ownerOf(r).toLowerCase() == preferUsername.toLowerCase()) {
-          final id = idOf(r);
-          if (id.isNotEmpty) return id;
-        }
-      }
-    }
-    // 2) 有人的正式房间
-    for (final r in formal) {
-      if (usersOf(r) > 0) {
-        final id = idOf(r);
-        if (id.isNotEmpty) return id;
-      }
-    }
-    // 3) 系统候场室（正式房间）
-    for (final r in formal) {
-      final n = (r['name'] ?? r['roomName'] ?? '').toString();
-      if (n.contains('候场')) {
-        final id = idOf(r);
-        if (id.isNotEmpty) return id;
-      }
-    }
-    // 4) 任何正式房间
-    if (formal.isNotEmpty) return idOf(formal.first);
-    // 5) 实在没有正式房间才退回临时房间（会被删，但总比没有强）
-    return idOf(onlineRooms.first);
+    // Never auto-select a room from the directory, including private rooms.
+    return _prefs?.getString(_lastRoomKey(
+        preferUsername.isNotEmpty ? preferUsername : _account)) ?? '';
   }
 
   Future<void> resumeLastRoom() async {
@@ -2519,6 +3570,7 @@ class AppSession extends ChangeNotifier {
 
   /// 登录 OpenList。base 形如 https://dav.xxx.fnos.net
   Future<bool> quarkLogin({String? username, String? password}) async {
+    if (_localChatHistory) return false;
     quarkError = '';
     final base = quarkBase;
     if (base.isEmpty) {
@@ -2616,6 +3668,7 @@ class AppSession extends ChangeNotifier {
 
   /// 发起登录并取 token；失败返回 null
   Future<String?> quarkConnect(String base, String username, String password) async {
+    if (_localChatHistory) return null;
     Log.i('quark', 'login → base=$base user=$username');
     try {
       quarkDio?.close(force: true);
@@ -2707,6 +3760,7 @@ class AppSession extends ChangeNotifier {
   /// 从存储列表能拿到真实 mount_path，比「列根目录猜第一个文件夹」可靠——
   /// 根目录里的名字会被路径分隔符截断（`/https:/xxx` 显示成 `https:`）。
   Future<List<Map<String, dynamic>>> quarkStorages() async {
+    if (_localChatHistory) return [];
     final token = quarkToken;
     if (token == null || !_ensureQuarkDio()) return [];
     try {
@@ -2754,6 +3808,7 @@ class AppSession extends ChangeNotifier {
 
   Future<List<Map<String, dynamic>>> quarkList(String path,
       {int page = 1, int perPage = 200, bool retried = false}) async {
+    if (_localChatHistory) return [];
     final token = quarkToken;
     if (token == null || !_ensureQuarkDio()) {
       // 未在本地登录 OpenList 时，走 SyncWatch 服务端代查目录，
@@ -2830,6 +3885,7 @@ class AppSession extends ChangeNotifier {
 
   /// 取某个文件的直链（raw_url，通常指向夸克 CDN）
   Future<String> quarkRawUrl(String path, {bool retried = false}) async {
+    if (_localChatHistory) return '';
     final token = quarkToken;
     if (token == null || !_ensureQuarkDio()) {
       Log.i('quark', 'raw skip: token=${token != null} base=$quarkBase');
@@ -2966,17 +4022,15 @@ class AppSession extends ChangeNotifier {
     return resp;
   }
 
-  /// 房间设置：{ roomName, maxUsers, requireUploadApproval, allowGuests }
+  /// 房间设置：{ roomName, maxUsers, allowGuests }
   Future<Map<String, dynamic>> setRoom({
     required String roomName,
     required int maxUsers,
-    required bool requireUploadApproval,
     required bool allowGuests,
   }) async {
     final resp = await adminAction('set-room', {
       'roomName': roomName,
       'maxUsers': maxUsers,
-      'requireUploadApproval': requireUploadApproval,
       'allowGuests': allowGuests,
     });
     if (resp['success'] == true) {
@@ -2984,7 +4038,6 @@ class AppSession extends ChangeNotifier {
         ...roomState,
         'name': roomName,
         'maxUsers': maxUsers,
-        'requireUploadApproval': requireUploadApproval,
         'allowGuests': allowGuests,
       };
       notifyListeners();
@@ -3022,16 +4075,6 @@ class AppSession extends ChangeNotifier {
     });
   }
 
-  /// 上传审核：approve-upload / reject-upload { fileId }
-  Future<Map<String, dynamic>> reviewUpload(String fileId, {bool approve = true}) async {
-    final resp = await adminAction(
-      approve ? 'approve-upload' : 'reject-upload',
-      {'fileId': fileId},
-    );
-    await loadFiles();
-    return resp;
-  }
-
   /// 全局滚动公告：set-marquee-notice { enabled, text }
   Future<Map<String, dynamic>> setMarquee({
     required bool enabled,
@@ -3049,10 +4092,6 @@ class AppSession extends ChangeNotifier {
       adminAction('kick-user', {'username': username});
   Future<Map<String, dynamic>> banUser(String username) =>
       adminAction('ban-user', {'username': username});
-
-  /// 待审核文件（房主/管理员可见）
-  List<Map<String, dynamic>> get pendingFiles =>
-      files.where((f) => (f['status'] ?? '') == 'pending').toList();
 
   /// 观看历史（登录响应里的 resumeHistory）
   List<Map<String, dynamic>> history = [];
@@ -3119,6 +4158,13 @@ class AppSession extends ChangeNotifier {
 
   /// 当前房间是否处于「一起看直播」通道
   bool get isLivePlayback {
+    if (_localChatHistory) {
+      return !_joining && socket?.connected == true &&
+          identical(socket, _authenticatedRoomSocket) && socket?.id == _authenticatedSocketId &&
+          _activeRoom.isNotEmpty && roomGeneration != null &&
+          _roomId(roomState) == _activeRoom &&
+          (playback['fileId'] ?? '').toString().isNotEmpty && playback['isLive'] == true;
+    }
     final ru = (remotePlayback['url'] ?? '').toString();
     final rq = (remotePlayback['quarkPath'] ?? '').toString();
     final fid = (playback['fileId'] ?? '').toString();
@@ -3279,7 +4325,7 @@ class AppSession extends ChangeNotifier {
   void _emitForeground() {
     final s = socket;
     if (s == null || !s.connected) return;
-    s.emit('client-foreground', {'foreground': _foreground, 'inRoom': _inRoom});
+    _emitRoom('client-foreground', {'foreground': _foreground, 'inRoom': _inRoom});
   }
 
   /// 伴侣所在的房间 id（在线时有效）
@@ -3487,6 +4533,7 @@ class AppSession extends ChangeNotifier {
   ///
   /// 找到返回前缀（不含 [firstSeg]），找不到返回空串。
   Future<String> findMediaPrefix(String firstSeg) async {
+    if (_localChatHistory) return '';
     final root = quarkMountRoot.trim();
     final target = firstSeg.trim();
     if (root.isEmpty || target.isEmpty) return '';
@@ -3631,6 +4678,7 @@ class AppSession extends ChangeNotifier {
   /// 不纠正的话每次播放都报「取不到播放直链」。
   /// 探测失败不报错，只是不纠正（走原来的路径）。
   Future<void> probeQuarkMountRoot() async {
+    if (_localChatHistory) return;
     // 挂载点：优先恢复本地缓存，其次本地 storages，再次通过服务端 OpenList 根目录探测
     if (quarkMountRoot.isEmpty) {
       final savedRoot = _prefs?.getString('quark_mount_root') ?? '';
@@ -3718,6 +4766,7 @@ class AppSession extends ChangeNotifier {
     /// 红果的直链是 https 明文 mp4，属于 ①。
     String url = '',
   }) async {
+    if (_localChatHistory) return {'success': false, 'code': 'ROOM_SOURCE_REQUIRED'};
     // 播放前把路径纠正到真实挂载点，避免「取不到播放直链」。
     //
     // 2026-11-19 实测：片库路径 /动漫/xxx/01.mp4 缺了中间两级
@@ -4177,7 +5226,7 @@ class AppSession extends ChangeNotifier {
       episode: episode,
       remoteUrl: remoteUrl,
     );
-    socket?.emit('watch-progress', {
+    _emitRoom('watch-progress', {
       'fileId': fileId,
       'currentTime': currentTime.toDouble(),
       'duration': duration.toDouble(),
@@ -4506,99 +5555,16 @@ class AppSession extends ChangeNotifier {
     return out;
   }
 
-  /// 流式上传：SAF 选区拿不到真实 path 时（Android 11+ 常见），直接上传数据流
-  Future<Map<String, dynamic>> uploadStream(
-    Stream<List<int>> stream,
-    String filename, {
-    int? length,
-    void Function(int sent, int total)? onProgress,
-  }) async {
-    final d = dio;
-    if (d == null) return {'success': false, 'error': '还没有连上服务器'};
-    try {
-      final form = FormData();
-      form.files.add(MapEntry(
-        'file',
-        MultipartFile(stream, length ?? 0, filename: filename),
-      ));
-      final resp = await d.post(
-        '/api/upload',
-        data: form,
-        options: Options(
-          sendTimeout: const Duration(minutes: 10),
-          receiveTimeout: const Duration(minutes: 2),
-        ),
-        onSendProgress: onProgress,
-      );
-      final body = resp.data;
-      final map = body is Map ? _asMap(body) : <String, dynamic>{};
-      if (map['success'] == true) {
-        await loadFiles();
-      } else {
-        lastError = (map['error'] ?? '上传失败（HTTP ${resp.statusCode}）').toString();
-        notifyListeners();
-      }
-      return map;
-    } on DioException catch (e) {
-      final data = e.response?.data;
-      final msg = data is Map
-          ? (data['error'] ?? data['message'] ?? '上传失败')
-          : (e.message ?? '上传失败');
-      lastError = '${msg}${e.response?.statusCode != null ? '（HTTP ${e.response!.statusCode}）' : ''}';
-      notifyListeners();
-      return {'success': false, 'error': lastError};
-    }
-  }
-
-  /// 手机端上传媒体：POST /api/upload，multipart 字段名固定为 file
-  Future<Map<String, dynamic>> uploadFile(
-    String path, {
-    String? displayName,
-    void Function(int sent, int total)? onProgress,
-  }) async {
-    final d = dio;
-    if (d == null) return {'success': false, 'error': '还没有连上服务器'};
-    final name = (displayName ?? path.split(RegExp(r'[\\/]')).last);
-    try {
-      final form = FormData();
-      form.files.add(MapEntry(
-        'file',
-        await MultipartFile.fromFile(path, filename: name),
-      ));
-      final resp = await d.post(
-        '/api/upload',
-        data: form,
-        options: Options(
-          sendTimeout: const Duration(minutes: 10),
-          receiveTimeout: const Duration(minutes: 2),
-        ),
-        onSendProgress: onProgress,
-      );
-      final body = resp.data;
-      final map = body is Map ? _asMap(body) : <String, dynamic>{};
-      if (map['success'] == true) {
-        await loadFiles();
-      } else {
-        lastError = (map['error'] ?? '上传失败（HTTP ${resp.statusCode}）').toString();
-        notifyListeners();
-      }
-      return map;
-    } on DioException catch (e) {
-      final data = e.response?.data;
-      final msg = data is Map
-          ? (data['error'] ?? data['message'] ?? '上传失败')
-          : (e.message ?? '上传失败');
-      lastError = msg.toString();
-      notifyListeners();
-      return {'success': false, 'error': lastError};
-    }
-  }
-
   Future<Map<String, dynamic>> playbackCommand(
     String action, {
     double? currentTime,
     double? rate,
+    String? operationId,
+    String? startOperationId,
   }) async {
+    if (const {'rate-start', 'rate-end'}.contains(action) && !_roomEventEnvelope) {
+      return {'success': false, 'code': 'UNSUPPORTED_EVENT'};
+    }
     _lastLocalPlaybackCmdAt = DateTime.now();
     final act = action.toLowerCase();
     final nowMs = _lastLocalPlaybackCmdAt!.millisecondsSinceEpoch;
@@ -4639,6 +5605,8 @@ class AppSession extends ChangeNotifier {
 
     final resp = await _ack('playback-command', {
       'action': action,
+      if (_roomEventEnvelope) 'operationId': operationId ?? newOperationId(),
+      if (startOperationId != null) 'startOperationId': startOperationId,
       if (currentTime != null) 'currentTime': currentTime,
       if (rate != null) 'playbackRate': rate,
     });
@@ -4647,7 +5615,7 @@ class AppSession extends ChangeNotifier {
       if (afterRev != null) {
         playback = {...playback, 'revision': afterRev};
       }
-    } else if (resp['success'] == false) {
+    } else if (resp['success'] == false && resp['_stale'] != true) {
       playback = prevPlayback;
       lastError = (resp['error'] ?? resp['message'] ?? '操作失败').toString();
       notifyListeners();
@@ -4844,8 +5812,19 @@ class AppSession extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    final d = dio;
+    final logoutToken = kRemoteSmoke && baseUrl == kSmokeServerUrl ? sessionToken : null;
+    _transition++;
+    _joining = false;
+    _clearRoomSession(clearIdentity: true);
+    socket?.dispose();
+    socket = null;
+    _cookie = null;
+    if (kRemoteSmoke) await clearCredentials();
+    await _prefs?.remove('session_token');
     try {
-      await dio?.post('/api/logout');
+      await d?.post('/api/logout', options: logoutToken == null ? null :
+          Options(followRedirects: false, headers: {'Authorization': 'Bearer $logoutToken'}));
     } catch (_) {}
     me = {};
     roomState = {};
@@ -4864,11 +5843,25 @@ class AppSession extends ChangeNotifier {
           'Authorization': 'Bearer $sessionToken',
       };
 
+  bool _isServerMediaUrl(String url) {
+    final server = Uri.tryParse(baseUrl);
+    final target = Uri.tryParse(url);
+    return server != null && target != null && server.host.isNotEmpty &&
+        (server.scheme == 'http' || server.scheme == 'https') &&
+        target.scheme == server.scheme && target.host == server.host &&
+        target.port == server.port;
+  }
+
+  /// 本服媒体携带会话鉴权；第三方直链使用自己的签名和鉴权。
+  Map<String, String> mediaHeadersFor(String path) =>
+      _isServerMediaUrl(absoluteUrl(path)) ? mediaHeaders : const {};
+
   /// 给 video_player 用的完整地址：原生播放器带不了 Header，服务端支持
   /// /media、/compatible-media、/thumbnail 等路径用 ?syncwatch_token= 认证
   String mediaUrlWithToken(String path) {
     final u = absoluteUrl(path);
     if (u.isEmpty) return u;
+    if (!_isServerMediaUrl(u)) return u;
     final tok = sessionToken;
     if (tok == null || tok.isEmpty) return u;
     final sep = u.contains('?') ? '&' : '?';

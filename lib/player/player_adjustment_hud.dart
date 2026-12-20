@@ -121,7 +121,7 @@ class _PlayerAdjustmentHudState extends State<PlayerAdjustmentHud> {
             curve: Curves.easeOutBack,
             child: AppGlassPill(
               preset: AppGlassPreset.tinted,
-              tintColor: const Color(0xD814141A),
+              tintColor: const Color(0xFF14141A),
               padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 8),
               shadows: [
                 BoxShadow(
@@ -609,7 +609,7 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
             curve: Curves.easeOutBack,
             child: AppGlassPill(
               preset: AppGlassPreset.tinted,
-              tintColor: const Color(0xD814141A),
+              tintColor: const Color(0xFF14141A),
               padding: EdgeInsets.zero,
               shadows: [
                 BoxShadow(
@@ -814,7 +814,7 @@ class _PlayerSpeedHudState extends State<PlayerSpeedHud> {
             curve: Curves.easeOutCubic,
             child: AppGlassPill(
               preset: AppGlassPreset.tinted,
-              tintColor: const Color(0xD814141A),
+              tintColor: const Color(0xFF14141A),
               padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 10),
               shadows: [
                 BoxShadow(

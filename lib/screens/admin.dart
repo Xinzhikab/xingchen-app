@@ -5,7 +5,7 @@ import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
 
-/// 房间管理：房间设置 / 上传审核 / 全局公告 / 成员执法
+/// 房间管理：房间设置 / 全局公告 / 成员执法
 /// 只覆盖手机上真正常用的操作，其余管理项在网页端。
 class AdminScreen extends StatefulWidget {
   const AdminScreen({super.key});
@@ -22,7 +22,6 @@ class _AdminScreenState extends State<AdminScreen> {
   late final TextEditingController _entryNoticeText;
   late final TextEditingController _logQuickQuery;
   double _maxUsers = 8;
-  bool _requireApproval = false;
   bool _allowGuests = true;
   bool _marqueeOn = false;
   bool _saving = false;
@@ -41,7 +40,6 @@ class _AdminScreenState extends State<AdminScreen> {
       text: (rs['name'] ?? rs['roomName'] ?? '我的房间').toString(),
     );
     _maxUsers = (num.tryParse('${rs['maxUsers'] ?? 8}') ?? 8).toDouble();
-    _requireApproval = rs['requireUploadApproval'] == true;
     _allowGuests = rs['allowGuests'] != false;
     _marquee = TextEditingController();
     _roomPass = TextEditingController();
@@ -179,7 +177,6 @@ class _AdminScreenState extends State<AdminScreen> {
     final resp = await AppSession.I.setRoom(
       roomName: _name.text.trim().isEmpty ? '我的房间' : _name.text.trim(),
       maxUsers: _maxUsers.round(),
-      requireUploadApproval: _requireApproval,
       allowGuests: _allowGuests,
     );
     if (!mounted) return;
@@ -210,7 +207,6 @@ class _AdminScreenState extends State<AdminScreen> {
   @override
   Widget build(BuildContext context) {
     final s = AppSession.I;
-    final pending = s.pendingFiles;
     final me = (s.me['username'] ?? '').toString();
     final owner = (s.roomState['ownerUsername'] ?? '').toString();
     final others = s.memberRows.where((m) => (m['username'] ?? '') != me).toList();
@@ -275,12 +271,6 @@ class _AdminScreenState extends State<AdminScreen> {
                     activeColor: P.primary,
                     inactiveColor: P.track,
                     onChanged: (v) => setState(() => _maxUsers = v),
-                  ),
-                  _switchRow(
-                    '上传需要审核',
-                    '开启后上传的片要房主批准才能在片库出现',
-                    _requireApproval,
-                    (v) => setState(() => _requireApproval = v),
                   ),
                   _switchRow(
                     '允许游客进入',
@@ -410,51 +400,6 @@ class _AdminScreenState extends State<AdminScreen> {
                   ),
                 ],
               ),
-            ),
-
-            // ---- 上传审核 ----
-            _card(
-              title: '上传审核（${pending.length}）',
-              child: pending.isEmpty
-                  ? Text('没有待审核的文件', style: T2.caption)
-                  : Column(
-                      children: [
-                        for (final f in pending)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Text(
-                                    (f['originalName'] ?? '').toString(),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: t(13, w: FontWeight.w600, color: P.ink),
-                                  ),
-                                ),
-                                _miniBtn('批准', P.primary, () async {
-                                  final r = await s
-                                      .reviewUpload((f['id'] ?? '').toString());
-                                  if (!mounted) return;
-                                  setState(() => _msg = r['success'] == true
-                                      ? '已批准'
-                                      : '批准失败：${r['error'] ?? ''}');
-                                }),
-                                const SizedBox(width: 6),
-                                _miniBtn('拒绝', P.ink2, () async {
-                                  final r = await s.reviewUpload(
-                                      (f['id'] ?? '').toString(),
-                                      approve: false);
-                                  if (!mounted) return;
-                                  setState(() => _msg = r['success'] == true
-                                      ? '已拒绝'
-                                      : '拒绝失败：${r['error'] ?? ''}');
-                                }),
-                              ],
-                            ),
-                          ),
-                      ],
-                    ),
             ),
 
             // ---- 全局公告 ----

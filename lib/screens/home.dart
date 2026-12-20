@@ -3,15 +3,22 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../home_tab.dart';
+import '../log.dart';
 import '../library_meta.dart';
+import '../library_sources_session.dart';
 import '../player/video_call_overlay.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../update_service.dart';
 import '../voice.dart';
 import '../widgets.dart';
-import 'couple_stats.dart';
+import 'home_room_panel.dart';
+import 'home_playback_card.dart';
+import 'room_access_sheet.dart';
 import 'profile.dart';
+import 'notifications.dart';
+import 'quickwin_routes.dart';
+import 'site_notice.dart';
 import 'library.dart';
 import 'room.dart';
 import 'source.dart';
@@ -139,16 +146,26 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   int _tab = 0;
+  String? _librarySection;
   final Set<int> _visitedTabs = {0};
-  final _code = TextEditingController();
-  final _partnerInput = TextEditingController();
-  bool _binding = false;
 
-  /// 「提醒」按钮发送中（防重复点击）
-  bool _reminding = false;
 
   /// 顶部刷新中（防重复点击）
   bool _refreshing = false;
+  bool _reminding = false;
+
+  Future<void> _remindPartner() async {
+    if (_reminding) return;
+    setState(() => _reminding = true);
+    try {
+      final result = await AppSession.I.watchNotifyPartner(partner: AppSession.I.couplePartner);
+      if (mounted) showToast(context, result['success'] == true ? '提醒已发送' : '提醒未成功，请重试');
+    } catch (_) {
+      if (mounted) showToast(context, '提醒未成功，请重试');
+    } finally {
+      if (mounted) setState(() => _reminding = false);
+    }
+  }
 
   /// 顶部刷新：真的去服务端拉一次最新状态。
   ///
@@ -163,148 +180,6 @@ class _HomeScreenState extends State<HomeScreen> {
     setState(() => _refreshing = false);
     if (!ok) showToast(context, '刷新失败，检查网络');
   }
-
-  // ------------------------------------------------------------
-  //  伴侣 / 续播 辅助
-  // ------------------------------------------------------------
-
-  /// 把一条历史记录解析成「片库里的那一集」。
-  ///
-  /// 整个逻辑就一句话：**拿 fileId 去片库查，查到了就用片库的数据。**
-  /// 片库是唯一的权威来源——标题、海报、剧 id 全从那儿拿，
-  /// 历史记录只提供 fileId 和播放进度。
-  ///
-  /// 为什么不在上报时就把标题海报存进历史：
-  /// 那样同一部剧的数据会在服务端存 N 份，改一次片库就得全量刷新；
-  /// 而且旧版本存的是错的（拿目录当 seriesKey，同目录多部电影串在一起），
-  /// 想修就得写迁移。显示时现查，永远是最新最准的。
-  ///
-  /// 只考虑片库可解析的记录（夸克/红果）；房间本地文件一律跳过：
-  /// 它们的 fileId 是房间内 UUID，切到情侣房之后文件根本不在那儿。
-  /// 返回 null 表示这条记录不该出现在首页（本地文件、片库里没有）。
-  ResolvedHistoryHit? _resolveHistory(Map<String, dynamic> item) {
-    final fileId = (item['fileId'] ?? '').toString();
-    if (fileId.isEmpty) return null;
-
-    EpisodeMeta? ep;
-    if (fileId.startsWith('remote:')) {
-      // 夸克：fileId 就是 remote:<完整网盘路径>。
-      // 用 episodeByPlayPath 而不是 episodeByPath：播放路径比片库路径多一段
-      // OpenList 挂载点前缀（如「夸克自动转存测试/video」），直接查会 miss。
-      ep = LibraryStore.I.episodeByPlayPath(
-        fileId.substring('remote:'.length),
-        mediaPrefix: AppSession.I.quarkMediaPrefix,
-      );
-    } else if (fileId.startsWith('hongguo:')) {
-      // 红果：fileId 是 hongguo:<vid>，按 vid 反查属于哪一集。
-      // 走索引而不是双层循环：首页对每条历史都要查一次（最多 200 条），
-      // 双层遍历 2592 集就是几十万次比较。
-      ep = LibraryStore.I.episodeByVid(fileId.substring('hongguo:'.length));
-    }
-    // 兜底：若 fileId 是截断路径或 remote:<uuid>，尝试按服务端上报的 seriesKey + episode 反查片库
-    if (ep == null) {
-      final sk = (item['seriesKey'] ?? '').toString().trim();
-      final epNum = (item['episode'] as num?)?.toInt() ?? 0;
-      if (sk.isNotEmpty) {
-        final grp = LibraryStore.I.groups().where((g) => g.meta.id == sk);
-        if (grp.isNotEmpty) {
-          final eps = grp.first.episodes;
-          if (epNum > 0) {
-            ep = eps.where((e) => e.episode == epNum).firstOrNull;
-          }
-          ep ??= eps.isNotEmpty ? eps.first : null;
-        }
-      }
-    }
-    // 其他（房间本地上传的 UUID 文件）→ 片库里没有，不显示
-    if (ep == null) return null;
-
-    final series = LibraryStore.I.seriesById(ep.seriesId);
-    if (series == null) return null;
-    return (series: series, episode: ep);
-  }
-
-  /// 剧名。多集剧带集号，单集（电影）就是剧名本身。
-  String _displayTitle(ResolvedHistoryHit hit) {
-    final s = hit.series;
-    final ep = hit.episode;
-    // 「电影」= 这部剧在片库里总共只有 1 集。
-    //
-    // 以前判断是 `ep.episode <= 1`：任何剧的第 1 集都会被当成电影，
-    // 标题丢掉集号（「蜡笔小新」而不是「蜡笔小新 · 第1集 …」）。
-    // `s.id.endsWith('_${s.year}')` 也不可靠——id 形如「蜡笔小新_1992」，
-    // 带年份的剧全都会命中。
-    //
-    // 用 groups()（已缓存）而不是 episodesOf()：后者每次都遍历 2592 集再排序，
-    // 而这里只想知道「几集」。
-    final group = LibraryStore.I.groups().where((g) => g.meta.id == s.id);
-    final isMovie = group.isEmpty || group.first.episodes.length <= 1;
-    if (isMovie) return s.title;
-    // 集标题不可用时不要拼进剧名。
-    //
-    // 红果的分集 title 字段存的是 vid（一串 19 位数字，如
-    // 7675690121613560856），拼上去就成了
-    // 「搞笑疯人院：满级病友竟是大佬 · 第4集 7675690121613560856」。
-    // 纯数字（或长度像 id）的标题一律当没有标题处理。
-    final epTitle = ep.title.trim();
-    final titleUsable = epTitle.isNotEmpty &&
-        !RegExp(r'^\d+$').hasMatch(epTitle) &&
-        epTitle != ep.vid;
-    if (titleUsable) return '${s.title} · 第${ep.episode}集 $epTitle';
-    return '${s.title} · 第${ep.episode}集';
-  }
-
-  /// 续播目标：按最近观看时间倒序找最近一条未看完（ratio <= 0.95）的片库记录。
-  Map<String, dynamic>? _lastWatched(AppSession s) {
-    return pickContinueWatchingEntry(
-      s.history,
-      resolver: _resolveHistory,
-      displayTitle: _displayTitle,
-    );
-  }
-
-  /// 最近看的（按最后观看时间倒序，按剧去重，最多 10 部）
-  List<Map<String, dynamic>> _recentSeries(AppSession s) {
-    final sorted = s.history.reversed.toList()
-      ..sort((a, b) {
-        final ta =
-            parseHistoryTime(a['lastWatchTime'] ?? a['updatedAt'])
-                    ?.millisecondsSinceEpoch ??
-                0;
-        final tb =
-            parseHistoryTime(b['lastWatchTime'] ?? b['updatedAt'])
-                    ?.millisecondsSinceEpoch ??
-                0;
-        return tb.compareTo(ta);
-      });
-    final seen = <String>{};
-    final out = <Map<String, dynamic>>[];
-    for (final raw in sorted) {
-      final hit = _resolveHistory(raw);
-      if (hit == null) continue;
-      if (!seen.add(hit.series.id)) continue;
-      final resolved = resolveHistoryItem(raw);
-      out.add({
-        ...raw,
-        'title': resolved.title,
-        'seriesTitle': hit.series.title,
-        'episodeLabel': resolved.episodeLabel,
-        'sourceKind': resolved.sourceKind,
-        'sourceLabel': resolved.sourceLabel,
-        'progress': resolved.progress,
-        'duration': resolved.duration,
-        'ratio': resolved.ratio,
-        'isFinished': resolved.isFinished,
-        'timeLabel': resolved.timeLabel,
-        'posterUrl': hit.series.posterUrl,
-        'seriesKey': hit.series.id,
-      });
-      if (out.length >= 10) break;
-    }
-    return out;
-  }
-
-  String _fmtSec(double seconds) => _fmtContinueSec(seconds);
 
   /// 弹窗输入房间密码
   Future<String?> _promptRoomPassword(String roomId) async {
@@ -366,58 +241,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return AppSession.I.switchRoom(roomId, roomPassword: pwd);
   }
 
-  /// 进固定房：先确保房间存在，再切过去。
-  ///
-  /// 为什么不直接 switchRoom：第一次用时房间还没建，
-  /// ensureCoupleRoom 会创建并返回 id，之后就一直复用同一个。
-  Future<void> _openCoupleRoom() async {
-    if (_enteringRoom || _roomOpen) return;
-    _enteringRoom = true;
-    try {
-      final s = AppSession.I;
-      final curId = (s.roomState['id'] ?? '').toString().toUpperCase();
-      // 对方真在某个播放页里 → 优先去对方所在的房间
-      if (s.partnerOnline && s.partnerInRoom && s.partnerRoomId.isNotEmpty) {
-        final targetId = s.partnerRoomId.toUpperCase();
-        if (curId == targetId) {
-          _openRoom();
-          return;
-        }
-        final sw = await _switchRoomHandlingPassword(targetId);
-        if (!mounted) return;
-        if (sw['success'] == true) {
-          _openRoom();
-          return;
-        }
-      }
-      // 已经在固定房里 → 直接进房间页
-      if (curId.isNotEmpty && curId == s.coupleRoomId.toUpperCase()) {
-        _openRoom();
-        return;
-      }
-      final r = await s.ensureCoupleRoom();
-      if (!mounted) return;
-      if (r['success'] != true) {
-        showToast(context, (r['error'] ?? '进房间失败').toString());
-        return;
-      }
-      final roomId = (r['roomId'] ?? '').toString();
-      if (roomId.isEmpty) {
-        showToast(context, '房间号为空');
-        return;
-      }
-      final sw = await _switchRoomHandlingPassword(roomId);
-      if (!mounted) return;
-      if (sw['success'] != true) {
-        showToast(context, (sw['error'] ?? '切换房间失败').toString());
-        return;
-      }
-      _openRoom();
-    } finally {
-      _enteringRoom = false;
-    }
-  }
-
   /// 从历史续播：远端源交给房间页处理。
   Future<void> _resumeLast(Map<String, dynamic> item) async {
     if (_enteringRoom || _roomOpen) return;
@@ -433,43 +256,18 @@ class _HomeScreenState extends State<HomeScreen> {
       //
       // 以前这里一律切到情侣房，于是别的房间的历史记录点进去必然
       // 「这条记录缺少片源路径」——fileId 在那个房间里不存在。
-      final rawFileId = (item['fileId'] ?? '').toString();
-      final isCloudSource = rawFileId.startsWith('remote:') ||
-          rawFileId.startsWith('hongguo:') ||
-          (item['source'] ?? '').toString() == 'quark' ||
-          (item['source'] ?? '').toString() == 'hongguo';
       final want = (item['roomId'] ?? '').toString().toUpperCase();
       final curId = (s.roomState['id'] ?? '').toString().toUpperCase();
-      var inTargetRoom = false;
-      if (want.isNotEmpty) {
-        if (curId == want) {
-          inTargetRoom = true;
-        } else {
-          final sw = await _switchRoomHandlingPassword(want);
-          if (!mounted) return;
-          if (sw['success'] == true) {
-            inTargetRoom = true;
-          } else if (!isCloudSource) {
-            showToast(context, (sw['error'] ?? '切换房间失败').toString());
-            return;
-          }
-        }
-      }
-      if (!inTargetRoom &&
-          (curId.isEmpty || curId != s.coupleRoomId.toUpperCase())) {
-        final r = await s.ensureCoupleRoom();
+      if (want.isNotEmpty && curId != want) {
+        final result = await _switchRoomHandlingPassword(want);
         if (!mounted) return;
-        if (r['success'] == true) {
-          final roomId = (r['roomId'] ?? '').toString();
-          if (roomId.isNotEmpty) {
-            final sw = await _switchRoomHandlingPassword(roomId);
-            if (!mounted) return;
-            if (sw['success'] != true) {
-              showToast(context, (sw['error'] ?? '切换房间失败').toString());
-              return;
-            }
-          }
+        if (result['success'] != true) {
+          showToast(context, (result['error'] ?? '切换房间失败').toString());
+          return;
         }
+      } else if (curId.isEmpty) {
+        showToast(context, '请先选择房间再续播');
+        return;
       }
       if (!mounted || _roomOpen) return;
 
@@ -486,41 +284,6 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 和设置页的「观影提醒」不是同一件事：
   ///   · 那个是自动的（房间内看片满 3 分钟，服务端自己发）
   ///   · 这个是手动的，点一下立刻发
-  Future<void> _remindPartner(AppSession s, String who) async {
-    if (_reminding) return;
-    setState(() => _reminding = true);
-    final r = await AppSession.I.watchNotifyPartner(
-      partner: s.couplePartner,
-    );
-    if (!mounted) return;
-    setState(() => _reminding = false);
-    if (r['success'] == true) {
-      final to = (r['to'] ?? '').toString();
-      showToast(context, to.isEmpty ? '已提醒 $who' : '已提醒 $who（$to）');
-    } else {
-      showToast(context, (r['error'] ?? '提醒失败').toString());
-    }
-  }
-
-  /// 手动指定对方并立即绑定（无确认流程）
-  Future<void> _sendBindRequest() async {
-    final name = _partnerInput.text.trim();
-    if (name.isEmpty) {
-      showToast(context, '请输入对方用户名');
-      return;
-    }
-    setState(() => _binding = true);
-    final r = await AppSession.I.coupleBindDirect(name);
-    if (!mounted) return;
-    setState(() => _binding = false);
-    if (r['success'] == true) {
-      _partnerInput.clear();
-      showToast(context, (r['message'] ?? '已绑定').toString());
-    } else {
-      showToast(context, (r['error'] ?? '绑定失败').toString());
-    }
-  }
-
   /// 房间列表定时刷新：服务端虽然有 room-directory-updated 推送，
   /// 但只在特定条件下发给特定用户（房主/在房内/最近访问过），
   /// 而且客户端之前根本没监听这个事件。加个定时轮询兜底，
@@ -552,9 +315,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted) return;
       final s = AppSession.I;
       unawaited(s.loadOnlineRooms());
-      if (s.isForeground && s.connected && s.couplePartner.isNotEmpty) {
-        unawaited(s.refreshProfile());
-      }
+      unawaited(s.maintainConnection());
     });
   }
 
@@ -611,7 +372,6 @@ class _HomeScreenState extends State<HomeScreen> {
     UpdateService.I.removeListener(_onUpdateChanged);
     homeTabRequest.removeListener(_onHomeTabRequest);
     _roomsTimer?.cancel();
-    _code.dispose();
     super.dispose();
   }
 
@@ -646,8 +406,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final partnerLabel = s.partnerDisplayName.trim().isEmpty
         ? 'TA'
         : s.partnerDisplayName.trim();
-    return Scaffold(
-      backgroundColor: P.bg,
+    return AppStarfieldBackground(child: Scaffold(
+      backgroundColor: Colors.transparent,
       body: Stack(
         children: [
           SafeArea(
@@ -660,7 +420,7 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 _watchTab(s),
                 _visitedTabs.contains(1)
-                    ? const LibraryScreen()
+                    ? LibraryScreen(initialSection: _librarySection)
                     : const SizedBox.shrink(),
                 _visitedTabs.contains(2)
                     ? const SourceScreen()
@@ -672,6 +432,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         // 「我的」页点历史 → 复用首页同一套续播流程
                         // （切房间 → 写 homeResumeTarget → 开房间页）。
                         onResume: _resumeLast,
+                        onRoomManage: () => openRoomManagement(context),
+                        onFavorites: () => setState(() { _librarySection = 'favorites'; _tab = HomeTab.library; }),
                       )
                     : const SizedBox.shrink(),
               ],
@@ -684,7 +446,10 @@ class _HomeScreenState extends State<HomeScreen> {
             child: CapsuleTabBar(
               index: _tab,
               showProfileDot: UpdateService.I.hasUpdate,
-              onChanged: (i) => setState(() => _tab = i),
+              onChanged: (i) {
+                Log.event(Diag.tab, id: i);
+                setState(() { _tab = i; if (i != HomeTab.library) _librarySection = null; });
+              },
             ),
           ),
           if (!_roomOpen)
@@ -694,798 +459,132 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
         ],
       ),
-    );
+    ));
   }
 
 
   Widget _watchTab(AppSession s) {
-    // 还没绑定伴侣 → 手动指定页。
-    //
-    // 正常情况下服务端登录时会自动配对（autoPairCouple），走到这里
-    // 说明服务端上只有自己一个真实账号，或自动配对没成功。
-    // 让用户手动填对方用户名，填完立即绑定，没有确认环节。
-    if (s.couplePartner.isEmpty) {
-      return _bindPartnerView(s);
-    }
-    final recent = _recentSeries(s);
+    final couple = isCoupleHomeRoom(s.roomState);
     return RefreshIndicator(
-      color: P.primary,
       onRefresh: () => _refreshHome(s),
       child: ListView(
-        padding: EdgeInsets.fromLTRB(
-          P.pageH,
-          6,
-          P.pageH,
-          CapsuleTabBar.floatingBottomSpace(context),
-        ),
+        padding: EdgeInsets.fromLTRB(17, 0, 17,
+          CapsuleTabBar.floatingBottomSpace(context)),
         children: [
-          _header(s),
-          const SizedBox(height: 18),
-          _partnerStatusCard(s),
-          const SizedBox(height: 14),
-          _continueCard(s),
-          const SizedBox(height: 24),
-          if (recent.isNotEmpty) ...[
-            SectionHeader(
-              title: '最近看的',
-              trailing: '全部历史 ›',
-              onTrailing: () => Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => WatchHistoryScreen(onResume: _resumeLast),
-                ),
+          _roomSelector(s),
+          if (s.sessionExpired || s.serverDisconnected)
+            ListTile(
+              title: Text(s.sessionExpired ? '登录已失效' : '服务器已断开此设备的连接'),
+              subtitle: s.sessionExpired ? null : const Text('重新连接可能使其他设备下线。'),
+              trailing: TextButton(
+                onPressed: s.sessionExpired ? widget.onLogout : s.reconnectManually,
+                child: Text(s.sessionExpired ? '重新登录' : '重新连接'),
               ),
             ),
-            const SizedBox(height: 12),
-            _recentRow(s, recent),
-            const SizedBox(height: 24),
-          ],
-          _coupleSummary(s),
-        ],
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------
-  //  顶部：两人的名字
-  // ------------------------------------------------------------
-  Widget _header(AppSession s) {
-    final me = (s.me['displayName'] ?? s.me['username'] ?? '').toString();
-    final partner = s.partnerDisplayName;
-    // 两人 displayName 相同时（比如都叫 Xin），「Xin ♡ Xin」看不出谁是谁。
-    // 这种情况改用「你 ♡ 对方」，一眼就知道哪个是自己。
-    final sameName = partner.isNotEmpty && partner == me;
-    return Row(
-      children: [
-        Expanded(
-          child: partner.isEmpty
-              ? Text(
-                  me,
-                  style: t(22, w: FontWeight.w700, color: P.ink),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                )
-              : Text.rich(
-                  TextSpan(
-                    style: t(22, w: FontWeight.w700, color: P.ink),
-                    children: [
-                      TextSpan(text: sameName ? '你 ' : '$me '),
-                      TextSpan(
-                        text: '♡',
-                        style: TextStyle(color: P.primary),
-                      ),
-                      TextSpan(text: ' $partner'),
-                    ],
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-        ),
-        AppGlassButton(
-          onTap: _refreshing ? null : () => _refreshHome(s),
-          tooltip: '刷新状态',
-          size: 44,
-          child: _refreshing
-              ? SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: P.primary,
-                  ),
-                )
-              : Icon(Icons.refresh_rounded, size: 20, color: P.ink),
-        ),
-        const SizedBox(width: 8),
-        AppGlassButton(
-          onTap: widget.onLogout,
-          tooltip: '退出登录',
-          size: 44,
-          icon: Icons.logout_rounded,
-          iconSize: 20,
-        ),
-      ],
-    );
-  }
-
-  // ------------------------------------------------------------
-  //  伴侣状态卡：在线 / 离线
-  // ------------------------------------------------------------
-  Widget _partnerStatusCard(AppSession s) {
-    final online = s.partnerOnline;
-    final partner = s.partnerDisplayName;
-    // 对方和自己同名时，用「TA」代替，避免「Xin 在线了」分不清是谁在线
-    final me = (s.me['displayName'] ?? s.me['username'] ?? '').toString();
-    final who = partner == me ? 'TA' : partner;
-    // 对方真在播放页且同一房间 → 显示「就在房间里」；
-    // 否则如果在线只停在首页 → 显示「在线了」
-    final sameRoom = s.partnerRoomId.isNotEmpty &&
-        (s.roomState['id'] ?? '').toString().toUpperCase() ==
-            s.partnerRoomId.toUpperCase();
-    final inSameRoom = online &&
-        (s.hasPartnerInRoomFlag ? (s.partnerInRoom && sameRoom) : sameRoom);
-
-    final String title;
-    final String sub;
-    if (inSameRoom) {
-      title = '$who 就在房间里';
-      sub = '点一下进去一起看';
-    } else if (online) {
-      title = '$who 在线了';
-      sub = '随时可以开始';
-    } else {
-      title = '$who 还没上线';
-      sub = '先把片挑好，TA 一来就能开始';
-    }
-
-    // 离线时按钮改成「提醒」：点一下给 TA 发 QQ 邮件，不打开房间。
-    final offline = !online;
-    final buttonLabel = inSameRoom
-        ? '进入'
-        : (offline ? (_reminding ? '发送中…' : '提醒') : '一起看');
-    final cardBg = online ? P.primaryContainer : P.surface;
-    final titleColor = online ? P.onPrimaryContainer : P.ink;
-    final subColor = online
-        ? P.onPrimaryContainer.withValues(alpha: 0.78)
-        : P.ink2;
-
-    return AppSquircleCard(
-      radius: P.rCardLg,
-      elevated: true,
-      color: cardBg,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-      onTap: offline ? () => _remindPartner(s, who) : _openCoupleRoom,
-      child: Row(
-        children: [
-          Container(
-            width: 42,
-            height: 42,
-            decoration: ShapeDecoration(
-              shape: P.squircle(P.rBlock),
-              color: online ? P.primary : P.surfaceHigh,
-            ),
-            child: Icon(
-              online
-                  ? Icons.favorite_rounded
-                  : Icons.notifications_none_rounded,
-              size: 20,
-              color: online ? P.onPrimary : P.ink2,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: T2.titleMedium.copyWith(
-                      fontSize: 15.5,
-                      height: 1.25,
-                      color: titleColor,
-                    )),
-                const SizedBox(height: 3),
-                Text(sub,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: T2.labelMedium.copyWith(color: subColor)),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          if (online && s.couplePartner.isNotEmpty) ...[
-            AnimatedBuilder(
-              animation: VoiceService.I,
-              builder: (context, _) {
-                final v = VoiceService.I;
-                final inVideo = v.hasAnyVideo || v.videoInviteOutgoing;
-                return IconButton.filledTonal(
-                  onPressed: () async {
-                    if (inVideo) {
-                      await showVideoCallControlSheet(
-                        context,
-                        partnerUsername: s.couplePartner,
-                      );
-                      return;
-                    }
-                    await v.requestVideoCall(
-                      partnerUsername: s.couplePartner,
-                    );
-                    if (context.mounted && v.lastMessage.isNotEmpty) {
-                      showToast(context, v.lastMessage);
-                    }
-                  },
-                  tooltip: '前置视频通话',
-                  constraints:
-                      const BoxConstraints.tightFor(width: 36, height: 36),
-                  padding: EdgeInsets.zero,
-                  style: IconButton.styleFrom(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    backgroundColor: inVideo
-                        ? P.primary
-                        : P.onPrimaryContainer.withValues(alpha: 0.12),
-                    foregroundColor:
-                        inVideo ? P.onPrimary : P.onPrimaryContainer,
-                  ),
-                  icon: Icon(
-                    inVideo
-                        ? Icons.videocam_rounded
-                        : Icons.video_call_rounded,
-                    size: 19,
-                  ),
-                );
-              },
-            ),
-            const SizedBox(width: 6),
-          ],
-          if (online)
-            FilledButton(
-              onPressed: _openCoupleRoom,
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(0, 36),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 14, vertical: 8),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(P.rCta),
-                ),
-              ),
-              child: Text(buttonLabel),
+          const SizedBox(height: 4),
+          if (s.recoveringRoom)
+            AppSquircleCard(
+              padding: const EdgeInsets.all(18),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(s.connected ? '正在恢复原房间' : '连接中断，正在重连', style: T2.titleSmall),
+                const SizedBox(height: 12),
+                const LinearProgressIndicator(),
+                TextButton(onPressed: s.ensureConnected, child: const Text('立即重试')),
+              ]),
             )
-          else
-            FilledButton.tonal(
-              onPressed: _reminding ? null : () => _remindPartner(s, who),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(0, 36),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 14, vertical: 8),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(P.rCta),
-                ),
-              ),
-              child: Text(buttonLabel),
-            ),
-        ],
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------
-  //  续播卡：上次看到哪
-  // ------------------------------------------------------------
-  Widget _continueCard(AppSession s) {
-    final last = _lastWatched(s);
-    if (last == null) {
-      return AppSquircleCard(
-        radius: P.rCardLg,
-        elevated: true,
-        padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 20),
-        child: Column(
-          children: [
-            Container(
-              width: 52,
-              height: 52,
-              decoration: ShapeDecoration(
-                color: P.surfaceHigh,
-                shape: P.squircle(P.rBlock),
-              ),
-              child: Icon(Icons.movie_outlined, size: 24, color: P.primary),
-            ),
-            const SizedBox(height: 12),
-            Text('还没一起看过片', style: T2.titleSmall),
-            const SizedBox(height: 5),
-            Text('去片库挑一部，或者直接进房间', style: T2.caption),
+          else if (!s.serverDisconnected && !s.sessionExpired)
+          HomePlaybackCard(room: s.roomState, playback: s.playback,
+            library: s.sourceV2Enabled ? LibrarySourceHub.I : null,
+            files: s.files, onEnter: _openRoom,
+            onPick: () => setState(() => _tab = HomeTab.library),
+            onJoin: _showRoomSwitcher),
+          const SizedBox(height: 16),
+          if (couple && s.couplePartner.isNotEmpty &&
+              s.partnerRoomId.toUpperCase() == (s.roomState['id'] ?? '').toString().toUpperCase())
+            AppCoupleSurface(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12), child: Row(children: [
+              UserAvatar(displayName: s.partnerDisplayName, size: 35),
+              const SizedBox(width: 12),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(s.partnerDisplayName, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                Text(s.partnerOnline ? '对方在线' : '对方暂未在线', style: T2.caption),
+              ])),
+              Icon(Icons.favorite_outline, color: P.couple),
+              if (!s.partnerOnline)
+                TextButton(onPressed: _reminding ? null : _remindPartner,
+                  child: Text(_reminding ? '发送中…' : '提醒对方')),
+            ]))
+          else if (!s.recoveringRoom && !s.sessionExpired && !s.serverDisconnected)
+            HomeRoomPanel(room: s.roomState, members: s.users,
+              roomEventEnvelopeEnabled: s.roomEventEnvelopeEnabled,
+              showEnter: false, onEnter: s.roomState.isEmpty ? null : _openRoom),
+          if (couple && s.roomState.isNotEmpty) ...[
+            if (s.couplePartner.isNotEmpty && s.partnerRoomId.toUpperCase() == (s.roomState['id'] ?? '').toString().toUpperCase() &&
+                s.roomState['marqueeEnabled'] == true && (s.roomState['marqueeText'] ?? '').toString().isNotEmpty)
+              Padding(padding: const EdgeInsets.only(top: 12), child: AppSquircleCard(
+                padding: const EdgeInsets.all(14), child: Text(s.roomState['marqueeText'].toString(), maxLines: 3,
+                  overflow: TextOverflow.ellipsis, style: T2.caption))),
+            const SizedBox(height: 16),
+            Row(children: [Text('房间聊天', style: T2.titleSmall), const Spacer(),
+              TextButton(onPressed: _openRoom, child: const Text('去聊天 ›'))]),
+            AppSquircleCard(padding: const EdgeInsets.all(14),
+              child: Text('进入房间查看本机聊天', style: T2.caption)),
           ],
-        ),
-      );
-    }
-
-    final title = (last['title'] ?? '').toString();
-    final progress = _parseFiniteDouble(last['progress']).clamp(0.0, double.infinity).toDouble();
-    final duration = _parseFiniteDouble(last['duration']).clamp(0.0, double.infinity).toDouble();
-    final ratio = duration > 0 ? (progress / duration).clamp(0.0, 1.0) : 0.0;
-    final poster = (last['posterUrl'] ?? '').toString();
-    final metaLabel = formatContinueWatchingMeta(
-      progress: progress,
-      duration: duration,
-    );
-    return AppSquircleCard(
-      radius: P.rCardLg,
-      elevated: true,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-      onTap: () => _resumeLast(last),
-      child: Row(
-        children: [
-          ClipPath(
-            clipper: ShapeBorderClipper(shape: P.squircle(P.rTile)),
-            child: SizedBox(
-              width: 62,
-              height: 84,
-              child: NetPoster(
-                url: poster,
-                memCacheWidth: 200,
-                fallbackSize: 22,
-              ),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: P.primaryContainer,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text('继续看',
-                          style: T2.labelSmall
-                              .copyWith(color: P.onPrimaryContainer)),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        metaLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.right,
-                        style: T2.tabular(
-                            T2.labelSmall.copyWith(color: P.ink3)),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  title.isEmpty ? '上次看的片' : title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: T2.titleSmall.copyWith(height: 1.3),
-                ),
-                const SizedBox(height: 10),
-                // 用自绘进度条而不是 LinearProgressIndicator：
-                // 进度极小时（比如刚看 1 分钟、总长 97 分钟，ratio≈0.01）
-                // 4px 高度只能画出不到 1px 的圆点，看起来像没有进度。
-                // 这里给最小可见宽度 12px，并让圆点始终有圆角。
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(999),
-                  child: LayoutBuilder(
-                    builder: (ctx, box) {
-                      const minW = 12.0;
-                      final w = box.maxWidth;
-                      final filled = ratio <= 0 || w <= 0
-                          ? 0.0
-                          : (w * ratio).clamp(w < minW ? w : minW, w);
-                      return Stack(
-                        children: [
-                          Container(height: 5, color: P.surfaceHighest),
-                          Container(
-                            height: 5,
-                            width: filled,
-                            decoration: BoxDecoration(
-                              color: P.primary,
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 10),
-          Icon(Icons.play_circle_filled_rounded, size: 32, color: P.primary),
+          if (s.roomState.isNotEmpty &&
+              ((s.playback['fileId'] ?? '').toString().isNotEmpty ||
+                  s.playback['remote'] is Map && (s.playback['remote'] as Map).isNotEmpty)) ...[
+            const SizedBox(height: 14),
+            Wrap(spacing: 12, runSpacing: 8, children: [
+              OutlinedButton.icon(
+                onPressed: () => setState(() => _tab = HomeTab.library),
+                icon: const Icon(Icons.video_library_outlined),
+                label: const Text('去片库选片')),
+              TextButton.icon(onPressed: _openRoom,
+                icon: const Icon(Icons.chat_bubble_outline), label: const Text('房间聊天')),
+            ]),
+          ],
+          SiteNoticePanel(server: s.baseUrl, fetch: s.fetchPublicConfig,
+            liveNotice: s.siteNotice, liveMaintenance: s.maintenance),
         ],
       ),
     );
   }
 
-  // ------------------------------------------------------------
-  //  最近看的剧：MD3 海报进度卡 + 长按快捷管理
-  // ------------------------------------------------------------
-  Future<void> _showRecentItemMenu(Map<String, dynamic> item) async {
-    final title = (item['title'] ?? item['seriesTitle'] ?? '最近看的片').toString();
-    final act = await showModalBottomSheet<String>(
+  Widget _roomSelector(AppSession s) => SizedBox(height: 54, child: Row(children: [
+    Expanded(child: InkWell(onTap: s.recoveringRoom ? null : _showRoomSwitcher, child: Row(children: [
+      Flexible(child: Text(s.recoveringRoom ? '恢复连接中' : (s.roomState['name'] ?? s.roomState['id'] ?? '选择房间').toString(),
+        maxLines: 1, overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: P.ink))),
+      const SizedBox(width: 4), Icon(Icons.keyboard_arrow_down, size: 19, color: P.ink2),
+    ]))),
+    AppGlassButton(size: 38, icon: Icons.notifications_none_rounded, tooltip: '通知',
+      onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const NotificationsScreen()))),
+  ]));
+
+  Future<void> _showRoomSwitcher() async {
+    if (_enteringRoom) return;
+    final s = AppSession.I;
+    await showModalBottomSheet<bool>(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: BoxDecoration(
-          color: P.surface,
-          borderRadius:
-              const BorderRadius.vertical(top: Radius.circular(P.rSheet)),
-        ),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(height: 10),
-              Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: P.line,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: T2.titleSmall,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              ListTile(
-                leading: Icon(Icons.play_arrow_rounded, color: P.primary),
-                title: Text('继续观看', style: T2.bodyLarge),
-                onTap: () => Navigator.pop(ctx, 'play'),
-              ),
-              ListTile(
-                leading: Icon(Icons.delete_outline_rounded, color: P.danger),
-                title: Text('从历史记录中移除',
-                    style: T2.bodyLarge.copyWith(color: P.danger)),
-                onTap: () => Navigator.pop(ctx, 'remove'),
-              ),
-              const SizedBox(height: 10),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (!mounted || act == null) return;
-    if (act == 'play') {
-      await _resumeLast(item);
-    } else if (act == 'remove') {
-      final resp = await AppSession.I.deleteWatchHistory(items: [item]);
-      if (!mounted) return;
-      showToast(
-        context,
-        resp['success'] == true
-            ? '已从历史记录中移除'
-            : (resp['error'] ?? '移除失败').toString(),
-      );
-    }
-  }
-
-  Widget _recentRow(AppSession s, List<Map<String, dynamic>> list) {
-    return SizedBox(
-      height: 222,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: list.length,
-        separatorBuilder: (_, _) => const SizedBox(width: P.gapMd),
-        itemBuilder: (_, i) {
-          final item = list[i];
-          final poster = (item['posterUrl'] ?? '').toString();
-          final seriesTitle =
-              (item['seriesTitle'] ?? item['title'] ?? '').toString();
-          final epLabel = (item['episodeLabel'] ?? '').toString();
-          final srcLabel = (item['sourceLabel'] ?? '').toString();
-          final progress = (item['progress'] as num?)?.toDouble() ?? 0;
-          final duration = (item['duration'] as num?)?.toDouble() ?? 0;
-          final ratio = (item['ratio'] as num?)?.toDouble() ??
-              (duration > 0 ? (progress / duration).clamp(0.0, 1.0) : 0.0);
-          final isFinished = item['isFinished'] == true;
-          final timeLabel = (item['timeLabel'] ?? '').toString();
-
-          final statusBase = isFinished
-              ? '已看完'
-              : duration > 0
-                  ? '已看 ${(ratio * 100).round()}%'
-                  : _fmtSec(progress);
-          final subText = timeLabel.isNotEmpty
-              ? '$statusBase · $timeLabel'
-              : statusBase;
-
-          return SizedBox(
-            width: 120,
-            child: AppSquircleCard(
-              radius: P.rBlock,
-              onTap: () => _resumeLast(item),
-              onLongPress: () => _showRecentItemMenu(item),
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      width: 120,
-                      height: 152,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          NetPoster(
-                            url: poster,
-                            fallbackText: seriesTitle,
-                            memCacheWidth: 300,
-                          ),
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            height: 54,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(
-                                gradient: LinearGradient(
-                                  begin: Alignment.topCenter,
-                                  end: Alignment.bottomCenter,
-                                  colors: [
-                                    Colors.transparent,
-                                    Colors.black.withValues(alpha: 0.72),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (srcLabel.isNotEmpty && srcLabel != '房间')
-                            Positioned(
-                              top: 7,
-                              left: 7,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: Colors.black54,
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  srcLabel,
-                                  style: t(9.5,
-                                      w: FontWeight.w700,
-                                      color: Colors.white),
-                                ),
-                              ),
-                            ),
-                          if (epLabel.isNotEmpty || isFinished)
-                            Positioned(
-                              left: 8,
-                              right: 8,
-                              bottom: 8,
-                              child: Text(
-                                isFinished ? '已看完' : epLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: t(11,
-                                    w: FontWeight.w700, color: Colors.white),
-                              ),
-                            ),
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            child: LayoutBuilder(
-                              builder: (ctx, box) {
-                                final w = box.maxWidth;
-                                final filled = ratio <= 0
-                                    ? 0.0
-                                    : (w * ratio).clamp(10.0, w);
-                                return Stack(
-                                  children: [
-                                    Container(
-                                        height: 3.5, color: Colors.white24),
-                                    Container(
-                                      height: 3.5,
-                                      width: filled,
-                                      decoration: BoxDecoration(
-                                        color: P.primary,
-                                        borderRadius: const BorderRadius.only(
-                                          topRight: Radius.circular(999),
-                                          bottomRight: Radius.circular(999),
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                );
-                              },
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Text(
-                              seriesTitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: T2.titleSmall
-                                  .copyWith(fontSize: 13, height: 1.25),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              subText,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: T2.tabular(
-                                  T2.labelSmall.copyWith(color: P.ink3)),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
+      isScrollControlled: true,
+      builder: (_) => ListenableBuilder(listenable: s, builder: (_, _) => RoomAccessSheet(
+        rooms: s.onlineRooms,
+        scope: (s.baseUrl, s.me['username'], s.roomState['id'], s.roomGeneration),
+        isOwner: s.isRoomOwner,
+        supportsCodes: s.roomAccessEnabled,
+        onJoin: (input) async {
+          final code = input['inviteCode'] as String;
+          if (code.isNotEmpty) return s.joinRoomByCode(code);
+          return _switchRoomHandlingPassword(input['roomId'] as String);
         },
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------
-  //  底部：累计统计（点击进「我们的记录」）
-  // ------------------------------------------------------------
-  Widget _coupleSummary(AppSession s) {
-    final cs = s.coupleStats;
-    final sec = (cs['togetherSeconds'] as num?)?.toInt() ?? 0;
-    final eps = (cs['episodesTogether'] as num?)?.toInt() ?? 0;
-    final h = sec ~/ 3600;
-    final m = (sec % 3600) ~/ 60;
-    final durationText = sec <= 0
-        ? '还没开始'
-        : (h > 0 ? '$h 小时 $m 分' : '$m 分钟');
-
-    return AppSquircleCard(
-      radius: P.rCardLg,
-      elevated: true,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => const CoupleStatsScreen()),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 44,
-            height: 44,
-            decoration: ShapeDecoration(
-              color: P.surfaceHigh,
-              shape: P.squircle(P.rBlock),
-            ),
-            child: Center(
-              child: Icon(Icons.favorite_rounded, size: 20, color: P.primary),
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('一起看了 $durationText',
-                    style: T2.tabular(T2.titleSmall)),
-                const SizedBox(height: 3),
-                Text(eps > 0 ? '$eps 集 · 查看全部记录' : '查看全部记录',
-                    style:
-                        T2.tabular(T2.labelSmall.copyWith(color: P.ink3))),
-              ],
-            ),
-          ),
-          Icon(Icons.chevron_right_rounded, size: 20, color: P.ink3),
-        ],
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------
-  //  未绑定：引导页
-  // ------------------------------------------------------------
-  Widget _bindPartnerView(AppSession s) {
-    return ListView(
-      padding: EdgeInsets.fromLTRB(
-        P.pageH,
-        6,
-        P.pageH,
-        CapsuleTabBar.floatingBottomSpace(context),
-      ),
-      children: [
-        _header(s),
-        const SizedBox(height: 40),
-        AppSquircleCard(
-          radius: P.rCardLg,
-          elevated: true,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-          child: Column(
-            children: [
-              Container(
-                width: 64,
-                height: 64,
-                decoration: ShapeDecoration(
-                  color: P.surfaceHigh,
-                  shape: P.squircle(P.rBlock),
-                ),
-                child: Center(
-                  child: Icon(Icons.favorite_rounded,
-                      size: 30, color: P.primary),
-                ),
-              ),
-              const SizedBox(height: 18),
-              Text('先找到 TA',
-                  style: T2.titleLarge.copyWith(color: P.ink)),
-              const SizedBox(height: 8),
-              Text(
-                '输入对方的用户名，填完立即绑定。\n绑定后首页会显示 TA 在不在线。',
-                textAlign: TextAlign.center,
-                style: T2.bodyMedium.copyWith(color: P.ink2, height: 1.6),
-              ),
-              const SizedBox(height: 22),
-              TextField(
-                controller: _partnerInput,
-                style: T2.bodyLarge,
-                cursorColor: P.primary,
-                decoration: InputDecoration(
-                  hintText: '对方用户名',
-                  hintStyle: T2.bodyLarge.copyWith(color: P.ink3),
-                  filled: true,
-                  fillColor: P.surfaceHighest,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(P.rField),
-                    borderSide: BorderSide.none,
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(P.rField),
-                    borderSide: BorderSide.none,
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(P.rField),
-                    borderSide: BorderSide(color: P.primary, width: 2),
-                  ),
-                ),
-                onSubmitted: (_) => _sendBindRequest(),
-              ),
-              const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: PillButton(
-                  label: '绑定',
-                  height: 50,
-                  fontSize: 15.5,
-                  loading: _binding,
-                  onTap: _binding ? null : _sendBindRequest,
-                ),
-              ),
-            ],
-          ),
+        onCreate: (input) => s.createRoom(
+          roomName: input['roomName'] as String,
+          roomType: input['roomType'] as String,
+          inviteCode: input['inviteCode'] as String,
         ),
-      ],
+        onShare: (_) => s.shareRoom(),
+        onManage: canManageCurrentRoom(s) ? () { Navigator.of(context).pop(); openRoomManagement(context); } : null,
+      )),
     );
+    if (mounted) setState(() {});
   }
-
-
 }

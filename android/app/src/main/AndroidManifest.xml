@@ -27,7 +27,8 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
-        android:label="星辰"
+        android:label="${appLabel}"
+        android:allowBackup="${appAllowBackup}"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true"
@@ -52,6 +53,11 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <service
+            android:name=".RoomConnectionService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="shortService" />
         <service
             android:name=".MediaPlaybackService"
             android:exported="false"

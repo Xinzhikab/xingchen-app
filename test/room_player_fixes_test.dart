@@ -2,8 +2,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:prism_ui/liquid_glass.dart' as prism;
+import 'package:prism_ui/measure.dart' as prism;
+import 'package:prism_ui/theme_data.dart' as prism;
+import 'package:sw_app/theme.dart';
+import 'package:sw_app/widgets.dart';
 
 import 'package:sw_app/player/video_scale_mode.dart';
+import 'package:sw_app/player/player_seek_button.dart';
 import 'package:sw_app/screens/player/player_page.dart';
 import 'package:sw_app/screens/room.dart';
 
@@ -414,6 +420,13 @@ void main() {
     PlayerPage buildPlayer({
       required bool fullscreen,
       required VoidCallback onDanmakuSend,
+      String? errorText,
+      VoidCallback? onSync,
+      VoidCallback? pausedPlay,
+      VoidCallback? changeDecoder,
+      VoidCallback? onSeekBackward,
+      VoidCallback? onSeekForward,
+      bool isLive = false,
     }) {
       return PlayerPage(
         controller: null,
@@ -421,7 +434,9 @@ void main() {
         initialized: false,
         height: 420,
         fullscreen: fullscreen,
-        playing: true,
+        isLive: isLive,
+        playing: pausedPlay == null,
+        roomPaused: pausedPlay != null,
         controlsVisible: true,
         buffering: false,
         locked: false,
@@ -442,10 +457,10 @@ void main() {
         onDoubleTap: () {},
         onLongPressStart: () {},
         onLongPressEnd: () {},
-        onPlayPause: () {},
+        onPlayPause: pausedPlay ?? () {},
         onNext: () {},
-        onSeekBackward: () {},
-        onSeekForward: () {},
+        onSeekBackward: onSeekBackward ?? () {},
+        onSeekForward: onSeekForward ?? () {},
         onToggleFullscreen: () {},
         onToggleLock: () {},
         onToggleMute: () {},
@@ -456,7 +471,9 @@ void main() {
         onDanmakuSettings: () {},
         onDanmakuSend: onDanmakuSend,
         onBack: () {},
-        onSync: () {},
+        errorText: errorText,
+        onSync: onSync ?? () {},
+        onChangeDecoder: changeDecoder,
         onChat: () {},
         onSettings: () {},
         onPiP: () {},
@@ -465,6 +482,146 @@ void main() {
         onSubtitle: () {},
         onInfo: () {},
       );
+    }
+
+    test('Android direct playback attaches GPU early and supports software decoding', () {
+      final compatible = roomVideoConfiguration('mediacodec-copy');
+      expect(compatible.vo, 'gpu');
+      expect(compatible.androidAttachSurfaceAfterVideoParameters, isFalse);
+      expect(compatible.hwdec, 'mediacodec-copy');
+      final software = roomVideoConfiguration('no');
+      expect(software.hwdec, 'no');
+      expect(software.enableHardwareAcceleration, isFalse);
+      expect(roomVideoConfiguration(null).hwdec, 'mediacodec');
+    });
+
+    testWidgets('switch decoder from playback tools only on explicit tap', (tester) async {
+      var taps = 0;
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: buildPlayer(
+        fullscreen: false, onDanmakuSend: () {}, changeDecoder: () => taps++,
+      ))));
+      await tester.tap(find.byTooltip('播放工具'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(taps, 0);
+      await tester.tap(find.text('黑屏时切换软解'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(taps, 1);
+    });
+
+    testWidgets('paused room has a visible play action instead of an endless spinner', (tester) async {
+      var taps = 0;
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: buildPlayer(
+        fullscreen: false, onDanmakuSend: () {}, pausedPlay: () => taps++,
+      ))));
+      expect(find.text('加载视频…'), findsNothing);
+      await tester.tap(find.byTooltip('播放房间视频'));
+      expect(taps, 1);
+    });
+
+    testWidgets('网盘播放失败时小屏可直接重试，隐藏加载提示', (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      var retries = 0;
+      const message = '服务器尚未配置网盘播放，请联系管理员';
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 320, height: 180,
+            child: buildPlayer(
+              fullscreen: false,
+              onDanmakuSend: () {},
+              errorText: message,
+              onSync: () => retries++,
+            ),
+          ),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text(message), findsOneWidget);
+      expect(find.textContaining('加载视频'), findsNothing);
+      await tester.tap(find.text('重试'));
+      expect(retries, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    for (final mode in [0, 1, 2]) {
+      for (final size in [const Size(320, 700), const Size(781, 360)]) {
+        testWidgets(
+          'uninitialized fullscreen glass mode $mode at $size keeps input interactive and seeking hidden',
+          (tester) async {
+            tester.view.physicalSize = size;
+            tester.view.devicePixelRatio = 1;
+            addTearDown(tester.view.reset);
+            var sent = 0;
+            var backward = 0;
+            var forward = 0;
+            await tester.pumpWidget(
+              MaterialApp(
+                builder: (context, child) => prism.Theme(
+                  data: buildPrismTheme(dark: false),
+                  child: Builder(
+                    builder: (context) => prism.MeasureScope(
+                      measure: prism.Measure.of(context, 1),
+                      child: prism.LiquidGlassScope(
+                        enabled: mode > 0,
+                        quality: mode == 2
+                            ? prism.LiquidGlassQuality.ultra
+                            : prism.LiquidGlassQuality.standard,
+                        child: prism.LiquidGlassHost(
+                          enabled: mode > 0,
+                          child: child!,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                home: Scaffold(
+                  body: buildPlayer(
+                    fullscreen: true,
+                    onDanmakuSend: () => sent++,
+                    onSeekBackward: () => backward++,
+                    onSeekForward: () => forward++,
+                  ),
+                ),
+              ),
+            );
+            await tester.pump(const Duration(milliseconds: 350));
+            final input = find.text('发条弹幕一起聊…');
+            final surface = find
+                .ancestor(of: input, matching: find.byType(AppGlassSurface))
+                .first;
+            final inputGlass = find.descendant(
+              of: surface,
+              matching: find.byType(prism.LiquidGlass),
+            );
+            expect(inputGlass, mode == 0 ? findsNothing : findsOneWidget);
+            expect(
+              prism.Theme.of(tester.element(surface)).colorScheme.brightness,
+              Brightness.dark,
+            );
+            if (mode > 0) {
+              expect(
+                tester
+                    .widget<prism.LiquidGlass>(inputGlass)
+                    .style
+                    .tint
+                    .computeLuminance(),
+                lessThan(0.1),
+              );
+            }
+            expect(tester.getRect(input).width, greaterThan(90));
+            await tester.tap(input);
+            expect(sent, 1);
+            // Uninitialized media keeps the existing seek visibility guard.
+            expect(find.byType(PlayerSeekButton), findsNothing);
+            expect([backward, forward], [0, 0]);
+            expect(tester.takeException(), isNull);
+          },
+        );
+      }
     }
 
     test('usesPortraitFullscreenLayout distinguishes portrait vs landscape fullscreen', () {

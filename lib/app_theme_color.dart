@@ -2,6 +2,31 @@ import 'package:flutter/material.dart';
 import 'package:prism_ui/color.dart' as prism;
 import 'package:prism_ui/liquid_glass.dart' as prism;
 
+enum FestivalPalette {
+  off('跟随基础色', null),
+  spring('新春红', Color(0xffb93045)),
+  winter('冬夜蓝', Color(0xff375fc4));
+
+  const FestivalPalette(this.label, this.seed);
+  final String label;
+  final Color? seed;
+}
+
+enum AppCoupleAccentMode {
+  none,
+  accents,
+  expanded;
+
+  String get label => switch (this) {
+    none => '关闭',
+    accents => '点缀',
+    expanded => '扩展',
+  };
+
+  static AppCoupleAccentMode fromName(String? value) =>
+      values.where((mode) => mode.name == value).firstOrNull ?? accents;
+}
+
 /// 液态玻璃渲染档位（对齐 FlClash / prism_ui 规范，默认 standard）
 enum AppLiquidGlassMode {
   none,
@@ -32,21 +57,21 @@ enum AppLiquidGlassMode {
 
 /// 全局外观状态底盘：
 ///
-/// - 8 个 iOS 系统种子色（按 macOS 强调色顺序），默认保留星辰粉 `#FF2D55`（索引 2）
+/// - 8 个系统种子色，默认蓝色，已保存的主题选择继续沿用
 /// - 托管 `colorStyle`（默认 vivid）、`pureBlack`（默认关）、`liquidGlassMode`（默认 standard）、`nightMode`
 /// - 任何外观项变化都会递增 `revision`（夜间模式同时递增 `nightRevision` 兼容既有监听）
 /// - 保留深色观影色板（`bg` / `card` / `line` / `text2` 等）供播放页 `D.*` 使用
 class AppThemeColor {
   AppThemeColor._();
 
-  /// 默认种子色索引：索引 2（星辰粉 `#FF2D55`）
-  static const int defaultIndex = 2;
+  /// 一期默认蓝色强调；暖粉通过情侣语义色小面积使用。
+  static const int defaultIndex = 0;
 
   /// 8 个 iOS 系统种子色（按 macOS 强调色顺序）
   static const List<Color> palette = [
     Color(0xFF007AFF), // 蓝
     Color(0xFFCB30E0), // 紫
-    Color(0xFFFF2D55), // 粉（默认选中）
+    Color(0xFFFF2D55), // 粉
     Color(0xFFFF383C), // 红
     Color(0xFFFF8D28), // 橙
     Color(0xFFFFCC00), // 黄
@@ -70,11 +95,19 @@ class AppThemeColor {
   /// 0蓝→0、1紫→1、2绿→6、3橙→4、4玫红→2、5青→0、6靛蓝→0、7红→3、8黄→5、9天青→0
   static const List<int> legacyPaletteMap = [0, 1, 6, 4, 2, 0, 0, 3, 5, 0];
 
-  static Color _primary = palette[defaultIndex];
+  static FestivalPalette _festival = FestivalPalette.off;
+  static FestivalPalette get festival => _festival;
+  static Color get _primary => _festival.seed ?? palette[_index];
+  static void setFestival(FestivalPalette value) {
+    if (_festival == value) return;
+    _festival = value;
+    _bumpRevision();
+  }
   static int _index = defaultIndex;
   static prism.ColorStyle _colorStyle = prism.ColorStyle.vivid;
   static bool _pureBlack = false;
   static AppLiquidGlassMode _liquidGlassMode = AppLiquidGlassMode.standard;
+  static AppCoupleAccentMode _coupleAccentMode = AppCoupleAccentMode.accents;
 
   /// 外观综合变更信号：主题色 / 配色风格 / 纯黑模式 / 液态玻璃档位变化均递增触发整树刷新
   static final ValueNotifier<int> revision = ValueNotifier<int>(0);
@@ -90,6 +123,13 @@ class AppThemeColor {
   static prism.ColorStyle get colorStyle => _colorStyle;
   static bool get pureBlack => _pureBlack;
   static AppLiquidGlassMode get liquidGlassMode => _liquidGlassMode;
+  static AppCoupleAccentMode get coupleAccentMode => _coupleAccentMode;
+
+  static void setCoupleAccentMode(AppCoupleAccentMode mode) {
+    if (_coupleAccentMode == mode) return;
+    _coupleAccentMode = mode;
+    _bumpRevision();
+  }
   static bool get liquidGlassEnabled => _liquidGlassMode.enabled;
   static prism.LiquidGlassQuality? get liquidGlassQuality =>
       _liquidGlassMode.quality;
@@ -118,7 +158,6 @@ class AppThemeColor {
   static void select(int i) {
     if (i < 0 || i >= palette.length) return;
     _index = i;
-    _primary = palette[i];
     _bumpRevision();
   }
 

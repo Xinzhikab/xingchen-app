@@ -5,13 +5,60 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'smoke_config.dart';
+
+enum Diag {
+  boot,
+  version,
+  lifecycle,
+  tab,
+  flutterError,
+  uncaughtError,
+  connected,
+  disconnected,
+  connectError,
+  authError,
+  restoring,
+  probeTimeout,
+  socketError,
+  roomClear,
+  roomReady,
+  roomRequest,
+  roomResponse,
+  request,
+  response,
+  sourceOpen,
+  sourceBack,
+  sourceRefresh,
+  sourceDiscarded,
+  sourceReady,
+  sourceError,
+  resolveRetry,
+  playerCopy,
+  playerSoftware,
+  playerFirstFrame,
+  playerProgress,
+  bufferStart,
+  bufferEnd,
+  playerSyncSeek,
+  playerClockPastEnd,
+  playerStallRetry,
+  playerRangeStart,
+  playerRangeFallback,
+  playerPaused,
+  playerWaiting,
+  playerOpen,
+  playerReady,
+  playerError,
+  playerTimeout,
+}
+
 /// 落盘诊断日志：同时写 logcat 和文件，支持冷启动自动轮转 `sw.prev.log`
 /// （保留上一次会话防止闪退丢日志）、4MB 上限裁剪与 gzip 压缩上传。
 ///
-/// 文件位置（应用外部私有目录，adb 可直接读）：
-///   /sdcard/Android/data/top.syncwe.sw_app/files/sw.log
-///   /sdcard/Android/data/top.syncwe.sw_app/files/sw.prev.log
-/// 读不到时退回内部目录，可用 `adb shell run-as top.syncwe.sw_app cat files/sw.log`
+/// 小测只写结构化事件，禁用上传。ADB 可读取应用外部目录
+/// /sdcard/Android/data/top.syncwe.sw_app.smoke/files/ 下的两个文件。
+/// 若使用内部目录，可在设置页手动复制。
 class Log {
   static const int maxFileBytes = 4 * 1024 * 1024;
   static const int _trimKeepBytes = 2 * 1024 * 1024;
@@ -21,16 +68,219 @@ class Log {
   static String path = '';
   static String prevPath = '';
   static int _approxBytes = 0;
+  static Future<void> _writes = Future.value();
+  static final _pending = StringBuffer();
 
-  static Future<void> init() async {
+  static const _actions = {
+    'user-login',
+    'guest-login',
+    'room-switch',
+    'room-create',
+    'couple-room-ensure',
+    'session-resume',
+    'metadata',
+    'library',
+    'resolve-version',
+    'playlists',
+    'tmdb-key',
+    'kazumi-plus',
+    'room-drive',
+    'providers',
+    'configure',
+    'browse',
+    'catalog',
+    'content',
+    'import',
+    'probe',
+    'list',
+    'resolve',
+  };
+  static const _ops = {
+    'drive',
+    'rules',
+    'live',
+    'apps',
+    'start',
+    'confirm',
+    'list',
+    'cancel',
+    'browse',
+    'save',
+    'unbind',
+    'scan',
+    'report',
+    'page',
+    'stage',
+    'commit',
+    'abort',
+    'missing',
+    'metadata',
+    'ruleSearch',
+    'ruleSave',
+    'ruleDelete',
+    'ruleToggle',
+    'ruleAttach',
+    'ruleAttachBatch',
+    'hidden',
+    'workRemove',
+    'workRestore',
+    'workSearch',
+    'tune',
+    'read',
+    'write',
+    'clear',
+    'query',
+    'search',
+    'detail',
+    'state',
+    'favorite',
+    'resumed',
+    'paused',
+    'inactive',
+    'detached',
+  };
+  static const _codes = {
+    'OK',
+    'FAILED',
+    'TIMEOUT',
+    'SESSION_EXPIRED',
+    'FORBIDDEN',
+    'STALE_REQUEST',
+    'STALE_SOURCE',
+    'UNAUTHORIZED',
+    'NOT_FOUND',
+    'SOURCE_NOT_CONFIGURED',
+    'SOURCE_UPSTREAM_FAILED',
+    'SOURCE_CREDENTIALS_REQUIRED',
+    'INVALID_INPUT',
+    'INVALID_RESPONSE',
+    'BUSY',
+    'LIMIT_REACHED',
+    'DUPLICATE_NAME',
+    'TMDB_NETWORK',
+    'TMDB_CREDENTIALS',
+    'TMDB_LIMITED',
+    'TMDB_INVALID',
+    'TMDB_BUSY',
+    'TMDB_MISSING',
+    'TMDB_ACCESS_DENIED',
+    'QUARK_DEVICE_LIMIT',
+    'OPENLIST_NOT_CONFIGURED',
+    'OPENLIST_SIGNING_NOT_CONFIGURED',
+    'OPENLIST_PLAYBACK_NOT_CONFIGURED',
+    'OPENLIST_DIRECT_UNVERIFIED',
+    'OPENLIST_MEDIA_UNSUPPORTED',
+    'OPENLIST_SIGN_INVALID',
+    'OPENLIST_SIGN_EXPIRED',
+    'QR_UNAVAILABLE',
+    'DIRECT_PLAYBACK_UNAVAILABLE',
+    'STALE_SELECTION',
+    'REVISION_CONFLICT',
+    'connectionTimeout',
+    'sendTimeout',
+    'receiveTimeout',
+    'badCertificate',
+    'badResponse',
+    'cancel',
+    'connectionError',
+    'unknown',
+    'transport close',
+    'transport error',
+    'ping timeout',
+    'io server disconnect',
+    'io client disconnect',
+  };
+  static final _lastEvent = <Diag, (DateTime, int?)>{};
+  static int _sequence = 0;
+  static int nextId() => ++_sequence;
+
+  // 小测只收固定字段，禁止将原始请求、异常文本、媒体和账号信息写到文件或 logcat。
+  static void event(
+    Diag kind, {
+    int? id,
+    String? action,
+    Object? op,
+    Object? code,
+    int? status,
+    int? ms,
+    int? drives,
+    int? rules,
+    Object? error,
+    StackTrace? stack,
+    String? version,
+    int? build,
+  }) {
+    if (!kSmokeBuild) return;
+    final now = DateTime.now();
+    if (kind == Diag.playerError ||
+        kind == Diag.connectError ||
+        kind == Diag.socketError ||
+        kind == Diag.flutterError) {
+      final last = _lastEvent[kind];
+      if (last != null &&
+          last.$2 == id &&
+          now.difference(last.$1).inMilliseconds < 1500) {
+        return;
+      }
+      _lastEvent[kind] = (now, id);
+    }
+    final line = [
+      now.toIso8601String(),
+      '[XC]',
+      kind.name,
+      if (version != null && RegExp(r'^\d+\.\d+\.\d+$').hasMatch(version))
+        'version=$version',
+      if (build != null) 'build=$build',
+      if (id != null) 'id=$id',
+      if (action != null)
+        'action=${_actions.contains(action) ? action : "other"}',
+      if (op is String) 'op=${_ops.contains(op) ? op : "other"}',
+      if (code is String && code.isNotEmpty)
+        'code=${_codes.contains(code) ? code : "other"}',
+      if (status != null) 'status=$status',
+      if (ms != null) 'ms=$ms',
+      if (drives != null) 'drives=$drives',
+      if (rules != null) 'rules=$rules',
+      if (error != null) 'error=${error.runtimeType}',
+      if (stack != null)
+        ...RegExp(
+          r'package:sw_app/[\w/]+\.dart:\d+:\d+|_kDartIsolateSnapshotInstructions\+0x[0-9a-f]+',
+        ).allMatches(stack.toString()).take(4).map((m) => m[0]!),
+    ].join(' ');
+    debugPrint(line);
+    final file = _file;
+    if (file == null || _pending.length >= 65536) return;
+    final scheduled = _pending.isNotEmpty;
+    _pending.writeln(line);
+    if (scheduled) return;
+    // 合并同一轮事件，串行异步写入，避免扫描、并发请求时阻塞界面。
+    _writes = _writes.then((_) async {
+      final chunk = _pending.toString();
+      _pending.clear();
+      try {
+        await file.writeAsString(chunk, mode: FileMode.append, flush: true);
+        _approxBytes += utf8.encode(chunk).length;
+        if (_approxBytes >= maxFileBytes) _trimCurrentFile(file);
+      } catch (_) {
+        debugPrint('[XC] log write failed');
+      }
+    });
+  }
+
+  static Future<void> init({Directory? directory}) async {
+    await _writes;
+    _file = _prevFile = null;
+    _lastEvent.clear();
     try {
       Directory? dir;
       try {
-        dir = await getExternalStorageDirectory();
+        dir = directory ?? await getExternalStorageDirectory();
       } catch (_) {
         dir = null;
       }
-      dir ??= await getApplicationDocumentsDirectory();
+      dir ??= kSmokeBuild
+          ? await getApplicationSupportDirectory()
+          : await getApplicationDocumentsDirectory();
       final f = File('${dir.path}/sw.log');
       final prev = File('${dir.path}/sw.prev.log');
       await f.parent.create(recursive: true);
@@ -38,12 +288,10 @@ class Log {
       // 冷启动时将上一次非空日志轮转为 sw.prev.log，避免闪退重启后丢失崩溃前上下文
       try {
         if (await f.exists() && await f.length() > 0) {
-          if (await prev.exists()) {
-            await prev.delete();
-          }
           await f.rename(prev.path);
         }
       } catch (e) {
+        if (kSmokeBuild) rethrow;
         debugPrint('[Log] rotate prev failed: $e');
       }
 
@@ -53,13 +301,17 @@ class Log {
       path = f.path;
       prevPath = prev.path;
       _approxBytes = 0;
+      event(Diag.boot);
       i('app', '=== 日志开始 ${DateTime.now()} ===');
     } catch (e) {
-      debugPrint('[Log] init failed: $e');
+      debugPrint(
+        kSmokeBuild ? '[XC] storage unavailable' : '[Log] init failed: $e',
+      );
     }
   }
 
   static void i(String tag, String msg) {
+    if (kSmokeBuild) return;
     final line =
         '${DateTime.now().toIso8601String().substring(11, 23)} [$tag] $msg';
     debugPrint(line);
@@ -67,6 +319,7 @@ class Log {
   }
 
   static void e(String tag, Object error, [StackTrace? st]) {
+    if (kSmokeBuild) return;
     i(tag, 'ERROR $error');
     if (st != null) {
       _appendLine('$st\n');
@@ -99,9 +352,9 @@ class Log {
         cut++;
       }
       if (cut < bytes.length) cut++;
-      final header =
-          '=== 日志超过 4MB，已自动裁剪旧内容 (${DateTime.now().toIso8601String()}) ===\n'
-              .codeUnits;
+      final header = utf8.encode(
+        '=== 日志超过 4MB，已自动裁剪旧内容 (${DateTime.now().toIso8601String()}) ===\n',
+      );
       final out = BytesBuilder(copy: false)
         ..add(header)
         ..add(Uint8List.sublistView(bytes, cut));
@@ -115,6 +368,7 @@ class Log {
 
   /// 查询当前会话与上次会话日志文件大小（字节）
   static Future<({int currentBytes, int prevBytes})> fileSizes() async {
+    await _writes;
     var cur = 0;
     var prev = 0;
     try {
@@ -135,7 +389,7 @@ class Log {
   static Future<Uint8List?> readGzippedPrev() => _readGzipped(_prevFile);
 
   static Future<Uint8List?> _readGzipped(File? f) async {
-    if (f == null) return null;
+    if (kSmokeBuild || f == null) return null;
     try {
       if (!await f.exists()) return null;
       final raw = await f.readAsBytes();
@@ -147,8 +401,12 @@ class Log {
   }
 
   /// 读取当前日志尾部纯文本（未登录或网络失败时用于本地复制/导出兜底）
-  static Future<String> readCurrentTextTail({int maxBytes = 256 * 1024}) async {
-    final f = _file;
+  static Future<String> readCurrentTextTail({
+    int maxBytes = 256 * 1024,
+    bool previous = false,
+  }) async {
+    await _writes;
+    final f = previous ? _prevFile : _file;
     if (f == null) return '';
     try {
       if (!await f.exists()) return '';

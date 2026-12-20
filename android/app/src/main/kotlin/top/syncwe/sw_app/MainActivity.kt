@@ -29,6 +29,7 @@ class MainActivity : FlutterActivity() {
         private const val UPDATE_CHANNEL = "top.syncwe.sw_app/update"
         private const val SCREEN_SHARE_CHANNEL = "top.syncwe.sw_app/screen_share"
         private const val REQ_AUDIO = 4102
+        private const val REQ_ROOM_NOTIFICATION = 4103
     }
 
     private var pipChannel: MethodChannel? = null
@@ -39,6 +40,8 @@ class MainActivity : FlutterActivity() {
     private var douyinSignBridge: DouyinSignBridge? = null
 
     private var autoPipEnabled: Boolean = false
+    private var protectRoomConnection = false
+    private var persistentRoomConnection = false
     private var autoPipW: Int = 16000
     private var autoPipH: Int = 9000
 
@@ -51,6 +54,27 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val accountMessenger = flutterEngine.dartExecutor.binaryMessenger
+        MethodChannel(accountMessenger, "top.syncwe.sw_app/accounts",
+            io.flutter.plugin.common.StandardMethodCodec.INSTANCE, accountMessenger.makeBackgroundTaskQueue())
+            .setMethodCallHandler(LocalAccountVault(applicationContext))
+        MethodChannel(accountMessenger, "top.syncwe.sw_app/share_title").setMethodCallHandler { call, result ->
+            val title = call.arguments as? String
+            if (call.method != "share" || title.isNullOrBlank()) {
+                result.notImplemented()
+            } else {
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, title)
+                }
+                try {
+                    startActivity(Intent.createChooser(send, "分享片名"))
+                    result.success(null)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    result.error("NO_CHOOSER", "No share target", null)
+                }
+            }
+        }
         // 红果短剧桥：搜索/详情/取流都走这个 channel
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -274,6 +298,43 @@ class MainActivity : FlutterActivity() {
             DEVICE_CHANNEL,
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "setRoomProtection" -> {
+                    val persistent = call.arguments == "persistent" && packageName == "top.syncwe.sw_app.smoke"
+                    protectRoomConnection = call.arguments == true || persistent
+                    if (!protectRoomConnection || persistent != persistentRoomConnection) {
+                        RoomConnectionService.finishProtection()
+                    }
+                    persistentRoomConnection = persistent
+                    result.success(null)
+                }
+                "requestRoomNotifications" -> {
+                    if (packageName == "top.syncwe.sw_app.smoke" &&
+                        Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                            PackageManager.PERMISSION_GRANTED) {
+                        ActivityCompat.requestPermissions(this,
+                            arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_ROOM_NOTIFICATION)
+                    }
+                    result.success(null)
+                }
+                "getChatNoBackupDir" -> {
+                    if (call.arguments != null) {
+                        result.error("INVALID_ARGUMENT", "This method takes no arguments", null)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val root = applicationContext.noBackupFilesDir.canonicalFile
+                        val directory = File(root, "chat_history").canonicalFile
+                        check(directory.parentFile == root && directory.name == "chat_history")
+                        check(directory.isDirectory || directory.mkdirs())
+                        check(directory.isDirectory && directory.canWrite())
+                        // Recheck after creation and never return a symlink outside no-backup.
+                        check(directory.canonicalFile == directory)
+                        result.success(directory.absolutePath)
+                    } catch (_: Exception) {
+                        result.error("CHAT_STORAGE_UNAVAILABLE", "Chat storage unavailable", null)
+                    }
+                }
                 "getInfo" -> {
                     result.success(
                         mapOf(
@@ -577,6 +638,20 @@ class MainActivity : FlutterActivity() {
         } catch (_: Throwable) {}
     }
 
+    override fun onPause() {
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (protectRoomConnection && !isFinishing && !isChangingConfigurations &&
+            !inPip && (persistentRoomConnection || !MediaPlaybackService.isRunning)) {
+            RoomConnectionService.beginProtection(this, persistentRoomConnection)
+        }
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        RoomConnectionService.finishProtection()
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (autoPipEnabled &&
@@ -590,6 +665,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        RoomConnectionService.finishProtection()
         MediaPlaybackService.onControlAction = null
         RemoteInputService.onServiceStateChanged = null
         RemoteInputService.setArmed(false)
@@ -612,6 +688,7 @@ class MainActivity : FlutterActivity() {
         newConfig: Configuration,
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) RoomConnectionService.finishProtection()
         pipChannel?.invokeMethod("pipChanged", isInPictureInPictureMode)
     }
 }

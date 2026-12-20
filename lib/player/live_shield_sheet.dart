@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 import '../widgets.dart';
+import '../live_service.dart';
 import 'live_danmaku_client.dart';
 
 /// 直播间弹幕屏蔽词管理弹窗（支持普通关键词与 SimpleLive `/正则/` 语法，
 /// 同时展示从 SimpleLive WebDAV 与伴侣分享口令同步过来的屏蔽词）。
 Future<void> showLiveShieldWordsSheet(BuildContext context) async {
   await LiveDanmakuPrefs.I.ensureLoaded();
+  await LiveService.I.ensureLoaded();
   if (!context.mounted) return;
   final ctrl = TextEditingController();
 
@@ -64,7 +66,7 @@ Future<void> showLiveShieldWordsSheet(BuildContext context) async {
               shape: P.squircleTop(P.rCardLg),
             ),
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-            child: Column(
+            child: SingleChildScrollView(child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -103,6 +105,64 @@ Future<void> showLiveShieldWordsSheet(BuildContext context) async {
                   ],
                 ),
                 const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Expanded(child: Text('接收平台弹幕', style: T2.body)),
+                    AppSwitch(
+                      value: LiveDanmakuPrefs.I.enabled,
+                      onChanged: (value) async {
+                        await LiveDanmakuPrefs.I.setEnabled(value);
+                        if (ctx2.mounted) setSheet(() {});
+                      },
+                    ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    Expanded(child: Text('平台弹幕飘屏', style: T2.body)),
+                    AppSwitch(
+                      value: LiveDanmakuPrefs.I.flyOnScreen,
+                      onChanged: LiveDanmakuPrefs.I.enabled ? (value) async {
+                        await LiveDanmakuPrefs.I.setFlyOnScreen(value);
+                        if (ctx2.mounted) setSheet(() {});
+                      } : null,
+                    ),
+                  ],
+                ),
+                DropdownButtonFormField<LiveQualityPreference>(
+                  initialValue: LiveService.I.playbackPolicy.quality,
+                  decoration: const InputDecoration(labelText: '默认直播画质'),
+                  items: const [
+                    DropdownMenuItem(value: LiveQualityPreference.automatic, child: Text('自动')),
+                    DropdownMenuItem(value: LiveQualityPreference.highest, child: Text('优先高画质')),
+                    DropdownMenuItem(value: LiveQualityPreference.smooth, child: Text('优先流畅')),
+                  ],
+                  onChanged: (value) async {
+                    if (value == null) return;
+                    await LiveService.I.setPlaybackPolicy(LivePlaybackPolicy(
+                      quality: value, latency: LiveService.I.playbackPolicy.latency,
+                    ));
+                    if (ctx2.mounted) setSheet(() {});
+                  },
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<LiveLatencyPreference>(
+                  initialValue: LiveService.I.playbackPolicy.latency,
+                  decoration: const InputDecoration(labelText: '直播线路策略'),
+                  items: const [
+                    DropdownMenuItem(value: LiveLatencyPreference.balanced, child: Text('均衡')),
+                    DropdownMenuItem(value: LiveLatencyPreference.lowDelay, child: Text('低延迟优先（FLV 优先）')),
+                  ],
+                  onChanged: (value) async {
+                    if (value == null) return;
+                    await LiveService.I.setPlaybackPolicy(LivePlaybackPolicy(
+                      quality: LiveService.I.playbackPolicy.quality, latency: value,
+                    ));
+                    if (ctx2.mounted) setSheet(() {});
+                  },
+                ),
+                const SizedBox(height: 8),
+                Text('本机偏好用于支持该能力的来源。授权直播以服务器提供的画质和线路为准，实际延迟取决于平台和网络。', style: T2.caption),
                 Text(
                   '支持关键词或 /正则/（兼容 Simple Live WebDAV 与伴侣口令同步，不影响你们互相发的弹幕）。',
                   style: T2.caption.copyWith(height: 1.4),
@@ -123,8 +183,7 @@ Future<void> showLiveShieldWordsSheet(BuildContext context) async {
                   ],
                 ),
                 const SizedBox(height: 12),
-                Flexible(
-                  child: words.isEmpty
+                words.isEmpty
                       ? Padding(
                           padding: const EdgeInsets.symmetric(vertical: 22),
                           child: Center(
@@ -162,9 +221,8 @@ Future<void> showLiveShieldWordsSheet(BuildContext context) async {
                             ],
                           ),
                         ),
-                ),
               ],
-            ),
+            )),
           ),
         );
       },

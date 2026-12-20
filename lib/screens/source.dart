@@ -1,533 +1,425 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+import 'dart:convert';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../source_overview.dart';
 import '../log.dart';
+import '../drive_scan.dart';
+import '../source_v2.dart';
+import '../source_v2_session.dart';
 import '../session.dart';
 import '../theme.dart';
-import '../voice.dart';
 import '../widgets.dart';
-import 'hongguo.dart';
-import 'live.dart';
-import 'quark.dart';
-import 'screen_share.dart';
+import 'source_hub.dart';
+import 'source_management.dart';
+import 'quickwin_routes.dart';
 
-/// 片源页：添加云端直链视频（服务端 add-remote-video，要求 https 公网直链）
 class SourceScreen extends StatefulWidget {
-  const SourceScreen({super.key});
-
+  const SourceScreen({super.key, this.controller, this.preferences});
+  final SourceV2Controller? controller;
+  final Future<SharedPreferences> Function()? preferences;
   @override
   State<SourceScreen> createState() => _SourceScreenState();
 }
 
 class _SourceScreenState extends State<SourceScreen> {
-  final _url = TextEditingController();
-  final _name = TextEditingController();
-  bool _busy = false;
-  String _result = '';
+  late final SourceV2Controller model;
+  static const initial = ['drive', 'rules', 'live', 'apps'];
+  List<String> order = [...initial];
+  late String layout;
+  Object? scope;
+  bool owner = false, enabled = false, storageFailed = false;
+  int revision = 0, loadId = 0;
+  Timer? timer;
+  Future<void> tail = Future.value();
+  List<Map>? drives, rules;
+  bool get manager => widget.controller == null
+      ? canManageCurrentRoom(AppSession.I)
+      : model.owner;
+  bool get managed => manager && model.drivePairing;
+  bool refreshing = false;
+  List<int>? previewCounts;
+  String get countKey => 'source.counts.v1.$managed.$layout';
+
+  Future<void> restoreCounts(int pending) async {
+    final key = countKey;
+    try {
+      final saved = (await prefs()).getStringList(key);
+      if (!mounted || pending != loadId || !refreshing || !model.enabled ||
+          key != countKey || saved == null || saved.length != initial.length) return;
+      final counts = saved.map(int.parse).toList();
+      if (counts.every((n) => n >= 0)) setState(() => previewCounts = counts);
+    } catch (_) {
+      // A missing optional snapshot never blocks a fresh request.
+    }
+  }
+
+  Future<void> rememberCounts(String key, List<int> counts) async {
+    try {
+      final storage = await prefs();
+      if (!mounted || key != countKey || !model.enabled || !identical(previewCounts,counts)) return;
+      await storage.setStringList(key, counts.map((n) => n.toString()).toList());
+    } catch (_) {}
+  }
+
+  bool get incomplete => managed && (rules == null || drives == null);
+  Future<SharedPreferences> prefs() =>
+      (widget.preferences ?? SharedPreferences.getInstance)();
+  String get layoutKey {
+    final s = AppSession.I;
+    final identity = widget.controller == null
+        ? [
+            s.baseUrl,
+            s.me['username'],
+            s.roomState['id'] ?? s.roomState['roomId'],
+          ]
+        : [model.scopeIdentity.toString()];
+    return 'source.order.v2.${jsonEncode(identity)}';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    model = widget.controller ?? SessionSourceV2Controller(AppSession.I);
+    layout = layoutKey;
+    model.addListener(changed);
+    changed(first: true);
+    timer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  void changed({bool first = false}) {
+    if (first ||
+        scope != model.scopeIdentity ||
+        owner != model.owner ||
+        enabled != model.enabled) {
+      scope = model.scopeIdentity;
+      owner = model.owner;
+      enabled = model.enabled;
+      loadId++;
+      refreshing = enabled;
+      previewCounts = null;
+      drives = null;
+      rules = null;
+      if (first || layoutKey != layout) {
+        layout = layoutKey;
+        order = [...initial];
+        storageFailed = false;
+        restore();
+      }
+      if (enabled) {
+        final pending = loadId;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || pending != loadId) return;
+          refreshing = false;
+          refresh();
+        });
+      }
+    }
+    if (!first && mounted) setState(() {});
+  }
+
+  Future<void> restore() async {
+    final id = ++revision, key = layout;
+    try {
+      await tail;
+      final saved = (await prefs()).getStringList(key);
+      if (!mounted || id != revision) return;
+      if (saved != null &&
+          saved.length == 4 &&
+          saved.toSet().containsAll(initial)) {
+        setState(() => order = [...saved]);
+      }
+    } catch (_) {
+      if (mounted && id == revision) setState(() => storageFailed = true);
+    }
+  }
+
+  void move(String from, String to) {
+    if (from == to) return;
+    final at = order.indexOf(to);
+    setState(() {
+      order.remove(from);
+      order.insert(at, from);
+    });
+    persist();
+  }
+
+  void persist() {
+    final id = ++revision, key = layout, snapshot = [...order];
+    tail = tail.then((_) async {
+      bool ok = false;
+      try {
+        ok = await (await prefs()).setStringList(key, snapshot);
+      } catch (_) {}
+      if (mounted && id == revision) setState(() => storageFailed = !ok);
+    });
+  }
+
+  Future<void> refresh() async {
+    if (!mounted || !model.enabled || model.busy || refreshing) return;
+    final id = ++loadId;
+    Log.event(Diag.sourceRefresh, id: id);
+    if (previewCounts == null) unawaited(restoreCounts(id));
+    setState(() {
+      refreshing = true;
+      drives = null;
+      rules = null;
+    });
+    Future<List<Map>?> read(String op, String field) async {
+      try {
+        final result = await model.post('room-drive', {'action': op});
+        return result['success'] == true && result[field] is List
+            ? (result[field] as List).whereType<Map>().toList()
+            : null;
+      } catch (e) {
+        Log.event(Diag.sourceError, id: id, op: op, error: e);
+        return null;
+      }
+    }
+
+    try {
+      await model.loadProviders();
+      if (!mounted || id != loadId || !managed || !model.providersLoaded) return;
+      final data = await Future.wait([
+        read('list', 'drives'),
+        read('rules', 'rules'),
+      ]);
+      if (mounted && id == loadId && managed) {
+        drives = data.first;
+        rules = data.last;
+      }
+    } finally {
+      if (mounted && id == loadId) {
+        setState(() => refreshing = false);
+        if (sourceProvidersFresh(model) && !incomplete && model.code.isEmpty) {
+          final counts = initial.map((category) => count(category)!).toList();
+          previewCounts = counts;
+          unawaited(rememberCounts(countKey, counts));
+        } else {
+          previewCounts = null;
+        }
+        Log.event(
+          model.providersLoaded && !incomplete ? Diag.sourceReady : Diag.sourceError,
+          id: id, code: model.code, drives: drives?.length, rules: rules?.length,
+        );
+      } else {
+        Log.event(Diag.sourceDiscarded, id: id);
+      }
+    }
+  }
+
+  int? count(String id) {
+    if (!sourceProvidersFresh(model)) return null;
+    if (managed && id == 'drive') return drives?.length;
+    if (managed && id == 'rules') return rules?.length;
+    return model.providers
+        .where((p) => p.configured && sourceKinds[id]!.contains(p.kind))
+        .length;
+  }
+
+  Future<void> open(String id) async {
+    final openedScope = scope;
+    var refreshNeeded = false;
+    Log.event(Diag.sourceOpen, op: id);
+    await Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => SourceManagement(
+          category: MediaSourceCategory.values.byName(id),
+          model: model,
+          manager: manager,
+          managed: managed,
+          initialDrives: drives,
+          initialRules: rules,
+          onRefreshNeeded: () => refreshNeeded = true,
+        ),
+      ),
+    );
+    Log.event(Diag.sourceBack, op: id);
+    if (mounted && scope == openedScope &&
+        (refreshNeeded || !sourceProvidersFresh(model) || incomplete)) {
+      await refresh();
+    }
+  }
+
+  Widget card(String id, double width) {
+    final category = MediaSourceCategory.values.byName(id);
+    final tint = const {
+      'drive': Color(0xff398dff),
+      'rules': Color(0xff9861ff),
+      'live': Color(0xffff647d),
+      'apps': Color(0xff10b9b2),
+    }[id]!;
+    final number = count(id) ?? (refreshing && model.enabled && model.code.isEmpty
+        ? (previewCounts?[initial.indexOf(id)]) : null);
+    final label = category.label;
+    final face = AppGlassSurface(
+      radius: 24,
+      padding: EdgeInsets.zero,
+      child: Container(
+        width: width,
+        padding: const EdgeInsets.fromLTRB(15, 14, 12, 13),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: tint.withValues(alpha: .23)),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [tint.withValues(alpha: .32), tint.withValues(alpha: .06)],
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                SourceCategoryIcon(category: category),
+                const Spacer(),
+                Icon(Icons.chevron_right_rounded, size: 19, color: P.ink3),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 9,
+              children: [
+                Text(
+                  label,
+                  key: ValueKey('source-config-$id'),
+                  style: t(17, w: FontWeight.w600, color: P.ink),
+                ),
+                Text(number == null ? '—' : '$number 项', style: T2.caption),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    return SizedBox(
+      width: width,
+      child: DragTarget<String>(
+        onWillAcceptWithDetails: (d) => d.data != id,
+        onAcceptWithDetails: (d) => move(d.data, id),
+        builder: (_, over, _) => AnimatedScale(
+          duration: const Duration(milliseconds: 120),
+          scale: over.isEmpty ? 1 : .94,
+          child: LongPressDraggable<String>(
+            data: id,
+            maxSimultaneousDrags: 1,
+            feedback: Material(
+              type: MaterialType.transparency,
+              child: SizedBox(
+                width: width,
+                child: Opacity(opacity: .92, child: face),
+              ),
+            ),
+            childWhenDragging: Opacity(opacity: .28, child: face),
+            child: Semantics(
+              button: true,
+              hint: '长按拖动可排序',
+              customSemanticsActions: {
+                CustomSemanticsAction(label: '前移一位'): () =>
+                    move(id, order[(order.indexOf(id) + 3) % 4]),
+              },
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => open(id),
+                child: face,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   void dispose() {
-    _url.dispose();
-    _name.dispose();
+    timer?.cancel();
+    model.removeListener(changed);
+    if (widget.controller == null) model.dispose();
     super.dispose();
   }
 
-  Future<void> _add() async {
-    final url = _url.text.trim();
-    if (url.isEmpty) {
-      setState(() => _result = '先粘贴一个视频直链');
-      return;
-    }
-    if (!url.toLowerCase().startsWith('https://')) {
-      setState(() => _result = '必须 https:// 开头（服务端不接受 http 或内网地址）');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _result = '正在提交…';
-    });
-    final resp = await AppSession.I.addRemoteVideo(
-      url: url,
-      name: _name.text,
-    );
-    if (!mounted) return;
-    setState(() {
-      _busy = false;
-      _result = resp['success'] == true
-          ? '已添加并加入队列：${resp['file']?['originalName'] ?? ''}'
-          : '失败：${AppSession.I.lastError ?? resp['error'] ?? resp['message']}';
-    });
-    if (resp['success'] == true) {
-      _url.clear();
-      _name.clear();
-    }
-    Log.i('source', _result);
-  }
-
   @override
-  Widget build(BuildContext context) {
-    final s = AppSession.I;
-    final v = VoiceService.I;
-    return ListenableBuilder(
-      listenable: Listenable.merge([s, v]),
-      builder: (context, _) {
-        final inRoom = s.roomState.isNotEmpty;
-        final remotes = s.remoteVideos;
-        return SafeArea(
-          bottom: false,
-          child: ListView(
-            padding: EdgeInsets.fromLTRB(
-              P.pageH,
-              10,
-              P.pageH,
-              CapsuleTabBar.floatingBottomSpace(context),
-            ),
-            children: [
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final columns =
+          box.maxWidth < 304 || MediaQuery.textScalerOf(context).scale(1) > 1.4
+          ? 1
+          : 2;
+      final width = (box.maxWidth - P.pageH * 2 - 12 * (columns - 1)) / columns;
+      return ListView(
+        padding: EdgeInsets.fromLTRB(
+          P.pageH,
+          10,
+          P.pageH,
+          CapsuleTabBar.floatingBottomSpace(context),
+        ),
+        children: [
           Row(
             children: [
               Text('片源', style: T2.pageTitle),
-              const SizedBox(width: 10),
-              AppGlassPill(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
-                child: Text(
-                  '云端直链',
-                  style: T2.caption1.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: P.ink2,
-                  ),
-                ),
+              const Spacer(),
+              AppGlassButton(
+                icon: Icons.refresh_rounded,
+                tooltip: '刷新片源状态',
+                onTap: !model.enabled || model.busy || refreshing ? null : refresh,
               ),
             ],
           ),
           const SizedBox(height: 6),
           Text(
-            inRoom
-                ? '当前房间：${(s.roomState['name'] ?? s.roomState['id'] ?? '').toString()}'
-                : '还没进房间，先去「一起看」进房再添加',
+            !model.enabled
+                ? '连接当前房间后确认来源与权限'
+                : !refreshing && !model.busy && (!sourceProvidersFresh(model) || incomplete)
+                ? model.providersLoaded && !sourceProvidersFresh(model)
+                    ? '状态已过期，请刷新'
+                    : '部分数量暂不可用，请刷新'
+                : (AppSession.I.roomState['name'] ?? '本房片源配置').toString(),
             style: T2.caption,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-          const SizedBox(height: 16),
-          AppSquircleCard(
-            radius: P.rCardLg,
-            elevated: true,
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+          if (managed)
+            ListenableBuilder(
+              listenable: DriveScan.of(AppSession.I),
+              builder: (context, _) {
+                final task = DriveScan.of(AppSession.I);
+                if (task.message == null) return const SizedBox.shrink();
+                return Row(
                   children: [
-                    DecoratedBox(
-                      decoration: ShapeDecoration(
-                        color: P.secondaryContainer,
-                        shape: P.squircle(P.rChip),
+                    Expanded(child: Text(task.message!)),
+                    if (task.running)
+                      const SizedBox.square(
+                        dimension: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    else
+                      IconButton(
+                        tooltip: '关闭扫描提示',
+                        onPressed: task.clear,
+                        icon: const Icon(Icons.close),
                       ),
-                      child: SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: Icon(Icons.link_rounded,
-                            size: 20, color: P.onSecondaryContainer),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('粘贴视频直链', style: T2.cardTitle),
-                          Text('mp4 / m3u8 / mkv / webm / mov / avi',
-                              style: T2.caption),
-                        ],
-                      ),
-                    ),
                   ],
-                ),
-                const SizedBox(height: 14),
-                TicketField(
-                  controller: _url,
-                  hint: 'https://example.com/video.mp4',
-                  icon: Icons.public,
-                  keyboard: TextInputType.url,
-                ),
-                const SizedBox(height: 10),
-                TicketField(
-                  controller: _name,
-                  hint: '可留空，自动取链接里的文件名',
-                  label: '标题（可选，需带扩展名）',
-                  icon: Icons.title,
-                ),
-                const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: PillButton(
-                    label: '添加到房间',
-                    height: 50,
-                    fontSize: 15.5,
-                    loading: _busy,
-                    onTap: _busy ? null : _add,
-                  ),
-                ),
-                if (_result.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text(_result,
-                      style: t(12,
-                          w: FontWeight.w500,
-                          color: _result.startsWith('失败') || _result.contains('必须')
-                              ? P.danger
-                              : P.ink2,
-                          height: 1.4)),
-                ],
-              ],
+                );
+              },
             ),
+          if (storageFailed)
+            TextButton(onPressed: persist, child: const Text('布局保存或读取失败，点击重试')),
+          const SizedBox(height: 20),
+          Wrap(
+            spacing: 12,
+            runSpacing: 14,
+            children: [for (final id in order) card(id, width)],
           ),
-          const SizedBox(height: 14),
-          // ---- 一起看屏幕（P2P WebRTC 实时屏幕共享）----
-          AppSquircleCard(
-            radius: P.rCard,
-            elevated: true,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const ScreenShareScreen()),
-            ),
-            child: Row(
-              children: [
-                DecoratedBox(
-                  decoration: ShapeDecoration(
-                    color: const Color(0xFF38BDF8).withValues(alpha: 0.14),
-                    shape: P.squircle(P.rChip),
-                  ),
-                  child: const SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: Icon(Icons.screen_share_rounded,
-                        size: 20, color: Color(0xFF38BDF8)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Text('一起看屏幕', style: T2.cardTitle),
-                          if (v.localScreenSharing ||
-                              v.remoteScreenSharing) ...[
-                            const SizedBox(width: 8),
-                            DecoratedBox(
-                              decoration: ShapeDecoration(
-                                color: P.successContainer,
-                                shape: P.squircle(P.rCta),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 8, vertical: 2),
-                                child: Text(
-                                  v.localScreenSharing ? '共享中' : '对方共享中',
-                                  style: T2.caption2.copyWith(
-                                    fontWeight: FontWeight.w700,
-                                    color: P.onSuccessContainer,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                      Text('实时共享手机屏幕给对方看，支持边看边聊',
-                          style: T2.caption),
-                    ],
-                  ),
-                ),
-                Icon(Icons.chevron_right_rounded, size: 22, color: P.ink3),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          // ---- 一起看直播（B站 + 抖音独立通道，不混入影视片库）----
-          AppSquircleCard(
-            radius: P.rCard,
-            elevated: true,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const LiveScreen()),
-            ),
-            child: Row(
-              children: [
-                DecoratedBox(
-                  decoration: ShapeDecoration(
-                    color: const Color(0xFFFB7299).withValues(alpha: 0.14),
-                    shape: P.squircle(P.rChip),
-                  ),
-                  child: const SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: Icon(Icons.live_tv_rounded,
-                        size: 20, color: Color(0xFFFB7299)),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('一起看直播', style: T2.cardTitle),
-                      Text('B站 · 抖音 独立通道，搜直播间或贴分享链接',
-                          style: T2.caption),
-                    ],
-                  ),
-                ),
-                Icon(Icons.chevron_right_rounded, size: 22, color: P.ink3),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          // ---- 红果短剧（内嵌 com.hongguo.api 原生取流核心）----
-          AppSquircleCard(
-            radius: P.rCard,
-            elevated: true,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const HongguoScreen()),
-            ),
-            child: Row(
-              children: [
-                DecoratedBox(
-                  decoration: ShapeDecoration(
-                    color: P.tertiaryContainer,
-                    shape: P.squircle(P.rChip),
-                  ),
-                  child: SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: Icon(Icons.local_movies_rounded,
-                        size: 20, color: P.onTertiaryContainer),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('红果短剧', style: T2.cardTitle),
-                      Text('搜短剧、收藏进片库，本机解密同步看', style: T2.caption),
-                    ],
-                  ),
-                ),
-                Icon(Icons.chevron_right_rounded, size: 22, color: P.ink3),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          AppSquircleCard(
-            radius: P.rCard,
-            elevated: true,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const QuarkScreen()),
-            ),
-            child: Row(
-              children: [
-                DecoratedBox(
-                  decoration: ShapeDecoration(
-                    color: P.secondaryContainer,
-                    shape: P.squircle(P.rChip),
-                  ),
-                  child: SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: Icon(Icons.cloud_rounded,
-                        size: 20, color: P.onSecondaryContainer),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('夸克片库', style: T2.cardTitle),
-                      Text('连 OpenList 浏览夸克网盘，点视频直接播放',
-                          style: T2.caption),
-                    ],
-                  ),
-                ),
-                Icon(Icons.chevron_right_rounded, size: 22, color: P.ink3),
-              ],
-            ),
-          ),
-          const SizedBox(height: 22),
-          SectionHeader(
-            title: '云端片源',
-            trailing: '${remotes.length} 部',
-            onTrailing: () => s.loadFiles(),
-          ),
-          const SizedBox(height: 10),
-          if (remotes.isEmpty)
-            AppSquircleCard(
-              radius: P.rCard,
-              padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 18),
-              child: Column(
-                children: [
-                  Container(
-                    width: 48,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: P.surfaceHigh,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(Icons.cloud_queue_rounded,
-                        size: 24, color: P.ink2),
-                  ),
-                  const SizedBox(height: 10),
-                  Text('还没有云端片源', style: T2.headline),
-                  const SizedBox(height: 6),
-                  Text('粘一条 https 直链，添加后所有人在房间片库里都能选播',
-                      textAlign: TextAlign.center, style: T2.caption),
-                ],
-              ),
-            )
-          else
-            AppGroupedSection(
-              radius: P.rCard,
-              elevated: true,
-              dividerIndent: 68,
-              children: [
-                for (var i = 0; i < remotes.length; i++)
-                  Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: () async {
-                        final resp = await s
-                            .selectFile((remotes[i]['id'] ?? '').toString());
-                        if (!mounted || !context.mounted) return;
-                        if (resp['success'] == false) {
-                          showToast(context,
-                              (resp['error'] ?? '播放失败').toString());
-                        } else {
-                          showToast(context, '已切到这部片，回「一起看」页观看');
-                        }
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Row(
-                          children: [
-                            DecoratedBox(
-                              decoration: ShapeDecoration(
-                                color: P.secondaryContainer,
-                                shape: P.squircle(P.rChip),
-                              ),
-                              child: SizedBox(
-                                width: 44,
-                                height: 44,
-                                child: Icon(Icons.cloud_done_outlined,
-                                    size: 20, color: P.onSecondaryContainer),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    (remotes[i]['originalName'] ?? '')
-                                        .toString(),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: T2.rowTitle,
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    '云端直链 · 点一下切播',
-                                    style: T2.caption1.copyWith(color: P.ink3),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            Icon(Icons.play_circle_outline_rounded,
-                                size: 22, color: P.primary),
-                            const SizedBox(width: 4),
-                            Builder(builder: (ctx) {
-                              final id = (remotes[i]['id'] ?? '').toString();
-                              return IconButton(
-                                onPressed: () => _confirmDelete(
-                                    ctx,
-                                    id,
-                                    (remotes[i]['originalName'] ?? '')
-                                        .toString()),
-                                icon: Icon(Icons.delete_outline_rounded,
-                                    size: 20, color: P.ink3),
-                                visualDensity: VisualDensity.compact,
-                              );
-                            }),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  /// 删除云端片源：二次确认后调 DELETE /api/files/:id
-  Future<void> _confirmDelete(
-      BuildContext ctx, String id, String name) async {
-    final confirmed = await showDialog<bool>(
-      context: ctx,
-      builder: (dctx) => Dialog(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
-        child: AppGlassDialogSurface(
-          radius: P.rCardLg,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('删除「$name」？', style: T2.title2),
-              const SizedBox(height: 10),
-              Text(
-                '删除后本房间片库里就没有这部片了，此操作不可撤销。',
-                style: T2.subheadline.copyWith(color: P.ink2),
-              ),
-              const SizedBox(height: 20),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.of(dctx).pop(false),
-                    child: Text('取消', style: T2.subheadline.copyWith(color: P.ink2)),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    onPressed: () => Navigator.of(dctx).pop(true),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: P.destructive,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size(0, 42),
-                      padding: const EdgeInsets.symmetric(horizontal: 18),
-                    ),
-                    child: const Text('删除'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    final resp = await AppSession.I.removeFile(id);
-    if (!mounted || !context.mounted) return;
-    showToast(context,
-        resp['success'] == true ? '已删除' : '删除失败：${resp['error']}');
-    // 删除成功后 loadFiles 同步远端（removeFile 内部已本地移除，这里再保险一次）
-    if (resp['success'] == true) {
-      await AppSession.I.loadFiles();
-      if (mounted) setState(() {});
-    }
-  }
+        ],
+      );
+    },
+  );
 }

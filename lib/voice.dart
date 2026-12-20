@@ -8,6 +8,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import 'session.dart';
 import 'log.dart';
+import 'voice_session_scope.dart';
 
 /// 屏幕共享画质偏好（WebRTC degradationPreference）
 enum ScreenShareQualityMode {
@@ -91,6 +92,39 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         ScreenShareQualityMode.balanced => (edge: 640, fps: 24, bitrate: 1800000),
         ScreenShareQualityMode.framerate => (edge: 480, fps: 30, bitrate: 1400000),
       };
+
+  final VoiceSessionScope _scope = VoiceSessionScope();
+  Future<void>? _cleanup;
+  Future<bool>? _shareTask;
+  Future<dynamic>? _audioStart;
+  final Map<String, Timer> _connectTimers = {};
+
+  VoiceSessionIdentity get _identity {
+    final session = AppSession.I;
+    return (
+      server: session.baseUrl,
+      account: _str(session.me['username']),
+      room: _str(session.roomState['id'] ?? session.roomState['roomId']),
+      socketGeneration: session.socketGeneration,
+      connected: session.connected,
+      generation: session.roomGeneration,
+      connectionId: session.socket?.id,
+    );
+  }
+
+  bool _current(int epoch) =>
+      _cleanup == null && _scope.isCurrent(epoch, _identity);
+
+  Future<bool> _prepareMedia() async {
+    bind();
+    await _cleanup;
+    if (!_current(_scope.epoch)) {
+      lastMessage = '请先连接并进入房间，再使用音视频';
+      notifyListeners();
+      return false;
+    }
+    return true;
+  }
 
   bool _background = false;
   bool _nativeCaptureLimited = false;
@@ -226,8 +260,6 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
   MediaStream? _remoteVideoStream;
   Object? _boundSocket;
   int _boundSocketGen = -1;
-  int _joinedSocketGen = -1;
-  bool _rejoining = false;
   bool _listeningSession = false;
 
   bool get hasPeers => peers.isNotEmpty;
@@ -249,6 +281,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         _outgoingVideoOnCall = false;
         _autoStartVideoWhenConnected = false;
         lastMessage = '对方暂无响应，请稍后再试';
+        if (!active) unawaited(_teardown());
         Log.i('voice', 'outgoing video invite timeout');
         notifyListeners();
       });
@@ -310,20 +343,10 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       WidgetsBinding.instance.addObserver(this);
       AppSession.I.addListener(bind);
     }
+    if (_scope.update(_identity)) unawaited(_teardown());
     final s = AppSession.I.socket;
     final gen = AppSession.I.socketGeneration;
     if (s == null) return;
-
-    // 若之前已加入通道，但底层 socket 因切后台/断网重建了新世代，等重登进房后自动重新加入通道
-    if (active &&
-        !_rejoining &&
-        _joinedSocketGen != -1 &&
-        _joinedSocketGen != gen &&
-        s.connected &&
-        AppSession.I.me.isNotEmpty &&
-        AppSession.I.roomState.isNotEmpty) {
-      unawaited(_rejoinAfterSocketReconnect(gen));
-    }
 
     if (identical(s, _boundSocket) && _boundSocketGen == gen) {
       return;
@@ -339,7 +362,11 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     s.off('voice-call-resolved');
 
     s.on('voice-peer-joined', (d) {
-      final peer = _map(_map(d)['peer']);
+      if (!identical(s, AppSession.I.socket) || !_current(_scope.epoch)) return;
+      final message = AppSession.I.decodeRoomEvent(s, d);
+      if (message == null) return;
+      if (!active) return;
+      final peer = _map(_map(message)['peer']);
       final sid = _str(peer['socketId']);
       if (sid.isEmpty) return;
       final uname = _str(peer['username']);
@@ -354,21 +381,30 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     });
 
     s.on('voice-peer-left', (d) {
-      final sid = _str(_map(d)['socketId']);
+      if (!identical(s, AppSession.I.socket) || !_current(_scope.epoch)) return;
+      final message = AppSession.I.decodeRoomEvent(s, d);
+      if (message == null) return;
+      final sid = _str(_map(message)['socketId']);
       if (sid.isEmpty) return;
       Log.i('voice', 'peer-left $sid');
       _dropPeer(sid);
     });
 
     s.on('voice-signal', (d) {
-      final m = _map(d);
+      if (!identical(s, AppSession.I.socket) || !_current(_scope.epoch)) return;
+      final message = AppSession.I.decodeRoomEvent(s, d);
+      if (message == null) return;
+      final m = _map(message);
       final from = _str(m['fromSocketId']);
-      if (from.isEmpty) return;
+      if (from.isEmpty || !active || !peers.containsKey(from)) return;
       _onSignal(from, m);
     });
 
     s.on('voice-call-incoming', (d) {
-      final m = _map(d);
+      if (!identical(s, AppSession.I.socket) || !_current(_scope.epoch)) return;
+      final message = AppSession.I.decodeRoomEvent(s, d);
+      if (message == null) return;
+      final m = message;
       final callId = _str(m['id']);
       if (callId.isEmpty) return;
       final caller = _str(m['callerName']).ifEmpty(_str(m['callerUsername']));
@@ -382,8 +418,12 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     });
 
     s.on('voice-call-resolved', (d) {
-      final m = _map(d);
+      if (!identical(s, AppSession.I.socket) || !_current(_scope.epoch)) return;
+      final message = AppSession.I.decodeRoomEvent(s, d);
+      if (message == null) return;
+      final m = message;
       final callId = _str(m['callId']);
+      final epoch = _scope.epoch;
       final accepted = m['accepted'] == true;
       if (_outgoingCallId == callId) _outgoingCallId = '';
       final wantVideo = _outgoingVideoOnCall || _autoStartVideoWhenConnected;
@@ -394,13 +434,14 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         _pendingDcVideoRequest = false;
         _autoStartVideoWhenConnected = false;
         lastMessage = _str(m['message']).ifEmpty('对方暂未接听视频通话');
+        if (!active) unawaited(_teardown());
         Log.i('voice', 'call-resolved rejected: $lastMessage');
         notifyListeners();
         return;
       }
       if (callId.isNotEmpty && _cancelledCallIds.remove(callId)) {
         Log.i('voice', 'ignore resolved cancelled call $callId');
-        unawaited(_ack('voice-leave', {}).then((_) => _teardown()));
+        unawaited(leave());
         return;
       }
       final peer = _map(m['peer']);
@@ -410,7 +451,6 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       if (sid.isEmpty) return;
       _dropPeersByUsername(uname, exceptSid: sid);
       active = true;
-      _joinedSocketGen = AppSession.I.socketGeneration;
       peers[sid] = VoicePeer(
         socketId: sid,
         username: uname,
@@ -423,7 +463,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       );
       if (initiator) {
         unawaited(() async {
-          await _ensureLocalStream();
+          if (!await _ensureLocalStream() || !_current(epoch)) return;
           if (wantVideo && !localVideoEnabled) {
             _autoStartVideoWhenConnected = false;
             await setLocalVideo(true, renegotiate: false);
@@ -437,7 +477,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         }());
       } else {
         unawaited(() async {
-          await _ensureLocalStream();
+          if (!await _ensureLocalStream() || !_current(epoch)) return;
           if (_autoStartVideoWhenConnected && !localVideoEnabled) {
             _autoStartVideoWhenConnected = false;
             await setLocalVideo(true, renegotiate: _pcs.containsKey(sid));
@@ -456,12 +496,14 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
   //  加入 / 退出
   // ============================================================
   Future<void> join() async {
-    if (busy || active) return;
+    if (!await _prepareMedia() || busy || active) return;
+    final epoch = _scope.epoch;
     busy = true;
     lastMessage = '';
     notifyListeners();
     try {
       final ok = await _ensureLocalStream();
+      if (!_current(epoch)) return;
       if (!ok) {
         lastMessage = '没有麦克风权限，无法加入语音';
         return;
@@ -472,6 +514,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         Log.i('voice', 'speakerphone failed: $e');
       }
       final resp = await _ack('voice-room-join', {});
+      if (!_current(epoch)) return;
       if (resp['success'] != true) {
         lastMessage = _str(resp['error']).ifEmpty(
             _str(resp['message']).ifEmpty('加入语音失败'));
@@ -479,7 +522,6 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       active = true;
-      _joinedSocketGen = AppSession.I.socketGeneration;
       peers.clear();
       for (final p in _list(resp['peers'])) {
         final sid = _str(p['socketId']);
@@ -503,111 +545,22 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  /// Socket 断线重建后自动重新加入服务端语音/共享通道（保留本端麦克风与屏幕流不中断）
-  Future<void> _rejoinAfterSocketReconnect(int gen) async {
-    if (_rejoining || !active) return;
-    _rejoining = true;
-    try {
-      // 等待 AppSession._relogin() 完成，避免抢在 user-login ack 前发 voice-room-join 触发「请先登录」
-      final reloginWait = Completer<void>();
-      void onSessionChange() {
-        if (!reloginWait.isCompleted) reloginWait.complete();
-      }
-      AppSession.I.addListener(onSessionChange);
-      try {
-        await reloginWait.future.timeout(const Duration(milliseconds: 450));
-      } catch (_) {
-      } finally {
-        AppSession.I.removeListener(onSessionChange);
-      }
-      if (!active || AppSession.I.socketGeneration != gen) return;
-
-      Log.i('voice', 'socket rebuilt (gen $_joinedSocketGen → $gen), auto-rejoining voice room');
-      for (final t in _disconnectTimers.values) {
-        t.cancel();
-      }
-      _disconnectTimers.clear();
-      _pcCreating.clear();
-      _signalQueues.clear();
-      _pcStates.clear();
-      _hasRemoteDesc.clear();
-      _pendingCandidates.clear();
-      for (final dc in _dcs.values) {
-        try {
-          await dc.close();
-        } catch (_) {}
-      }
-      _dcs.clear();
-      for (final dc in _audioDcs.values) {
-        try {
-          await dc.close();
-        } catch (_) {}
-      }
-      _audioDcs.clear();
-      _makingOffer.clear();
-      _pendingOffer.clear();
-      _remoteSysAudioPkts = 0;
-      for (final pc in _pcs.values) {
-        try {
-          await pc.close();
-        } catch (_) {}
-      }
-      _pcs.clear();
-      _remoteStreams.clear();
-      peers.clear();
-
-      Map<String, dynamic> resp = {};
-      for (var attempt = 0; attempt < 3; attempt++) {
-        if (!active || AppSession.I.socketGeneration != gen) return;
-        resp = await _ack('voice-room-join', {});
-        if (resp['success'] == true) break;
-        final err = '${resp['error'] ?? resp['message'] ?? ''}';
-        if (err.contains('请先登录') && attempt < 2) {
-          await Future<void>.delayed(const Duration(milliseconds: 250));
-          continue;
-        }
-        break;
-      }
-      if (!active) return;
-      if (resp['success'] != true) {
-        Log.i('voice', 'auto-rejoin failed: ${resp['error'] ?? resp['message']}');
-        return;
-      }
-      _joinedSocketGen = gen;
-      for (final p in _list(resp['peers'])) {
-        final sid = _str(p['socketId']);
-        if (sid.isEmpty) continue;
-        peers[sid] = VoicePeer(
-          socketId: sid,
-          username: _str(p['username']),
-          name: _displayName(p),
-        );
-      }
-      Log.i('voice', 'auto-rejoined gen=$gen, peers=${peers.length}');
-      for (final sid in peers.keys.toList()) {
-        unawaited(_callPeer(sid, withDataChannel: true));
-      }
-      notifyListeners();
-    } catch (e) {
-      Log.i('voice', 'auto-rejoin exception: $e');
-    } finally {
-      _rejoining = false;
-    }
-  }
-
   Future<void> leave() async {
     if (_outgoingCallId.isNotEmpty) {
       _cancelledCallIds.add(_outgoingCallId);
       _outgoingCallId = '';
     }
-    await _ack('voice-leave', {});
+    final leaving = _ack('voice-leave', {});
     await _teardown();
+    unawaited(leaving);
     lastMessage = '已退出语音';
     notifyListeners();
   }
 
   /// 发起前置摄像头视频通话请求：必须由对方同意弹窗后才开启对方的摄像头。
   Future<bool> requestVideoCall({String partnerUsername = ''}) async {
+    if (!await _prepareMedia()) return false;
+    final epoch = _scope.epoch;
     _pruneDeadPeers();
     if (videoInviteOutgoing) {
       lastMessage = '已向对方发出视频请求，等待确认中…';
@@ -641,6 +594,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
 
     // 情况 2：还没建起 P2P，先确保麦克风并借助服务端 voice-call 发起接听邀请
     final micOk = await _ensureLocalStream();
+    if (!_current(epoch)) return false;
     if (!micOk) {
       lastMessage = '需要麦克风权限才能发起通话';
       notifyListeners();
@@ -650,6 +604,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       await _routeCallAudio();
     } catch (_) {}
 
+    if (!_current(epoch)) return false;
     final target = partnerUsername.trim();
     Log.i(
       'voice',
@@ -658,6 +613,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     if (target.isNotEmpty) {
       _outgoingVideoOnCall = true;
       final resp = await _ack('voice-call', {'username': target});
+      if (!_current(epoch)) return false;
       Log.i(
         'voice',
         'voice-call resp=${resp['success']} callId=${resp['callId']} err=${resp['error'] ?? resp['message']}',
@@ -671,26 +627,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       }
       _outgoingVideoOnCall = false;
       final err = _str(resp['error']).ifEmpty(_str(resp['message']));
-      // 对方已经在全麦里等我们 → 自动加入全麦并通过 DataChannel 发请求；
-      // 若进全麦后发现 peers 仍为空（对方其实卡在旧私聊/已离开），立刻退出空全麦并取消等待，
-      // 避免界面空转 35 秒「等待确认…」。
-      if (err.contains('正在其他语音')) {
-        _setVideoInviteOutgoing(true);
-        _pendingDcVideoRequest = true;
-        notifyListeners();
-        await join();
-        if (!active || peers.isEmpty) {
-          _setVideoInviteOutgoing(false);
-          _pendingDcVideoRequest = false;
-          if (active) {
-            await leave();
-          }
-          lastMessage = '对方语音状态未就绪，请稍后再试';
-          notifyListeners();
-          return false;
-        }
-        return true;
-      }
+      if (!active) await _teardown();
       lastMessage = err.ifEmpty('发起视频邀请失败');
       notifyListeners();
       return false;
@@ -714,6 +651,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     required bool acceptVideo,
     bool acceptAudioOnly = false,
   }) async {
+    final epoch = _scope.epoch;
     final promptId = incomingVideoPromptId;
     if (promptId == null) return;
     final fromPrivateCall = _incomingFromPrivateCall;
@@ -732,6 +670,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       _replyAudioOnlyOnDcOpen = false;
       if (acceptCall) {
         final micOk = await _ensureLocalStream();
+        if (!_current(epoch)) return;
         if (!micOk) {
           await _ack('voice-call-response', {'callId': callId, 'accepted': false});
           lastMessage = '没有麦克风权限，无法接听';
@@ -745,6 +684,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
           // 必须在回传 accepted=true 之前打开前置摄像头，否则对端 offer 先到、
           // 本端 answer 先发出时还没有视频轨，导致双方黑屏/单向无画面。
           final camOk = await setLocalVideo(true, renegotiate: false);
+          if (!_current(epoch)) return;
           _autoStartVideoWhenConnected = false;
           if (!camOk) {
             _replyAudioOnlyOnDcOpen = true;
@@ -755,11 +695,14 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
           _replyAudioOnlyOnDcOpen = acceptAudioOnly;
         }
       }
+      if (!_current(epoch)) return;
       final resp = await _ack('voice-call-response', {
         'callId': callId,
         'accepted': acceptCall,
       });
+      if (!_current(epoch)) return;
       if (acceptCall && resp['success'] != true) {
+        if (!active) await _teardown();
         _autoStartVideoWhenConnected = false;
         _replyAudioOnlyOnDcOpen = false;
         lastMessage =
@@ -775,6 +718,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     if (dcSid.isNotEmpty) {
       if (acceptVideo) {
         final ok = await setLocalVideo(true);
+        if (!_current(epoch)) return;
         _sendDcJson(dcSid, {
           'type': 'video-response',
           'accepted': ok,
@@ -792,12 +736,18 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 开启 / 关闭本端前置摄像头，并通知对端/重协商视频轨（串行加锁防止并发开关冲突）
   Future<bool> setLocalVideo(bool enabled, {bool renegotiate = true}) async {
+    if (enabled && !await _prepareMedia()) return false;
+    final epoch = _scope.epoch;
     final prev = _videoOpLock;
     final completer = Completer<bool>();
     _videoOpLock = completer.future;
     try {
       if (prev != null) {
         await prev.catchError((_) => false);
+      }
+      if (!_current(epoch)) {
+        completer.complete(false);
+        return false;
       }
       final ok = await _setLocalVideoImpl(enabled, renegotiate: renegotiate);
       if (!completer.isCompleted) completer.complete(ok);
@@ -813,9 +763,11 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<bool> _setLocalVideoImpl(bool enabled, {bool renegotiate = true}) async {
+    final epoch = _scope.epoch;
     final generation = _cameraGeneration;
     if (enabled && _background) return false;
     await ensureRenderers();
+    if (!_current(epoch)) return false;
     if (!enabled) {
       for (final entry in _pcs.entries) {
         try {
@@ -865,10 +817,14 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       await stopScreenShare(renegotiate: false);
     }
     // 若尚未加入语音，至少先拿麦克风
-    await _ensureLocalStream();
+    if (!await _ensureLocalStream() || !_current(epoch)) return false;
     try {
       await _disposeLocalVideoStream();
-      final stream = await navigator.mediaDevices.getUserMedia({
+      if (!_current(epoch)) return false;
+      final stream = await _scope.acquire<MediaStream>(
+        live: () => _identity,
+        release: _releaseStream,
+        create: () => navigator.mediaDevices.getUserMedia({
         'audio': false,
         'video': {
           'facingMode': cameraFront ? 'user' : 'environment',
@@ -876,12 +832,14 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
           'height': videoLimits(null).edge,
           'frameRate': videoLimits(null).fps,
         },
-      });
+        }),
+      );
+      if (stream == null || !_current(epoch)) return false;
       _localVideoStream = stream;
       localRenderer.srcObject = stream;
       final vTracks = stream.getVideoTracks();
-      if (vTracks.isEmpty || generation != _cameraGeneration || _background) {
-        await _disposeLocalVideoStream();
+      if (vTracks.isEmpty || generation != _cameraGeneration || _background || !_current(epoch)) {
+        await _disposeLocalVideoStream(expected: stream);
         return false;
       }
       final track = vTracks.first;
@@ -903,8 +861,8 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         await _applyVideoSenderParams(pc);
         _sendDcJson(entry.key, {'type': 'video-state', 'enabled': true});
       }
-      if (generation != _cameraGeneration || _background) {
-        await _disposeLocalVideoStream();
+      if (generation != _cameraGeneration || _background || !_current(epoch)) {
+        await _disposeLocalVideoStream(expected: stream);
         return false;
       }
       localVideoEnabled = true;
@@ -917,6 +875,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       Log.i('voice', 'local video enabled (front=$cameraFront)');
       return true;
     } catch (e) {
+      if (!_current(epoch)) return false;
       await _disposeLocalVideoStream();
       Log.i('voice', 'open camera failed: $e');
       lastMessage = '打开摄像头失败，请检查相机权限';
@@ -962,7 +921,16 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 开始屏幕共享（单人独占互斥；Android 14+ 严格遵循「先授权→启前台服务→采集」顺序）
   Future<bool> startScreenShare() async {
+    if (!await _prepareMedia() || _shareTask != null) return false;
+    final task = _startScreenShareImpl();
+    _shareTask = task;
+    try { return await task; }
+    finally { if (identical(_shareTask, task)) _shareTask = null; }
+  }
+
+  Future<bool> _startScreenShareImpl() async {
     if (screenShareBusy) return false;
+    final epoch = _scope.epoch;
     if (localScreenSharing) return true;
     if (remoteScreenSharing) {
       final who = remoteScreenSharerName.isEmpty ? '对方' : remoteScreenSharerName;
@@ -998,6 +966,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       // 3. Android 14+ 必须先申请 MediaProjection 授权，再启动 mediaProjection 前台服务
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         final granted = await Helper.requestCapturePermission();
+        if (!_current(epoch)) return false;
         if (!granted) {
           lastMessage = '已取消屏幕共享授权';
           return false;
@@ -1014,7 +983,12 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         await Future<void>.delayed(const Duration(milliseconds: 120));
       }
 
+      if (!_current(epoch)) {
+        if (nativeServiceStarted) await _stopScreenShareNativeService();
+        return false;
+      }
       await ensureRenderers();
+      if (!_current(epoch)) return false;
       await _disposeLocalVideoStream();
 
       final stream = await navigator.mediaDevices.getDisplayMedia({
@@ -1022,7 +996,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         'video': true,
       });
       final vTracks = stream.getVideoTracks();
-      if (vTracks.isEmpty) {
+      if (vTracks.isEmpty || !_current(epoch)) {
         for (final t in stream.getTracks()) {
           try {
             await t.stop();
@@ -1044,8 +1018,9 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       _screenTrackId = track.id ?? '';
       // 先锁定物理采集分辨率与帧率，确保首帧即以目标分辨率编码
       await _applyNativeCaptureQuality();
+      if (!_current(epoch)) return false;
       track.onEnded = () {
-        if (localScreenSharing) {
+        if (_current(epoch) && localScreenSharing) {
           Log.i('voice', 'screen share track ended by system');
           unawaited(stopScreenShare());
         }
@@ -1106,12 +1081,16 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         }
       }
 
+      if (!_current(epoch)) return false;
       if (shareSystemAudio) {
         await setLocalSystemAudio(true);
       }
       await _applyNativeCaptureQuality();
+      if (!_current(epoch)) return false;
       await refreshRemoteServiceState();
+      if (!_current(epoch)) return false;
       await _syncRemoteControlState();
+      if (!_current(epoch)) return false;
 
       lastMessage = peers.isEmpty
           ? (localSystemAudioActive
@@ -1126,6 +1105,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       );
       return true;
     } catch (e) {
+      if (!_current(epoch)) return false;
       Log.i('voice', 'startScreenShare failed: $e');
       await _disposeLocalVideoStream();
       localScreenSharing = false;
@@ -1184,6 +1164,8 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 开关本端「同时共享手机音频」（Android 10+ AudioPlaybackCapture，支持共享中实时切换）
   Future<bool> setLocalSystemAudio(bool enabled) async {
+    final epoch = _scope.epoch;
+    if (!_current(epoch)) return false;
     shareSystemAudio = enabled;
     if (!localScreenSharing) {
       notifyListeners();
@@ -1204,6 +1186,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       await _sysAudioSub?.cancel();
       _sysAudioSub = _sysAudioEventCh.receiveBroadcastStream().listen(
         (event) {
+          if (!_current(epoch)) return;
           if (event is String && event.startsWith('state:')) {
             final st = event.substring(6);
             if (systemAudioSignalState != st) {
@@ -1229,10 +1212,14 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         },
       );
 
-      final raw = await _screenShareCh.invokeMethod<dynamic>(
+      final starting = _screenShareCh.invokeMethod<dynamic>(
         'startSystemAudio',
         {'trackId': _screenTrackId},
       );
+      _audioStart = starting;
+      final raw = await starting;
+      if (identical(_audioStart, starting)) _audioStart = null;
+      if (!_current(epoch)) return false;
       final resp = _map(raw);
       if (resp['ok'] == true) {
         localSystemAudioActive = true;
@@ -1370,6 +1357,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _startFpsStatsMonitor() {
+    final epoch = _scope.epoch;
     _fpsStatsTimer?.cancel();
     _lastRxVideoBytes = 0;
     _lastRxVideoStatsMs = 0;
@@ -1382,9 +1370,10 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         _stopFpsStatsMonitor();
         return;
       }
-      for (final pc in _pcs.values) {
+      for (final pc in _pcs.values.toList()) {
         try {
           final stats = await pc.getStats();
+          if (!_current(epoch)) return;
           final codecById = <String, String>{};
           int? nextFps;
           String? nextCodec;
@@ -2143,20 +2132,41 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  static Future<void> _releaseStream(MediaStream stream) async {
+    for (final track in stream.getTracks()) {
+      try { await track.stop(); } catch (_) {}
+    }
+    await stream.dispose();
+  }
+
   Future<bool> _ensureLocalStream() async {
+    final epoch = _scope.epoch;
+    if (!_current(epoch)) return false;
     if (_localStream != null) return true;
     try {
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         await Helper.setAndroidAudioConfiguration(mixedAudioConfiguration);
       }
-      _localStream = await navigator.mediaDevices.getUserMedia({
+      if (!_current(epoch)) return false;
+      final stream = await _scope.acquire<MediaStream>(
+        live: () => _identity,
+        create: () => navigator.mediaDevices.getUserMedia({
         'audio': {
           'echoCancellation': true,
           'noiseSuppression': true,
           'autoGainControl': true,
         },
         'video': false,
-      });
+        }),
+        release: _releaseStream,
+      );
+      if (stream == null) return false;
+      if (!_current(epoch) || _localStream != null) {
+        for (final track in stream.getTracks()) { await track.stop(); }
+        await stream.dispose();
+        return _current(epoch) && _localStream != null;
+      }
+      _localStream = stream;
       Log.i('voice', 'local stream ready');
       return true;
     } catch (e) {
@@ -2169,6 +2179,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     String socketId, {
     bool preAddVideo = true,
   }) async {
+    if (!_current(_scope.epoch)) throw StateError('音视频会话已结束');
     final existing = _pcs[socketId];
     final st = _pcStates[socketId];
     if (existing != null &&
@@ -2197,6 +2208,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     String socketId, {
     bool preAddVideo = true,
   }) async {
+    final epoch = _scope.epoch;
     final existing = _pcs[socketId];
     final st = _pcStates[socketId];
     if (existing != null &&
@@ -2211,13 +2223,26 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
 
+    if (!_current(epoch) || !peers.containsKey(socketId)) {
+      throw StateError('音视频会话已结束');
+    }
     final pc = await createPeerConnection({
       'iceServers': _iceServers,
       'sdpSemantics': 'unified-plan',
       'bundlePolicy': 'max-bundle',
       'rtcpMuxPolicy': 'require',
     });
+    if (!_current(epoch)) {
+      await pc.close();
+      throw StateError('音视频会话已结束');
+    }
+    bool valid() => _current(epoch) && identical(_pcs[socketId], pc);
     _pcs[socketId] = pc;
+    _connectTimers.remove(socketId)?.cancel();
+    _connectTimers[socketId] = Timer(const Duration(seconds: 20), () {
+      if (!valid() || _pcStates[socketId] == RTCPeerConnectionState.RTCPeerConnectionStateConnected) return;
+      unawaited(_directFailed());
+    });
     _pcStates[socketId] = RTCPeerConnectionState.RTCPeerConnectionStateNew;
     _hasRemoteDesc[socketId] = false;
 
@@ -2249,6 +2274,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     pc.onDataChannel = (dc) {
+      if (!valid()) return;
       if (dc.label == 'sw-sys-audio') {
         _attachAudioDataChannel(socketId, dc);
       } else {
@@ -2267,14 +2293,16 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
           ..negotiated = true
           ..id = 7,
       );
+      if (!valid()) { await audioDc.close(); return pc; }
       _attachAudioDataChannel(socketId, audioDc);
     } catch (e) {
       Log.i('voice', 'pre-negotiated sw-sys-audio err: $e');
     }
 
     pc.onIceCandidate = (candidate) {
+      if (!valid()) return;
       if (candidate.candidate == null) return;
-      _sendSignal(socketId, {
+      _sendSignal(epoch, socketId, {
         'candidate': {
           'candidate': candidate.candidate,
           'sdpMid': candidate.sdpMid,
@@ -2284,9 +2312,11 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     };
 
     pc.onTrack = (event) async {
+      if (!valid()) return;
       final stream = event.streams.isNotEmpty ? event.streams.first : null;
       if (event.track.kind == 'video') {
         await ensureRenderers();
+        if (!valid()) return;
         // 每次收到新视频轨都先置空再重绑，彻底避免切换共享者时纹理停留在旧已结束轨导致黑屏
         remoteRenderer.srcObject = null;
         if (stream != null) {
@@ -2297,6 +2327,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
             'remote_video_${socketId}_${DateTime.now().millisecondsSinceEpoch}',
           );
           await ms.addTrack(event.track);
+          if (!valid()) { await ms.dispose(); return; }
           _remoteVideoStream = ms;
           remoteRenderer.srcObject = ms;
         }
@@ -2318,6 +2349,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     };
 
     pc.onRemoveTrack = (stream, track) {
+      if (!valid()) return;
       if (track.kind == 'video') {
         remoteVideoEnabled = false;
         remoteScreenSharing = false;
@@ -2332,11 +2364,13 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     };
 
     pc.onConnectionState = (state) {
+      if (!valid()) return;
       if (_pcs[socketId] != pc) return;
       Log.i('voice', 'pc $socketId → $state');
       _pcStates[socketId] = state;
       final p = peers[socketId];
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        _connectTimers.remove(socketId)?.cancel();
         _disconnectTimers.remove(socketId)?.cancel();
         if (p != null) p.connected = true;
         if (localVideoEnabled || localScreenSharing) {
@@ -2349,6 +2383,11 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       } else if (state ==
           RTCPeerConnectionState.RTCPeerConnectionStateDisconnected) {
         if (p != null) p.connected = false;
+        _connectTimers[socketId] ??= Timer(const Duration(seconds: 20), () {
+          if (valid() && _pcStates[socketId] != RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+            unawaited(_directFailed());
+          }
+        });
         _disconnectTimers[socketId]?.cancel();
         _disconnectTimers[socketId] = Timer(const Duration(seconds: 4), () {
           if (_pcs[socketId] == pc &&
@@ -2362,11 +2401,21 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
           state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
         _disconnectTimers.remove(socketId)?.cancel();
-        _dropPeer(socketId);
+        unawaited(_directFailed());
       }
     };
 
+    if (!valid()) {
+      await pc.close();
+      throw StateError('音视频会话已结束');
+    }
     return pc;
+  }
+
+  Future<void> _directFailed() async {
+    await _teardown();
+    lastMessage = '音视频直连不可用（未配置 TURN），请更换网络后重试；聊天和播放同步可继续使用';
+    notifyListeners();
   }
 
   Future<void> _ensureDataChannel(String socketId, RTCPeerConnection pc) async {
@@ -2379,6 +2428,9 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
           'sw-video-ctrl',
           RTCDataChannelInit()..ordered = true,
         );
+        if (!identical(_pcs[socketId], pc) || !_current(_scope.epoch)) {
+          await dc.close(); return;
+        }
         _attachDataChannel(socketId, dc);
       } catch (e) {
         Log.i('voice', 'createDataChannel failed: $e');
@@ -2387,13 +2439,17 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _attachAudioDataChannel(String socketId, RTCDataChannel dc) {
+    if (!_current(_scope.epoch) || !_pcs.containsKey(socketId)) {
+      unawaited(dc.close()); return;
+    }
+    final epoch = _scope.epoch;
     _audioDcs[socketId] = dc;
     dc.onDataChannelState = (state) {
-      if (_audioDcs[socketId] != dc) return;
+      if (!_current(epoch) || _audioDcs[socketId] != dc) return;
       Log.i('voice', 'audio dc $socketId → $state');
     };
     dc.onMessage = (msg) {
-      if (_audioDcs[socketId] != dc) return;
+      if (!_current(epoch) || _audioDcs[socketId] != dc) return;
       if (!msg.isBinary || msg.binary.isEmpty || remoteSystemAudioMuted) return;
       _remoteSysAudioPkts++;
       if (_remoteSysAudioPkts == 1 || _remoteSysAudioPkts % 200 == 0) {
@@ -2449,16 +2505,20 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _attachDataChannel(String socketId, RTCDataChannel dc) {
+    if (!_current(_scope.epoch) || !_pcs.containsKey(socketId)) {
+      unawaited(dc.close()); return;
+    }
+    final epoch = _scope.epoch;
     _dcs[socketId] = dc;
     var openedOnce = false;
     void handleOpen() {
-      if (_dcs[socketId] != dc || openedOnce) return;
+      if (!_current(epoch) || _dcs[socketId] != dc || openedOnce) return;
       openedOnce = true;
       _onControlDcOpen(socketId);
     }
 
     dc.onDataChannelState = (state) {
-      if (_dcs[socketId] != dc) return;
+      if (!_current(epoch) || _dcs[socketId] != dc) return;
       if (state == RTCDataChannelState.RTCDataChannelOpen) {
         handleOpen();
       }
@@ -2469,7 +2529,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       handleOpen();
     }
     dc.onMessage = (msg) {
-      if (_dcs[socketId] != dc) return;
+      if (!_current(epoch) || _dcs[socketId] != dc) return;
       if (msg.isBinary) return;
       try {
         final data = jsonDecode(msg.text);
@@ -2709,6 +2769,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _sendDcJson(String socketId, Map<String, dynamic> payload) {
+    if (!_current(_scope.epoch)) return;
     final dc = _dcs[socketId];
     if (dc == null || dc.state != RTCDataChannelState.RTCDataChannelOpen) return;
     try {
@@ -2721,6 +2782,8 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     bool withDataChannel = false,
     bool iceRestart = false,
   }) async {
+    final epoch = _scope.epoch;
+    if (!_current(epoch) || !peers.containsKey(socketId)) return;
     if (_makingOffer[socketId] == true) {
       _pendingOffer[socketId] = true;
       return;
@@ -2728,6 +2791,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     _makingOffer[socketId] = true;
     try {
       final pc = await _pcFor(socketId);
+      if (!_current(epoch)) return;
       final curDc = _dcs[socketId];
       if (withDataChannel ||
           curDc == null ||
@@ -2740,6 +2804,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
         'offerToReceiveVideo': true,
         if (iceRestart) 'iceRestart': true,
       });
+      if (!_current(epoch)) return;
       final offer = RTCSessionDescription(
         boostOpusAudioSdp(
           preferH264VideoSdp(
@@ -2750,7 +2815,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
       );
       await pc.setLocalDescription(offer);
       final hasMVideo = (offer.sdp ?? '').contains('m=video');
-      _sendSignal(socketId, {
+      _sendSignal(epoch, socketId, {
         'description': {'type': offer.type, 'sdp': offer.sdp}
       });
       Log.i(
@@ -2760,8 +2825,8 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       Log.i('voice', 'callPeer failed $socketId: $e');
     } finally {
-      _makingOffer[socketId] = false;
-      if (_pendingOffer.remove(socketId) == true && peers.containsKey(socketId)) {
+      if (_current(epoch)) _makingOffer[socketId] = false;
+      if (_current(epoch) && _pendingOffer.remove(socketId) == true && peers.containsKey(socketId)) {
         unawaited(_callPeer(socketId));
       }
     }
@@ -2769,8 +2834,11 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _onSignal(String from, Map<String, dynamic> m) {
     // 按对端串行化信令处理，防止 offer 与紧随其后的多条 ICE candidate 并发竞争
+    final epoch = _scope.epoch;
     final prev = _signalQueues[from] ?? Future<void>.value();
-    final next = prev.catchError((_) {}).then((_) => _onSignalImpl(from, m));
+    final next = prev.catchError((_) {}).then((_) async {
+      if (_current(epoch) && peers.containsKey(from)) await _onSignalImpl(from, m);
+    });
     _signalQueues[from] = next;
     next.whenComplete(() {
       if (identical(_signalQueues[from], next)) {
@@ -2782,7 +2850,9 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _onSignalImpl(String from, Map<String, dynamic> m) async {
     try {
+      final epoch = _scope.epoch;
       var pc = await _pcFor(from);
+      if (!_current(epoch)) return;
       final desc = _map(m['description']);
       if (desc.isNotEmpty) {
         final type = _str(desc['type']);
@@ -2835,12 +2905,14 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
                 await oldPc.close();
               } catch (_) {}
             }
+            if (!_current(epoch)) return;
             pc = await _pcFor(from, preAddVideo: false);
             await pc.setRemoteDescription(RTCSessionDescription(remoteSdp, type));
           } else {
             rethrow;
           }
         }
+        if (!_current(epoch)) return;
         _hasRemoteDesc[from] = true;
         final queued = _pendingCandidates.remove(from);
         if (queued != null && queued.isNotEmpty) {
@@ -2866,7 +2938,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
           );
           await pc.setLocalDescription(answer);
           final ansMVideo = (answer.sdp ?? '').contains('m=video');
-          _sendSignal(from, {
+          _sendSignal(epoch, from, {
             'description': {'type': answer.type, 'sdp': answer.sdp}
           });
           Log.i('voice', 'answer → $from (hasMVideo=$ansMVideo)');
@@ -2887,6 +2959,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
           _pendingCandidates.putIfAbsent(from, () => []).add(iceCand);
           return;
         }
+        if (!_current(epoch)) return;
         await pc.addCandidate(iceCand);
       }
     } catch (e) {
@@ -2894,13 +2967,14 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _sendSignal(String targetSocketId, Map<String, dynamic> payload) {
+  void _sendSignal(int epoch, String targetSocketId, Map<String, dynamic> payload) {
     final s = AppSession.I.socket;
-    if (s == null || !s.connected) return;
-    s.emit('voice-signal', {'targetSocketId': targetSocketId, ...payload});
+    if (s == null || !_current(epoch) || !peers.containsKey(targetSocketId)) return;
+    s.emit('voice-signal', {..._scope.envelope, 'targetSocketId': targetSocketId, ...payload});
   }
 
-  Future<void> _disposeLocalVideoStream() async {
+  Future<void> _disposeLocalVideoStream({MediaStream? expected}) async {
+    if (expected != null && !identical(expected, _localVideoStream)) return;
     localRenderer.srcObject = null;
     final stream = _localVideoStream;
     _localVideoStream = null;
@@ -2917,6 +2991,7 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _dropPeer(String socketId) {
+    _connectTimers.remove(socketId)?.cancel();
     _disconnectTimers.remove(socketId)?.cancel();
     _pcCreating.remove(socketId);
     _signalQueues.remove(socketId);
@@ -2948,10 +3023,32 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
-  Future<void> _teardown() async {
+  Future<void> _teardown() {
+    final pending = _cleanup;
+    if (pending != null) return pending;
+    _scope.invalidate();
+    incomingVideoPromptId = null;
+    incomingVideoPromptName = '';
+    _incomingFromPrivateCall = false;
+    _incomingPrivateCallId = '';
+    _incomingDcPeerSid = '';
+    for (final timer in _connectTimers.values) { timer.cancel(); }
+    _connectTimers.clear();
+    late final Future<void> work;
+    work = _teardownImpl().whenComplete(() {
+      if (identical(_cleanup, work)) _cleanup = null;
+      notifyListeners();
+    });
+    _cleanup = work;
+    return work;
+  }
+
+  Future<void> _teardownImpl() async {
     _cameraGeneration++;
-    await _videoOpLock;
+    _stopFpsStatsMonitor();
     _setVideoInviteOutgoing(false);
+    try { await _audioStart; } catch (_) {}
+    _audioStart = null;
     await _stopLocalSystemAudioCapture();
     await _stopRemoteAudioPlayback();
     await _stopScreenShareNativeService();
@@ -3020,7 +3117,6 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
     }
     _stopFpsStatsMonitor();
     active = false;
-    _joinedSocketGen = -1;
     micMuted = false;
     localVideoEnabled = false;
     remoteVideoEnabled = false;
@@ -3049,11 +3145,16 @@ class VoiceService extends ChangeNotifier with WidgetsBindingObserver {
   Future<Map<String, dynamic>> _ack(
       String event, Map<String, dynamic> payload) async {
     final s = AppSession.I.socket;
-    if (s == null || !s.connected) {
+    if (s == null || !_current(_scope.epoch)) {
       return {'success': false, 'message': '未连接到服务器'};
     }
+    final epoch = _scope.epoch;
     final done = Completer<Map<String, dynamic>>();
-    s.emitWithAck(event, payload, ack: (resp) {
+    s.emitWithAck(event, {...payload, ..._scope.envelope}, ack: (resp) {
+      if (!_current(epoch)) {
+        if (!done.isCompleted) done.complete({'success': false, 'message': '音视频会话已结束'});
+        return;
+      }
       if (!done.isCompleted) done.complete(_map(resp));
     });
     return done.future.timeout(const Duration(seconds: 20),

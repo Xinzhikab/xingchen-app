@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'log.dart';
@@ -56,6 +57,45 @@ class LiveQualityOption {
   final String key;
   final String label;
   final List<LiveStreamCandidate> streams;
+}
+
+enum LiveQualityPreference { automatic, highest, smooth }
+
+enum LiveLatencyPreference { balanced, lowDelay }
+
+/// 只影响本机选档和候选顺序，不承诺平台端到端延迟。
+class LivePlaybackPolicy {
+  const LivePlaybackPolicy({
+    this.quality = LiveQualityPreference.automatic,
+    this.latency = LiveLatencyPreference.balanced,
+  });
+
+  final LiveQualityPreference quality;
+  final LiveLatencyPreference latency;
+
+  String requestedQuality(LivePlatform platform, String explicitKey) {
+    if (explicitKey.isNotEmpty) return explicitKey;
+    if (platform == LivePlatform.bilibili) {
+      return switch (quality) {
+        LiveQualityPreference.automatic => '',
+        LiveQualityPreference.highest => '10000',
+        LiveQualityPreference.smooth => '80',
+      };
+    }
+    return switch (quality) {
+      LiveQualityPreference.automatic => '',
+      LiveQualityPreference.highest => 'ORIGIN',
+      LiveQualityPreference.smooth => 'SD1',
+    };
+  }
+
+  List<LiveStreamCandidate> orderStreams(List<LiveStreamCandidate> streams) {
+    if (latency == LiveLatencyPreference.balanced) return List.of(streams);
+    return [
+      ...streams.where((stream) => stream.format.toLowerCase() == 'flv'),
+      ...streams.where((stream) => stream.format.toLowerCase() != 'flv'),
+    ];
+  }
 }
 
 /// 直播间详情快照
@@ -180,8 +220,8 @@ class LiveService {
   static const String fakeHost = 'live.syncwe';
   static const String shareCodePrefix = 'SWLIVE1:';
   static const String _prefFavs = 'live_favorites_v1';
-  static const String _prefBiliCookie = 'live_cookie_bilibili';
-  static const String _prefDouyinCookie = 'live_cookie_douyin';
+  static String Function() profileScope=()=>'';
+  static const _vault=MethodChannel('top.syncwe.sw_app/accounts');
   static const String _prefDouyinTtwid = 'live_guest_douyin_ttwid';
   static const String _prefBiliBuvid3 = 'live_guest_bili_buvid3';
   static const String _prefDavUrl = 'live_webdav_url';
@@ -204,9 +244,22 @@ class LiveService {
   );
 
   bool _prefsLoaded = false;
+  Future<void>? _prefsLoadTask;
+  LivePlaybackPolicy playbackPolicy = const LivePlaybackPolicy();
   List<LiveRoomInfo> favorites = [];
-  String biliCookie = '';
-  String douyinCookie = '';
+  String? _profile;
+  String _bili='',_douyin='';
+  String get biliCookie=>_profile==profileScope()?_bili:'';
+  String get douyinCookie=>_profile==profileScope()?_douyin:'';
+  Future<void> loadAccounts()async{
+    final key=profileScope();
+    if(key==_profile)return;
+    if(!Platform.isAndroid||key.isEmpty){_profile=key;_bili=_douyin='';return;}
+    Future<String> read(String site)async=>await _vault.invokeMethod<String>('read',{'scope':'$key\n$site'})??'';
+    final data=await Future.wait([read('bilibili'),read('douyin')]);
+    if(key!=profileScope())return;
+    _profile=key;_bili=data.first;_douyin=data.last;
+  }
   String _guestBuvid3 = '';
   String _guestTtwid = '';
   Future<String>? _biliBuvidTask;
@@ -417,7 +470,7 @@ class LiveService {
       }
       Log.i('live', '抖音 reflow/info 未找到 web_rid room_id=$roomId len=${raw.length}');
     } catch (e) {
-      Log.i('live', '抖音 reflow/info 异常 room_id=$roomId: $e');
+      Log.i('live', '抖音 reflow/info 异常 room_id=$roomId');
     }
     return '';
   }
@@ -452,11 +505,11 @@ class LiveService {
           if (reflowHit != null) {
             return 'https://webcast.amemv.com/douyin/webcast/reflow/$reflowHit';
           }
-          Log.i('live', '短链解析止步 hop=$hop url=$cur bodyLen=${body.length}');
+          Log.i('live', '短链解析止步');
           return cur;
         }
         cur = Uri.parse(cur).resolve(loc).toString();
-        Log.i('live', '短链跳转 hop=$hop → $cur');
+        Log.i('live', '短链跳转');
         if (_matchKnownLiveUrl(cur) != null ||
             matchDouyinReflowRoomId(cur) != null) {
           return cur;
@@ -464,7 +517,7 @@ class LiveService {
       }
       return cur;
     } catch (e) {
-      Log.i('live', '短链跳转失败 url=$url err=$e');
+      Log.i('live', '短链跳转失败');
       return '';
     }
   }
@@ -475,11 +528,22 @@ class LiveService {
 
   Future<void> ensureLoaded() async {
     if (_prefsLoaded) return;
-    _prefsLoaded = true;
+    await (_prefsLoadTask ??= _loadPreferences());
+  }
+
+  Future<void> _loadPreferences() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      biliCookie = (prefs.getString(_prefBiliCookie) ?? '').trim();
-      douyinCookie = (prefs.getString(_prefDouyinCookie) ?? '').trim();
+      playbackPolicy = LivePlaybackPolicy(
+        quality: LiveQualityPreference.values.firstWhere(
+          (value) => value.name == prefs.getString('live_quality_preference_v1'),
+          orElse: () => LiveQualityPreference.automatic,
+        ),
+        latency: LiveLatencyPreference.values.firstWhere(
+          (value) => value.name == prefs.getString('live_latency_preference_v1'),
+          orElse: () => LiveLatencyPreference.balanced,
+        ),
+      );
       _guestBuvid3 = (prefs.getString(_prefBiliBuvid3) ?? '').trim();
       _guestTtwid = (prefs.getString(_prefDouyinTtwid) ?? '').trim();
       webdavUrl = (prefs.getString(_prefDavUrl) ?? '').trim();
@@ -501,7 +565,9 @@ class LiveService {
         }
       }
     } catch (e) {
-      Log.i('live', '读取直播配置失败: $e');
+      Log.i('live', '读取直播配置失败');
+    } finally {
+      _prefsLoaded = true;
     }
   }
 
@@ -546,16 +612,16 @@ class LiveService {
     String? bilibili,
     String? douyin,
   }) async {
-    await ensureLoaded();
-    final prefs = await SharedPreferences.getInstance();
-    if (bilibili != null) {
-      biliCookie = bilibili.trim();
-      await prefs.setString(_prefBiliCookie, biliCookie);
+    final key=profileScope();
+    if(Platform.isAndroid&&key.isEmpty)throw StateError('NO_ACCOUNT');
+    await loadAccounts();
+    Future<void> write(String site,String value)async{
+      if(key!=profileScope())throw StateError('STALE_ACCOUNT');
+      if(Platform.isAndroid)await _vault.invokeMethod<void>('write',{'scope':'$key\n$site','value':value});
+      if(key!=profileScope())throw StateError('STALE_ACCOUNT');
     }
-    if (douyin != null) {
-      douyinCookie = douyin.trim();
-      await prefs.setString(_prefDouyinCookie, douyinCookie);
-    }
+    if(bilibili!=null){await write('bilibili',bilibili.trim());_bili=bilibili.trim();}
+    if(douyin!=null){await write('douyin',douyin.trim());_douyin=douyin.trim();}
   }
 
   /// 刷新全部收藏主播的实时开播状态（直播中排最前）。
@@ -659,19 +725,38 @@ class LiveService {
     return const [];
   }
 
-  /// 获取某直播间的真实可播线路与清晰度列表
+  /// 保存当前设备的直播选档策略。
+  Future<void> setPlaybackPolicy(LivePlaybackPolicy policy) async {
+    await ensureLoaded();
+    playbackPolicy = policy;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('live_quality_preference_v1', policy.quality.name);
+    await prefs.setString('live_latency_preference_v1', policy.latency.name);
+  }
+
+  /// 获取某直播间的真实可播线路与清晰度列表。
   Future<LivePlayResult> resolvePlayStream(
     LivePlatform platform,
     String roomId, {
     String qualityKey = '',
   }) async {
     await ensureLoaded();
-    switch (platform) {
-      case LivePlatform.bilibili:
-        return _resolveBilibiliPlay(roomId, qualityKey: qualityKey);
-      case LivePlatform.douyin:
-        return _resolveDouyinPlay(roomId, qualityKey: qualityKey);
-    }
+    final policy = playbackPolicy;
+    final key = policy.requestedQuality(platform, qualityKey);
+    final result = switch (platform) {
+      LivePlatform.bilibili => await _resolveBilibiliPlay(roomId, qualityKey: key),
+      LivePlatform.douyin => await _resolveDouyinPlay(roomId, qualityKey: key),
+    };
+    LiveQualityOption reorder(LiveQualityOption option) => LiveQualityOption(
+      key: option.key, label: option.label,
+      streams: policy.orderStreams(option.streams),
+    );
+    return LivePlayResult(
+      room: result.room,
+      qualities: result.qualities.map(reorder).toList(),
+      activeQuality: result.activeQuality == null ? null : reorder(result.activeQuality!),
+      error: result.error,
+    );
   }
 
   // ============================================================
@@ -679,6 +764,7 @@ class LiveService {
   // ============================================================
 
   Future<String> _effectiveBiliCookie() async {
+    await loadAccounts();
     if (biliCookie.isNotEmpty) return biliCookie;
     if (_guestBuvid3.isNotEmpty) return 'buvid3=$_guestBuvid3';
     final existing = _biliBuvidTask;
@@ -731,7 +817,7 @@ class LiveService {
         );
         final root = _asMap(resp.data);
         if (root['code'] != 0) {
-          Log.i('live', 'B站批量查状态失败: ${root['code']} ${root['message']}');
+          Log.i('live', 'B站批量查状态失败');
           continue;
         }
         final byRoom = _asMap(_asMap(root['data'])['by_room_ids']);
@@ -764,7 +850,7 @@ class LiveService {
           );
         }
       } catch (e) {
-        Log.i('live', 'B站批量请求异常: $e');
+        Log.i('live', 'B站批量请求异常');
       }
     }
     return result;
@@ -789,7 +875,7 @@ class LiveService {
       );
       final root = _asMap(resp.data);
       if (root['code'] != 0) {
-        Log.i('live', 'B站房间信息失败($rid): ${root['message']}');
+        Log.i('live', 'B站房间信息失败');
         return null;
       }
       final data = _asMap(root['data']);
@@ -813,7 +899,7 @@ class LiveService {
         living: _toInt(roomInfo['live_status']) == 1,
       );
     } catch (e) {
-      Log.i('live', 'B站房间请求异常($rid): $e');
+      Log.i('live', 'B站房间请求异常($rid)');
       return null;
     }
   }
@@ -835,7 +921,7 @@ class LiveService {
       );
       final root = _asMap(resp.data);
       if (root['code'] != 0) {
-        Log.i('live', 'B站搜索失败: code=${root['code']} ${root['message']}');
+        Log.i('live', 'B站搜索失败');
         return const [];
       }
       final resultMap = _asMap(root['data'])['result'];
@@ -864,7 +950,7 @@ class LiveService {
       }
       return out;
     } catch (e) {
-      Log.i('live', 'B站搜索异常: $e');
+      Log.i('live', 'B站搜索异常');
       return const [];
     }
   }
@@ -1022,7 +1108,7 @@ class LiveService {
         error: active == null ? '未获取到 B站 播放线路' : '',
       );
     } catch (e) {
-      Log.i('live', 'B站取流异常($realId): $e');
+      Log.i('live', 'B站取流异常($realId)');
       return LivePlayResult(
         room: room,
         qualities: const [],
@@ -1037,6 +1123,7 @@ class LiveService {
   // ============================================================
 
   Future<String> _effectiveDouyinCookie({bool forceRefresh = false}) async {
+    await loadAccounts();
     if (douyinCookie.isNotEmpty && !forceRefresh) return douyinCookie;
     if (!forceRefresh && _guestTtwid.isNotEmpty) return 'ttwid=$_guestTtwid';
     final existing = _douyinTtwidTask;
@@ -1070,7 +1157,7 @@ class LiveService {
           }
         }
       } catch (e) {
-        Log.i('live', '抖音获取首页 ttwid 异常: $e');
+        Log.i('live', '抖音获取首页 ttwid 异常');
       }
 
       // 兜底：若 live.douyin.com 首页未下发 Set-Cookie，向 ttwid 注册接口申请访客票据
@@ -1097,7 +1184,7 @@ class LiveService {
           }
         }
       } catch (e) {
-        Log.i('live', '抖音兜底获取 ttwid 异常: $e');
+        Log.i('live', '抖音兜底获取 ttwid 异常');
       }
       return '';
     }();
@@ -1216,7 +1303,7 @@ class LiveService {
         streamUrl: streamUrl,
       );
     } catch (e) {
-      Log.i('live', '抖音房间解析异常($rid): $e');
+      Log.i('live', '抖音房间解析异常($rid)');
       return null;
     }
   }
@@ -1242,7 +1329,7 @@ class LiveService {
       if (html.isEmpty) return null;
       return parseDouyinRoomFromHtml(html, rid);
     } catch (e) {
-      Log.i('live', '抖音 HTML 兜底失败($rid): $e');
+      Log.i('live', '抖音 HTML 兜底失败($rid)');
       return null;
     }
   }
@@ -1543,6 +1630,9 @@ class LiveService {
         }
       }
     }
+    if (active == null && qualityKey == 'SD1' && qualities.isNotEmpty) {
+      active = qualities.last;
+    }
     active ??= qualities.isNotEmpty ? qualities.first : null;
 
     Log.i('live',
@@ -1782,7 +1872,7 @@ class LiveService {
             : '在 WebDAV 目录中没有找到 Simple Live 的备份文件（backup.zip / simple_live_profile.json / follow.json）',
       );
     } catch (e) {
-      Log.i('live', 'WebDAV 同步异常: $e');
+      Log.i('live', 'WebDAV 同步异常');
       return (summary: null, error: '连接 WebDAV 失败：$e');
     }
   }
@@ -1844,7 +1934,7 @@ class LiveService {
   }
 
   /// 解析 Simple Live 的 JSON 或 ZIP 备份字节，仅导入 B站 & 抖音主播并持久化收藏。
-  /// 若备份包中恰好也包含了平台 Cookie（如魔改版或自定义导出的配置），顺便自动导入。
+  /// 仅迁入关注和屏蔽词，已有本机凭据保持原值。
   Future<({LiveImportSummary? summary, String error})>
       importFromSimpleLiveBytes(
     Uint8List bytes, {
@@ -1861,17 +1951,7 @@ class LiveService {
           '从 Simple Live 备份同步屏蔽词 total=${foundShields.length} added=$shieldWordsAdded');
     }
 
-    var cookiesImported = false;
-    final foundCookies = extractCookiesFromBackupBytes(bytes);
-    if (foundCookies.bili.isNotEmpty || foundCookies.douyin.isNotEmpty) {
-      await saveCookies(
-        bilibili: foundCookies.bili.isNotEmpty ? foundCookies.bili : null,
-        douyin: foundCookies.douyin.isNotEmpty ? foundCookies.douyin : null,
-      );
-      cookiesImported = true;
-      Log.i('live',
-          '从备份包顺带导入了 Cookie（bili=${foundCookies.bili.isNotEmpty} douyin=${foundCookies.douyin.isNotEmpty}）');
-    }
+    const cookiesImported = false;
 
     final parsed = parseSimpleLiveFollowBytes(bytes);
     final hasFollows = parsed.rooms.isNotEmpty || parsed.skippedOther > 0;
@@ -2426,7 +2506,7 @@ class LiveService {
 
   /// 轮询 B站 二维码状态；成功时自动提取 set-cookie 中的 `SESSDATA` 等凭据并保存。
   Future<({int code, String message, bool done})> pollBiliQrLogin(
-    String qrcodeKey,
+    String qrcodeKey,{bool Function()? valid}
   ) async {
     try {
       final resp = await _dio.get<dynamic>(
@@ -2452,6 +2532,10 @@ class LiveService {
         final v = kv.substring(eq + 1).trim();
         if (k.isNotEmpty && v.isNotEmpty) cookieParts[k] = v;
       }
+      if ((cookieParts['SESSDATA']??'').isEmpty) {
+        return (code:-1,message:'登录未返回有效会话',done:false);
+      }
+      if(valid!=null&&!valid())return (code:-1,message:'登录已取消',done:false);
       // 补齐 buvid3，确保与直播流/API 同会话可用
       if (!cookieParts.containsKey('buvid3')) {
         await _effectiveBiliCookie();
@@ -2462,8 +2546,8 @@ class LiveService {
       if (cookieStr.isEmpty) {
         return (code: -1, message: '登录成功但未拿到 Cookie', done: false);
       }
+      if(valid!=null&&!valid())return (code:-1,message:'登录已取消',done:false);
       await saveCookies(bilibili: cookieStr);
-      Log.i('live', 'B站扫码登录成功，已保存 Cookie（${cookieParts.keys.join(",")}）');
       return (code: 0, message: 'B站登录成功，已自动保存 Cookie', done: true);
     } catch (e) {
       return (code: -1, message: '检查扫码状态异常：$e', done: false);
@@ -2474,12 +2558,11 @@ class LiveService {
   //  伴侣零门槛「一键分享/导入直播配置口令」
   // ============================================================
 
-  /// 打包当前直播配置（关注主播 / WebDAV / Cookie）为压缩分享口令 `SWLIVE1:...`，
-  /// 微信发给对象，对方点一次「导入」即可全自动配好，无需懂任何 Cookie。
+  /// 打包关注和屏蔽词。旧的凭据选项保留调用兼容性，均不导出凭据。
   Future<String> exportShareCode({
     bool includeFavorites = true,
-    bool includeWebDav = true,
-    bool includeCookies = true,
+    bool includeWebDav = false,
+    bool includeCookies = false,
     bool includeShieldWords = true,
   }) async {
     await ensureLoaded();
@@ -2489,18 +2572,6 @@ class LiveService {
       'v': 1,
       if (includeFavorites)
         'favorites': favorites.map((e) => e.toFavJson()).toList(),
-      if (includeWebDav && webdavUrl.isNotEmpty)
-        'webdav': {
-          'url': webdavUrl,
-          'dir': webdavDir,
-          'user': webdavUser,
-          'pass': webdavPass,
-        },
-      if (includeCookies)
-        'cookies': {
-          if (biliCookie.isNotEmpty) 'bilibili': biliCookie,
-          if (douyinCookie.isNotEmpty) 'douyin': douyinCookie,
-        },
       if (includeShieldWords && shields.isNotEmpty) 'shieldWords': shields,
     };
     final compressed = zlib.encode(utf8.encode(jsonEncode(payload)));
@@ -2545,29 +2616,8 @@ class LiveService {
       );
     }
 
-    var hasDav = false;
-    final dav = _asMap(data['webdav']);
-    if ((dav['url'] ?? '').toString().trim().isNotEmpty) {
-      await saveWebDavConfig(
-        url: (dav['url'] ?? '').toString(),
-        dir: (dav['dir'] ?? '/simple_live_app').toString(),
-        user: (dav['user'] ?? '').toString(),
-        pass: (dav['pass'] ?? '').toString(),
-      );
-      hasDav = true;
-    }
-
-    var hasCookies = false;
-    final ck = _asMap(data['cookies']);
-    final bCk = (ck['bilibili'] ?? '').toString().trim();
-    final dCk = (ck['douyin'] ?? '').toString().trim();
-    if (bCk.isNotEmpty || dCk.isNotEmpty) {
-      await saveCookies(
-        bilibili: bCk.isNotEmpty ? bCk : null,
-        douyin: dCk.isNotEmpty ? dCk : null,
-      );
-      hasCookies = true;
-    }
+    const hasDav = false;
+    const hasCookies = false;
 
     var shieldWordsAdded = 0;
     final rawShields = data['shieldWords'];

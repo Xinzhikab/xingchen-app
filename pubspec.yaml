@@ -1,7 +1,7 @@
 name: sw_app
 description: "SyncWatch 手机客户端 · SyncWe 风格界面"
 publish_to: 'none'
-version: 3.8.22+282
+version: 3.8.43+303
 
 environment:
   sdk: ^3.13.0
@@ -25,11 +25,17 @@ dependencies:
   # 每次冷启动都重新下载。cached_network_image 把图存到磁盘，
   # 断网也能显示，滚动不再反复请求。
   cached_network_image: ^3.4.1
+  flutter_cache_manager: 3.5.0
+  crypto: 3.0.8
   charset: ^2.0.1
   qr: ^4.0.1
   wakelock_plus: ^1.5.2
   prism_ui:
     path: packages/prism_ui
+
+dependency_overrides:
+  media_kit:
+    path: packages/media_kit
 
 dev_dependencies:
   flutter_test:
@@ -43,6 +49,8 @@ flutter:
     - assets/app_icon.png
     - assets/emoji/
     - assets/loading/
+    - assets/ui/tide.png
+    - assets/ui/rail.png
   fonts:
     - family: subfont
       fonts:

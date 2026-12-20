@@ -1,27 +1,36 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:gal/gal.dart';
-import 'package:qr/qr.dart';
 
 import '../live_service.dart';
-import '../log.dart';
-import '../player/live_danmaku_client.dart';
+import '../platform_stream.dart';
 import '../player/live_shield_sheet.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'room.dart';
+import 'source_v2_pages.dart';
+import 'live_platforms.dart';
 
 /// 独立「一起看直播」通道（B站 + 抖音）。
 ///
 /// 不混入影视片库与观影记录；既可以从「片源」页进入，也可从房间内点「换台」打开。
 class LiveScreen extends StatefulWidget {
-  const LiveScreen({super.key, this.inRoom = false});
+  const LiveScreen({
+    super.key,
+    this.inRoom = false,
+    this.streamResolver,
+    this.candidateIds = const {},
+  });
+
+  /// 由房间持有并在切房、换账号与撤权时失效，未接入时拒绝发起播放。
+  final PlatformStreamResolver? streamResolver;
+
+  /// 服务端注册表分配的 platform:roomId 到候选 ID 的映射。
+  final Map<String, String> candidateIds;
 
   /// `true` 时由 `RoomScreen` 内部打开，选台后直接 pop 回播放页即可。
   final bool inRoom;
@@ -30,10 +39,63 @@ class LiveScreen extends StatefulWidget {
   State<LiveScreen> createState() => _LiveScreenState();
 }
 
+/// 异步授权、投票 ACK 和导航共用同一次房间身份快照。
+class LiveRoomRequestScope {
+  LiveRoomRequestScope(AppSession session, {this.resolver})
+      : roomId = session.roomState['id'] ?? session.roomState['roomId'],
+        generation = session.roomGeneration,
+        token = session.sessionToken,
+        username = session.me['username'],
+        server = session.baseUrl,
+        socket = session.socket,
+        socketId = session.socket?.id,
+        connected = session.connected,
+        resolverGeneration = resolver?.roomGeneration,
+        envelope = session.roomEventEnvelopeEnabled,
+        sourceV2 = session.sourceV2Enabled;
+
+  final Object? roomId;
+  final int? generation;
+  final String? token;
+  final Object? username;
+  final String server;
+  final Object? socket;
+  final String? socketId;
+  final bool connected;
+  final PlatformStreamResolver? resolver;
+  final int? resolverGeneration;
+  final bool envelope;
+  final bool sourceV2;
+
+  bool isCurrent(AppSession session, {PlatformStreamResolver? resolver}) =>
+      session.roomState.isNotEmpty &&
+      roomId == (session.roomState['id'] ?? session.roomState['roomId']) &&
+      generation == session.roomGeneration &&
+      token == session.sessionToken &&
+      username == session.me['username'] &&
+      server == session.baseUrl &&
+      identical(socket, session.socket) &&
+      socketId == session.socket?.id &&
+      connected == session.connected &&
+      identical(this.resolver, resolver) &&
+      resolverGeneration == resolver?.roomGeneration &&
+      envelope == session.roomEventEnvelopeEnabled &&
+      sourceV2 == session.sourceV2Enabled;
+}
+
 class _LiveScreenState extends State<LiveScreen> {
+  bool get _authorizedSources => AppSession.I.roomEventEnvelopeEnabled ||
+      AppSession.I.roomGeneration != null;
   final _input = TextEditingController();
   LivePlatform _platform = LivePlatform.bilibili;
   LivePlatform? _filterPlatform;
+  late final LiveVisibility _visibility;
+  void _visibilityChanged(){
+    if(!mounted)return;
+    setState((){
+      if(_visibility.hidden.contains(_filterPlatform))_filterPlatform=null;
+    });
+  }
   bool _showOffline = false;
   bool _busy = false;
   bool _refreshingFavs = false;
@@ -43,19 +105,16 @@ class _LiveScreenState extends State<LiveScreen> {
   String _hintMsg = '';
   List<LiveRoomInfo> _results = const [];
 
-  /// 剪贴板里检测到伴侣发来的 `SWLIVE1:` 配置口令时展示一键导入横幅
-  String? _clipboardShareCode;
-  String _clipboardDesc = '';
-  static String _dismissedShareCode = '';
-
   @override
   void initState() {
     super.initState();
+    _visibility=LiveVisibility(AppSession.I)..addListener(_visibilityChanged);
     unawaited(_init());
   }
 
   @override
   void dispose() {
+    _visibility.dispose();
     _input.dispose();
     super.dispose();
   }
@@ -64,39 +123,16 @@ class _LiveScreenState extends State<LiveScreen> {
     await LiveService.I.ensureLoaded();
     if (!mounted) return;
     setState(() {});
-    unawaited(_checkClipboardShareCode());
-    if (LiveService.I.favorites.isNotEmpty) {
+    if (!_authorizedSources && LiveService.I.favorites.isNotEmpty) {
       unawaited(_refreshFavs());
     }
   }
 
-  Future<void> _checkClipboardShareCode() async {
-    try {
-      final clip = await Clipboard.getData(Clipboard.kTextPlain);
-      final text = (clip?.text ?? '').trim();
-      if (text.isEmpty || text == _dismissedShareCode) return;
-      final preview = LiveService.previewShareCode(text);
-      if (preview == null || !mounted) return;
-      final parts = <String>[];
-      final favs = preview['favorites'];
-      if (favs is List && favs.isNotEmpty) parts.add('${favs.length} 位主播');
-      if (preview['webdav'] is Map) parts.add('WebDAV 同步配置');
-      if (preview['cookies'] is Map && (preview['cookies'] as Map).isNotEmpty) {
-        parts.add('平台 Cookie');
-      }
-      final shields = preview['shieldWords'];
-      if (shields is List && shields.isNotEmpty) {
-        parts.add('${shields.length} 条屏蔽词');
-      }
-      if (parts.isEmpty) return;
-      setState(() {
-        _clipboardShareCode = text;
-        _clipboardDesc = parts.join(' + ');
-      });
-    } catch (_) {}
-  }
-
   Future<void> _refreshFavs() async {
+    if (_authorizedSources) {
+      setState(() => _hintMsg = '请从「房间授权直播」刷新服务器已授权的直播资源');
+      return;
+    }
     if (_refreshingFavs) return;
     setState(() => _refreshingFavs = true);
     await LiveService.I.refreshFavoritesStatus();
@@ -104,6 +140,10 @@ class _LiveScreenState extends State<LiveScreen> {
   }
 
   Future<void> _submitQuery() async {
+    if (_authorizedSources) {
+      setState(() => _hintMsg = '请从「房间授权直播」选择受信资源，本机关注需由服务器注册后才能播放');
+      return;
+    }
     final raw = _input.text.trim();
     if (raw.isEmpty) {
       setState(() => _hintMsg = '输入房间号、B站主播名，或粘贴直播间链接');
@@ -164,35 +204,83 @@ class _LiveScreenState extends State<LiveScreen> {
       showToast(context, '请先在「一起看」进入房间后再开启直播');
       return;
     }
+    final resolver = widget.streamResolver;
+    final scope = LiveRoomRequestScope(s, resolver: resolver);
+    final voteRequired = s.roomEventEnvelopeEnabled || s.sourceV2Enabled ||
+        s.roomGeneration != null;
+    final candidateId =
+        widget.candidateIds['${info.platform.id}:${info.roomId}']?.trim() ?? '';
+    final selectionVersion =
+        s.playback['selectionVersion'] ?? s.roomState['selectionVersion'];
+    if (voteRequired &&
+        (!s.sourceV2Enabled || candidateId.isEmpty || selectionVersion is! int)) {
+      showToast(context, '直播候选尚未由服务器注册，请等待片源接入后发起换片投票');
+      return;
+    }
+    if (!voteRequired && resolver == null) {
+      showToast(context, '平台授权播放适配尚未接入，请先在当前设备完成授权接入');
+      return;
+    }
     setState(() {
       _starting = true;
       _startingKey = '${info.platform.id}:${info.roomId}';
     });
     try {
-      final fakeUrl = LiveService.fakeUrl(info.platform, info.roomId);
-      final qDesc = LiveService.quarkDescriptor(info.platform, info.roomId);
-      final name = LiveService.formatSyncTitle(info);
-      final resp = await s.playRemote(
-        url: fakeUrl,
-        quarkPath: qDesc,
-        name: name,
-      );
-      if (!mounted) return;
+      Map<String, dynamic> resp;
+      if (voteRequired) {
+        resp = await s.proposeSelection(candidateId,
+          selectionVersion: selectionVersion as int,
+          operationId: s.newOperationId(),
+        );
+      } else {
+        final activeResolver = resolver!;
+        final result = await activeResolver.resolve(PlatformStreamRequest(
+          type: info.platform == LivePlatform.bilibili
+              ? PlatformContentType.bilibiliLive : PlatformContentType.douyinLive,
+          contentId: info.roomId,
+          roomGeneration: activeResolver.roomGeneration,
+        ));
+        if (!mounted || !scope.isCurrent(s, resolver: widget.streamResolver)) {
+          return;
+        }
+        if (result.status != PlatformStreamStatus.ready) {
+          showToast(context, result.error.isEmpty ? '直播请求已取消，请重试' : result.error);
+          return;
+        }
+        final fakeUrl = LiveService.fakeUrl(info.platform, info.roomId);
+        final qDesc = LiveService.quarkDescriptor(info.platform, info.roomId);
+        final name = LiveService.formatSyncTitle(info);
+        resp = await s.playRemote(
+          url: fakeUrl,
+          quarkPath: qDesc,
+          name: name,
+        );
+      }
+      if (!mounted || !scope.isCurrent(s, resolver: widget.streamResolver)) {
+        return;
+      }
       if (resp['success'] != true) {
         showToast(
           context,
-          (resp['error'] ?? resp['message'] ?? '切播失败').toString(),
+          voteRequired ? '换片投票未能发起，请刷新后重试' : '直播切换失败，请重试',
         );
         return;
       }
-      Log.i('live', '发起同步直播 ${info.platform.id}/${info.roomId} name=$name');
+      if (voteRequired) {
+        showToast(context, '已发起换片投票，通过后开始播放');
+      }
       await LiveService.I.upsertFavoriteMeta(info);
-      if (!mounted) return;
+      if (!mounted || !scope.isCurrent(s, resolver: widget.streamResolver)) {
+        return;
+      }
       if (widget.inRoom) {
         Navigator.of(context).pop(true);
       } else {
         await Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => const RoomScreen(entry: 'live')),
+          MaterialPageRoute(builder: (_) => RoomScreen(
+            entry: 'live',
+            streamResolver: resolver,
+          )),
         );
       }
     } finally {
@@ -457,490 +545,47 @@ class _LiveScreenState extends State<LiveScreen> {
         sm.shieldWordsTotal > 0) {
       return '已同步弹幕屏蔽词 ${sm.shieldWordsTotal} 条（新增 ${sm.shieldWordsAdded}）';
     }
-    final ckTxt = sm.cookiesImported
-        ? '；同时已从备份恢复 Cookie'
-        : '（Simple Live WebDAV 默认不带 Cookie；B站如需原画点右上角扫码登录）';
     return '已导入 B站 ${sm.biliCount} 位、抖音 ${sm.douyinCount} 位主播'
-        '（新增 ${sm.added}、更新 ${sm.updated}$skipTxt）$shieldTxt$ckTxt';
+        '（新增 ${sm.added}、更新 ${sm.updated}$skipTxt）$shieldTxt';
   }
 
   // ============================================================
-  //  账号与伴侣零门槛配置：B站扫码 + 分享口令 + 手动 Cookie
+  //  关注与屏蔽词分享
   // ============================================================
 
   Future<void> _openAccountAndShareSheet() async {
-    await LiveService.I.ensureLoaded();
-    await LiveDanmakuPrefs.I.ensureLoaded();
-    if (!mounted) return;
-    final biliCtrl = TextEditingController(text: LiveService.I.biliCookie);
-    final douyinCtrl = TextEditingController(text: LiveService.I.douyinCookie);
-    var showAdvanced = false;
-    var incFavs = true;
-    var incDav = LiveService.I.webdavUrl.isNotEmpty;
-    var incCookie =
-        LiveService.I.biliCookie.isNotEmpty ||
-        LiveService.I.douyinCookie.isNotEmpty;
-    var incShield = LiveDanmakuPrefs.I.shieldCount > 0;
-
     await showModalBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx2, setSheet) {
-          final hasBiliCookie = LiveService.I.biliCookie.isNotEmpty;
-          final hasDouyinCookie = LiveService.I.douyinCookie.isNotEmpty;
-          return Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.of(ctx2).viewInsets.bottom,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              title: const Text('分享关注与屏蔽词'),
+              onTap: () async {
+                final code = await LiveService.I.exportShareCode();
+                if (!ctx.mounted) return;
+                await Clipboard.setData(ClipboardData(text: code));
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                if (mounted) showToast(context, '已复制关注与屏蔽词口令');
+              },
             ),
-            child: Container(
-              decoration: ShapeDecoration(
-                color: P.surface,
-                shape: P.squircleTop(P.rCardLg),
-              ),
-              padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Center(
-                      child: Container(
-                        width: 36,
-                        height: 4,
-                        margin: const EdgeInsets.only(bottom: 12),
-                        decoration: BoxDecoration(
-                          color: P.line,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                      ),
-                    ),
-                    Text('直播账号与伴侣一键同步', style: T2.cardTitle),
-                    const SizedBox(height: 4),
-                    Text(
-                      '平时不登录也能看公开直播。若想解锁 B站高画质或遇到抖音风控，点下方「B站扫码登录」或让伴侣发一个口令即可，不用找浏览器 Cookie。',
-                      style: T2.caption.copyWith(height: 1.45),
-                    ),
-                    const SizedBox(height: 14),
-
-                    // 1. B站扫码登录卡片
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFB7299).withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: const Color(0xFFFB7299)
-                              .withValues(alpha: 0.25),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.qr_code_2_rounded,
-                            size: 28,
-                            color: Color(0xFFFB7299),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  hasBiliCookie
-                                      ? 'B站已登录（Cookie 已保存）'
-                                      : 'B站 App 扫码登录',
-                                  style: t(
-                                    13.5,
-                                    w: FontWeight.w700,
-                                    color: P.ink,
-                                  ),
-                                ),
-                                Text(
-                                  '可存图给本机 B站 扫一扫，或另一台手机直接扫',
-                                  style: T2.caption,
-                                ),
-                              ],
-                            ),
-                          ),
-                          FilledButton(
-                            onPressed: () async {
-                              await _showBiliQrLoginDialog();
-                              biliCtrl.text = LiveService.I.biliCookie;
-                              incCookie =
-                                  LiveService.I.biliCookie.isNotEmpty ||
-                                  LiveService.I.douyinCookie.isNotEmpty;
-                              if (ctx2.mounted) setSheet(() {});
-                            },
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFFFB7299),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 8,
-                              ),
-                              minimumSize: const Size(0, 34),
-                              shape: const StadiumBorder(),
-                            ),
-                            child: Text(
-                              hasBiliCookie ? '重新扫码' : '扫码登录',
-                              style: t(
-                                12,
-                                w: FontWeight.w700,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-
-                    // 2. 伴侣零门槛分享/导入卡片
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: P.secondaryContainer.withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '发给伴侣 / 一键导入',
-                            style: t(13.5, w: FontWeight.w700, color: P.ink),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '生成一条「SWLIVE1:」口令发微信，对象打开这页就会自动提示导入。',
-                            style: T2.caption.copyWith(height: 1.4),
-                          ),
-                          const SizedBox(height: 8),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 4,
-                            children: [
-                              FilterChip(
-                                label: const Text('收藏主播'),
-                                selected: incFavs,
-                                onSelected: (v) => setSheet(() => incFavs = v),
-                              ),
-                              FilterChip(
-                                label: const Text('WebDAV 配置'),
-                                selected: incDav,
-                                onSelected: (v) => setSheet(() => incDav = v),
-                              ),
-                              FilterChip(
-                                label: Text(
-                                  hasBiliCookie || hasDouyinCookie
-                                      ? '携带登录 Cookie'
-                                      : '暂无 Cookie',
-                                ),
-                                selected: incCookie,
-                                onSelected: (v) =>
-                                    setSheet(() => incCookie = v),
-                              ),
-                              FilterChip(
-                                label: Text(
-                                  '屏蔽词 (${LiveDanmakuPrefs.I.shieldCount})',
-                                ),
-                                selected: incShield,
-                                onSelected: (v) =>
-                                    setSheet(() => incShield = v),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: FilledButton.tonalIcon(
-                                  onPressed: () async {
-                                    final code = await LiveService.I
-                                        .exportShareCode(
-                                          includeFavorites: incFavs,
-                                          includeWebDav: incDav,
-                                          includeCookies: incCookie,
-                                          includeShieldWords: incShield,
-                                        );
-                                    await Clipboard.setData(
-                                      ClipboardData(text: code),
-                                    );
-                                    _dismissedShareCode = code;
-                                    if (!mounted) return;
-                                    showToast(context, '已复制分享口令，直接微信发给伴侣即可');
-                                  },
-                                  icon: const Icon(
-                                    Icons.ios_share_rounded,
-                                    size: 16,
-                                  ),
-                                  label: const Text('复制配置口令'),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: FilledButton.icon(
-                                  onPressed: () async {
-                                    Navigator.pop(ctx2);
-                                    await _openImportShareDialog();
-                                  },
-                                  icon: const Icon(
-                                    Icons.download_rounded,
-                                    size: 16,
-                                  ),
-                                  label: const Text('导入口令'),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-
-                    // 3. 高级：手工贴 Cookie（折叠）
-                    InkWell(
-                      onTap: () => setSheet(() => showAdvanced = !showAdvanced),
-                      borderRadius: BorderRadius.circular(10),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        child: Row(
-                          children: [
-                            Icon(
-                              showAdvanced
-                                  ? Icons.expand_less_rounded
-                                  : Icons.expand_more_rounded,
-                              size: 20,
-                              color: P.ink2,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              '高级：手动粘贴浏览器 Cookie',
-                              style: t(12.5, w: FontWeight.w600, color: P.ink2),
-                            ),
-                            const Spacer(),
-                            if (hasDouyinCookie)
-                              Text(
-                                '抖音已配',
-                                style: t(
-                                  11,
-                                  w: FontWeight.w600,
-                                  color: P.primary,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (showAdvanced) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        'B站 Cookie（可选）',
-                        style: t(12, w: FontWeight.w700, color: P.ink),
-                      ),
-                      const SizedBox(height: 4),
-                      TextField(
-                        controller: biliCtrl,
-                        maxLines: 2,
-                        style: t(12, color: P.ink),
-                        decoration: InputDecoration(
-                          hintText: 'SESSDATA=...; buvid3=...',
-                          filled: true,
-                          fillColor: P.surfaceAlt,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(P.rField),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        '抖音 Cookie（可选，默认会自动获取访客 ttwid）',
-                        style: t(12, w: FontWeight.w700, color: P.ink),
-                      ),
-                      const SizedBox(height: 4),
-                      TextField(
-                        controller: douyinCtrl,
-                        maxLines: 2,
-                        style: t(12, color: P.ink),
-                        decoration: InputDecoration(
-                          hintText: 'ttwid=...; __ac_nonce=...',
-                          filled: true,
-                          fillColor: P.surfaceAlt,
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(P.rField),
-                            borderSide: BorderSide.none,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        child: PillButton(
-                          label: '保存手动 Cookie',
-                          height: 44,
-                          onTap: () async {
-                            await LiveService.I.saveCookies(
-                              bilibili: biliCtrl.text,
-                              douyin: douyinCtrl.text,
-                            );
-                            if (ctx2.mounted) Navigator.pop(ctx2);
-                            if (mounted) showToast(context, '已保存直播 Cookie');
-                          },
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+            ListTile(
+              title: const Text('导入关注与屏蔽词'),
+              onTap: () {
+                Navigator.pop(ctx);
+                unawaited(_openImportShareDialog());
+              },
             ),
-          );
-        },
+          ],
+        ),
       ),
     );
-    biliCtrl.dispose();
-    douyinCtrl.dispose();
-  }
-
-  Future<void> _showBiliQrLoginDialog() async {
-    final init = await LiveService.I.startBiliQrLogin();
-    if (!mounted) return;
-    if (init.error.isNotEmpty || init.url.isEmpty) {
-      showToast(context, init.error.isEmpty ? '无法生成二维码' : init.error);
-      return;
-    }
-
-    final qrCode = QrCode(payload: QrPayload.fromString(init.url));
-    final qrImg = QrImage(qrCode);
-    var status = '打开手机 B站 App 扫一扫确认登录';
-    var done = false;
-    var expired = false;
-    Timer? poller;
-
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      builder: (dctx) => StatefulBuilder(
-        builder: (dctx2, setDlg) {
-          poller ??= Timer.periodic(const Duration(seconds: 2), (t) async {
-            if (done || expired) {
-              t.cancel();
-              return;
-            }
-            final res = await LiveService.I.pollBiliQrLogin(init.qrcodeKey);
-            if (!dctx2.mounted) {
-              t.cancel();
-              return;
-            }
-            if (res.done) {
-              done = true;
-              t.cancel();
-              setDlg(() => status = res.message);
-              await Future<void>.delayed(const Duration(milliseconds: 600));
-              if (dctx2.mounted) Navigator.pop(dctx2);
-              if (mounted) showToast(context, 'B站扫码登录成功');
-            } else if (res.code == 86090) {
-              setDlg(() => status = '已扫码，请在 B站 App 上点「确认登录」');
-            } else if (res.code == 86038) {
-              expired = true;
-              t.cancel();
-              setDlg(() => status = '二维码已过期，请关掉重试');
-            }
-          });
-
-          return AlertDialog(
-            shape: P.squircle(P.rCardLg),
-            title: const Text('B站 App 扫码登录'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: SizedBox(
-                    width: 196,
-                    height: 196,
-                    child: CustomPaint(painter: _QrPainter(qrImg)),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  status,
-                  textAlign: TextAlign.center,
-                  style: t(12.5, w: FontWeight.w600, color: P.ink2),
-                ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: () => _saveQrToGallery(qrImg),
-                  icon: const Icon(Icons.download_rounded, size: 17),
-                  label: const Text('存图到相册（方便本机 B站 扫一扫）'),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  poller?.cancel();
-                  Navigator.pop(dctx2);
-                },
-                child: const Text('关闭'),
-              ),
-            ],
-          );
-        },
-      ),
-    );
-    poller?.cancel();
-  }
-
-  Future<void> _saveQrToGallery(QrImage qrImg) async {
-    try {
-      const size = 480.0;
-      const pad = 36.0;
-      final rec = ui.PictureRecorder();
-      final canvas = Canvas(rec, const Rect.fromLTWH(0, 0, size, size));
-      canvas.drawRect(
-        const Rect.fromLTWH(0, 0, size, size),
-        Paint()..color = Colors.white,
-      );
-      canvas.save();
-      canvas.translate(pad, pad);
-      _QrPainter(qrImg)
-          .paint(canvas, const Size(size - pad * 2, size - pad * 2));
-      canvas.restore();
-      final pic = rec.endRecording();
-      final img = await pic.toImage(size.toInt(), size.toInt());
-      final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
-      if (byteData == null) return;
-      final bytes = byteData.buffer.asUint8List();
-      try {
-        await Gal.putImageBytes(bytes, name: 'bili_login_qr.png');
-      } on GalException {
-        final ok = await Gal.requestPermission();
-        if (!ok) {
-          if (mounted) showToast(context, '请允许相册权限后再保存');
-          return;
-        }
-        await Gal.putImageBytes(bytes, name: 'bili_login_qr.png');
-      }
-      if (mounted) showToast(context, '已保存二维码到相册 → 打开 B站 扫一扫选相册图');
-    } catch (e) {
-      if (mounted) showToast(context, '保存失败：$e');
-    }
   }
 
   Future<void> _openImportShareDialog([String initial = '']) async {
     final ctrl = TextEditingController(text: initial);
-    if (initial.isEmpty) {
-      final clip = await Clipboard.getData(Clipboard.kTextPlain);
-      final clipTxt = (clip?.text ?? '').trim();
-      if (LiveService.previewShareCode(clipTxt) != null) {
-        ctrl.text = clipTxt;
-      }
-    }
     if (!mounted) {
       ctrl.dispose();
       return;
@@ -955,7 +600,7 @@ class _LiveScreenState extends State<LiveScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '把伴侣发来的「SWLIVE1:...」口令粘到下面，关注列表、WebDAV 和登录凭据会一步配好：',
+              '把伴侣发来的「SWLIVE1:...」口令粘到下面，仅导入关注列表与屏蔽词，已有凭据保留在各自设备：',
               style: T2.caption.copyWith(height: 1.4),
             ),
             const SizedBox(height: 10),
@@ -1000,15 +645,8 @@ class _LiveScreenState extends State<LiveScreen> {
       showToast(context, res.error);
       return;
     }
-    _dismissedShareCode = raw;
-    setState(() {
-      _clipboardShareCode = null;
-      _clipboardDesc = '';
-    });
     final pieces = <String>[
       if (res.summary != null) _formatImportMsg(res.summary!),
-      if (res.hasWebDav) 'WebDAV 已配置',
-      if (res.hasCookies) 'Cookie 已导入',
       if (res.summary == null && res.shieldWordsAdded > 0)
         '新增 ${res.shieldWordsAdded} 条屏蔽词',
     ];
@@ -1031,7 +669,7 @@ class _LiveScreenState extends State<LiveScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final allFavs = LiveService.I.favorites;
+    final allFavs = LiveService.I.favorites.where((e)=>!_visibility.hidden.contains(e.platform)).toList();
     final biliCount = allFavs
         .where((e) => e.platform == LivePlatform.bilibili)
         .length;
@@ -1086,7 +724,7 @@ class _LiveScreenState extends State<LiveScreen> {
                 : Icon(Icons.refresh_rounded, color: P.ink2),
           ),
           AppGlassButton(
-            tooltip: '弹幕屏蔽词',
+            tooltip: '直播与弹幕设置',
             onTap: () => showLiveShieldWordsSheet(context),
             size: 40,
             icon: Icons.block_rounded,
@@ -1100,10 +738,10 @@ class _LiveScreenState extends State<LiveScreen> {
             foregroundColor: P.ink2,
           ),
           AppGlassButton(
-            tooltip: '扫码登录与伴侣同步',
+            tooltip: '关注与屏蔽词分享',
             onTap: _openAccountAndShareSheet,
             size: 40,
-            icon: Icons.qr_code_scanner_rounded,
+            icon: Icons.share_outlined,
             foregroundColor: P.ink2,
           ),
           const SizedBox(width: 6),
@@ -1121,72 +759,18 @@ class _LiveScreenState extends State<LiveScreen> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 padding: EdgeInsets.fromLTRB(P.pageH, 6, P.pageH, 32),
                 children: [
-                  if (_clipboardShareCode != null) ...[
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 12),
-                      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-                      decoration: BoxDecoration(
-                        color: P.primary.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: P.primary.withValues(alpha: 0.35),
+                  if (_authorizedSources)
+                    AppSquircleCard(
+                      child: Material(color: Colors.transparent, child: ListTile(
+                        leading: const Icon(Icons.live_tv_outlined),
+                        title: const Text('房间授权直播'),
+                        subtitle: const Text('刷新已授权资源，投票通过后由每台设备独立直连'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute(builder: (_) => const SourceV2Page(liveOnly: true)),
                         ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.auto_awesome_rounded,
-                            size: 20,
-                            color: P.primary,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '检测到伴侣发来的直播配置',
-                                  style: t(
-                                    13,
-                                    w: FontWeight.w700,
-                                    color: P.ink,
-                                  ),
-                                ),
-                                Text(_clipboardDesc, style: T2.caption),
-                              ],
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () => setState(() {
-                              _dismissedShareCode = _clipboardShareCode!;
-                              _clipboardShareCode = null;
-                            }),
-                            child: const Text('忽略'),
-                          ),
-                          FilledButton(
-                            onPressed: () =>
-                                _applyShareCode(_clipboardShareCode!),
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, 32),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                              shape: const StadiumBorder(),
-                            ),
-                            child: Text(
-                              '导入',
-                              style: t(
-                                12,
-                                w: FontWeight.w700,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+                      )),
                     ),
-                  ],
-
                   // ---- 统一搜索 / 过滤 / 粘贴链接栏 ----
                   AppSquircleCard(
                     radius: P.rField,
@@ -1333,6 +917,7 @@ class _LiveScreenState extends State<LiveScreen> {
                   ],
 
                   // ---- 收藏平台筛选栏 ----
+                  if(_visibility.hidden.isNotEmpty)const Text('已按本房偏好隐藏部分平台，可在「片源 → 直播」调整'),
                   if (allFavs.isNotEmpty) ...[
                     const SizedBox(height: 14),
                     SingleChildScrollView(
@@ -1341,9 +926,9 @@ class _LiveScreenState extends State<LiveScreen> {
                         children: [
                           _filterChip(null, '全部 (${allFavs.length})'),
                           const SizedBox(width: 8),
-                          _filterChip(LivePlatform.bilibili, 'B站 ($biliCount)'),
+                          if(!_visibility.hidden.contains(LivePlatform.bilibili))_filterChip(LivePlatform.bilibili, 'B站 ($biliCount)'),
                           const SizedBox(width: 8),
-                          _filterChip(LivePlatform.douyin, '抖音 ($douyinCount)'),
+                          if(!_visibility.hidden.contains(LivePlatform.douyin))_filterChip(LivePlatform.douyin, '抖音 ($douyinCount)'),
                         ],
                       ),
                     ),
@@ -1869,32 +1454,4 @@ class _LiveScreenState extends State<LiveScreen> {
     }
     return '$n';
   }
-}
-
-class _QrPainter extends CustomPainter {
-  const _QrPainter(this.qr);
-  final QrImage qr;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final count = qr.moduleCount;
-    if (count <= 0) return;
-    final cell = size.width / count;
-    final paint = Paint()
-      ..color = Colors.black
-      ..style = PaintingStyle.fill;
-    for (var r = 0; r < count; r++) {
-      for (var c = 0; c < count; c++) {
-        if (qr.isDark(r, c)) {
-          canvas.drawRect(
-            Rect.fromLTWH(c * cell, r * cell, cell + 0.25, cell + 0.25),
-            paint,
-          );
-        }
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _QrPainter oldDelegate) => oldDelegate.qr != qr;
 }

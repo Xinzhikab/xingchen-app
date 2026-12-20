@@ -13,9 +13,12 @@ import 'package:prism_ui/theme_data.dart' as prism;
 
 import 'library_meta.dart';
 import 'log.dart';
+import 'update_service.dart';
+import 'smoke_config.dart';
 import 'pip_service.dart';
 import 'quark_cache.dart';
 import 'session.dart';
+import 'live_service.dart';
 import 'ui_tuning.dart';
 import 'app_theme_color.dart';
 import 'player/player_tuning.dart';
@@ -27,6 +30,20 @@ import 'voice.dart';
 import 'widgets.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (kSmokeBuild) {
+    await Log.init();
+    FlutterError.onError = (details) {
+      Log.event(Diag.flutterError, error: details.exception, stack: details.stack);
+    };
+    final previous = PlatformDispatcher.instance.onError;
+    PlatformDispatcher.instance.onError = (error, stack) {
+      Log.event(Diag.uncaughtError, error: error, stack: stack);
+      return previous?.call(error, stack) ?? false;
+    };
+    unawaited(UpdateService.I.loadCurrentVersion().then((info) {
+      Log.event(Diag.version, version: info.version, build: info.build);
+    }));
+  }
   // media_kit（libmpv）必须先初始化，否则播放器创建即崩
   MediaKit.ensureInitialized();
   // 非独占混音配置（VoiceService.mixedAudioConfiguration）：
@@ -41,14 +58,25 @@ Future<void> main() async {
       );
     } catch (_) {}
   }
-  await Log.init();
-
-  FlutterError.onError = (details) {
-    Log.e('flutter', details.exception, details.stack);
-  };
+  if (!kSmokeBuild) {
+    await Log.init();
+    FlutterError.onError = (details) {
+      Log.e('flutter', details.exception, details.stack);
+    };
+  }
 
   // 必须等 prefs 读完再起 UI，否则 RootGate 会看到空的 baseUrl 而误跳连接页
+  LiveService.profileScope=(){
+    final s=AppSession.I;
+    final name=s.me['username'];
+    return name is String&&name.isNotEmpty&&s.me['guest']!=true?'${s.baseUrl}\n$name':'';
+  };
   await AppSession.I.loadPrefs();
+  try {
+    await AppVisualPreferences.I.load();
+  } catch (_) {
+    // 偏好不可读时使用默认外观，继续正常启动。
+  }
   await UiTuning.I.load();
   await PlayerTuning.I.load();
 
@@ -80,12 +108,14 @@ Future<void> main() async {
     return '';
   };
 
-  Log.i('app', 'prefs loaded baseUrl=${AppSession.I.baseUrl} user=${AppSession.I.savedUsername} lastRoom=${AppSession.I.lastRoomId}');
+  if (!kSmokeBuild) {
+    Log.i('app', 'prefs loaded baseUrl=${AppSession.I.baseUrl} user=${AppSession.I.savedUsername} lastRoom=${AppSession.I.lastRoomId}');
+  }
 
   // OpenList 自检：token 是持久化的、Dio 是内存对象。
   // 重启后 token 在但连接不在，会导致「取不到播放直链」。
   // 这里在后台补一次重连（失败不阻塞启动，用户进片源页还能手动连）。
-  if (AppSession.I.quarkBase.isNotEmpty && AppSession.I.quarkToken != null) {
+  if (!kSmokeBuild && AppSession.I.quarkBase.isNotEmpty && AppSession.I.quarkToken != null) {
     unawaited(() async {
       final ok = await AppSession.I.quarkReconnect();
       Log.i('app', 'OpenList 启动重连 ${ok ? "成功" : "失败：${AppSession.I.quarkError}"}');
@@ -221,6 +251,7 @@ class _RootGateState extends State<RootGate> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    Log.event(Diag.lifecycle, op: state.name);
     // 仅在真正切到后台（paused）且未处于画中画观看时才报离线倒计时：
     // hidden 常由系统权限弹窗/分享面板/悬浮提示短暂触发，不应该误判离线。
     if (state == AppLifecycleState.paused) {
@@ -244,11 +275,11 @@ class _RootGateState extends State<RootGate> with WidgetsBindingObserver {
     _backgroundedAt = null;
     if (_stage != Stage.home) return;
     Log.i('resume', 'app → foreground, away=${away?.inSeconds ?? 0}s');
-    // 先恢复在线状态：哪怕离开不到 5 秒不重连，也要让服务端知道人回来了
     AppSession.I.reportForeground(true);
-    // 离开不到 5 秒的多半只是切个输入法/看眼通知，不必折腾
-    if (away != null && away.inSeconds < 5) return;
-    unawaited(AppSession.I.ensureConnected());
+    // 即使只切出去几秒，移动网络或系统也可能已断开连接。
+    if (away != null || !AppSession.I.connected) {
+      unawaited(AppSession.I.ensureConnected());
+    }
   }
 
   /// 静默启动：有服务器地址 + 保存的账号时，后台完成「连接 → 登录」，
@@ -277,6 +308,23 @@ class _RootGateState extends State<RootGate> with WidgetsBindingObserver {
       setState(() {
         _bootHint = '连接失败';
         _bootError = s.lastError ?? '连不上服务器，检查网络或隧道地址';
+      });
+      return;
+    }
+
+    if (s.hasRememberedSession) {
+      setState(() => _bootHint = '正在恢复登录…');
+      final restored = await s.resumeRememberedSession();
+      if (!mounted) return;
+      setState(() {
+        if (restored) {
+          _stage = Stage.home;
+        } else if (!s.hasRememberedSession) {
+          _stage = Stage.login;
+        } else {
+          _bootHint = '暂时无法恢复登录';
+          _bootError = s.lastError ?? '请检查网络后重试';
+        }
       });
       return;
     }
@@ -421,6 +469,12 @@ class _RootGateState extends State<RootGate> with WidgetsBindingObserver {
             key: const ValueKey('home'),
             onLogout: () async {
               await AppSession.I.logout();
+              if (!mounted) return;
+              if (kRemoteSmoke) {
+                _go(Stage.splash);
+                await _boot();
+                return;
+              }
               _go(Stage.login);
             },
             onChangeServer: () => _go(Stage.connect),

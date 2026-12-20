@@ -1,5 +1,3 @@
-import 'dart:ui' show ImageFilter;
-
 import 'package:flutter/material.dart';
 import 'package:prism_ui/theme_data.dart' as prism;
 
@@ -9,6 +7,7 @@ import '../subtitle_service.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'player_subtitle_sheets.dart';
+import 'player_panel_surface.dart';
 import 'video_scale_mode.dart';
 
 enum _PanelPage {
@@ -168,7 +167,8 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
     final pad = MediaQuery.of(context).viewInsets.bottom;
     final baseWidth = (w * (w < 700 ? 0.62 : 0.42)).clamp(280.0, 420.0);
     final subWidth = (w * (w < 700 ? 0.72 : 0.46)).clamp(320.0, 460.0);
-    final panelWidth = _page == _PanelPage.main ? baseWidth : subWidth;
+    final panelWidth = (_page == _PanelPage.main ? baseWidth : subWidth)
+        .clamp(0.0, w);
     final accent = AppThemeColor.primary;
     final playbackRows = <Widget>[
       if (widget.isLive && widget.onOpenLiveChannels != null)
@@ -576,24 +576,15 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
             right: 0,
             bottom: pad,
             width: panelWidth,
-            child: ClipPath(
-              clipper: ShapeBorderClipper(shape: drawerShape),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: DecoratedBox(
-                  decoration: ShapeDecoration(
-                    color: const Color(0xDC121216),
-                    shape: drawerShape,
-                  ),
-                  child: SafeArea(
-                    left: false,
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 180),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      child: currentBody,
-                    ),
-                  ),
+            child: PlayerPanelSurface(
+              shape: drawerShape,
+              child: SafeArea(
+                left: false,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 180),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  child: currentBody,
                 ),
               ),
             ),
@@ -765,21 +756,23 @@ class _PlayerSettingsPanelState extends State<PlayerSettingsPanel> {
               child: Text(label,
                   style: t(13, w: FontWeight.w600, color: Colors.white)),
             ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: highlight
-                    ? accent.withValues(alpha: 0.22)
-                    : Colors.white.withValues(alpha: 0.08),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                value,
-                style: t(11,
-                    w: FontWeight.w600,
-                    color: highlight ? accent : Colors.white60),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+            Flexible(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: highlight
+                      ? accent.withValues(alpha: 0.22)
+                      : Colors.white.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  value,
+                  style: t(11,
+                      w: FontWeight.w600,
+                      color: highlight ? accent : Colors.white60),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ),
             const SizedBox(width: 4),

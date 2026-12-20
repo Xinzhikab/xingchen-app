@@ -5,6 +5,7 @@ import 'package:prism_ui/color.dart' as prism;
 import 'package:prism_ui/liquid_glass.dart' as prism;
 import 'package:prism_ui/measure.dart' as prism;
 import 'package:prism_ui/navigation_dock.dart' as prism;
+import 'package:prism_ui/surface.dart' as prism;
 import 'package:prism_ui/switch.dart' as prism;
 import 'package:prism_ui/theme_cross_fade.dart' as prism;
 import 'package:prism_ui/theme_data.dart' as prism;
@@ -45,7 +46,8 @@ Widget _wrapPrismMaterialApp({
                 measure: prism.Measure.of(prismCtx, scale),
                 child: prism.LiquidGlassScope(
                   enabled: glassMode.enabled,
-                  quality: glassMode.quality ?? prism.LiquidGlassQuality.standard,
+                  quality:
+                      glassMode.quality ?? prism.LiquidGlassQuality.standard,
                   child: prism.LiquidGlassHost(
                     enabled: glassMode.enabled,
                     child: prism.BannerHost(
@@ -74,11 +76,284 @@ void main() {
     _resetThemeDefaults();
   });
 
+  test('一期星空表面、暖粉语义色、系统字体和线性入口', () {
+    final light = buildPrismTheme(dark: false).colorScheme;
+    final dark = buildPrismTheme(dark: true).colorScheme;
+    expect(light.surface, const Color(0xFFF8FBFF));
+    expect(prism.SurfaceLevel.page.colorOf(light), const Color(0xFFEBF2FC));
+    expect(dark.surface, const Color(0xFF101437));
+    expect(D.bg, Colors.black);
+    expect(light.onSurface.computeLuminance(), lessThan(0.1));
+    expect(dark.onSurface.computeLuminance(), greaterThan(0.8));
+    expect(kFont, isNull);
+    expect(t(17).fontFamily, isNull);
+    expect(buildTheme().textTheme.bodyMedium!.fontFamily, isNot('subfont'));
+    expect(AppThemeColor.liquidGlassMode, AppLiquidGlassMode.standard);
+    expect(CapsuleTabBar.items.first.$1, AppIcons.watchTogether);
+    expect(AppIcons.couple, Icons.favorite_border);
+    for (final night in [false, true]) {
+      AppThemeColor.nightMode = night;
+      for (final pair in [
+        (P.couple, P.onCouple),
+        (P.coupleContainer, P.onCoupleContainer),
+      ]) {
+        final luminances = [pair.$1.computeLuminance(), pair.$2.computeLuminance()]..sort();
+        expect((luminances.last + 0.05) / (luminances.first + 0.05), greaterThan(4.5));
+      }
+    }
+    AppThemeColor.select(2);
+    expect(buildPrismTheme(dark: true).colorScheme.surface, dark.surface);
+    expect(AppThemeColor.primary, const Color(0xFFFF2D55));
+  });
+
+  test('交错亮暗复用主题与 elevated，外观变化使有界缓存失效', () {
+    final light = buildPrismTheme(dark: false);
+    final dark = buildPrismTheme(dark: true);
+    for (var i = 0; i < 20; i++) {
+      expect(identical(buildPrismTheme(dark: false), light), isTrue);
+      expect(identical(buildPrismTheme(dark: true), dark), isTrue);
+      expect(identical(buildPrismTheme(dark: true).elevatedColorScheme,
+          dark.elevatedColorScheme), isTrue);
+    }
+    expect(identical(P.prismScheme, light.colorScheme), isTrue);
+    AppThemeColor.nightMode = true;
+    expect(identical(P.prismScheme, dark.colorScheme), isTrue);
+    AppThemeColor.setLiquidGlassMode(AppLiquidGlassMode.ultra);
+    expect(identical(buildPrismTheme(dark: false), light), isTrue);
+    AppThemeColor.select(1);
+    final blue = buildPrismTheme(dark: true);
+    expect(blue.colorScheme.primary, isNot(dark.colorScheme.primary));
+    AppThemeColor.setColorStyle(prism.ColorStyle.monochrome);
+    final mono = buildPrismTheme(dark: true);
+    expect(mono.colorScheme.primary, isNot(blue.colorScheme.primary));
+    AppThemeColor.setPureBlack(true);
+    final black = buildPrismTheme(dark: true);
+    expect(black.colorScheme.surface, Colors.black);
+    expect(black.elevatedColorScheme!.surface, black.colorScheme.surfaceContainer);
+    expect(identical(black, mono), isFalse);
+    _resetThemeDefaults();
+    // 回到旧配置会创建新对象，历史配置未累积在缓存里。
+    expect(identical(buildPrismTheme(dark: false), light), isFalse);
+  });
+
+  group('局部玻璃主题与半透明 tint 回归', () {
+    Color fillOf(WidgetTester tester, Finder surface, AppLiquidGlassMode mode) {
+      if (mode.enabled) {
+        return tester
+            .widget<prism.LiquidGlass>(
+              find
+                  .descendant(
+                    of: surface,
+                    matching: find.byType(prism.LiquidGlass),
+                  )
+                  .first,
+            )
+            .style
+            .tint;
+      }
+      return (tester
+                  .widget<DecoratedBox>(
+                    find
+                        .descendant(
+                          of: surface,
+                          matching: find.byType(DecoratedBox),
+                        )
+                        .first,
+                  )
+                  .decoration
+              as ShapeDecoration)
+          .color!;
+    }
+
+    for (final mode in AppLiquidGlassMode.values) {
+      for (final dark in [true, false]) {
+        testWidgets('${mode.name} 局部 ${dark ? "深" : "浅"}色覆盖相反全局主题', (
+          tester,
+        ) async {
+          final localTheme = buildPrismTheme(dark: dark);
+          final cs = localTheme.colorScheme;
+          const whiteTint = Color(0x24FFFFFF);
+          const greenTint = Color(0x1834C759);
+          const seed = Color(0xFF007AFF);
+          const fallback = Color(0xCC182234);
+          const border = BorderSide(color: Colors.orange, width: 2);
+          var tapped = false;
+          await tester.pumpWidget(
+            _wrapPrismMaterialApp(
+              dark: !dark,
+              glassMode: mode,
+              home: Scaffold(
+                body: prism.Theme(
+                  data: localTheme,
+                  child: Column(
+                    children: [
+                      AppGlassButton(
+                        key: const ValueKey('white'),
+                        icon: Icons.play_arrow,
+                        preset: AppGlassPreset.tinted,
+                        tintColor: whiteTint,
+                        onTap: () => tapped = true,
+                      ),
+                      const AppGlassPill(
+                        key: ValueKey('green'),
+                        preset: AppGlassPreset.tinted,
+                        tintColor: greenTint,
+                        child: Text(
+                          '选中',
+                          style: TextStyle(color: Colors.green),
+                        ),
+                      ),
+                      const AppGlassSurface(
+                        key: ValueKey('seed'),
+                        preset: AppGlassPreset.tinted,
+                        tintColor: seed,
+                        child: SizedBox(width: 44, height: 44),
+                      ),
+                      const AppGlassSurface(
+                        key: ValueKey('fallback'),
+                        fallbackColor: fallback,
+                        fallbackBorder: border,
+                        child: SizedBox(width: 44, height: 44),
+                      ),
+                      const AppGlassButton(
+                        key: ValueKey('regular'),
+                        icon: Icons.close,
+                        foregroundColor: Colors.amber,
+                      ),
+                      const AppGlassDialogSurface(child: Text('局部弹窗')),
+                      for (final tint in const [Color(0xE6FFFFFF), Color(0xE6000000)])
+                        AppGlassButton(
+                          key: ValueKey(tint),
+                          preset: AppGlassPreset.tinted,
+                          tintColor: tint,
+                          icon: Icons.pause,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          for (final tint in const [Color(0xE6FFFFFF), Color(0xE6000000)]) {
+            final button = find.byKey(ValueKey(tint));
+            final foreground = tester.widget<Icon>(find.descendant(
+              of: button, matching: find.byType(Icon),
+            )).color!;
+            final background = Color.alphaBlend(fillOf(tester, button, mode), cs.chromeSurface);
+            final luminances = [foreground.computeLuminance(), background.computeLuminance()]..sort();
+            expect((luminances.last + 0.05) / (luminances.first + 0.05), greaterThan(4.5));
+            expect(foreground, tint == const Color(0xE6FFFFFF) ? Colors.black : Colors.white);
+          }
+          for (final entry in {
+            'white': whiteTint,
+            'green': greenTint,
+          }.entries) {
+            final fill = fillOf(tester, find.byKey(ValueKey(entry.key)), mode);
+            final composite = Color.alphaBlend(entry.value, cs.chromeSurface);
+            expect(
+              fill,
+              mode.enabled ? composite.withValues(alpha: 0.82) : composite,
+            );
+            // 验证白色视频图标与绿色选中标记实际使用的底色未被提亮成白/纯绿。
+            if (dark) {
+              final foreground = entry.key == 'white'
+                  ? Colors.white
+                  : Colors.green;
+              final background = Color.alphaBlend(fill, cs.chromeSurface);
+              final contrast =
+                  (foreground.computeLuminance() + 0.05) /
+                  (background.computeLuminance() + 0.05);
+              expect(contrast, greaterThan(3));
+            }
+          }
+          expect(
+            fillOf(tester, find.byKey(const ValueKey('seed')), mode),
+            mode.enabled ? seed.withValues(alpha: 0.82) : seed,
+          );
+          final icon = tester.widget<Icon>(
+            find.descendant(
+              of: find.byKey(const ValueKey('white')),
+              matching: find.byType(Icon),
+            ),
+          );
+          expect(icon.color, dark ? Colors.white : Colors.black);
+          final regular = find.byKey(const ValueKey('regular'));
+          expect(
+            tester
+                .widget<Icon>(
+                  find.descendant(of: regular, matching: find.byType(Icon)),
+                )
+                .color,
+            Colors.amber,
+          );
+          if (mode.enabled) {
+            expect(
+              fillOf(tester, regular, mode),
+              prism.LiquidGlassStyle.regular(cs).tint,
+            );
+          } else {
+            expect(fillOf(tester, regular, mode), cs.chromeSurface);
+            final decorated = tester.widget<DecoratedBox>(
+              find
+                  .descendant(
+                    of: find.byKey(const ValueKey('fallback')),
+                    matching: find.byType(DecoratedBox),
+                  )
+                  .first,
+            );
+            final decoration = decorated.decoration as ShapeDecoration;
+            expect(decoration.color, fallback);
+            expect(
+              (decoration.shape as RoundedSuperellipseBorder).side,
+              border,
+            );
+          }
+          final dialogSurface = tester.widget<AppGlassSurface>(
+            find.descendant(
+              of: find.byType(AppGlassDialogSurface),
+              matching: find.byType(AppGlassSurface),
+            ),
+          );
+          expect(dialogSurface.rim!.side, prism.LiquidGlassRim.alert(cs).side);
+          expect(dialogSurface.shadows, prism.menuShadows(cs));
+          expect(
+            DefaultTextStyle.of(tester.element(find.text('局部弹窗'))).style.color,
+            cs.onSurface,
+          );
+          await tester.tap(find.byKey(const ValueKey('white')));
+          await tester.pumpAndSettle();
+          expect(tapped, isTrue);
+          expect(tester.takeException(), isNull);
+        });
+      }
+    }
+
+    testWidgets('缺少 prism.Theme 和玻璃 Scope 时沿用全局深色实色回退', (tester) async {
+      AppThemeColor.nightMode = true;
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Center(child: AppGlassButton(icon: Icons.close)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        fillOf(tester, find.byType(AppGlassButton), AppLiquidGlassMode.none),
+        P.prismScheme.chromeSurface,
+      );
+      expect(
+        tester.widget<Icon>(find.byType(Icon)).color,
+        P.prismScheme.onSurface,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   group('AppThemeColor 8 色调色板、默认值与旧 10 色迁移', () {
-    test('8 个 iOS 系统种子色顺序与默认星辰粉 #FF2D55 正确', () {
+    test('8 个系统种子色顺序与一期默认蓝色正确', () {
       expect(AppThemeColor.palette.length, 8);
       expect(AppThemeColor.paletteNames, ['蓝', '紫', '粉', '红', '橙', '黄', '绿', '灰']);
-      expect(AppThemeColor.defaultIndex, 2);
+      expect(AppThemeColor.defaultIndex, 0);
       expect(AppThemeColor.palette[0], const Color(0xFF007AFF));
       expect(AppThemeColor.palette[1], const Color(0xFFCB30E0));
       expect(AppThemeColor.palette[2], const Color(0xFFFF2D55));
@@ -88,8 +363,8 @@ void main() {
       expect(AppThemeColor.palette[6], const Color(0xFF34C759));
       expect(AppThemeColor.palette[7], const Color(0xFF8E8E93));
 
-      expect(AppThemeColor.index, 2);
-      expect(AppThemeColor.primary, const Color(0xFFFF2D55));
+      expect(AppThemeColor.index, 0);
+      expect(AppThemeColor.primary, const Color(0xFF007AFF));
       expect(AppThemeColor.colorStyle, prism.ColorStyle.vivid);
       expect(AppThemeColor.pureBlack, isFalse);
       expect(AppThemeColor.liquidGlassMode, AppLiquidGlassMode.standard);
@@ -114,9 +389,9 @@ void main() {
       expect(migrated, 2);
       expect(AppThemeColor.primary, const Color(0xFFFF2D55));
 
-      // 已迁移且越界 → 回落默认索引 2
-      expect(AppThemeColor.selectLegacyOrIndex(9, migrated: true), 2);
-      expect(AppThemeColor.selectLegacyOrIndex(-1, migrated: true), 2);
+      // 已迁移且越界 → 回落一期默认蓝色。
+      expect(AppThemeColor.selectLegacyOrIndex(9, migrated: true), 0);
+      expect(AppThemeColor.selectLegacyOrIndex(-1, migrated: true), 0);
     });
 
     test('AppSession loadPrefs 持久化与旧 theme_index 迁移', () async {
