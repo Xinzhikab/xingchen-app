@@ -15,7 +15,13 @@ class HomeQuickActions extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final gap = 12.0;
-        final width = (constraints.maxWidth - gap) / 2;
+        // Column gives children a loose horizontal constraint. Resolve that
+        // case from the phone canvas so the two-column cards keep a stable
+        // touch target instead of receiving an infinite width.
+        final availableWidth = constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width - 34;
+        final width = (availableWidth - gap) / 2;
         return Wrap(
           spacing: gap,
           runSpacing: gap,
@@ -23,6 +29,7 @@ class HomeQuickActions extends StatelessWidget {
             for (final action in actions)
               SizedBox(
                 width: width,
+                height: 138,
                 child: HomeQuickActionCard(action: action),
               ),
           ],
