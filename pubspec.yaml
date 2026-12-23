@@ -55,4 +55,12 @@ flutter:
     - family: subfont
       fonts:
         - asset: assets/fonts/subfont.ttf
+    - family: SourceHanSansTC
+      fonts:
+        - asset: assets/fonts/SourceHanSansTC-Regular.otf
+          weight: 400
+        - asset: assets/fonts/SourceHanSansTC-Medium.otf
+          weight: 500
+        - asset: assets/fonts/SourceHanSansTC-Bold.otf
+          weight: 700
 

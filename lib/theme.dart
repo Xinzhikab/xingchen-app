@@ -351,12 +351,13 @@ class P {
   static const gapXl = 24.0;
 }
 
-/// null 让 Flutter 使用平台系统字体，不强制加载自定义正文字体。
-const String? kFont = null;
+/// 应用自带思源黑体，保证桌面预览和离线环境也能正确显示中文。
+const String kFont = 'SourceHanSansTC';
 const kFallback = <String>[
   'Noto Color Emoji',
   'Apple Color Emoji',
   'Segoe UI Emoji',
+  'SourceHanSansTC',
   'Noto Sans CJK SC',
   'Source Han Sans SC',
   'HarmonyOS Sans SC',
@@ -394,6 +395,7 @@ TextStyle tEmoji(
       fontFamilyFallback: const [
         'Apple Color Emoji',
         'Segoe UI Emoji',
+        'SourceHanSansTC',
         'Noto Sans CJK SC',
         'sans-serif',
       ],
