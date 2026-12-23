@@ -14,6 +14,7 @@ import '../voice.dart';
 import '../widgets.dart';
 import 'home_room_panel.dart';
 import 'home_playback_card.dart';
+import 'home_quick_actions.dart';
 import 'room_access_sheet.dart';
 import 'profile.dart';
 import 'notifications.dart';
@@ -498,6 +499,41 @@ class _HomeScreenState extends State<HomeScreen> {
             files: s.files, onEnter: _openRoom,
             onPick: () => setState(() => _tab = HomeTab.library),
             onJoin: _showRoomSwitcher),
+          const SizedBox(height: 18),
+          Text('房间快捷入口', style: T2.titleSmall),
+          const SizedBox(height: 10),
+          HomeQuickActions(actions: [
+            HomeQuickAction(
+              title: '房间成员',
+              subtitle: s.users.isEmpty ? '等待成员加入' : '${s.users.length} 人在线',
+              icon: Icons.people_alt_outlined,
+              preview: HomeAvatarPreview(count: s.users.length),
+              onTap: s.roomState.isEmpty ? null : _openRoom,
+            ),
+            HomeQuickAction(
+              title: '片库预览',
+              subtitle: s.files.isEmpty ? '暂无片源' : '${s.files.length} 部可选',
+              icon: Icons.movie_outlined,
+              preview: const HomePosterPreview(),
+              onTap: () => setState(() => _tab = HomeTab.library),
+            ),
+            HomeQuickAction(
+              title: '房间聊天',
+              subtitle: '进入共享空间',
+              icon: Icons.forum_outlined,
+              preview: const HomeWavePreview(),
+              onTap: s.roomState.isEmpty ? null : _openRoom,
+            ),
+            HomeQuickAction(
+              title: '观看记录',
+              subtitle: '继续上次进度',
+              icon: Icons.event_note_outlined,
+              preview: const HomeDatePreview(),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => WatchHistoryScreen(onResume: _resumeLast),
+              )),
+            ),
+          ]),
           const SizedBox(height: 16),
           if (couple && s.couplePartner.isNotEmpty &&
               s.partnerRoomId.toUpperCase() == (s.roomState['id'] ?? '').toString().toUpperCase())
