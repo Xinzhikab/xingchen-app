@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:sw_app/auth_service.dart';
-import 'package:sw_app/main.dart';
+import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/main.dart';
 
 Future<LoginResult> successfulLogin({
   required String serverUrl,

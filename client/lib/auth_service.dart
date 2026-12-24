@@ -1,8 +1,45 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
+
+enum NetworkLogLevel { info, success, warning, error }
+
+class NetworkLogEntry {
+  NetworkLogEntry(this.message, this.level) : time = DateTime.now();
+
+  final DateTime time;
+  final String message;
+  final NetworkLogLevel level;
+}
+
+class NetworkLogController extends ChangeNotifier {
+  NetworkLogController._();
+
+  static final instance = NetworkLogController._();
+
+  final List<NetworkLogEntry> _entries = <NetworkLogEntry>[];
+  bool connected = false;
+
+  List<NetworkLogEntry> get entries => List.unmodifiable(_entries);
+
+  void add(String message, {NetworkLogLevel level = NetworkLogLevel.info}) {
+    _entries.add(NetworkLogEntry(message, level));
+    if (_entries.length > 120) _entries.removeAt(0);
+    if (level == NetworkLogLevel.success) connected = true;
+    if (level == NetworkLogLevel.error || level == NetworkLogLevel.warning) {
+      connected = false;
+    }
+    notifyListeners();
+  }
+
+  void clear() {
+    _entries.clear();
+    notifyListeners();
+  }
+}
 
 class LoginResult {
   const LoginResult({
@@ -56,8 +93,12 @@ class AuthService {
   }) async {
     final baseUrl = _normalizeServerUrl(serverUrl);
     if (baseUrl == null) {
+      NetworkLogController.instance.add('服务器地址无效', level: NetworkLogLevel.error);
       return const LoginResult(success: false, message: '请输入有效的服务器地址');
     }
+
+    final logs = NetworkLogController.instance;
+    logs.add('准备连接 $baseUrl');
 
     _socket?.dispose();
     final socket = io.io(
@@ -75,6 +116,7 @@ class AuthService {
 
     try {
       await _connect(socket);
+      logs.add('连接成功，发送登录请求', level: NetworkLogLevel.success);
       final response = await _emitLogin(
         socket,
         username: username.trim(),
@@ -83,10 +125,16 @@ class AuthService {
         roomPassword: roomId.trim().isEmpty ? '' : roomPassword,
       );
       if (response['success'] != true) {
+        logs.add(
+          '登录被服务端拒绝（${response['code'] ?? 'UNKNOWN'}）',
+          level: NetworkLogLevel.warning,
+        );
         _disposeSocket(socket);
         if (identical(_socket, socket)) _socket = null;
         return LoginResult(success: false, message: _messageFor(response));
       }
+
+      logs.add('登录响应成功', level: NetworkLogLevel.success);
 
       final token = response['token']?.toString();
       sessionToken = token?.isEmpty == true ? null : token;
@@ -107,12 +155,15 @@ class AuthService {
         room: _map(response['roomState'] ?? response['room']),
       );
     } on TimeoutException {
+      logs.add('连接或登录响应超时', level: NetworkLogLevel.error);
       _disposeSocket(socket);
       return const LoginResult(success: false, message: '服务器响应超时，请检查地址和网络');
     } on SocketException {
+      logs.add('网络连接失败', level: NetworkLogLevel.error);
       _disposeSocket(socket);
       return const LoginResult(success: false, message: '无法连接服务器，请检查地址和网络');
     } catch (_) {
+      logs.add('连接异常', level: NetworkLogLevel.error);
       _disposeSocket(socket);
       return const LoginResult(success: false, message: '连接失败，请确认这是星辰服务端');
     }
@@ -171,8 +222,11 @@ class AuthService {
   ) async {
     final baseUrl = _normalizeServerUrl(serverUrl);
     if (baseUrl == null) {
+      NetworkLogController.instance.add('服务器地址无效', level: NetworkLogLevel.error);
       return const LoginResult(success: false, message: '请输入有效的服务器地址');
     }
+    final logs = NetworkLogController.instance;
+    logs.add('准备连接 $baseUrl');
     final socket = io.io(
       baseUrl,
       io.OptionBuilder()
@@ -183,6 +237,7 @@ class AuthService {
     );
     try {
       await _connect(socket);
+      logs.add('连接成功，发送账号请求', level: NetworkLogLevel.success);
       final event = switch (kind) {
         AccountActionKind.registrationCode => 'registration-email-code-request',
         AccountActionKind.register => 'user-register',
@@ -191,14 +246,22 @@ class AuthService {
       };
       final response = await _emitAck(socket, event, payload);
       if (response['success'] != true) {
+        logs.add(
+          '账号请求被拒绝（${response['code'] ?? 'UNKNOWN'}）',
+          level: NetworkLogLevel.warning,
+        );
         return LoginResult(success: false, message: _messageFor(response));
       }
+      logs.add('账号请求响应成功', level: NetworkLogLevel.success);
       return LoginResult(success: true, status: response['status']?.toString());
     } on TimeoutException {
+      logs.add('账号请求超时', level: NetworkLogLevel.error);
       return const LoginResult(success: false, message: '服务器响应超时，请检查地址和网络');
     } on SocketException {
+      logs.add('网络连接失败', level: NetworkLogLevel.error);
       return const LoginResult(success: false, message: '无法连接服务器，请检查地址和网络');
     } catch (_) {
+      logs.add('连接异常', level: NetworkLogLevel.error);
       return const LoginResult(success: false, message: '连接失败，请确认这是星辰服务端');
     } finally {
       socket.dispose();
@@ -240,20 +303,28 @@ class AuthService {
   }
 
   Future<void> _connect(io.Socket socket) async {
+    final logs = NetworkLogController.instance;
     final connected = Completer<void>();
     void completeError(Object error) {
       if (!connected.isCompleted) connected.completeError(error);
     }
 
     socket.onConnect((_) {
+      logs.add('Socket.IO 已建立连接', level: NetworkLogLevel.success);
       if (!connected.isCompleted) connected.complete();
     });
     socket.onConnectError((error) {
+      logs.add('Socket.IO 连接错误：${error.toString()}', level: NetworkLogLevel.error);
       completeError(SocketException(error.toString()));
     });
     socket.onError((error) {
+      logs.add('Socket.IO 错误：${error.toString()}', level: NetworkLogLevel.error);
       completeError(SocketException(error.toString()));
     });
+    socket.onDisconnect((reason) {
+      logs.add('Socket.IO 连接断开：${reason ?? '未知原因'}', level: NetworkLogLevel.warning);
+    });
+    logs.add('开始 Socket.IO polling 连接');
     socket.connect();
     try {
       await connected.future.timeout(const Duration(seconds: 15));
@@ -261,6 +332,7 @@ class AuthService {
       socket.off('connect');
       socket.off('connect_error');
       socket.off('error');
+      socket.off('disconnect');
     }
   }
 

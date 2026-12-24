@@ -1,4 +1,4 @@
-# sw_app
+# 星辰
 
 A new Flutter project.
 
