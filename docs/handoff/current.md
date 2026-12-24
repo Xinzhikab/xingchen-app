@@ -6,7 +6,7 @@
 ## 背景资料
 - 项目总览：`PROJECT.md`
 - 协作规则：`AGENTS.md`
-- 最新提交：`ec39a7c chore: harden release signing and CI`
+- 最新提交：`7002706 fix: declare JKS release signing type`
 - 最新 Release：`client-release-20261224-v1.0.10`
 
 ## 范围
@@ -32,7 +32,7 @@
 - 决策记录和 Release 记录模板
 - 正式签名配置说明
 - CI 和实体机回归脚本
-- 通过门禁的新版 APK
+- 通过门禁的新版 APK 和 CI Artifact
 
 ## 验收标准
 - 新 Agent 只读 `PROJECT.md` 和本任务卡即可知道当前状态
@@ -49,17 +49,17 @@
 - 认证和网络连接已有 Flutter 测试及静态分析记录
 
 ## 未完成
-- 正式签名配置已改为 keystore.properties 或环境变量注入，临时 keystore 验证通过，正式 keystore 尚未提供
-- GitHub Actions 已加入分析、测试和条件签名构建，缺少 Secrets 时会跳过发布构建并告警
+- 正式签名配置已改为 keystore.properties 或环境变量注入，JKS keystore 已生成并完成本地签名验证
+- GitHub Actions 已完成分析、测试、签名构建、包名校验和 Artifact 上传验证
 - 网络日志悬浮窗已移到根 Stack 顶层，底部保留 80dp 安全距离
 - 尚未完成实体 Android 设备回归
 - 尚未确认生产服务入口
-- CI 已建立，但签名 Release 需要配置 GitHub Secrets
+- GitHub Secrets 已配置，正式 keystore 仍需离线备份
 
 ## 风险
 包名已改为 `top.syncwe.xingchen`，旧包无法直接覆盖升级。正式签名配置完成前，Release APK 不适合作为长期分发版本。
 
 ## 下一步
-1. 在 GitHub Actions 配置四个签名 Secrets
+1. 备份正式 keystore 和恢复信息
 2. 增加 `adb` 实体机回归脚本并记录结果
 3. 确认生产入口后再更新默认服务器策略
