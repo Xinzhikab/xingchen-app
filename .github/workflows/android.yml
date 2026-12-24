@@ -36,6 +36,8 @@ jobs:
   signed-release:
     name: Build signed release
     needs: quality
+    outputs:
+      artifact: ${{ steps.artifact.outputs.artifact-id }}
     if: ${{ github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}
     runs-on: ubuntu-latest
     env:
@@ -75,6 +77,7 @@ jobs:
           "$AAPT" dump badging build/app/outputs/flutter-apk/app-release.apk | grep -E "name='top.syncwe.xingchen'|application-label:'星辰'"
           sha256sum build/app/outputs/flutter-apk/app-release.apk
       - name: Upload signed APK artifact
+        id: artifact
         if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' && env.ANDROID_KEYSTORE_PASSWORD != '' && env.ANDROID_KEY_ALIAS != '' && env.ANDROID_KEY_PASSWORD != '' }}
         uses: actions/upload-artifact@v4
         with:
@@ -85,3 +88,23 @@ jobs:
       - name: Report missing signing secrets
         if: ${{ env.ANDROID_KEYSTORE_BASE64 == '' || env.ANDROID_KEYSTORE_PASSWORD == '' || env.ANDROID_KEY_ALIAS == '' || env.ANDROID_KEY_PASSWORD == '' }}
         run: echo "::warning::Signed Release skipped. Configure the four Android signing secrets before publishing."
+
+  publish:
+    name: Upload and verify client release
+    needs: signed-release
+    if: ${{ needs.signed-release.outputs.artifact != '' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: xingchen-android-release-${{ github.sha }}
+          path: client/build/app/outputs/flutter-apk
+      - name: Publish verified universal APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/upload_client_apk.sh

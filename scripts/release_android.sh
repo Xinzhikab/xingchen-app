@@ -3,6 +3,11 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PUBSPEC="$ROOT_DIR/client/pubspec.yaml"
+cd "$ROOT_DIR"
+branch=$(git branch --show-current)
+[[ -n "$branch" && "$branch" != main && "$branch" != release/* ]] || { echo "请在任务分支打包" >&2; exit 1; }
+[[ -z $(git status --porcelain) ]] || { echo '请先提交工作区变更' >&2; exit 1; }
+[[ $(gh repo view --json nameWithOwner --jq .nameWithOwner) == Xinzhikab/xingchen-app ]]
 
 if command -v flutter >/dev/null 2>&1; then
   FLUTTER_BIN="$(command -v flutter)"
@@ -34,8 +39,16 @@ sed -i -E "s/^version: [0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$/version: $next_version/" 
 echo "版本号: $current -> $next_version"
 
 cd "$ROOT_DIR/client"
-"$FLUTTER_BIN" build apk --release
-"$FLUTTER_BIN" build apk --release --split-per-abi
+"$FLUTTER_BIN" pub get
+"$FLUTTER_BIN" analyze --no-pub
+"$FLUTTER_BIN" test --no-pub
+git commit -m "build: prepare client $next_version" -- pubspec.yaml
+commit=$(git rev-parse HEAD)
+"$FLUTTER_BIN" build apk --release --no-pub
+[[ $(git rev-parse HEAD) == "$commit" && -z $(git status --porcelain) ]]
+git push origin "$commit:refs/heads/$branch"
+"$ROOT_DIR/scripts/upload_client_apk.sh"
+"$FLUTTER_BIN" build apk --release --split-per-abi --no-pub
 
 echo "发布包:"
 find build/app/outputs/flutter-apk -maxdepth 1 -type f -name '*-release.apk' -printf '  %p (%s bytes)\n' | sort
