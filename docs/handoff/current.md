@@ -1,8 +1,11 @@
-# 房间系统接入（进行中）
+# 房间系统接入（已发布，待真机验收）
 - 负责人：主会话，feature/client-rooms。目标：登录无房改为红点，接通房间交互。
 - 范围与交付：client 房间服务、首页、成员列表、测试及签名包。不改服务端，不实现视频解码。
 - 验收：登录无房红点，入房绿点，切换失败保持原房间，成员与播放状态随推送更新，断线清理。
-- 证据与风险：子会话核对 room-switch 和 room-create 协议，未确认独立退房接口。下一步用模拟 Socket.IO 验证。
+- 证据与风险：子会话核对 room-switch 和 room-create 协议，未确认独立退房接口。退出播放页保留房间，退出登录断开会话。
+- 实现 5999af2，签名构建 e2f33f7。flutter analyze --no-pub 通过，15 项测试通过，另在独立副本加入 2 项窄屏回归，合计 17 项通过。模拟服务覆盖密码错误、口令切换、建房、成员推送和断线清理。
+- 子会话执行 scripts/release_android.sh，[v1.0.15+16](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261224-v1.0.15) 已设 Latest，主会话从 GitHub 下载与通用 APK 逐字节核对，SHA-256 1d294bf252b084fe1c4ffa5a82962515b45746ba531a191e013158b8138c06e1。
+- 下一步：adb 未发现设备，待 vivo 真机覆盖安装并验证小测服真实账号、房间权限及双端同步。
 
 # 首页登录状态与账号记忆任务卡
 
