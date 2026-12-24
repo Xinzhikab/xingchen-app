@@ -26,7 +26,7 @@
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.12+13`（正式签名和 CI 已验证并发布）
+- 版本：`1.0.13+14`（Socket.IO WebSocket 超时修复，待签名发布）
 - 当前开发分支：`t3/six-stage-setup`
 - 最新 GitHub Release：[星辰客户端 v1.0.12](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261224-v1.0.12)
 
@@ -41,6 +41,7 @@
 - Release APK 已上传 GitHub，并完成下载校验值复核
 - GitHub Actions 已用正式签名构建并校验 APK
 - 网络日志只按 Socket.IO 生命周期显示连接状态，初始状态显示“待连接”
+- Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
 - [x] 首页布局和底栏
@@ -52,6 +53,7 @@
 - [x] 正式签名配置注入并完成 CI 构建
 - [x] GitHub Actions 质量检查、签名构建和 Artifact 上传
 - [x] 网络日志连接状态修复
+- [x] Socket.IO 连接和登录超时修复
 - [ ] 实体机回归测试
 - [ ] 生产服务地址和健康检查
 

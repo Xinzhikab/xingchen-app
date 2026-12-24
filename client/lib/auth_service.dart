@@ -7,6 +7,8 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 
 enum NetworkLogLevel { info, success, warning, error }
 
+class _SocketConnectionTimeoutException implements Exception {}
+
 class NetworkLogEntry {
   NetworkLogEntry(this.message, this.level) : time = DateTime.now();
 
@@ -109,10 +111,10 @@ class AuthService {
     final socket = io.io(
       baseUrl,
       io.OptionBuilder()
-          // The public reverse proxy reliably supports Engine.IO polling.
-          // Starting with WebSocket can hang on some mobile networks before
-          // Socket.IO gets a chance to fall back.
-          .setTransports(['polling'])
+          // socket_io_client on Flutter/Dart requires the WebSocket transport.
+          // Engine.IO polling works with curl but does not complete in the
+          // Dart client used by the Android app.
+          .setTransports(['websocket'])
           .enableForceNew()
           .disableAutoConnect()
           .build(),
@@ -159,10 +161,14 @@ class AuthService {
         user: _map(response['user'] ?? response['account']),
         room: _map(response['roomState'] ?? response['room']),
       );
-    } on TimeoutException {
-      logs.add('连接或登录响应超时', level: NetworkLogLevel.error);
+    } on _SocketConnectionTimeoutException {
+      logs.add('Socket.IO 连接超时', level: NetworkLogLevel.error);
       _disposeSocket(socket);
-      return const LoginResult(success: false, message: '服务器响应超时，请检查地址和网络');
+      return const LoginResult(success: false, message: '连接服务器超时，请检查地址和网络');
+    } on TimeoutException {
+      logs.add('登录响应超时', level: NetworkLogLevel.error);
+      _disposeSocket(socket);
+      return const LoginResult(success: false, message: '登录响应超时，请稍后重试');
     } on SocketException {
       logs.add('网络连接失败', level: NetworkLogLevel.error);
       _disposeSocket(socket);
@@ -238,7 +244,7 @@ class AuthService {
     final socket = io.io(
       baseUrl,
       io.OptionBuilder()
-          .setTransports(['polling'])
+          .setTransports(['websocket'])
           .enableForceNew()
           .disableAutoConnect()
           .build(),
@@ -262,9 +268,12 @@ class AuthService {
       }
       logs.add('账号请求响应成功', level: NetworkLogLevel.success);
       return LoginResult(success: true, status: response['status']?.toString());
+    } on _SocketConnectionTimeoutException {
+      logs.add('Socket.IO 连接超时', level: NetworkLogLevel.error);
+      return const LoginResult(success: false, message: '连接服务器超时，请检查地址和网络');
     } on TimeoutException {
-      logs.add('账号请求超时', level: NetworkLogLevel.error);
-      return const LoginResult(success: false, message: '服务器响应超时，请检查地址和网络');
+      logs.add('账号请求响应超时', level: NetworkLogLevel.error);
+      return const LoginResult(success: false, message: '账号请求响应超时，请稍后重试');
     } on SocketException {
       logs.add('网络连接失败', level: NetworkLogLevel.error);
       return const LoginResult(success: false, message: '无法连接服务器，请检查地址和网络');
@@ -347,7 +356,10 @@ class AuthService {
     });
     logs.add('开始 Socket.IO polling 连接');
     socket.connect();
-    await connected.future.timeout(const Duration(seconds: 15));
+    await connected.future.timeout(
+      const Duration(seconds: 15),
+      onTimeout: () => throw _SocketConnectionTimeoutException(),
+    );
   }
 
   Future<Map<String, dynamic>> _emitLogin(

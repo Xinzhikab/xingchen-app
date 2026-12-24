@@ -7,7 +7,7 @@
 - 项目总览：`PROJECT.md`
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
 - 协作规则：`AGENTS.md`
-- 最新提交：`461b4da docs: define efficient collaboration workflow`
+- 最新提交：`待提交：修复 Socket.IO WebSocket 超时`
 - 最新 Release：`client-release-20261224-v1.0.12`
 
 ## 当前产品边界
@@ -58,6 +58,7 @@
 - GitHub Actions 已完成分析、测试、签名构建、包名校验和 Artifact 上传验证
 - 网络日志悬浮窗已移到根 Stack 顶层，底部保留 80dp 安全距离
 - 网络日志状态已改为由 Socket.IO 生命周期控制，未发起连接时显示“待连接”
+- 已定位 Flutter polling 超时原因，改用 WebSocket 并拆分连接超时与登录响应超时日志
 - 尚未完成实体 Android 设备回归
 - 尚未确认生产服务入口
 - GitHub Secrets 已配置，正式 keystore 仍需离线备份
