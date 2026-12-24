@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'room.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
@@ -73,6 +75,102 @@ class AuthService {
   io.Socket? _socket;
   String? sessionToken;
 
+  final room = ValueNotifier<Room?>(null);
+  final signedIn = ValueNotifier(false);
+  bool _envelope = false;
+  int? _generation;
+  String? _serverRoom;
+  bool _changing = false;
+
+  void _reset() {
+    signedIn.value = false;
+    room.value = null;
+    sessionToken = null;
+    _generation = null;
+    _serverRoom = null;
+    _envelope = false;
+    _changing = false;
+  }
+
+  void _acceptRoom(Map<String, dynamic> response, {bool visible = true}) {
+    final state = _map(response['roomState'] ?? response['room']);
+    if (response['generation'] != null) {
+      state['generation'] = response['generation'];
+    }
+    if (response['roomId'] != null) state['roomId'] = response['roomId'];
+    final next = Room.parse(state);
+    _serverRoom = next?.id;
+    _generation = state['generation'] is int ? state['generation'] : null;
+    if (response.containsKey('roomEventEnvelope')) {
+      _envelope = response['roomEventEnvelope'] == 1;
+    }
+    room.value = visible ? next : null;
+  }
+
+  void reportPlayer(bool open) {
+    if (room.value == null || _socket?.connected != true) return;
+    _socket!.emit('client-foreground', {
+      'foreground': true,
+      'inRoom': open,
+      if (_generation != null) ...{
+        'roomId': _serverRoom,
+        'generation': _generation,
+      },
+    });
+  }
+
+  Future<String?> changeRoom(
+    String input,
+    String password, {
+    bool create = false,
+    bool invite = false,
+  }) async {
+    final socket = _socket;
+    if (socket == null || !socket.connected || !signedIn.value) {
+      return '连接已断开，请重新登录';
+    }
+    if (_changing) return '正在连接房间';
+    _changing = true;
+    final logs = NetworkLogController.instance;
+    logs.add(create ? '正在创建房间' : '正在加入房间');
+    try {
+      final response = await _emitAck(
+        socket,
+        create ? 'room-create' : 'room-switch',
+        {
+          if (create) ...{
+            'roomName': input.trim(),
+            'maxUsers': 8,
+            'customRoomId': '',
+            if (_envelope && _generation != null && _serverRoom != null)
+              'roomId': _serverRoom,
+          } else if (invite)
+            'inviteCode': input.trim()
+          else
+            'roomId': input.trim().toUpperCase(),
+          'roomPassword': password,
+          if (_envelope && _generation != null) 'generation': _generation,
+        },
+      );
+      if (_socket != socket || !socket.connected) return '连接已断开，请重新登录';
+      if (response['success'] != true) {
+        logs.add('房间请求被拒绝', level: NetworkLogLevel.warning);
+        return _messageFor(response);
+      }
+      _acceptRoom(response);
+      if (room.value == null) return '服务端未返回房间号，请重新加入';
+      reportPlayer(false);
+      logs.add('已加入房间', level: NetworkLogLevel.success);
+      return null;
+    } on TimeoutException {
+      return '房间响应超时，请重试';
+    } catch (_) {
+      return '连接房间失败，请稍后重试';
+    } finally {
+      if (_socket == socket) _changing = false;
+    }
+  }
+
   Future<({bool remember, String server, String username})>
   loadSavedLogin() async {
     final prefs = await SharedPreferences.getInstance();
@@ -128,6 +226,7 @@ class AuthService {
     logs.add('准备连接 $baseUrl');
 
     _socket?.dispose();
+    _reset();
     final socket = io.io(
       baseUrl,
       io.OptionBuilder()
@@ -140,6 +239,18 @@ class AuthService {
           .build(),
     );
     _socket = socket;
+    socket.onDisconnect((_) {
+      if (_socket != socket) return;
+      _socket = null;
+      _reset();
+      socket.dispose();
+    });
+    for (final event in ['room-state', 'users-list', 'playback-state']) {
+      socket.on(event, (raw) {
+        if (_socket != socket || _changing || room.value == null) return;
+        room.value = room.value!.apply(event, raw, envelope: _envelope);
+      });
+    }
 
     try {
       await _connect(socket);
@@ -161,6 +272,12 @@ class AuthService {
         return LoginResult(success: false, message: _messageFor(response));
       }
 
+      if (_socket != socket || !socket.connected) {
+        return const LoginResult(success: false, message: '连接已断开，请重新登录');
+      }
+      _acceptRoom(response, visible: roomId.trim().isNotEmpty);
+      signedIn.value = true;
+      reportPlayer(false);
       logs.add('登录响应成功', level: NetworkLogLevel.success);
 
       final token = response['token']?.toString();
@@ -169,7 +286,7 @@ class AuthService {
         success: true,
         token: sessionToken,
         user: _map(response['user'] ?? response['account']),
-        room: _map(response['roomState'] ?? response['room']),
+        room: room.value?.data,
       );
     } on _SocketConnectionTimeoutException {
       logs.add('Socket.IO 连接超时', level: NetworkLogLevel.error);
@@ -315,7 +432,7 @@ class AuthService {
     final socket = _socket;
     if (socket != null) _disposeSocket(socket);
     _socket = null;
-    sessionToken = null;
+    _reset();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('syncwatch_session_token');
     await prefs.remove('syncwatch_room_id');
@@ -356,7 +473,7 @@ class AuthService {
         level: NetworkLogLevel.warning,
       );
     });
-    logs.add('开始 Socket.IO polling 连接');
+    logs.add('开始 Socket.IO WebSocket 连接');
     socket.connect();
     await connected.future.timeout(
       const Duration(seconds: 15),
@@ -447,6 +564,7 @@ class AuthService {
       'MAIL_SEND_FAILED' => '验证码发送失败，请稍后再试',
       'STORE_UNAVAILABLE' => '服务器暂时不可用，请稍后再试',
       'MAINTENANCE' => '服务器正在维护，请稍后再试',
+      'ROOM_FULL' => '房间人数已满',
       'ROOM_NOT_FOUND' => '房间不存在',
       'ROOM_PASSWORD_REQUIRED' => '该房间需要密码',
       'ROOM_PASSWORD_INVALID' => '房间密码错误',

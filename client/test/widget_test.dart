@@ -89,7 +89,7 @@ void main() {
     expect(find.text('未加入房间'), findsOneWidget);
   });
 
-  testWidgets('无房号忽略旧房间，绿点卡片提示无效操作，重开仅恢复账号和地址', (tester) async {
+  testWidgets('无房号忽略旧房间，红点卡片提示无效操作，重开仅恢复账号和地址', (tester) async {
     SharedPreferences.setMockInitialValues({'syncwatch_room_id': '203'});
     Finder field(String name) => find.byKey(ValueKey('$name-field'));
     String value(String name) =>
@@ -123,7 +123,7 @@ void main() {
     await tester.enterText(field('account'), 'demo-user');
     await submit();
     expect(find.text('加入房间'), findsOneWidget);
-    expect(dot(const Color(0xFF70F6CA)), findsOneWidget);
+    expect(dot(const Color(0xFFFF5252)), findsOneWidget);
     await tester.tap(find.text('未加入房间'));
     await tester.pumpAndSettle();
     expect(find.text('无效操作，请先加入房间'), findsOneWidget);
@@ -353,9 +353,9 @@ void main() {
     await tester.tap(find.text('登录'));
     await tester.pumpAndSettle();
 
-    expect(find.text('房间正在播放'), findsOneWidget);
-    await tester.tap(find.text('房间正在播放'));
+    expect(find.text('已加入房间'), findsOneWidget);
+    await tester.tap(find.text('已加入房间'));
     await tester.pumpAndSettle();
-    expect(find.text('房间播放页占位'), findsOneWidget);
+    expect(find.byType(RoomPlayerPage), findsOneWidget);
   });
 }

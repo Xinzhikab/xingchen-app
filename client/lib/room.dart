@@ -1,0 +1,92 @@
+class Room {
+  Room._(this.id, this.data);
+  final String id;
+  final Map<String, dynamic> data;
+
+  static Room? parse(dynamic raw) {
+    if (raw is! Map) return null;
+    final id = (raw['id'] ?? raw['roomId'] ?? '')
+        .toString()
+        .trim()
+        .toUpperCase();
+    if (id.isEmpty) return null;
+    return Room._(id, Map<String, dynamic>.from(raw));
+  }
+
+  List<Map> get members {
+    final list = data['users'] ?? data['members'];
+    return list is List ? list.whereType<Map>().toList() : [];
+  }
+
+  Map get playback {
+    final p = data['playback'] ?? data['player'];
+    return p is Map ? p : const {};
+  }
+
+  String get title {
+    final remote = playback['remote'];
+    final files = data['files'] ?? data['media'] ?? data['fileList'];
+    if (remote is Map && remote['name'] != null) {
+      return remote['name'].toString();
+    }
+    if (files is List && playback['fileId'] != null) {
+      for (final file in files.whereType<Map>()) {
+        if (file['id'] == playback['fileId'] && file['name'] != null) {
+          return file['name'].toString();
+        }
+      }
+    }
+    return (playback['title'] ??
+            playback['fileName'] ??
+            data['name'] ??
+            data['roomName'] ??
+            '房间 $id')
+        .toString();
+  }
+
+  String get status =>
+      playback['playing'] == true || playback['isPlaying'] == true
+      ? '房间正在播放'
+      : playback['fileId'] != null || playback['remote'] != null
+      ? '已暂停'
+      : '已加入房间';
+
+  Room apply(String event, dynamic raw, {required bool envelope}) {
+    dynamic value = raw;
+    if (envelope) {
+      if (raw is! Map ||
+          raw['roomId']?.toString().toUpperCase() != id ||
+          raw['generation'] != data['generation']) {
+        return this;
+      }
+      value = raw['payload'];
+    }
+    if (value is Map) {
+      final source =
+          value['roomId'] ?? (event == 'room-state' ? value['id'] : null);
+      if (source != null && source.toString().toUpperCase() != id) return this;
+      if (value['generation'] != null &&
+          value['generation'] != data['generation']) {
+        return this;
+      }
+    }
+    if (event == 'room-state' && value is Map) {
+      return Room._(id, {
+        ...data,
+        ...Map<String, dynamic>.from(value),
+        if (value['members'] is List && value['users'] == null)
+          'users': value['members'],
+        if (value['player'] is Map && value['playback'] == null)
+          'playback': value['player'],
+      });
+    }
+    if (event == 'users-list') {
+      final users = value is Map ? value['users'] : value;
+      if (users is List) return Room._(id, {...data, 'users': users});
+    }
+    if (event == 'playback-state' && value is Map) {
+      return Room._(id, {...data, 'playback': value});
+    }
+    return this;
+  }
+}

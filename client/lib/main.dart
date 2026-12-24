@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
+import 'room.dart';
+import 'room_dialog.dart';
 
 void main() => runApp(const SwApp());
 
@@ -99,7 +101,45 @@ class MainPage extends StatefulWidget {
 class _MainPageState extends State<MainPage> {
   int index = 0;
   bool _authenticated = false;
-  bool _hasRoom = false;
+  final auth = AuthService.instance;
+  Room? _room;
+  @override
+  void initState() {
+    super.initState();
+    auth.room.addListener(_syncRoom);
+    auth.signedIn.addListener(_syncLogin);
+  }
+
+  void _syncRoom() {
+    setState(() {
+      _room = auth.room.value;
+      if (_room == null) _inRoom = false;
+    });
+  }
+
+  void _syncLogin() {
+    if (!auth.signedIn.value) {
+      setState(() {
+        _authenticated = false;
+        _inRoom = false;
+        _room = null;
+        index = 0;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    auth.room.removeListener(_syncRoom);
+    auth.signedIn.removeListener(_syncLogin);
+    super.dispose();
+  }
+
+  void _back() {
+    auth.reportPlayer(false);
+    setState(() => _inRoom = false);
+  }
+
   bool _inRoom = false;
 
   static const pages = <({String title, IconData icon})>[
@@ -110,6 +150,7 @@ class _MainPageState extends State<MainPage> {
   ];
 
   Future<void> _selectTab(int value) async {
+    if (_inRoom) auth.reportPlayer(false);
     if (value == 3 && !_authenticated) {
       await _openLogin(targetIndex: value);
       return;
@@ -121,7 +162,7 @@ class _MainPageState extends State<MainPage> {
   }
 
   Future<void> _openLogin({required int targetIndex}) async {
-    final joinedRoom = await showDialog<bool>(
+    final joinedRoom = await showDialog<LoginResult>(
       context: context,
       barrierDismissible: true,
       barrierColor: Colors.black54,
@@ -131,9 +172,12 @@ class _MainPageState extends State<MainPage> {
       ),
     );
     if (!mounted || joinedRoom == null) return;
+    if (widget.loginAction == null && !auth.signedIn.value) return;
     setState(() {
       _authenticated = true;
-      _hasRoom = joinedRoom;
+      _room = widget.loginAction == null
+          ? auth.room.value
+          : Room.parse(joinedRoom.room);
       index = targetIndex;
       _inRoom = false;
     });
@@ -144,13 +188,14 @@ class _MainPageState extends State<MainPage> {
       await _openLogin(targetIndex: 0);
       return;
     }
-    if (!_hasRoom) {
+    if (_room == null) {
       ScaffoldMessenger.of(context)
         ..removeCurrentSnackBar()
         ..showSnackBar(const SnackBar(content: Text('无效操作，请先加入房间')));
       return;
     }
     if (!mounted) return;
+    auth.reportPlayer(true);
     setState(() => _inRoom = true);
   }
 
@@ -159,30 +204,10 @@ class _MainPageState extends State<MainPage> {
       await _openLogin(targetIndex: 0);
       return;
     }
-    if (!mounted) return;
     await showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('加入房间'),
-        content: const TextField(
-          autofocus: true,
-          decoration: InputDecoration(
-            labelText: '房间号',
-            hintText: '输入房间号或邀请口令',
-            prefixIcon: Icon(Icons.meeting_room_outlined),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('加入'),
-          ),
-        ],
-      ),
+      barrierDismissible: false,
+      builder: (_) => const RoomDialog(),
     );
   }
 
@@ -193,9 +218,9 @@ class _MainPageState extends State<MainPage> {
       backgroundColor: const Color(0xFFEBF2FC),
       body: index == 0
           ? (_inRoom
-                ? RoomPlayerPage(onBack: () => setState(() => _inRoom = false))
+                ? RoomPlayerPage(room: _room!, onBack: _back)
                 : RoomHomePage(
-                    hasRoom: _hasRoom,
+                    room: _room,
                     isAuthenticated: _authenticated,
                     onJoinRoom: _joinRoom,
                     onCardTap: _openRoom,
@@ -433,14 +458,15 @@ class _NetworkLogOverlayState extends State<_NetworkLogOverlay> {
 class RoomHomePage extends StatelessWidget {
   const RoomHomePage({
     super.key,
-    required this.hasRoom,
+    required this.room,
     required this.isAuthenticated,
     required this.onJoinRoom,
     required this.onCardTap,
     required this.onLogin,
   });
 
-  final bool hasRoom;
+  final Room? room;
+  bool get hasRoom => room != null;
   final bool isAuthenticated;
   final VoidCallback onJoinRoom;
   final VoidCallback onCardTap;
@@ -454,7 +480,7 @@ class RoomHomePage extends StatelessWidget {
           children: [
             _RoomToolbar(
               isAuthenticated: isAuthenticated,
-              hasRoom: hasRoom,
+              room: room,
               onRoomTap: hasRoom ? () => _showRoomPicker(context) : onJoinRoom,
               onBellTap: isAuthenticated
                   ? () => _showNotifications(context)
@@ -479,12 +505,17 @@ class RoomHomePage extends StatelessWidget {
                             height: heroHeight,
                             child: _NowPlayingCard(
                               isAuthenticated: isAuthenticated,
-                              hasRoom: hasRoom,
+                              room: room,
                               onTap: onCardTap,
                             ),
                           ),
                           const SizedBox(height: 12),
-                          const Expanded(child: _QuickActionGrid()),
+                          Expanded(
+                            child: _QuickActionGrid(
+                              room: room,
+                              onJoin: onJoinRoom,
+                            ),
+                          ),
                         ],
                       );
                     },
@@ -510,14 +541,22 @@ class RoomHomePage extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('切换房间', style: Theme.of(context).textTheme.titleLarge),
-              const SizedBox(height: 12),
-              _RoomChoice(
-                title: '房间 203',
-                subtitle: '客厅 · 正在播放',
-                selected: true,
+              ListTile(
+                leading: const Icon(Icons.swap_horiz),
+                title: const Text('切换房间'),
+                onTap: () {
+                  Navigator.pop(context);
+                  onJoinRoom();
+                },
               ),
-              _RoomChoice(title: '房间 108', subtitle: '卧室 · 暂停中'),
+              ListTile(
+                leading: const Icon(Icons.logout),
+                title: const Text('退出登录并离开房间'),
+                onTap: () {
+                  Navigator.pop(context);
+                  AuthService.instance.logout();
+                },
+              ),
             ],
           ),
         ),
@@ -534,7 +573,7 @@ class RoomHomePage extends StatelessWidget {
           padding: EdgeInsets.fromLTRB(24, 0, 24, 28),
           child: ListTile(
             leading: Icon(Icons.notifications_outlined),
-            title: Text('登录后查看通知'),
+            title: Text('暂无新通知'),
             subtitle: Text('加入房间后可以收到成员和播放提醒'),
           ),
         ),
@@ -546,13 +585,14 @@ class RoomHomePage extends StatelessWidget {
 class _RoomToolbar extends StatelessWidget {
   const _RoomToolbar({
     required this.isAuthenticated,
-    required this.hasRoom,
+    required this.room,
     required this.onRoomTap,
     required this.onBellTap,
   });
 
   final bool isAuthenticated;
-  final bool hasRoom;
+  final Room? room;
+  bool get hasRoom => room != null;
   final VoidCallback onRoomTap;
   final VoidCallback onBellTap;
 
@@ -562,23 +602,31 @@ class _RoomToolbar extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
       child: Row(
         children: [
-          TextButton.icon(
-            onPressed: onRoomTap,
-            style: TextButton.styleFrom(
-              foregroundColor: const Color(0xFF101835),
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              textStyle: const TextStyle(
-                fontSize: 21,
-                fontWeight: FontWeight.w700,
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: onRoomTap,
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF101835),
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  textStyle: const TextStyle(
+                    fontSize: 21,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                icon: Icon(
+                  hasRoom ? Icons.keyboard_arrow_down : Icons.add,
+                  size: 22,
+                ),
+                label: Text(
+                  hasRoom ? '房间 ${room!.id}' : '加入房间',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ),
-            icon: Icon(
-              hasRoom ? Icons.keyboard_arrow_down : Icons.add,
-              size: 22,
-            ),
-            label: Text(hasRoom ? '房间 203' : '加入房间'),
           ),
-          const Spacer(),
           IconButton(
             tooltip: isAuthenticated ? '通知' : '登录查看通知',
             onPressed: onBellTap,
@@ -594,39 +642,16 @@ class _RoomToolbar extends StatelessWidget {
   }
 }
 
-class _RoomChoice extends StatelessWidget {
-  const _RoomChoice({
-    required this.title,
-    required this.subtitle,
-    this.selected = false,
-  });
-
-  final String title;
-  final String subtitle;
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      tileColor: selected ? const Color(0xFFD7E5FF) : null,
-      leading: Icon(selected ? Icons.check_circle : Icons.circle_outlined),
-      title: Text(title),
-      subtitle: Text(subtitle),
-    );
-  }
-}
-
 class _NowPlayingCard extends StatelessWidget {
   const _NowPlayingCard({
     required this.isAuthenticated,
-    required this.hasRoom,
+    required this.room,
     required this.onTap,
   });
 
   final bool isAuthenticated;
-  final bool hasRoom;
+  final Room? room;
+  bool get hasRoom => room != null;
   final VoidCallback onTap;
 
   @override
@@ -698,15 +723,17 @@ class _NowPlayingCard extends StatelessWidget {
                           width: 9,
                           height: 9,
                           decoration: BoxDecoration(
-                            color: isAuthenticated
+                            color: hasRoom
                                 ? const Color(0xFF70F6CA)
+                                : isAuthenticated
+                                ? const Color(0xFFFF5252)
                                 : const Color(0xFFFFC857),
                             shape: BoxShape.circle,
                           ),
                         ),
                         const SizedBox(width: 8),
                         Text(
-                          hasRoom ? '房间正在播放' : '未加入房间',
+                          room?.status ?? '未加入房间',
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 13,
@@ -716,7 +743,9 @@ class _NowPlayingCard extends StatelessWidget {
                     ),
                     const Spacer(),
                     Text(
-                      hasRoom ? '星际穿越' : '准备开始观影',
+                      room?.title ?? '准备开始观影',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 26,
@@ -724,39 +753,10 @@ class _NowPlayingCard extends StatelessWidget {
                       ),
                     ),
                     if (hasRoom) ...[
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          const Text(
-                            '1:10:59',
-                            style: TextStyle(
-                              color: Color(0xFFE2E6FF),
-                              fontSize: 12,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          const Expanded(
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.all(
-                                Radius.circular(8),
-                              ),
-                              child: LinearProgressIndicator(
-                                value: .42,
-                                minHeight: 5,
-                                backgroundColor: Color(0x45FFFFFF),
-                                color: Color(0xFFC2D4FF),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          const Text(
-                            '2:49:00',
-                            style: TextStyle(
-                              color: Color(0xFFE2E6FF),
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
+                      const SizedBox(height: 6),
+                      Text(
+                        '点击查看房间',
+                        style: const TextStyle(color: Color(0xFFC9D3EA)),
                       ),
                     ] else ...[
                       const SizedBox(height: 6),
@@ -780,15 +780,59 @@ class _NowPlayingCard extends StatelessWidget {
 }
 
 class _QuickActionGrid extends StatelessWidget {
-  const _QuickActionGrid();
+  const _QuickActionGrid({required this.room, required this.onJoin});
+  final Room? room;
+  final VoidCallback onJoin;
+  void members(BuildContext context) {
+    if (room == null) {
+      onJoin();
+      return;
+    }
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (_) => ValueListenableBuilder<Room?>(
+        valueListenable: AuthService.instance.room,
+        builder: (context, current, _) {
+          final users = current?.members ?? [];
+          return SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                ListTile(title: Text('房间成员（${users.length}）')),
+                for (final user in users)
+                  ListTile(
+                    leading: const Icon(Icons.person_outline),
+                    title: Text(
+                      (user['displayName'] ?? user['username'] ?? '成员')
+                          .toString(),
+                    ),
+                    trailing: Text(
+                      user['isOwner'] == true ||
+                              (user['username'] != null &&
+                                  user['username'] ==
+                                      current?.data['ownerUsername'])
+                          ? '房主'
+                          : user['inRoom'] == true
+                          ? '观影中'
+                          : '在线',
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    const items = [
+    final items = [
       (
         icon: Icons.group_outlined,
         title: '房间成员',
-        subtitle: '2 人在线',
+        subtitle: room == null ? '点击加入' : '${room!.members.length} 人在线',
         color: Color(0xFFD7E5FF),
         iconColor: Color(0xFF103D82),
       ),
@@ -824,7 +868,12 @@ class _QuickActionGrid extends StatelessWidget {
                 for (var column = 0; column < 2; column++) ...[
                   if (column > 0) const SizedBox(width: 12),
                   Expanded(
-                    child: _QuickActionCard(item: items[row * 2 + column]),
+                    child: _QuickActionCard(
+                      onTap: row == 0 && column == 0
+                          ? () => members(context)
+                          : null,
+                      item: items[row * 2 + column],
+                    ),
                   ),
                 ],
               ],
@@ -837,7 +886,8 @@ class _QuickActionGrid extends StatelessWidget {
 }
 
 class _QuickActionCard extends StatelessWidget {
-  const _QuickActionCard({required this.item});
+  const _QuickActionCard({required this.item, this.onTap});
+  final VoidCallback? onTap;
 
   final ({
     IconData icon,
@@ -855,7 +905,7 @@ class _QuickActionCard extends StatelessWidget {
       borderRadius: BorderRadius.circular(22),
       child: InkWell(
         borderRadius: BorderRadius.circular(22),
-        onTap: () {},
+        onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(12),
           child: Column(
@@ -1035,7 +1085,8 @@ class _AppleMotionNavItem extends StatelessWidget {
 }
 
 class RoomPlayerPage extends StatelessWidget {
-  const RoomPlayerPage({super.key, required this.onBack});
+  const RoomPlayerPage({super.key, required this.onBack, required this.room});
+  final Room room;
 
   final VoidCallback onBack;
 
@@ -1052,7 +1103,7 @@ class RoomPlayerPage extends StatelessWidget {
               child: TextButton.icon(
                 onPressed: onBack,
                 icon: const Icon(Icons.arrow_back),
-                label: const Text('房间 203'),
+                label: Text('房间 ${room.id}'),
               ),
             ),
             const SizedBox(height: 8),
@@ -1066,7 +1117,7 @@ class RoomPlayerPage extends StatelessWidget {
                     colors: [Color(0xFF172D68), Color(0xFF0B1029)],
                   ),
                 ),
-                child: const Center(
+                child: Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -1077,7 +1128,9 @@ class RoomPlayerPage extends StatelessWidget {
                       ),
                       SizedBox(height: 16),
                       Text(
-                        '星际穿越',
+                        room.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: Colors.white,
                           fontSize: 26,
@@ -1086,7 +1139,7 @@ class RoomPlayerPage extends StatelessWidget {
                       ),
                       SizedBox(height: 8),
                       Text(
-                        '房间播放页占位',
+                        room.status,
                         style: TextStyle(color: Color(0xFFC9D3EA)),
                       ),
                     ],
@@ -1254,7 +1307,8 @@ class _LoginDialogState extends State<LoginDialog> {
     }
     if (!mounted) return;
     final joined = roomId.isNotEmpty && (result.room?.isNotEmpty ?? false);
-    Navigator.of(context).pop(joined);
+    Navigator.of(context)
+        .pop(joined ? result : const LoginResult(success: true));
   }
 
   Future<void> _submitAccountAction() async {
