@@ -13,6 +13,8 @@ typedef LoginAction = Future<LoginResult> Function({
   required bool rememberAccount,
 });
 
+enum _AccountMode { login, register, recover }
+
 class SwApp extends StatelessWidget {
   const SwApp({super.key, this.loginAction});
 
@@ -564,48 +566,12 @@ class _FloatingNavigationBar extends StatelessWidget {
                       children: [
                         for (var i = 0; i < pages.length; i++)
                           Expanded(
-                            child: Semantics(
-                              button: true,
+                            child: _AppleMotionNavItem(
+                              title: pages[i].title,
+                              icon: pages[i].icon,
                               selected: selectedIndex == i,
-                              label: pages[i].title,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(28),
-                                onTap: () => onDestinationSelected(i),
-                                child: Column(
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    SizedBox(
-                                      height: 32,
-                                      child: AnimatedScale(
-                                        scale: selectedIndex == i ? 1.08 : 1,
-                                        duration: motion,
-                                        curve: Curves.easeOutCubic,
-                                        child: Icon(
-                                          pages[i].icon,
-                                          color: selectedIndex == i
-                                              ? const Color(0xFF103D82)
-                                              : const Color(0xFF48546B),
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    AnimatedDefaultTextStyle(
-                                      duration: motion,
-                                      curve: Curves.easeOutCubic,
-                                      style: TextStyle(
-                                        fontSize: selectedIndex == i ? 12.2 : 12,
-                                        color: selectedIndex == i
-                                            ? const Color(0xFF101835)
-                                            : const Color(0xFF48546B),
-                                        fontWeight: selectedIndex == i
-                                            ? FontWeight.w600
-                                            : FontWeight.w500,
-                                      ),
-                                      child: Text(pages[i].title),
-                                    ),
-                                  ],
-                                ),
-                              ),
+                              motion: motion,
+                              onTap: () => onDestinationSelected(i),
                             ),
                           ),
                       ],
@@ -615,6 +581,69 @@ class _FloatingNavigationBar extends StatelessWidget {
               },
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Reusable Apple Design style navigation item. The selected state is
+/// interruptible and always animates from its current presentation value.
+class _AppleMotionNavItem extends StatelessWidget {
+  const _AppleMotionNavItem({
+    required this.title,
+    required this.icon,
+    required this.selected,
+    required this.motion,
+    required this.onTap,
+  });
+
+  final String title;
+  final IconData icon;
+  final bool selected;
+  final Duration motion;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: title,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(28),
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            SizedBox(
+              height: 32,
+              child: AnimatedScale(
+                scale: selected ? 1.08 : 1,
+                duration: motion,
+                curve: Curves.easeOutCubic,
+                child: Icon(
+                  icon,
+                  color: selected
+                      ? const Color(0xFF103D82)
+                      : const Color(0xFF48546B),
+                ),
+              ),
+            ),
+            const SizedBox(height: 2),
+            AnimatedDefaultTextStyle(
+              duration: motion,
+              curve: Curves.easeOutCubic,
+              style: TextStyle(
+                fontSize: selected ? 12.2 : 12,
+                color: selected
+                    ? const Color(0xFF101835)
+                    : const Color(0xFF48546B),
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              ),
+              child: Text(title),
+            ),
+          ],
         ),
       ),
     );
@@ -719,9 +748,14 @@ class _LoginDialogState extends State<LoginDialog> {
   final _passwordController = TextEditingController();
   final _roomController = TextEditingController();
   final _roomPasswordController = TextEditingController();
+  final _emailController = TextEditingController();
+  final _verificationController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
   bool _obscurePassword = true;
   bool _rememberAccount = true;
   bool _busy = false;
+  bool _sendingCode = false;
+  _AccountMode _mode = _AccountMode.login;
   String? _error;
   final Map<String, String> _fieldErrors = {};
 
@@ -750,10 +784,17 @@ class _LoginDialogState extends State<LoginDialog> {
     _passwordController.dispose();
     _roomController.dispose();
     _roomPasswordController.dispose();
+    _emailController.dispose();
+    _verificationController.dispose();
+    _confirmPasswordController.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
+    if (_mode != _AccountMode.login) {
+      await _submitAccountAction();
+      return;
+    }
     if (_busy || !_validateRequiredFields()) return;
     setState(() {
       _busy = true;
@@ -778,6 +819,104 @@ class _LoginDialogState extends State<LoginDialog> {
       return;
     }
     Navigator.of(context).pop(result);
+  }
+
+  Future<void> _submitAccountAction() async {
+    if (_busy || !_validateAccountFields()) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final service = AuthService.instance;
+    final result = _mode == _AccountMode.register
+        ? await service.register(
+            serverUrl: _serverController.text,
+            username: _accountController.text,
+            email: _emailController.text,
+            password: _passwordController.text,
+            verificationCode: _verificationController.text,
+          )
+        : await service.confirmPasswordReset(
+            serverUrl: _serverController.text,
+            username: _accountController.text,
+            email: _emailController.text,
+            verificationCode: _verificationController.text,
+            password: _passwordController.text,
+          );
+    if (!mounted) return;
+    if (!result.success) {
+      setState(() {
+        _busy = false;
+        _error = result.message ?? '操作失败，请稍后重试';
+      });
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _error = _mode == _AccountMode.register
+          ? '注册申请已提交，请返回登录'
+          : '密码已重置，请使用新密码登录';
+      _mode = _AccountMode.login;
+      _passwordController.clear();
+      _verificationController.clear();
+    });
+  }
+
+  bool _validateAccountFields() {
+    final errors = <String, String>{};
+    if (_serverController.text.trim().isEmpty) errors['server'] = '请输入服务器地址';
+    if (_accountController.text.trim().isEmpty) errors['account'] = '请输入用户名';
+    if (_emailController.text.trim().isEmpty) errors['email'] = '请输入邮箱';
+    if (_passwordController.text.length < 6) errors['password'] = '密码至少 6 位';
+    if (_verificationController.text.trim().length != 8) {
+      errors['verification'] = '请输入 8 位验证码';
+    }
+    if (_mode == _AccountMode.register &&
+        _confirmPasswordController.text != _passwordController.text) {
+      errors['confirm'] = '两次密码不一致';
+    }
+    setState(() {
+      _fieldErrors
+        ..clear()
+        ..addAll(errors);
+    });
+    return errors.isEmpty;
+  }
+
+  Future<void> _sendCode() async {
+    if (_sendingCode) return;
+    final errors = <String, String>{};
+    if (_serverController.text.trim().isEmpty) errors['server'] = '请输入服务器地址';
+    if (_accountController.text.trim().isEmpty) errors['account'] = '请输入用户名';
+    if (_emailController.text.trim().isEmpty) errors['email'] = '请输入邮箱';
+    if (errors.isNotEmpty) {
+      setState(() {
+        _fieldErrors
+          ..clear()
+          ..addAll(errors);
+      });
+      return;
+    }
+    setState(() {
+      _sendingCode = true;
+      _error = null;
+    });
+    final result = _mode == _AccountMode.register
+        ? await AuthService.instance.requestRegistrationCode(
+            serverUrl: _serverController.text,
+            username: _accountController.text,
+            email: _emailController.text,
+          )
+        : await AuthService.instance.requestPasswordReset(
+            serverUrl: _serverController.text,
+            username: _accountController.text,
+            email: _emailController.text,
+          );
+    if (!mounted) return;
+    setState(() {
+      _sendingCode = false;
+      _error = result.success ? '验证码已发送，请检查邮箱' : result.message;
+    });
   }
 
   bool _validateRequiredFields() {
@@ -831,23 +970,19 @@ class _LoginDialogState extends State<LoginDialog> {
   }
 
   Future<void> _showAccountHelp({required bool register}) async {
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(register ? '注册星辰账号' : '找回密码'),
-        content: Text(
-          register
-              ? '请打开你的星辰服务器网页完成注册。注册完成后返回这里登录。'
-              : '请联系星辰服务器管理员重置密码，或在服务器网页使用找回密码功能。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('知道了'),
-          ),
-        ],
-      ),
-    );
+    setState(() {
+      _mode = register ? _AccountMode.register : _AccountMode.recover;
+      _error = null;
+      _fieldErrors.clear();
+    });
+  }
+
+  void _backToLogin() {
+    setState(() {
+      _mode = _AccountMode.login;
+      _error = null;
+      _fieldErrors.clear();
+    });
   }
 
   @override
@@ -877,14 +1012,20 @@ class _LoginDialogState extends State<LoginDialog> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '登录星辰',
+                              _mode == _AccountMode.login
+                                  ? '登录星辰'
+                                  : _mode == _AccountMode.register
+                                      ? '注册星辰账号'
+                                      : '找回密码',
                               style: textTheme.headlineSmall?.copyWith(
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              '登录后进入观影房间',
+                              _mode == _AccountMode.login
+                                  ? '登录后进入观影房间'
+                                  : '在当前窗口完成账号操作',
                               style: textTheme.bodyMedium?.copyWith(
                                 color: colors.onSurfaceVariant,
                               ),
@@ -916,6 +1057,7 @@ class _LoginDialogState extends State<LoginDialog> {
                     ),
                   ),
                   const SizedBox(height: 16),
+                  if (_mode == _AccountMode.login) ...[
                   TextFormField(
                     key: const ValueKey('account-field'),
                     controller: _accountController,
@@ -990,6 +1132,100 @@ class _LoginDialogState extends State<LoginDialog> {
                     controlAffinity: ListTileControlAffinity.leading,
                     title: const Text('记住账号'),
                   ),
+                  ] else ...[
+                    TextFormField(
+                      key: const ValueKey('account-action-username-field'),
+                      controller: _accountController,
+                      textInputAction: TextInputAction.next,
+                      onChanged: (_) => _clearFieldError('account'),
+                      decoration: _fieldDecoration(
+                        errorColor: colors.error,
+                        key: 'account',
+                        label: '用户名',
+                        hint: '输入用户名',
+                        prefixIcon: const Icon(Icons.person_outline),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      key: const ValueKey('email-field'),
+                      controller: _emailController,
+                      keyboardType: TextInputType.emailAddress,
+                      textInputAction: TextInputAction.next,
+                      onChanged: (_) => _clearFieldError('email'),
+                      decoration: _fieldDecoration(
+                        errorColor: colors.error,
+                        key: 'email',
+                        label: '邮箱',
+                        hint: '用于接收验证码',
+                        prefixIcon: const Icon(Icons.mail_outline),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      key: const ValueKey('account-action-password-field'),
+                      controller: _passwordController,
+                      obscureText: _obscurePassword,
+                      textInputAction: TextInputAction.next,
+                      onChanged: (_) => _clearFieldError('password'),
+                      decoration: _fieldDecoration(
+                        errorColor: colors.error,
+                        key: 'password',
+                        label: '新密码',
+                        hint: '至少 6 位',
+                        prefixIcon: const Icon(Icons.lock_outline),
+                      ),
+                    ),
+                    if (_mode == _AccountMode.register) ...[
+                      const SizedBox(height: 16),
+                      TextFormField(
+                        key: const ValueKey('confirm-password-field'),
+                        controller: _confirmPasswordController,
+                        obscureText: true,
+                        textInputAction: TextInputAction.next,
+                        onChanged: (_) => _clearFieldError('confirm'),
+                        decoration: _fieldDecoration(
+                          errorColor: colors.error,
+                          key: 'confirm',
+                          label: '确认密码',
+                          hint: '再次输入密码',
+                          prefixIcon: const Icon(Icons.lock_reset_outlined),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            key: const ValueKey('verification-field'),
+                            controller: _verificationController,
+                            keyboardType: TextInputType.number,
+                            textInputAction: TextInputAction.done,
+                            onChanged: (_) => _clearFieldError('verification'),
+                            decoration: _fieldDecoration(
+                              errorColor: colors.error,
+                              key: 'verification',
+                              label: '邮箱验证码',
+                              hint: '8 位验证码',
+                              prefixIcon: const Icon(Icons.pin_outlined),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          onPressed: _sendingCode ? null : _sendCode,
+                          child: _sendingCode
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Text('发送验证码'),
+                        ),
+                      ],
+                    ),
+                  ],
                   if (_error != null) ...[
                     const SizedBox(height: 8),
                     Text(
@@ -1008,13 +1244,18 @@ class _LoginDialogState extends State<LoginDialog> {
                               height: 20,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : const Text('登录'),
+                          : Text(_mode == _AccountMode.login
+                              ? '登录'
+                              : _mode == _AccountMode.register
+                                  ? '提交注册'
+                                  : '重置密码'),
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
+                  if (_mode == _AccountMode.login)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
                       TextButton(
                         onPressed: _busy
                             ? null
@@ -1028,8 +1269,14 @@ class _LoginDialogState extends State<LoginDialog> {
                             : () => _showAccountHelp(register: true),
                         child: const Text('注册账号'),
                       ),
-                    ],
-                  ),
+                      ],
+                    )
+                  else
+                    TextButton.icon(
+                      onPressed: _busy ? null : _backToLogin,
+                      icon: const Icon(Icons.arrow_back, size: 18),
+                      label: const Text('返回登录'),
+                    ),
                 ],
               ),
             ),

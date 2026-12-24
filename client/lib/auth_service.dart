@@ -20,6 +20,8 @@ class LoginResult {
   final Map<String, dynamic>? room;
 }
 
+enum AccountActionKind { registrationCode, register, resetCode, resetPassword }
+
 class AuthService {
   AuthService._();
 
@@ -109,6 +111,113 @@ class AuthService {
       _disposeSocket(socket);
       return const LoginResult(success: false, message: '连接失败，请确认这是星辰服务端');
     }
+  }
+
+  Future<LoginResult> requestRegistrationCode({
+    required String serverUrl,
+    required String username,
+    required String email,
+  }) => _accountAction(
+        serverUrl,
+        AccountActionKind.registrationCode,
+        {'username': username.trim(), 'email': email.trim()},
+      );
+
+  Future<LoginResult> register({
+    required String serverUrl,
+    required String username,
+    required String email,
+    required String password,
+    required String verificationCode,
+  }) => _accountAction(
+        serverUrl,
+        AccountActionKind.register,
+        {
+          'username': username.trim(),
+          'email': email.trim(),
+          'password': password,
+          'emailVerificationCode': verificationCode.trim(),
+        },
+      );
+
+  Future<LoginResult> requestPasswordReset({
+    required String serverUrl,
+    required String username,
+    required String email,
+  }) => _accountAction(
+        serverUrl,
+        AccountActionKind.resetCode,
+        {'username': username.trim(), 'email': email.trim()},
+      );
+
+  Future<LoginResult> confirmPasswordReset({
+    required String serverUrl,
+    required String username,
+    required String email,
+    required String verificationCode,
+    required String password,
+  }) => _accountAction(
+        serverUrl,
+        AccountActionKind.resetPassword,
+        {
+          'username': username.trim(),
+          'email': email.trim(),
+          'emailVerificationCode': verificationCode.trim(),
+          'password': password,
+        },
+      );
+
+  Future<LoginResult> _accountAction(
+    String serverUrl,
+    AccountActionKind kind,
+    Map<String, dynamic> payload,
+  ) async {
+    final baseUrl = _normalizeServerUrl(serverUrl);
+    if (baseUrl == null) {
+      return const LoginResult(success: false, message: '请输入有效的服务器地址');
+    }
+    final socket = io.io(
+      baseUrl,
+      io.OptionBuilder()
+          .setTransports(['websocket', 'polling'])
+          .enableForceNew()
+          .disableAutoConnect()
+          .build(),
+    );
+    try {
+      await _connect(socket);
+      final event = switch (kind) {
+        AccountActionKind.registrationCode => 'registration-email-code-request',
+        AccountActionKind.register => 'user-register',
+        AccountActionKind.resetCode => 'password-reset-request',
+        AccountActionKind.resetPassword => 'password-reset-confirm',
+      };
+      final response = await _emitAck(socket, event, payload);
+      if (response['success'] != true) {
+        return LoginResult(success: false, message: _messageFor(response));
+      }
+      return const LoginResult(success: true);
+    } on TimeoutException {
+      return const LoginResult(success: false, message: '服务器响应超时，请检查地址和网络');
+    } on SocketException {
+      return const LoginResult(success: false, message: '无法连接服务器，请检查地址和网络');
+    } catch (_) {
+      return const LoginResult(success: false, message: '连接失败，请确认这是星辰服务端');
+    } finally {
+      socket.dispose();
+    }
+  }
+
+  Future<Map<String, dynamic>> _emitAck(
+    io.Socket socket,
+    String event,
+    Map<String, dynamic> payload,
+  ) async {
+    final response = Completer<Map<String, dynamic>>();
+    socket.emitWithAck(event, payload, ack: (raw) {
+      if (!response.isCompleted) response.complete(_map(raw));
+    });
+    return response.future.timeout(const Duration(seconds: 20));
   }
 
   Future<void> _clearSavedLogin() async {

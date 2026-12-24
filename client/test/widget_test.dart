@@ -145,7 +145,7 @@ void main() {
     expect(find.text('登录失败，请稍后重试'), findsNothing);
   });
 
-  testWidgets('注册和找回密码入口打开说明弹窗', (tester) async {
+  testWidgets('注册和找回密码在同一登录弹窗内切换', (tester) async {
     await tester.pumpWidget(const SwApp(loginAction: successfulLogin));
     await tester.tap(find.text('未加入房间'));
     await tester.pumpAndSettle();
@@ -153,15 +153,18 @@ void main() {
     await tester.ensureVisible(find.widgetWithText(TextButton, '找回密码'));
     await tester.tap(find.widgetWithText(TextButton, '找回密码'));
     await tester.pumpAndSettle();
-    expect(find.text('找回密码'), findsNWidgets(2));
-    await tester.tap(find.text('知道了'));
+    expect(find.text('找回密码'), findsOneWidget);
+    expect(find.byKey(const ValueKey('email-field')), findsOneWidget);
+    expect(find.byKey(const ValueKey('verification-field')), findsOneWidget);
+    await tester.tap(find.text('返回登录'));
     await tester.pumpAndSettle();
 
     await tester.ensureVisible(find.widgetWithText(TextButton, '注册账号'));
     await tester.tap(find.widgetWithText(TextButton, '注册账号'));
     await tester.pumpAndSettle();
     expect(find.text('注册星辰账号'), findsOneWidget);
-    expect(find.text('请打开你的星辰服务器网页完成注册。注册完成后返回这里登录。'), findsOneWidget);
+    expect(find.byKey(const ValueKey('confirm-password-field')), findsOneWidget);
+    expect(find.text('返回登录'), findsOneWidget);
   });
 
   testWidgets('有房间时点击播放卡进入房间页', (tester) async {
