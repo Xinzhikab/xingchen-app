@@ -6,7 +6,7 @@
 ## 背景资料
 - 项目总览：`PROJECT.md`
 - 协作规则：`AGENTS.md`
-- 最新提交：`待提交：修复网络日志连接状态误判`
+- 最新提交：`1186299 fix: keep network overlay above dialogs`
 - 最新 Release：`client-release-20261224-v1.0.10`
 
 ## 范围
