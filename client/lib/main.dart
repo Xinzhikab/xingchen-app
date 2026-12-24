@@ -538,34 +538,81 @@ class _FloatingNavigationBar extends StatelessWidget {
           borderRadius: BorderRadius.circular(34),
           child: SizedBox(
             height: 76,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: [
-                for (var i = 0; i < pages.length; i++)
-                  Expanded(
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(28),
-                      onTap: () => onDestinationSelected(i),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 180),
-                            width: 56,
-                            height: 32,
-                            decoration: BoxDecoration(
-                              color: selectedIndex == i ? const Color(0xFFD7E5FF) : Colors.transparent,
-                              borderRadius: BorderRadius.circular(18),
-                            ),
-                            child: Icon(pages[i].icon, color: selectedIndex == i ? const Color(0xFF103D82) : const Color(0xFF48546B)),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(pages[i].title, style: TextStyle(fontSize: 12, color: selectedIndex == i ? const Color(0xFF101835) : const Color(0xFF48546B), fontWeight: selectedIndex == i ? FontWeight.w600 : FontWeight.w500)),
-                        ],
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final itemWidth = constraints.maxWidth / pages.length;
+                final motion = MediaQuery.of(context).disableAnimations
+                    ? Duration.zero
+                    : const Duration(milliseconds: 260);
+                return Stack(
+                  children: [
+                    AnimatedPositioned(
+                      duration: motion,
+                      curve: Curves.easeOutCubic,
+                      left: itemWidth * selectedIndex + (itemWidth - 56) / 2,
+                      top: 10,
+                      width: 56,
+                      height: 32,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFD7E5FF),
+                          borderRadius: BorderRadius.circular(18),
+                        ),
                       ),
                     ),
-                  ),
-              ],
+                    Row(
+                      children: [
+                        for (var i = 0; i < pages.length; i++)
+                          Expanded(
+                            child: Semantics(
+                              button: true,
+                              selected: selectedIndex == i,
+                              label: pages[i].title,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(28),
+                                onTap: () => onDestinationSelected(i),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    SizedBox(
+                                      height: 32,
+                                      child: AnimatedScale(
+                                        scale: selectedIndex == i ? 1.08 : 1,
+                                        duration: motion,
+                                        curve: Curves.easeOutCubic,
+                                        child: Icon(
+                                          pages[i].icon,
+                                          color: selectedIndex == i
+                                              ? const Color(0xFF103D82)
+                                              : const Color(0xFF48546B),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    AnimatedDefaultTextStyle(
+                                      duration: motion,
+                                      curve: Curves.easeOutCubic,
+                                      style: TextStyle(
+                                        fontSize: selectedIndex == i ? 12.2 : 12,
+                                        color: selectedIndex == i
+                                            ? const Color(0xFF101835)
+                                            : const Color(0xFF48546B),
+                                        fontWeight: selectedIndex == i
+                                            ? FontWeight.w600
+                                            : FontWeight.w500,
+                                      ),
+                                      child: Text(pages[i].title),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -676,6 +723,7 @@ class _LoginDialogState extends State<LoginDialog> {
   bool _rememberAccount = true;
   bool _busy = false;
   String? _error;
+  final Map<String, String> _fieldErrors = {};
 
   @override
   void initState() {
@@ -706,7 +754,7 @@ class _LoginDialogState extends State<LoginDialog> {
   }
 
   Future<void> _submit() async {
-    if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
+    if (_busy || !_validateRequiredFields()) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -730,6 +778,76 @@ class _LoginDialogState extends State<LoginDialog> {
       return;
     }
     Navigator.of(context).pop(result);
+  }
+
+  bool _validateRequiredFields() {
+    final errors = <String, String>{};
+    if (_serverController.text.trim().isEmpty) {
+      errors['server'] = '请输入服务器地址';
+    }
+    if (_accountController.text.trim().isEmpty) {
+      errors['account'] = '请输入账号或邮箱';
+    }
+    if (_passwordController.text.isEmpty) {
+      errors['password'] = '请输入密码';
+    }
+    setState(() {
+      _fieldErrors
+        ..clear()
+        ..addAll(errors);
+    });
+    return errors.isEmpty;
+  }
+
+  void _clearFieldError(String key) {
+    if (!_fieldErrors.containsKey(key)) return;
+    setState(() => _fieldErrors.remove(key));
+  }
+
+  InputDecoration _fieldDecoration({
+    required Color errorColor,
+    required String key,
+    required String label,
+    required String hint,
+    required Icon prefixIcon,
+    Widget? suffixIcon,
+  }) {
+    final error = _fieldErrors[key];
+    final hasError = error != null;
+    final errorBorder = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide(color: errorColor, width: 1.5),
+    );
+    return InputDecoration(
+      labelText: label,
+      hintText: error ?? hint,
+      hintStyle: hasError ? TextStyle(color: errorColor) : null,
+      prefixIcon: prefixIcon,
+      suffixIcon: suffixIcon,
+      errorText: null,
+      enabledBorder: hasError ? errorBorder : null,
+      focusedBorder: hasError ? errorBorder : null,
+    );
+  }
+
+  Future<void> _showAccountHelp({required bool register}) async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(register ? '注册星辰账号' : '找回密码'),
+        content: Text(
+          register
+              ? '请打开你的星辰服务器网页完成注册。注册完成后返回这里登录。'
+              : '请联系星辰服务器管理员重置密码，或在服务器网页使用找回密码功能。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -788,14 +906,14 @@ class _LoginDialogState extends State<LoginDialog> {
                     textInputAction: TextInputAction.next,
                     keyboardType: TextInputType.url,
                     autofillHints: const [AutofillHints.url],
-                    decoration: const InputDecoration(
-                      labelText: '服务器地址',
-                      hintText: '例如 https://watch.example.com',
-                      prefixIcon: Icon(Icons.dns_outlined),
+                    onChanged: (_) => _clearFieldError('server'),
+                    decoration: _fieldDecoration(
+                      errorColor: colors.error,
+                      key: 'server',
+                      label: '服务器地址',
+                      hint: '例如 https://watch.example.com',
+                      prefixIcon: const Icon(Icons.dns_outlined),
                     ),
-                    validator: (value) => value == null || value.trim().isEmpty
-                        ? '请输入服务器地址'
-                        : null,
                   ),
                   const SizedBox(height: 16),
                   TextFormField(
@@ -803,14 +921,14 @@ class _LoginDialogState extends State<LoginDialog> {
                     controller: _accountController,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.username],
-                    decoration: const InputDecoration(
-                      labelText: '账号或邮箱',
-                      hintText: '输入账号或邮箱',
-                      prefixIcon: Icon(Icons.person_outline),
+                    onChanged: (_) => _clearFieldError('account'),
+                    decoration: _fieldDecoration(
+                      errorColor: colors.error,
+                      key: 'account',
+                      label: '账号或邮箱',
+                      hint: '输入账号或邮箱',
+                      prefixIcon: const Icon(Icons.person_outline),
                     ),
-                    validator: (value) => value == null || value.trim().isEmpty
-                        ? '请输入账号或邮箱'
-                        : null,
                   ),
                   const SizedBox(height: 16),
                   TextFormField(
@@ -819,9 +937,12 @@ class _LoginDialogState extends State<LoginDialog> {
                     obscureText: _obscurePassword,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.password],
-                    decoration: InputDecoration(
-                      labelText: '密码',
-                      hintText: '输入密码',
+                    onChanged: (_) => _clearFieldError('password'),
+                    decoration: _fieldDecoration(
+                      errorColor: colors.error,
+                      key: 'password',
+                      label: '密码',
+                      hint: '输入密码',
                       prefixIcon: const Icon(Icons.lock_outline),
                       suffixIcon: IconButton(
                         tooltip: _obscurePassword ? '显示密码' : '隐藏密码',
@@ -835,8 +956,6 @@ class _LoginDialogState extends State<LoginDialog> {
                         ),
                       ),
                     ),
-                    validator: (value) =>
-                        value == null || value.isEmpty ? '请输入密码' : null,
                   ),
                   const SizedBox(height: 16),
                   TextFormField(
@@ -897,12 +1016,16 @@ class _LoginDialogState extends State<LoginDialog> {
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       TextButton(
-                        onPressed: _busy ? null : () {},
+                        onPressed: _busy
+                            ? null
+                            : () => _showAccountHelp(register: false),
                         child: const Text('找回密码'),
                       ),
                       Text(' · ', style: TextStyle(color: colors.outline)),
                       TextButton(
-                        onPressed: _busy ? null : () {},
+                        onPressed: _busy
+                            ? null
+                            : () => _showAccountHelp(register: true),
                         child: const Text('注册账号'),
                       ),
                     ],
