@@ -182,33 +182,32 @@ class _MainPageState extends State<MainPage> {
   @override
   Widget build(BuildContext context) {
     final page = pages[index];
-    return Scaffold(
-      backgroundColor: const Color(0xFFEBF2FC),
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: index == 0
-                ? (_inRoom
-                      ? RoomPlayerPage(
-                          onBack: () => setState(() => _inRoom = false),
-                        )
-                      : RoomHomePage(
-                          hasRoom: _hasRoom,
-                          isAuthenticated: _authenticated,
-                          onJoinRoom: _joinRoom,
-                          onCardTap: _openRoom,
-                          onLogin: () => _openLogin(targetIndex: 0),
-                        ))
-                : _PlaceholderPage(page: page),
+    return Stack(
+      children: [
+        Scaffold(
+          backgroundColor: const Color(0xFFEBF2FC),
+          body: index == 0
+              ? (_inRoom
+                    ? RoomPlayerPage(
+                        onBack: () => setState(() => _inRoom = false),
+                      )
+                    : RoomHomePage(
+                        hasRoom: _hasRoom,
+                        isAuthenticated: _authenticated,
+                        onJoinRoom: _joinRoom,
+                        onCardTap: _openRoom,
+                        onLogin: () => _openLogin(targetIndex: 0),
+                      ))
+              : _PlaceholderPage(page: page),
+          bottomNavigationBar: _FloatingNavigationBar(
+            selectedIndex: index,
+            onDestinationSelected: _selectTab,
+            pages: pages,
           ),
-          const _NetworkLogOverlay(),
-        ],
-      ),
-      bottomNavigationBar: _FloatingNavigationBar(
-        selectedIndex: index,
-        onDestinationSelected: _selectTab,
-        pages: pages,
-      ),
+        ),
+        // Keep diagnostics above the Scaffold, including its bottom bar.
+        const _NetworkLogOverlay(),
+      ],
     );
   }
 }
@@ -266,7 +265,9 @@ class _NetworkLogOverlayState extends State<_NetworkLogOverlay> {
           return Align(
             alignment: Alignment.bottomRight,
             child: Padding(
-              padding: const EdgeInsets.only(right: 12, bottom: 12),
+              // Keep the top-most overlay above the navigation bar without
+              // covering its hit targets.
+              padding: const EdgeInsets.only(right: 12, bottom: 80),
               child: Transform.translate(
                 offset: _offset,
                 child: _expanded

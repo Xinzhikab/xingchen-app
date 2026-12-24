@@ -1,7 +1,57 @@
+import java.io.File
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val signingProperties = Properties()
+val signingPropertiesFile = rootProject.file("keystore.properties")
+if (signingPropertiesFile.exists()) {
+    FileInputStream(signingPropertiesFile).use(signingProperties::load)
+}
+
+fun signingValue(name: String): String? =
+    System.getenv(name)?.takeIf { it.isNotBlank() }
+        ?: signingProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingValue("XINGCHEN_KEYSTORE_PATH")
+    ?: signingValue("storeFile")
+val releaseStorePassword = signingValue("XINGCHEN_KEYSTORE_PASSWORD")
+    ?: signingValue("storePassword")
+val releaseKeyAlias = signingValue("XINGCHEN_KEY_ALIAS")
+    ?: signingValue("keyAlias")
+val releaseKeyPassword = signingValue("XINGCHEN_KEY_PASSWORD")
+    ?: signingValue("keyPassword")
+val releaseStore = releaseStoreFile?.let { path ->
+    val candidate = File(path)
+    if (candidate.isAbsolute) candidate else rootProject.file(path)
+}
+val releaseSigningReady = releaseStore != null &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+val isReleaseTask = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true)
+}
+if (isReleaseTask && !releaseSigningReady) {
+    throw GradleException(
+        "Release signing is not configured. Set XINGCHEN_KEYSTORE_PATH, " +
+            "XINGCHEN_KEYSTORE_PASSWORD, XINGCHEN_KEY_ALIAS and " +
+            "XINGCHEN_KEY_PASSWORD, or create android/keystore.properties."
+    )
+}
+
+if (releaseSigningReady) {
+    android.signingConfigs.create("release") {
+        storeFile = releaseStore
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+    }
 }
 
 android {
@@ -31,9 +81,11 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (releaseSigningReady) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }

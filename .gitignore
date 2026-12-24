@@ -8,4 +8,5 @@ keystore.properties
 
 # Build outputs
 client/build/
+client/android/build/
 client/.dart_tool/

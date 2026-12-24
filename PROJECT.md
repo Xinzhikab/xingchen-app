@@ -20,7 +20,7 @@
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.10+11`
+- 版本：`1.0.11+12`（待签名发布）
 - 当前开发分支：`t3/six-stage-setup`
 - 最新 GitHub Release：[星辰客户端 v1.0.10](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261224-v1.0.10)
 
@@ -41,13 +41,13 @@
 - [x] 星辰名称、图标和 Android 包名
 - [x] 网络登录超时修复
 - [x] 网络日志悬浮窗
-- [ ] 正式签名配置
+- [x] 正式签名配置注入
+- [x] GitHub Actions 质量检查和签名构建流程
 - [ ] 实体机回归测试
 - [ ] 生产服务地址和健康检查
-- [ ] CI 自动构建与发布校验
 
 ## 当前风险和待决事项
-- 当前 Release 使用临时 Debug signing，正式签名需要安全注入 keystore 和密码
+- 当前版本已禁止无签名材料的 Release 构建，实际 keystore 和密码尚未配置
 - 尚未完成实体 Android 设备上的登录、注册、断网恢复和升级测试
 - 客户端仍使用小测入口 `https://xc-smoke.xzkb0703.xyz`
 - `t3/six-stage-setup` 尚未合并到 `main`

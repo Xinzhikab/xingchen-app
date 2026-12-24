@@ -49,10 +49,12 @@
 - 认证和网络连接已有 Flutter 测试及静态分析记录
 
 ## 未完成
-- 正式签名密钥尚未配置
+- 正式签名配置已改为 keystore.properties 或环境变量注入，实际 keystore 尚未提供
+- GitHub Actions 已加入分析、测试和条件签名构建
+- 网络日志悬浮窗已移到根 Stack 顶层，并避开底栏点击区域
 - 尚未完成实体 Android 设备回归
 - 尚未确认生产服务入口
-- CI 尚未建立
+- CI 已建立，但签名 Release 需要配置 GitHub Secrets
 
 ## 风险
 包名已改为 `top.syncwe.xingchen`，旧包无法直接覆盖升级。正式签名配置完成前，Release APK 不适合作为长期分发版本。
