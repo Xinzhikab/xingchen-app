@@ -27,6 +27,7 @@
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
 - 版本：`1.0.13+14`（Socket.IO WebSocket 超时修复，已发布）
+- 本地签名候选版本：1.0.14+15（待真机验收）
 - 当前开发分支：`fix/home-login-state`
 - 最新 GitHub Release：[星辰客户端 v1.0.13](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261224-v1.0.13)
 
@@ -54,6 +55,7 @@
 - [x] 网络日志连接状态修复
 - [x] Socket.IO 连接和登录超时修复
 - [x] 首页区分登录与入房，记住账号支持回填和清除（组件测试）
+- [x] v1.0.14 子会话打包并核对上一版签名证书
 - [ ] 实体机回归测试
 - [ ] 生产服务地址和健康检查
 

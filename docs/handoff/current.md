@@ -1,12 +1,14 @@
 # 首页登录状态与账号记忆任务卡
 
-## 当前迭代（打包中）
+## 当前迭代（待验收）
 - 负责人：主会话，分支 fix/home-login-state。
 - 背景与目标：v1.0.13 登录已恢复。区分登录和入房，修复账号回填。
 - 范围与交付：client 首页、登录偏好和测试。保留布局，子会话构建 1.0.14+15 签名候选包，不改服务端。
 - 验收：空房号登录显示加入房间、绿点，点击提示无效操作。勾选后重开回填账号，取消后清除。
 - 证据：只读子会话核对了 Android 插件已注册、勾选状态未持久化、异步回填可能覆盖输入。代码提交 f2b533a。client 下 flutter analyze --no-pub 无问题，flutter test --no-pub -r expanded 全部 13 项通过，含模拟偏好重载、无房号忽略旧房间和取消记忆。
-- 风险和下一步：adb devices 未发现设备。需真机复核强停重启后的偏好和真实登录，未构建或发布 APK。
+- 构建证据：子会话在 184a40b 复跑分析和 13 项测试通过，flutter build apk --release --no-pub 成功。aapt 检查 top.syncwe.xingchen、1.0.14+15 和 INTERNET，apksigner 验签通过，与 v1.0.13 证书相同。
+- 本地候选包：~/Downloads/xingchen-v1.0.14-release.apk，cmp 比对通过，SHA-256 为 2b0ad9329cda11db74f33d6f342f7727ea492a94ccc4a000933a47bef4322a62。
+- 风险和下一步：adb devices 未发现设备。待真机覆盖安装、网络登录和强停重启验证后再发布并下载校验。
 
 # 既有发布整改记录
 
