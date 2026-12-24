@@ -7,7 +7,7 @@
 - 项目总览：`PROJECT.md`
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
 - 协作规则：`AGENTS.md`
-- 最新提交：`79c7230 docs: publish v1.0.12 network overlay fix`
+- 最新提交：`461b4da docs: define efficient collaboration workflow`
 - 最新 Release：`client-release-20261224-v1.0.12`
 
 ## 当前产品边界
