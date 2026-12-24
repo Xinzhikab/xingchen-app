@@ -20,7 +20,7 @@
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.11+12`（待签名发布）
+- 版本：`1.0.11+12`（代码已推送，等待正式 Secrets 构建）
 - 当前开发分支：`t3/six-stage-setup`
 - 最新 GitHub Release：[星辰客户端 v1.0.10](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261224-v1.0.10)
 

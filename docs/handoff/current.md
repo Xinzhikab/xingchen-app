@@ -6,14 +6,14 @@
 ## 背景资料
 - 项目总览：`PROJECT.md`
 - 协作规则：`AGENTS.md`
-- 最新提交：`2fe672d feat: add in-app network log overlay`
+- 最新提交：`ec39a7c chore: harden release signing and CI`
 - 最新 Release：`client-release-20261224-v1.0.10`
 
 ## 范围
 - 整理项目入口、任务卡、决策和发布记录
 - 配置正式签名的安全注入方式
 - 增加实体机回归入口和发布校验
-- 为网络日志悬浮窗增加正式版开关
+- 将网络日志悬浮窗置于应用根层并避开底栏点击区
 - 明确生产服务入口和健康检查
 - 补充 CI 构建、测试和 APK 校验
 
@@ -38,7 +38,7 @@
 - 新 Agent 只读 `PROJECT.md` 和本任务卡即可知道当前状态
 - 所有发布版本都有独立记录、提交号、下载地址和 SHA-256
 - Debug signing 不再作为默认正式发布方案
-- CI 能运行 `flutter analyze`、Widget tests 和 Release 构建
+- CI 能运行 `flutter analyze`、Widget tests，并在签名 Secrets 完整时构建 Release APK
 - 连接日志在生产版可关闭，诊断版可开启
 - 有实体机测试记录，包含安装、登录、注册、断网恢复和升级
 - 生产入口通过健康检查后才可写入默认配置
@@ -49,9 +49,9 @@
 - 认证和网络连接已有 Flutter 测试及静态分析记录
 
 ## 未完成
-- 正式签名配置已改为 keystore.properties 或环境变量注入，实际 keystore 尚未提供
-- GitHub Actions 已加入分析、测试和条件签名构建
-- 网络日志悬浮窗已移到根 Stack 顶层，并避开底栏点击区域
+- 正式签名配置已改为 keystore.properties 或环境变量注入，临时 keystore 验证通过，正式 keystore 尚未提供
+- GitHub Actions 已加入分析、测试和条件签名构建，缺少 Secrets 时会跳过发布构建并告警
+- 网络日志悬浮窗已移到根 Stack 顶层，底部保留 80dp 安全距离
 - 尚未完成实体 Android 设备回归
 - 尚未确认生产服务入口
 - CI 已建立，但签名 Release 需要配置 GitHub Secrets
@@ -60,8 +60,6 @@
 包名已改为 `top.syncwe.xingchen`，旧包无法直接覆盖升级。正式签名配置完成前，Release APK 不适合作为长期分发版本。
 
 ## 下一步
-1. 配置 keystore 的环境注入和 CI secrets
-2. 增加诊断日志编译开关
-3. 增加 `adb` 实体机回归脚本
-4. 创建 GitHub Actions 构建与校验流程
-5. 确认生产入口后再更新默认服务器策略
+1. 在 GitHub Actions 配置四个签名 Secrets
+2. 增加 `adb` 实体机回归脚本并记录结果
+3. 确认生产入口后再更新默认服务器策略
