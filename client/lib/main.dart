@@ -611,6 +611,8 @@ class _AppleMotionNavItem extends StatelessWidget {
       label: title,
       child: InkWell(
         borderRadius: BorderRadius.circular(28),
+        splashFactory: NoSplash.splashFactory,
+        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
         onTap: onTap,
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
