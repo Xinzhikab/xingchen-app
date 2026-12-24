@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[发布整改任务卡](docs/handoff/current.md)
+[首页登录状态与账号记忆任务卡](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -27,12 +27,11 @@
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
 - 版本：`1.0.13+14`（Socket.IO WebSocket 超时修复，已发布）
-- 当前开发分支：`t3/six-stage-setup`
+- 当前开发分支：`fix/home-login-state`
 - 最新 GitHub Release：[星辰客户端 v1.0.13](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261224-v1.0.13)
 
 ## 已验证成果
 - 登录、注册、找回密码使用真实 Socket.IO 接口
-- 登录连接使用 polling，避免部分移动网络下 WebSocket 建连超时
 - 正式 APK 包含 Android 网络权限
 - 应用名称、图标和包名已更新
 - 网络日志悬浮窗支持展开、收起、拖动和清空
@@ -54,6 +53,7 @@
 - [x] GitHub Actions 质量检查、签名构建和 Artifact 上传
 - [x] 网络日志连接状态修复
 - [x] Socket.IO 连接和登录超时修复
+- [x] 首页区分登录与入房，记住账号支持回填和清除（组件测试）
 - [ ] 实体机回归测试
 - [ ] 生产服务地址和健康检查
 

@@ -1,4 +1,14 @@
-# 发布整改任务卡
+# 首页登录状态与账号记忆任务卡
+
+## 当前迭代（待验收）
+- 负责人：主会话，分支 fix/home-login-state。
+- 背景与目标：v1.0.13 登录已恢复。区分登录和入房，修复账号回填。
+- 范围与交付：client 首页、登录偏好和测试。保留布局，不改服务端或发布版本。
+- 验收：空房号登录显示加入房间、绿点，点击提示无效操作。勾选后重开回填账号，取消后清除。
+- 证据：只读子会话核对了 Android 插件已注册、勾选状态未持久化、异步回填可能覆盖输入。代码提交 f2b533a。client 下 flutter analyze --no-pub 无问题，flutter test --no-pub -r expanded 全部 13 项通过，含模拟偏好重载、无房号忽略旧房间和取消记忆。
+- 风险和下一步：adb devices 未发现设备。需真机复核强停重启后的偏好和真实登录，未构建或发布 APK。
+
+# 既有发布整改记录
 
 ## 目标
 把星辰客户端从“能构建和上传”整理到“可复核、可交接、可持续发布”的状态。
@@ -7,7 +17,7 @@
 - 项目总览：`PROJECT.md`
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
 - 协作规则：`AGENTS.md`
-- 最新提交：`7483e88 fix: use websocket transport for auth`
+- 上次发布代码：`7483e88 fix: use websocket transport for auth`
 - 最新 Release：`client-release-20261224-v1.0.13`
 
 ## 当前产品边界
