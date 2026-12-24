@@ -7,8 +7,8 @@
 - 项目总览：`PROJECT.md`
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
 - 协作规则：`AGENTS.md`
-- 最新提交：`待提交：修复 Socket.IO WebSocket 超时`
-- 最新 Release：`client-release-20261224-v1.0.12`
+- 最新提交：`7483e88 fix: use websocket transport for auth`
+- 最新 Release：`client-release-20261224-v1.0.13`
 
 ## 当前产品边界
 本任务卡服务于 `client/` 新应用。仓库根目录应用属于旧项目归档，不参与当前开发、构建和发布。
