@@ -34,6 +34,7 @@ sed -i -E "s/^version: [0-9]+\.[0-9]+\.[0-9]+\+[0-9]+$/version: $next_version/" 
 echo "版本号: $current -> $next_version"
 
 cd "$ROOT_DIR/client"
+"$FLUTTER_BIN" build apk --release
 "$FLUTTER_BIN" build apk --release --split-per-abi
 
 echo "发布包:"
