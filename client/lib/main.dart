@@ -112,89 +112,360 @@ class _MainPageState extends State<MainPage> {
   Widget build(BuildContext context) {
     final page = pages[index];
     return Scaffold(
-      appBar: AppBar(title: Text(page.title)),
-      body: index == 0 && !_authenticated
-          ? RoomLandingPage(onEnterRoom: () => _openLogin(targetIndex: 0))
+      backgroundColor: const Color(0xFFEBF2FC),
+      body: index == 0
+          ? RoomHomePage(onEnterRoom: () => _openLogin(targetIndex: 0))
           : _PlaceholderPage(page: page),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: _FloatingNavigationBar(
         selectedIndex: index,
         onDestinationSelected: _selectTab,
-        destinations: [
-          for (final page in pages)
-            NavigationDestination(icon: Icon(page.icon), label: page.title),
+        pages: pages,
+      ),
+    );
+  }
+}
+
+class RoomHomePage extends StatelessWidget {
+  const RoomHomePage({super.key, required this.onEnterRoom});
+
+  final VoidCallback onEnterRoom;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: LayoutBuilder(
+        builder: (context, constraints) => Column(
+          children: [
+            _RoomToolbar(onRoomTap: () => _showRoomPicker(context)),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _NowPlayingCard(onEnterRoom: onEnterRoom),
+                      const SizedBox(height: 16),
+                      const _QuickActionGrid(),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showRoomPicker(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Colors.white,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('切换房间', style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: 12),
+              _RoomChoice(title: '房间 203', subtitle: '客厅 · 正在播放', selected: true),
+              _RoomChoice(title: '房间 108', subtitle: '卧室 · 暂停中'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RoomToolbar extends StatelessWidget {
+  const _RoomToolbar({required this.onRoomTap});
+
+  final VoidCallback onRoomTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+      child: Row(
+        children: [
+          TextButton.icon(
+            onPressed: onRoomTap,
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFF101835),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              textStyle: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700),
+            ),
+            icon: const Icon(Icons.keyboard_arrow_down, size: 22),
+            label: const Text('房间 203'),
+          ),
+          const Spacer(),
+          IconButton(
+            tooltip: '通知',
+            onPressed: () => _showNotifications(context),
+            icon: const Badge(
+              smallSize: 8,
+              backgroundColor: Color(0xFFFF4245),
+              child: Icon(Icons.notifications_none_rounded, size: 26),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showNotifications(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => const SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(24, 0, 24, 28),
+          child: ListTile(
+            leading: Icon(Icons.notifications_outlined),
+            title: Text('房间 203'),
+            subtitle: Text('小满已加入房间'),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RoomChoice extends StatelessWidget {
+  const _RoomChoice({required this.title, required this.subtitle, this.selected = false});
+
+  final String title;
+  final String subtitle;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      tileColor: selected ? const Color(0xFFD7E5FF) : null,
+      leading: Icon(selected ? Icons.check_circle : Icons.circle_outlined),
+      title: Text(title),
+      subtitle: Text(subtitle),
+    );
+  }
+}
+
+class _NowPlayingCard extends StatelessWidget {
+  const _NowPlayingCard({required this.onEnterRoom});
+
+  final VoidCallback onEnterRoom;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 332,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(24),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF172D68), Color(0xFF0B1029)],
+        ),
+        boxShadow: const [BoxShadow(color: Color(0x1A041133), blurRadius: 18, offset: Offset(0, 8))],
+      ),
+      child: Stack(
+        children: [
+          Positioned(
+            top: -50,
+            right: -20,
+            child: Container(
+              width: 240,
+              height: 240,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: RadialGradient(colors: [Color(0xFF6B8BDB), Color(0x006B8BDB)]),
+              ),
+            ),
+          ),
+          Positioned(
+            left: -30,
+            bottom: 65,
+            child: Container(
+              width: 220,
+              height: 130,
+              decoration: const BoxDecoration(
+                borderRadius: BorderRadius.all(Radius.circular(120)),
+                gradient: LinearGradient(colors: [Color(0xFF314E96), Color(0x00172D68)]),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 9,
+                      height: 9,
+                      decoration: const BoxDecoration(color: Color(0xFF70F6CA), shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text('房间正在播放', style: TextStyle(color: Colors.white, fontSize: 13)),
+                  ],
+                ),
+                const Spacer(),
+                const Text('星际穿越', style: TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    const Text('1:10:59', style: TextStyle(color: Color(0xFFE2E6FF), fontSize: 12)),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.all(Radius.circular(8)),
+                        child: LinearProgressIndicator(value: .42, minHeight: 5, backgroundColor: Color(0x45FFFFFF), color: Color(0xFFC2D4FF)),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    const Text('2:49:00', style: TextStyle(color: Color(0xFFE2E6FF), fontSize: 12)),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.icon(
+                    onPressed: onEnterRoom,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFE5F0FF),
+                      foregroundColor: const Color(0xFF101835),
+                      shape: const StadiumBorder(),
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                    ),
+                    icon: const Icon(Icons.arrow_forward, size: 19),
+                    label: const Text('进入房间'),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 }
 
-class RoomLandingPage extends StatelessWidget {
-  const RoomLandingPage({super.key, required this.onEnterRoom});
-
-  final VoidCallback onEnterRoom;
+class _QuickActionGrid extends StatelessWidget {
+  const _QuickActionGrid();
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
+    const items = [
+      (icon: Icons.group_outlined, title: '房间成员', subtitle: '2 人在线', color: Color(0xFFD7E5FF), iconColor: Color(0xFF103D82)),
+      (icon: Icons.photo_library_outlined, title: '观影相册', subtitle: '2 张照片', color: Color(0xFFCFEFE8), iconColor: Color(0xFF075E55)),
+      (icon: Icons.play_circle_outline, title: '一起刷抖音', subtitle: '共享屏幕', color: Color(0xFFE6E2FF), iconColor: Color(0xFF49399C)),
+      (icon: Icons.event_available_outlined, title: '观影日历', subtitle: '12 月 23 日', color: Color(0xFFFFE8EF), iconColor: Color(0xFFA52D56)),
+    ];
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      itemCount: items.length,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 12,
+        childAspectRatio: 1.22,
+      ),
+      itemBuilder: (context, index) {
+        final item = items[index];
+        return Material(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(22),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(22),
+            onTap: () {},
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(color: item.color, shape: BoxShape.circle),
+                    child: Icon(item.icon, color: item.iconColor),
+                  ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(item.title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 2),
+                      Text(item.subtitle, style: const TextStyle(fontSize: 13, color: Color(0xFF48546B))),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _FloatingNavigationBar extends StatelessWidget {
+  const _FloatingNavigationBar({required this.selectedIndex, required this.onDestinationSelected, required this.pages});
+
+  final int selectedIndex;
+  final ValueChanged<int> onDestinationSelected;
+  final List<({String title, IconData icon})> pages;
+
+  @override
+  Widget build(BuildContext context) {
     return SafeArea(
-      child: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460),
-            child: Card(
-              elevation: 0,
-              color: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(24),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(24, 32, 24, 28),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 64,
-                      height: 64,
-                      decoration: BoxDecoration(
-                        color: colors.primaryContainer,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Icon(
-                        Icons.meeting_room_outlined,
-                        size: 32,
-                        color: colors.onPrimaryContainer,
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    Text(
-                      '进入观影房间',
-                      style: textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '登录后加入房间，和朋友一起看内容',
-                      textAlign: TextAlign.center,
-                      style: textTheme.bodyLarge?.copyWith(
-                        color: colors.onSurfaceVariant,
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+        child: Material(
+          color: Colors.white,
+          elevation: 5,
+          shadowColor: const Color(0x22041133),
+          borderRadius: BorderRadius.circular(34),
+          child: SizedBox(
+            height: 76,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                for (var i = 0; i < pages.length; i++)
+                  Expanded(
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(28),
+                      onTap: () => onDestinationSelected(i),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            width: 56,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              color: selectedIndex == i ? const Color(0xFFD7E5FF) : Colors.transparent,
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            child: Icon(pages[i].icon, color: selectedIndex == i ? const Color(0xFF103D82) : const Color(0xFF48546B)),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(pages[i].title, style: TextStyle(fontSize: 12, color: selectedIndex == i ? const Color(0xFF101835) : const Color(0xFF48546B), fontWeight: selectedIndex == i ? FontWeight.w600 : FontWeight.w500)),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 24),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 52,
-                      child: FilledButton.icon(
-                        onPressed: onEnterRoom,
-                        icon: const Icon(Icons.login_outlined),
-                        label: const Text('进入房间'),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+                  ),
+              ],
             ),
           ),
         ),

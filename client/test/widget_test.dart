@@ -16,7 +16,8 @@ void main() {
   testWidgets('房间页点击进入房间后显示居中登录弹窗', (tester) async {
     await tester.pumpWidget(const SwApp(loginAction: successfulLogin));
 
-    expect(find.text('进入观影房间'), findsOneWidget);
+    expect(find.text('星际穿越'), findsOneWidget);
+    expect(find.text('房间成员'), findsOneWidget);
     expect(find.byType(Dialog), findsNothing);
     await tester.tap(find.text('进入房间'));
     await tester.pumpAndSettle();
@@ -48,7 +49,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(Dialog), findsNothing);
-    expect(find.text('房间页面占位'), findsOneWidget);
+    expect(find.text('星际穿越'), findsOneWidget);
   });
 
   testWidgets('点击我的页直接显示登录弹窗', (tester) async {
@@ -91,5 +92,17 @@ void main() {
 
     expect(find.byType(Dialog), findsOneWidget);
     expect(find.text('账号或密码错误'), findsOneWidget);
+  });
+
+  testWidgets('方向A首页包含四个快捷卡和悬浮底栏', (tester) async {
+    await tester.pumpWidget(const SwApp(loginAction: successfulLogin));
+
+    expect(find.text('房间 203'), findsOneWidget);
+    expect(find.text('观影相册'), findsOneWidget);
+    expect(find.text('一起刷抖音'), findsOneWidget);
+    expect(find.text('观影日历'), findsOneWidget);
+    expect(find.text('片库'), findsOneWidget);
+    expect(find.text('片源'), findsOneWidget);
+    expect(find.text('我的'), findsOneWidget);
   });
 }
