@@ -6,7 +6,7 @@
 ## 背景资料
 - 项目总览：`PROJECT.md`
 - 协作规则：`AGENTS.md`
-- 最新提交：`7002706 fix: declare JKS release signing type`
+- 最新提交：`f9210b0 ci: retain signed APK artifact`
 - 最新 Release：`client-release-20261224-v1.0.10`
 
 ## 范围
