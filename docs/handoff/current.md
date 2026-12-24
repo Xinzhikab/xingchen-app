@@ -8,7 +8,9 @@
 - 证据：只读子会话核对了 Android 插件已注册、勾选状态未持久化、异步回填可能覆盖输入。代码提交 f2b533a。client 下 flutter analyze --no-pub 无问题，flutter test --no-pub -r expanded 全部 13 项通过，含模拟偏好重载、无房号忽略旧房间和取消记忆。
 - 构建证据：子会话在 184a40b 复跑分析和 13 项测试通过，flutter build apk --release --no-pub 成功。aapt 检查 top.syncwe.xingchen、1.0.14+15 和 INTERNET，apksigner 验签通过，与 v1.0.13 证书相同。
 - 本地候选包：~/Downloads/xingchen-v1.0.14-release.apk，cmp 比对通过，SHA-256 为 2b0ad9329cda11db74f33d6f342f7727ea492a94ccc4a000933a47bef4322a62。
-- 风险和下一步：adb devices 未发现设备。待真机覆盖安装、网络登录和强停重启验证后再发布并下载校验。
+- 风险和下一步：adb devices 未发现设备。按用户要求直接沿用上一版发布方式，真机覆盖安装、网络登录和强停重启仍待验证。
+- 子会话已上传 [正式版](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261224-v1.0.14)，Latest 指向 184a40b 对应版本。主会话和子会话分别回下载比对通过。
+- 自动上传提交 6e8bdf7。脚本语法、工作流 YAML 解析、已有正式附件重试下载通过。新版本首次自动创建 Release 尚待下次打包实测。
 
 # 既有发布整改记录
 
