@@ -215,7 +215,10 @@ class RoomHomePage extends StatelessWidget {
                   constraints: const BoxConstraints(maxWidth: 520),
                   child: LayoutBuilder(
                     builder: (context, bodyConstraints) {
-                      final heroHeight = (bodyConstraints.maxHeight * .34).clamp(170.0, 242.0);
+                      // Give the current room state more visual weight. The four
+                      // quick actions keep the lower half compact instead of
+                      // stretching to fill the remaining viewport.
+                      final heroHeight = (bodyConstraints.maxHeight * .42).clamp(180.0, 300.0);
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
