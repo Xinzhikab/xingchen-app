@@ -3,6 +3,8 @@
 ## 入口
 开始工作先读 `PROJECT.md`，再读 `docs/handoff/current.md`。需要历史背景时查阅 `docs/handoff/`、`docs/decisions/` 和 `docs/releases/`。
 
+完整协作规则见 `docs/WORKING_ARCHITECTURE.md`。任务必须沿用同一张任务卡，避免在多个文档中维护互相矛盾的进度。
+
 ## 当前产品边界
 `client/` 是当前新应用的唯一开发、构建和发布主线。仓库根目录 Flutter 应用属于旧项目归档，不得作为新应用的实现或 Release 来源，除非用户明确要求迁移其中的代码或资产。
 

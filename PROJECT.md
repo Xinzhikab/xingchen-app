@@ -15,6 +15,7 @@
 [发布整改任务卡](docs/handoff/current.md)
 
 ## 现行依据
+- 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
 - 客户端入口：`client/lib/main.dart`
 - 认证与 Socket.IO：`client/lib/auth_service.dart`
 - Android 构建配置：`client/android/app/build.gradle.kts`
