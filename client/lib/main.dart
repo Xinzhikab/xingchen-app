@@ -39,6 +39,12 @@ class SwApp extends StatelessWidget {
     return MaterialApp(
       title: '星辰',
       debugShowCheckedModeBanner: false,
+      builder: (context, child) => Stack(
+        children: [
+          if (child != null) Positioned.fill(child: child),
+          const _NetworkLogOverlay(),
+        ],
+      ),
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(seedColor: primary),
@@ -182,32 +188,24 @@ class _MainPageState extends State<MainPage> {
   @override
   Widget build(BuildContext context) {
     final page = pages[index];
-    return Stack(
-      children: [
-        Scaffold(
-          backgroundColor: const Color(0xFFEBF2FC),
-          body: index == 0
-              ? (_inRoom
-                    ? RoomPlayerPage(
-                        onBack: () => setState(() => _inRoom = false),
-                      )
-                    : RoomHomePage(
-                        hasRoom: _hasRoom,
-                        isAuthenticated: _authenticated,
-                        onJoinRoom: _joinRoom,
-                        onCardTap: _openRoom,
-                        onLogin: () => _openLogin(targetIndex: 0),
-                      ))
-              : _PlaceholderPage(page: page),
-          bottomNavigationBar: _FloatingNavigationBar(
-            selectedIndex: index,
-            onDestinationSelected: _selectTab,
-            pages: pages,
-          ),
-        ),
-        // Keep diagnostics above the Scaffold, including its bottom bar.
-        const _NetworkLogOverlay(),
-      ],
+    return Scaffold(
+      backgroundColor: const Color(0xFFEBF2FC),
+      body: index == 0
+          ? (_inRoom
+                ? RoomPlayerPage(onBack: () => setState(() => _inRoom = false))
+                : RoomHomePage(
+                    hasRoom: _hasRoom,
+                    isAuthenticated: _authenticated,
+                    onJoinRoom: _joinRoom,
+                    onCardTap: _openRoom,
+                    onLogin: () => _openLogin(targetIndex: 0),
+                  ))
+          : _PlaceholderPage(page: page),
+      bottomNavigationBar: _FloatingNavigationBar(
+        selectedIndex: index,
+        onDestinationSelected: _selectTab,
+        pages: pages,
+      ),
     );
   }
 }
