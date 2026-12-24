@@ -78,6 +78,8 @@ class MainPage extends StatefulWidget {
 class _MainPageState extends State<MainPage> {
   int index = 0;
   bool _authenticated = false;
+  bool _hasRoom = false;
+  bool _inRoom = false;
 
   static const pages = <({String title, IconData icon})>[
     (title: '房间', icon: Icons.meeting_room_outlined),
@@ -91,7 +93,10 @@ class _MainPageState extends State<MainPage> {
       await _openLogin(targetIndex: value);
       return;
     }
-    setState(() => index = value);
+    setState(() {
+      index = value;
+      _inRoom = false;
+    });
   }
 
   Future<void> _openLogin({required int targetIndex}) async {
@@ -101,11 +106,52 @@ class _MainPageState extends State<MainPage> {
       barrierColor: Colors.black54,
       builder: (_) => LoginDialog(loginAction: widget.loginAction),
     );
-    if (!mounted || result?.success != true) return;
+    if (!mounted || result == null || !result.success) return;
     setState(() {
       _authenticated = true;
+      _hasRoom = result.room?.isNotEmpty ?? false;
       index = targetIndex;
+      _inRoom = false;
     });
+  }
+
+  Future<void> _openRoom() async {
+    if (!_authenticated) {
+      await _openLogin(targetIndex: 0);
+      return;
+    }
+    if (!_hasRoom) {
+      await _joinRoom();
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _inRoom = true);
+  }
+
+  Future<void> _joinRoom() async {
+    if (!_authenticated) {
+      await _openLogin(targetIndex: 0);
+      return;
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('加入房间'),
+        content: const TextField(
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: '房间号',
+            hintText: '输入房间号或邀请口令',
+            prefixIcon: Icon(Icons.meeting_room_outlined),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(context), child: const Text('加入')),
+        ],
+      ),
+    );
   }
 
   @override
@@ -114,7 +160,15 @@ class _MainPageState extends State<MainPage> {
     return Scaffold(
       backgroundColor: const Color(0xFFEBF2FC),
       body: index == 0
-          ? RoomHomePage(onEnterRoom: () => _openLogin(targetIndex: 0))
+          ? (_inRoom
+              ? RoomPlayerPage(onBack: () => setState(() => _inRoom = false))
+              : RoomHomePage(
+                  hasRoom: _hasRoom,
+                  isAuthenticated: _authenticated,
+                  onJoinRoom: _joinRoom,
+                  onCardTap: _openRoom,
+                  onLogin: () => _openLogin(targetIndex: 0),
+                ))
           : _PlaceholderPage(page: page),
       bottomNavigationBar: _FloatingNavigationBar(
         selectedIndex: index,
@@ -126,9 +180,20 @@ class _MainPageState extends State<MainPage> {
 }
 
 class RoomHomePage extends StatelessWidget {
-  const RoomHomePage({super.key, required this.onEnterRoom});
+  const RoomHomePage({
+    super.key,
+    required this.hasRoom,
+    required this.isAuthenticated,
+    required this.onJoinRoom,
+    required this.onCardTap,
+    required this.onLogin,
+  });
 
-  final VoidCallback onEnterRoom;
+  final bool hasRoom;
+  final bool isAuthenticated;
+  final VoidCallback onJoinRoom;
+  final VoidCallback onCardTap;
+  final VoidCallback onLogin;
 
   @override
   Widget build(BuildContext context) {
@@ -136,19 +201,34 @@ class RoomHomePage extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) => Column(
           children: [
-            _RoomToolbar(onRoomTap: () => _showRoomPicker(context)),
+            _RoomToolbar(
+              hasRoom: hasRoom,
+              onRoomTap: hasRoom ? () => _showRoomPicker(context) : onJoinRoom,
+              onBellTap: isAuthenticated ? () => _showNotifications(context) : onLogin,
+            ),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 520),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _NowPlayingCard(onEnterRoom: onEnterRoom),
-                      const SizedBox(height: 16),
-                      const _QuickActionGrid(),
-                    ],
+                  child: LayoutBuilder(
+                    builder: (context, bodyConstraints) {
+                      final heroHeight = (bodyConstraints.maxHeight * .34).clamp(170.0, 242.0);
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SizedBox(
+                            height: heroHeight,
+                            child: _NowPlayingCard(
+                              hasRoom: hasRoom,
+                              onTap: onCardTap,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          const Expanded(child: _QuickActionGrid()),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
@@ -181,12 +261,31 @@ class RoomHomePage extends StatelessWidget {
       ),
     );
   }
+
+  void _showNotifications(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => const SafeArea(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(24, 0, 24, 28),
+          child: ListTile(
+            leading: Icon(Icons.notifications_outlined),
+            title: Text('登录后查看通知'),
+            subtitle: Text('加入房间后可以收到成员和播放提醒'),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _RoomToolbar extends StatelessWidget {
-  const _RoomToolbar({required this.onRoomTap});
+  const _RoomToolbar({required this.hasRoom, required this.onRoomTap, required this.onBellTap});
 
+  final bool hasRoom;
   final VoidCallback onRoomTap;
+  final VoidCallback onBellTap;
 
   @override
   Widget build(BuildContext context) {
@@ -201,13 +300,13 @@ class _RoomToolbar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 4),
               textStyle: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700),
             ),
-            icon: const Icon(Icons.keyboard_arrow_down, size: 22),
-            label: const Text('房间 203'),
+            icon: Icon(hasRoom ? Icons.keyboard_arrow_down : Icons.add, size: 22),
+            label: Text(hasRoom ? '房间 203' : '加入房间'),
           ),
           const Spacer(),
           IconButton(
-            tooltip: '通知',
-            onPressed: () => _showNotifications(context),
+            tooltip: hasRoom ? '通知' : '登录查看通知',
+            onPressed: onBellTap,
             icon: const Badge(
               smallSize: 8,
               backgroundColor: Color(0xFFFF4245),
@@ -219,22 +318,6 @@ class _RoomToolbar extends StatelessWidget {
     );
   }
 
-  void _showNotifications(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => const SafeArea(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(24, 0, 24, 28),
-          child: ListTile(
-            leading: Icon(Icons.notifications_outlined),
-            title: Text('房间 203'),
-            subtitle: Text('小满已加入房间'),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _RoomChoice extends StatelessWidget {
@@ -258,26 +341,35 @@ class _RoomChoice extends StatelessWidget {
 }
 
 class _NowPlayingCard extends StatelessWidget {
-  const _NowPlayingCard({required this.onEnterRoom});
+  const _NowPlayingCard({required this.hasRoom, required this.onTap});
 
-  final VoidCallback onEnterRoom;
+  final bool hasRoom;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 332,
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(24),
       clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
+      child: InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(24),
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF172D68), Color(0xFF0B1029)],
-        ),
-        boxShadow: const [BoxShadow(color: Color(0x1A041133), blurRadius: 18, offset: Offset(0, 8))],
-      ),
-      child: Stack(
-        children: [
+        child: Container(
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            gradient: LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: hasRoom
+                  ? const [Color(0xFF172D68), Color(0xFF0B1029)]
+                  : const [Color(0xFF27334E), Color(0xFF121A2B)],
+            ),
+            boxShadow: const [BoxShadow(color: Color(0x1A041133), blurRadius: 18, offset: Offset(0, 8))],
+          ),
+          child: Stack(
+            children: [
           Positioned(
             top: -50,
             right: -20,
@@ -302,58 +394,53 @@ class _NowPlayingCard extends StatelessWidget {
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+            Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Row(
                   children: [
                     Container(
                       width: 9,
                       height: 9,
-                      decoration: const BoxDecoration(color: Color(0xFF70F6CA), shape: BoxShape.circle),
-                    ),
-                    const SizedBox(width: 8),
-                    const Text('房间正在播放', style: TextStyle(color: Colors.white, fontSize: 13)),
-                  ],
-                ),
-                const Spacer(),
-                const Text('星际穿越', style: TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    const Text('1:10:59', style: TextStyle(color: Color(0xFFE2E6FF), fontSize: 12)),
-                    const SizedBox(width: 8),
-                    const Expanded(
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.all(Radius.circular(8)),
-                        child: LinearProgressIndicator(value: .42, minHeight: 5, backgroundColor: Color(0x45FFFFFF), color: Color(0xFFC2D4FF)),
+                      decoration: BoxDecoration(
+                        color: hasRoom ? const Color(0xFF70F6CA) : const Color(0xFFFFC857),
+                        shape: BoxShape.circle,
                       ),
                     ),
                     const SizedBox(width: 8),
-                    const Text('2:49:00', style: TextStyle(color: Color(0xFFE2E6FF), fontSize: 12)),
+                    Text(hasRoom ? '房间正在播放' : '未加入房间', style: const TextStyle(color: Colors.white, fontSize: 13)),
                   ],
                 ),
-                const SizedBox(height: 18),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton.icon(
-                    onPressed: onEnterRoom,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFFE5F0FF),
-                      foregroundColor: const Color(0xFF101835),
-                      shape: const StadiumBorder(),
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                    ),
-                    icon: const Icon(Icons.arrow_forward, size: 19),
-                    label: const Text('进入房间'),
+                const Spacer(),
+                Text(hasRoom ? '星际穿越' : '准备开始观影', style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w700)),
+                if (hasRoom) ...[
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      const Text('1:10:59', style: TextStyle(color: Color(0xFFE2E6FF), fontSize: 12)),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.all(Radius.circular(8)),
+                          child: LinearProgressIndicator(value: .42, minHeight: 5, backgroundColor: Color(0x45FFFFFF), color: Color(0xFFC2D4FF)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Text('2:49:00', style: TextStyle(color: Color(0xFFE2E6FF), fontSize: 12)),
+                    ],
                   ),
-                ),
+                ] else ...[
+                  const SizedBox(height: 6),
+                  const Text('点击卡片加入一个房间', style: TextStyle(color: Color(0xFFC9D3EA), fontSize: 14)),
+                ],
               ],
             ),
+            ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -370,50 +457,63 @@ class _QuickActionGrid extends StatelessWidget {
       (icon: Icons.play_circle_outline, title: '一起刷抖音', subtitle: '共享屏幕', color: Color(0xFFE6E2FF), iconColor: Color(0xFF49399C)),
       (icon: Icons.event_available_outlined, title: '观影日历', subtitle: '12 月 23 日', color: Color(0xFFFFE8EF), iconColor: Color(0xFFA52D56)),
     ];
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      itemCount: items.length,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 12,
-        childAspectRatio: 1.22,
-      ),
-      itemBuilder: (context, index) {
-        final item = items[index];
-        return Material(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(22),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(22),
-            onTap: () {},
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    decoration: BoxDecoration(color: item.color, shape: BoxShape.circle),
-                    child: Icon(item.icon, color: item.iconColor),
-                  ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(item.title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 2),
-                      Text(item.subtitle, style: const TextStyle(fontSize: 13, color: Color(0xFF48546B))),
-                    ],
-                  ),
+    return Column(
+      children: [
+        for (var row = 0; row < 2; row++) ...[
+          if (row > 0) const SizedBox(height: 12),
+          Expanded(
+            child: Row(
+              children: [
+                for (var column = 0; column < 2; column++) ...[
+                  if (column > 0) const SizedBox(width: 12),
+                  Expanded(child: _QuickActionCard(item: items[row * 2 + column])),
                 ],
-              ),
+              ],
             ),
           ),
-        );
-      },
+        ],
+      ],
+    );
+  }
+}
+
+class _QuickActionCard extends StatelessWidget {
+  const _QuickActionCard({required this.item});
+
+  final ({IconData icon, String title, String subtitle, Color color, Color iconColor}) item;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(22),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(22),
+        onTap: () {},
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(color: item.color, shape: BoxShape.circle),
+                child: Icon(item.icon, color: item.iconColor),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(item.title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(item.subtitle, style: const TextStyle(fontSize: 13, color: Color(0xFF48546B))),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -468,6 +568,59 @@ class _FloatingNavigationBar extends StatelessWidget {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class RoomPlayerPage extends StatelessWidget {
+  const RoomPlayerPage({super.key, required this.onBack});
+
+  final VoidCallback onBack;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: onBack,
+                icon: const Icon(Icons.arrow_back),
+                label: const Text('房间 203'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(24),
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF172D68), Color(0xFF0B1029)],
+                  ),
+                ),
+                child: const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.play_circle_outline, size: 64, color: Colors.white),
+                      SizedBox(height: 16),
+                      Text('星际穿越', style: TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w700)),
+                      SizedBox(height: 8),
+                      Text('房间播放页占位', style: TextStyle(color: Color(0xFFC9D3EA))),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
