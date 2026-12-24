@@ -1,20 +1,63 @@
 # 星辰项目总览
 
+## 项目目标
+星辰是一个 Flutter Android 观影房间客户端，提供房间首页、登录注册、房间播放和网络连接诊断能力。
+
 ## 当前阶段
-Flutter Android 客户端认证流程完善。
+发布整改与客户端稳定性收尾。
 
 ## 当前任务
-[认证流程完善](docs/handoff/auth-20261224.md)
+[发布整改任务卡](docs/handoff/current.md)
 
-## 当前依据
-- `client/lib/auth_service.dart` 的 Socket.IO 认证事件
-- `client/lib/main.dart` 的登录弹窗
-- `.t3-runs/server-source-20261223/ACCESS.md` 的服务端账号协议
+## 现行依据
+- 客户端入口：`client/lib/main.dart`
+- 认证与 Socket.IO：`client/lib/auth_service.dart`
+- Android 构建配置：`client/android/app/build.gradle.kts`
+- 服务端核查记录：`docs/handoff/auth-20261224.md`
+- 发布记录索引：[docs/releases/README.md](docs/releases/README.md)
+- 决策记录索引：[docs/decisions/README.md](docs/decisions/README.md)
+
+## 当前版本
+- 应用名称：星辰
+- Android 包名：`top.syncwe.xingchen`
+- 版本：`1.0.10+11`
+- 当前开发分支：`t3/six-stage-setup`
+- 最新 GitHub Release：[星辰客户端 v1.0.10](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261224-v1.0.10)
+
+## 已验证成果
+- 登录、注册、找回密码使用真实 Socket.IO 接口
+- 登录连接使用 polling，避免部分移动网络下 WebSocket 建连超时
+- 正式 APK 包含 Android 网络权限
+- 应用名称、图标和包名已更新
+- 网络日志悬浮窗支持展开、收起、拖动和清空
+- `flutter analyze` 通过
+- Widget tests 通过
+- Release APK 已上传 GitHub，并完成下载校验值复核
 
 ## 里程碑
-- 首页布局和底栏完成
-- 登录弹窗完成
-- 注册、找回密码真实接口已接入，正在完善客户端校验、反馈和测试
+- [x] 首页布局和底栏
+- [x] 居中登录弹窗
+- [x] 注册和找回密码真实接口
+- [x] 星辰名称、图标和 Android 包名
+- [x] 网络登录超时修复
+- [x] 网络日志悬浮窗
+- [ ] 正式签名配置
+- [ ] 实体机回归测试
+- [ ] 生产服务地址和健康检查
+- [ ] CI 自动构建与发布校验
 
-## 待决事项
-- 注册成功后服务端默认状态可能为 `pending`，是否需要管理员审批由服务端策略决定
+## 当前风险和待决事项
+- 当前 Release 使用临时 Debug signing，正式签名需要安全注入 keystore 和密码
+- 尚未完成实体 Android 设备上的登录、注册、断网恢复和升级测试
+- 客户端仍使用小测入口 `https://xc-smoke.xzkb0703.xyz`
+- `t3/six-stage-setup` 尚未合并到 `main`
+- 服务端旧服 `syncwatch-server` 不在本项目整改范围内
+
+## 工作分支
+- `main` 稳定可发布版本
+- `develop` 集成验证版本
+- `feature/*` 功能开发
+- `fix/*` 缺陷修复
+- `release/*` 发布候选版本
+
+每个任务使用独立分支和任务卡。发布前必须记录版本、提交、APK 路径、校验值和验收结果。

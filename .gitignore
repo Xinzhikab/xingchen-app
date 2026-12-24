@@ -1,0 +1,11 @@
+# Kettu and local task artifacts
+.t3-runs/
+
+# Local signing material
+*.jks
+*.keystore
+keystore.properties
+
+# Build outputs
+client/build/
+client/.dart_tool/
