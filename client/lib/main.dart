@@ -1,9 +1,13 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'auth_service.dart';
+
 void main() => runApp(const SwApp());
 
 class SwApp extends StatelessWidget {
-  const SwApp({super.key});
+  const SwApp({super.key, this.loginAction});
+
+  final LoginAction? loginAction;
 
   @override
   Widget build(BuildContext context) {
@@ -48,13 +52,24 @@ class SwApp extends StatelessWidget {
           labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
         ),
       ),
-      home: const LoginPage(),
+      home: LoginPage(loginAction: loginAction),
     );
   }
 }
 
+typedef LoginAction = Future<LoginResult> Function({
+  required String serverUrl,
+  required String username,
+  required String password,
+  required String roomId,
+  required String roomPassword,
+  required bool rememberAccount,
+});
+
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  const LoginPage({super.key, this.loginAction});
+
+  final LoginAction? loginAction;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -62,28 +77,70 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> {
   final _formKey = GlobalKey<FormState>();
+  final _serverController = TextEditingController(
+    text: const String.fromEnvironment('SYNCWATCH_SERVER_URL'),
+  );
   final _accountController = TextEditingController();
   final _passwordController = TextEditingController();
   final _roomController = TextEditingController();
+  final _roomPasswordController = TextEditingController();
   bool _obscurePassword = true;
   bool _rememberAccount = true;
   bool _busy = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedLogin();
+  }
+
+  Future<void> _loadSavedLogin() async {
+    final saved = await AuthService.instance.loadSavedLogin();
+    if (!mounted) return;
+    setState(() {
+      if (_serverController.text.isEmpty) {
+        _serverController.text = saved['syncwatch_server_url'] ?? '';
+      }
+      _accountController.text = saved['syncwatch_username'] ?? '';
+      _roomController.text = saved['syncwatch_room_id'] ?? '';
+    });
+  }
 
   @override
   void dispose() {
+    _serverController.dispose();
     _accountController.dispose();
     _passwordController.dispose();
     _roomController.dispose();
+    _roomPasswordController.dispose();
     super.dispose();
   }
 
   Future<void> _submit() async {
     if (_busy || !(_formKey.currentState?.validate() ?? false)) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
 
-    // 先完成客户端入口，后续接入真实会话 API。
-    await Future<void>.delayed(const Duration(milliseconds: 280));
+    final action = widget.loginAction ?? AuthService.instance.login;
+    final result = await action(
+      serverUrl: _serverController.text,
+      username: _accountController.text,
+      password: _passwordController.text,
+      roomId: _roomController.text,
+      roomPassword: _roomPasswordController.text,
+      rememberAccount: _rememberAccount,
+    );
     if (!mounted) return;
+    if (!result.success) {
+      setState(() {
+        _busy = false;
+        _error = result.message ?? '登录失败，请稍后重试';
+      });
+      return;
+    }
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(builder: (_) => const MainPage()),
     );
@@ -164,6 +221,24 @@ class _LoginPageState extends State<LoginPage> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           TextFormField(
+                            key: const ValueKey('server-field'),
+                            controller: _serverController,
+                            textInputAction: TextInputAction.next,
+                            keyboardType: TextInputType.url,
+                            autofillHints: const [AutofillHints.url],
+                            decoration: const InputDecoration(
+                              labelText: '服务器地址',
+                              hintText: '例如 https://watch.example.com',
+                              prefixIcon: Icon(Icons.dns_outlined),
+                            ),
+                            validator: (value) =>
+                                value == null || value.trim().isEmpty
+                                ? '请输入服务器地址'
+                                : null,
+                          ),
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            key: const ValueKey('account-field'),
                             controller: _accountController,
                             textInputAction: TextInputAction.next,
                             autofillHints: const [AutofillHints.username],
@@ -179,6 +254,7 @@ class _LoginPageState extends State<LoginPage> {
                           ),
                           const SizedBox(height: 16),
                           TextFormField(
+                            key: const ValueKey('password-field'),
                             controller: _passwordController,
                             obscureText: _obscurePassword,
                             textInputAction: TextInputAction.next,
@@ -204,6 +280,7 @@ class _LoginPageState extends State<LoginPage> {
                           ),
                           const SizedBox(height: 16),
                           TextFormField(
+                            key: const ValueKey('room-field'),
                             controller: _roomController,
                             textInputAction: TextInputAction.done,
                             onFieldSubmitted: (_) => _submit(),
@@ -211,6 +288,18 @@ class _LoginPageState extends State<LoginPage> {
                               labelText: '房间号（可选）',
                               hintText: '登录后进入指定房间',
                               prefixIcon: Icon(Icons.meeting_room_outlined),
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            key: const ValueKey('room-password-field'),
+                            controller: _roomPasswordController,
+                            obscureText: true,
+                            textInputAction: TextInputAction.done,
+                            decoration: const InputDecoration(
+                              labelText: '房间密码（可选）',
+                              hintText: '私密房间需要填写',
+                              prefixIcon: Icon(Icons.key_outlined),
                             ),
                           ),
                           const SizedBox(height: 8),
@@ -224,6 +313,16 @@ class _LoginPageState extends State<LoginPage> {
                             controlAffinity: ListTileControlAffinity.leading,
                             title: const Text('记住账号'),
                           ),
+                          if (_error != null) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              _error!,
+                              style: TextStyle(
+                                color: colors.error,
+                                fontSize: 13,
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 8),
                           SizedBox(
                             height: 52,

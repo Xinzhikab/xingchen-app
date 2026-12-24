@@ -1,0 +1,247 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:socket_io_client/socket_io_client.dart' as io;
+
+class LoginResult {
+  const LoginResult({
+    required this.success,
+    this.message,
+    this.token,
+    this.user,
+    this.room,
+  });
+
+  final bool success;
+  final String? message;
+  final String? token;
+  final Map<String, dynamic>? user;
+  final Map<String, dynamic>? room;
+}
+
+class AuthService {
+  AuthService._();
+
+  static final instance = AuthService._();
+
+  io.Socket? _socket;
+  String? sessionToken;
+
+  Future<Map<String, String>> loadSavedLogin() async {
+    final prefs = await SharedPreferences.getInstance();
+    final values = <String, String>{};
+    for (final key in const [
+      'syncwatch_server_url',
+      'syncwatch_username',
+      'syncwatch_room_id',
+    ]) {
+      final value = prefs.getString(key);
+      if (value != null && value.isNotEmpty) values[key] = value;
+    }
+    return values;
+  }
+
+  Future<LoginResult> login({
+    required String serverUrl,
+    required String username,
+    required String password,
+    String roomId = '',
+    String roomPassword = '',
+    bool rememberAccount = true,
+  }) async {
+    final baseUrl = _normalizeServerUrl(serverUrl);
+    if (baseUrl == null) {
+      return const LoginResult(success: false, message: '请输入有效的服务器地址');
+    }
+
+    _socket?.dispose();
+    final socket = io.io(
+      baseUrl,
+      io.OptionBuilder()
+          .setTransports(['websocket', 'polling'])
+          .enableForceNew()
+          .disableAutoConnect()
+          .build(),
+    );
+    _socket = socket;
+
+    try {
+      await _connect(socket);
+      final response = await _emitLogin(
+        socket,
+        username: username.trim(),
+        password: password,
+        roomId: roomId.trim().toUpperCase(),
+        roomPassword: roomId.trim().isEmpty ? '' : roomPassword,
+      );
+      if (response['success'] != true) {
+        return LoginResult(success: false, message: _messageFor(response));
+      }
+
+      final token = response['token']?.toString();
+      sessionToken = token?.isEmpty == true ? null : token;
+      if (rememberAccount) {
+        await _saveLogin(
+          serverUrl: baseUrl,
+          username: username.trim(),
+          token: sessionToken,
+          roomId: roomId.trim().toUpperCase(),
+        );
+      } else {
+        await _clearSavedLogin();
+      }
+      return LoginResult(
+        success: true,
+        token: sessionToken,
+        user: _map(response['user'] ?? response['account']),
+        room: _map(response['roomState'] ?? response['room']),
+      );
+    } on TimeoutException {
+      _disposeSocket(socket);
+      return const LoginResult(success: false, message: '服务器响应超时，请检查地址和网络');
+    } on SocketException {
+      _disposeSocket(socket);
+      return const LoginResult(success: false, message: '无法连接服务器，请检查地址和网络');
+    } catch (_) {
+      _disposeSocket(socket);
+      return const LoginResult(success: false, message: '连接失败，请确认这是星辰服务端');
+    }
+  }
+
+  Future<void> _clearSavedLogin() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('syncwatch_server_url');
+    await prefs.remove('syncwatch_username');
+    await prefs.remove('syncwatch_session_token');
+    await prefs.remove('syncwatch_room_id');
+  }
+
+  Future<void> logout() async {
+    final socket = _socket;
+    if (socket != null) _disposeSocket(socket);
+    _socket = null;
+    sessionToken = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('syncwatch_session_token');
+    await prefs.remove('syncwatch_room_id');
+  }
+
+  Future<void> _connect(io.Socket socket) async {
+    final connected = Completer<void>();
+    void completeError(Object error) {
+      if (!connected.isCompleted) connected.completeError(error);
+    }
+
+    socket.onConnect((_) {
+      if (!connected.isCompleted) connected.complete();
+    });
+    socket.onConnectError((error) {
+      completeError(SocketException(error.toString()));
+    });
+    socket.onError((error) {
+      completeError(SocketException(error.toString()));
+    });
+    socket.connect();
+    try {
+      await connected.future.timeout(const Duration(seconds: 15));
+    } finally {
+      socket.off('connect');
+      socket.off('connect_error');
+      socket.off('error');
+    }
+  }
+
+  Future<Map<String, dynamic>> _emitLogin(
+    io.Socket socket, {
+    required String username,
+    required String password,
+    required String roomId,
+    required String roomPassword,
+  }) async {
+    final response = Completer<Map<String, dynamic>>();
+    socket.emitWithAck(
+      'user-login',
+      {
+        'username': username,
+        'password': password,
+        'roomId': roomId,
+        'roomPassword': roomPassword,
+        'clientCapabilities': {'roomEventEnvelope': 1},
+        'deviceName': '星辰 Android 客户端',
+        'platform': 'Android',
+        'browser': '星辰 App',
+        'client': 'SyncWatchApp',
+        'device': 'android-flutter',
+      },
+      ack: (raw) {
+        if (response.isCompleted) return;
+        response.complete(_map(raw));
+      },
+    );
+    return response.future.timeout(const Duration(seconds: 20));
+  }
+
+  Future<void> _saveLogin({
+    required String serverUrl,
+    required String username,
+    required String? token,
+    required String roomId,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('syncwatch_server_url', serverUrl);
+    await prefs.setString('syncwatch_username', username);
+    await prefs.setString('syncwatch_room_id', roomId);
+    if (token == null) {
+      await prefs.remove('syncwatch_session_token');
+    } else {
+      await prefs.setString('syncwatch_session_token', token);
+    }
+  }
+
+  String? _normalizeServerUrl(String raw) {
+    var value = raw.trim();
+    if (value.isEmpty) return null;
+    if (!value.startsWith('http://') && !value.startsWith('https://')) {
+      value = 'https://$value';
+    }
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return null;
+    }
+    while (value.endsWith('/')) {
+      value = value.substring(0, value.length - 1);
+    }
+    return value;
+  }
+
+  void _disposeSocket(io.Socket socket) {
+    socket.dispose();
+  }
+
+  static Map<String, dynamic> _map(dynamic value) {
+    if (value is Map) {
+      return value.map((key, value) => MapEntry(key.toString(), value));
+    }
+    return <String, dynamic>{};
+  }
+
+  static String _messageFor(Map<String, dynamic> response) {
+    final code = response['code']?.toString();
+    final message = response['message'] ?? response['error'];
+    if (message is String && message.trim().isNotEmpty) return message;
+    return switch (code) {
+      'INVALID_CREDENTIALS' => '账号或密码错误',
+      'MAINTENANCE' => '服务器正在维护，请稍后再试',
+      'ROOM_NOT_FOUND' => '房间不存在',
+      'ROOM_PASSWORD_REQUIRED' => '该房间需要密码',
+      'ROOM_PASSWORD_INVALID' => '房间密码错误',
+      _ => '登录失败，请检查账号、密码和房间信息',
+    };
+  }
+}
