@@ -76,6 +76,8 @@ class AuthService {
         roomPassword: roomId.trim().isEmpty ? '' : roomPassword,
       );
       if (response['success'] != true) {
+        _disposeSocket(socket);
+        if (identical(_socket, socket)) _socket = null;
         return LoginResult(success: false, message: _messageFor(response));
       }
 
