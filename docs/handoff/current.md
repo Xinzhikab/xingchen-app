@@ -6,8 +6,11 @@
 ## 背景资料
 - 项目总览：`PROJECT.md`
 - 协作规则：`AGENTS.md`
-- 最新提交：`1186299 fix: keep network overlay above dialogs`
-- 最新 Release：`client-release-20261224-v1.0.10`
+- 最新提交：`79c7230 docs: publish v1.0.12 network overlay fix`
+- 最新 Release：`client-release-20261224-v1.0.12`
+
+## 当前产品边界
+本任务卡服务于 `client/` 新应用。仓库根目录应用属于旧项目归档，不参与当前开发、构建和发布。
 
 ## 范围
 - 整理项目入口、任务卡、决策和发布记录
