@@ -48,6 +48,7 @@ if (isReleaseTask && !releaseSigningReady) {
 if (releaseSigningReady) {
     android.signingConfigs.create("release") {
         storeFile = releaseStore
+        storeType = "JKS"
         storePassword = releaseStorePassword
         keyAlias = releaseKeyAlias
         keyPassword = releaseKeyPassword
