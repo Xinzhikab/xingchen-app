@@ -1,3 +1,4 @@
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/auth_service.dart';
@@ -9,7 +10,6 @@ Future<LoginResult> successfulLogin({
   required String password,
   required String roomId,
   required String roomPassword,
-  required bool rememberAccount,
 }) async => const LoginResult(success: true, token: 'test-token');
 
 Future<LoginResult> successfulRoomLogin({
@@ -18,7 +18,6 @@ Future<LoginResult> successfulRoomLogin({
   required String password,
   required String roomId,
   required String roomPassword,
-  required bool rememberAccount,
 }) async =>
     const LoginResult(success: true, token: 'test-token', room: {'id': '203'});
 
@@ -36,6 +35,7 @@ Future<LoginResult> successfulAccountAction({
 );
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
   test('网络日志状态由连接事件控制，不被业务警告覆盖', () {
     final logs = NetworkLogController.instance;
     logs.clear();
@@ -89,6 +89,65 @@ void main() {
     expect(find.text('未加入房间'), findsOneWidget);
   });
 
+  testWidgets('无房号忽略旧房间，绿点卡片提示无效操作，重开仅恢复账号和地址', (tester) async {
+    SharedPreferences.setMockInitialValues({'syncwatch_room_id': '203'});
+    Finder field(String name) => find.byKey(ValueKey('$name-field'));
+    String value(String name) =>
+        tester.widget<TextFormField>(field(name)).controller!.text;
+    Finder dot(Color color) => find.byWidgetPredicate(
+      (w) =>
+          w is Container &&
+          w.decoration is BoxDecoration &&
+          (w.decoration as BoxDecoration).color == color,
+    );
+    Future<void> reopen() async {
+      await tester.pumpWidget(const SizedBox());
+      await (await SharedPreferences.getInstance()).reload();
+      await tester.pumpWidget(const SwApp(loginAction: successfulRoomLogin));
+      expect(dot(const Color(0xFFFFC857)), findsOneWidget);
+      await tester.tap(find.text('未加入房间'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> submit() async {
+      await tester.enterText(field('password'), 'demo-password');
+      final button = find.widgetWithText(FilledButton, '登录');
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+    }
+
+    await reopen();
+    expect(value('room'), isEmpty);
+    await tester.enterText(field('server'), 'https://watch.example.com');
+    await tester.enterText(field('account'), 'demo-user');
+    await submit();
+    expect(find.text('加入房间'), findsOneWidget);
+    expect(dot(const Color(0xFF70F6CA)), findsOneWidget);
+    await tester.tap(find.text('未加入房间'));
+    await tester.pumpAndSettle();
+    expect(find.text('无效操作，请先加入房间'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.tap(find.text('加入房间'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await reopen();
+    expect(value('account'), 'demo-user');
+    expect(value('server'), 'https://watch.example.com');
+    expect(value('password'), isEmpty);
+    expect(value('room'), isEmpty);
+    await tester.ensureVisible(find.text('记住账号'));
+    await tester.tap(find.text('记住账号'));
+    await tester.pumpAndSettle();
+    await submit();
+    await reopen();
+    expect(value('account'), isEmpty);
+    expect(
+      tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+      isFalse,
+    );
+  });
+
   testWidgets('点击我的页直接显示登录弹窗', (tester) async {
     await tester.pumpWidget(const SwApp(loginAction: successfulLogin));
     await tester.tap(find.text('我的'));
@@ -105,7 +164,6 @@ void main() {
       required String password,
       required String roomId,
       required String roomPassword,
-      required bool rememberAccount,
     }) async => const LoginResult(success: false, message: '账号或密码错误');
 
     await tester.pumpWidget(SwApp(loginAction: failedLogin));
@@ -290,6 +348,7 @@ void main() {
       find.byKey(const ValueKey('password-field')),
       'demo-password',
     );
+    await tester.enterText(find.byKey(const ValueKey('room-field')), '203');
     await tester.ensureVisible(find.widgetWithText(FilledButton, '登录'));
     await tester.tap(find.text('登录'));
     await tester.pumpAndSettle();

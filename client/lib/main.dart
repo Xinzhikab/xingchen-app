@@ -12,7 +12,6 @@ typedef LoginAction = Future<LoginResult> Function({
   required String password,
   required String roomId,
   required String roomPassword,
-  required bool rememberAccount,
 });
 
 typedef AccountAction = Future<LoginResult> Function({
@@ -122,7 +121,7 @@ class _MainPageState extends State<MainPage> {
   }
 
   Future<void> _openLogin({required int targetIndex}) async {
-    final result = await showDialog<LoginResult>(
+    final joinedRoom = await showDialog<bool>(
       context: context,
       barrierDismissible: true,
       barrierColor: Colors.black54,
@@ -131,10 +130,10 @@ class _MainPageState extends State<MainPage> {
         accountAction: widget.accountAction,
       ),
     );
-    if (!mounted || result == null || !result.success) return;
+    if (!mounted || joinedRoom == null) return;
     setState(() {
       _authenticated = true;
-      _hasRoom = result.room?.isNotEmpty ?? false;
+      _hasRoom = joinedRoom;
       index = targetIndex;
       _inRoom = false;
     });
@@ -146,7 +145,9 @@ class _MainPageState extends State<MainPage> {
       return;
     }
     if (!_hasRoom) {
-      await _joinRoom();
+      ScaffoldMessenger.of(context)
+        ..removeCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('无效操作，请先加入房间')));
       return;
     }
     if (!mounted) return;
@@ -452,6 +453,7 @@ class RoomHomePage extends StatelessWidget {
         builder: (context, constraints) => Column(
           children: [
             _RoomToolbar(
+              isAuthenticated: isAuthenticated,
               hasRoom: hasRoom,
               onRoomTap: hasRoom ? () => _showRoomPicker(context) : onJoinRoom,
               onBellTap: isAuthenticated
@@ -476,6 +478,7 @@ class RoomHomePage extends StatelessWidget {
                           SizedBox(
                             height: heroHeight,
                             child: _NowPlayingCard(
+                              isAuthenticated: isAuthenticated,
                               hasRoom: hasRoom,
                               onTap: onCardTap,
                             ),
@@ -542,11 +545,13 @@ class RoomHomePage extends StatelessWidget {
 
 class _RoomToolbar extends StatelessWidget {
   const _RoomToolbar({
+    required this.isAuthenticated,
     required this.hasRoom,
     required this.onRoomTap,
     required this.onBellTap,
   });
 
+  final bool isAuthenticated;
   final bool hasRoom;
   final VoidCallback onRoomTap;
   final VoidCallback onBellTap;
@@ -575,7 +580,7 @@ class _RoomToolbar extends StatelessWidget {
           ),
           const Spacer(),
           IconButton(
-            tooltip: hasRoom ? '通知' : '登录查看通知',
+            tooltip: isAuthenticated ? '通知' : '登录查看通知',
             onPressed: onBellTap,
             icon: const Badge(
               smallSize: 8,
@@ -614,8 +619,13 @@ class _RoomChoice extends StatelessWidget {
 }
 
 class _NowPlayingCard extends StatelessWidget {
-  const _NowPlayingCard({required this.hasRoom, required this.onTap});
+  const _NowPlayingCard({
+    required this.isAuthenticated,
+    required this.hasRoom,
+    required this.onTap,
+  });
 
+  final bool isAuthenticated;
   final bool hasRoom;
   final VoidCallback onTap;
 
@@ -688,7 +698,7 @@ class _NowPlayingCard extends StatelessWidget {
                           width: 9,
                           height: 9,
                           decoration: BoxDecoration(
-                            color: hasRoom
+                            color: isAuthenticated
                                 ? const Color(0xFF70F6CA)
                                 : const Color(0xFFFFC857),
                             shape: BoxShape.circle,
@@ -750,9 +760,9 @@ class _NowPlayingCard extends StatelessWidget {
                       ),
                     ] else ...[
                       const SizedBox(height: 6),
-                      const Text(
-                        '点击卡片加入一个房间',
-                        style: TextStyle(
+                      Text(
+                        isAuthenticated ? '点击左上角加入房间' : '点击卡片登录',
+                        style: const TextStyle(
                           color: Color(0xFFC9D3EA),
                           fontSize: 14,
                         ),
@@ -1158,16 +1168,25 @@ class _LoginDialogState extends State<LoginDialog> {
     _loadSavedLogin();
   }
 
+  bool _editedLogin = false;
+
   Future<void> _loadSavedLogin() async {
-    final saved = await AuthService.instance.loadSavedLogin();
-    if (!mounted) return;
-    setState(() {
-      if (_serverController.text.isEmpty) {
-        _serverController.text = saved['syncwatch_server_url'] ?? '';
+    try {
+      final saved = await AuthService.instance.loadSavedLogin();
+      if (!mounted || _editedLogin || _busy || _mode != _AccountMode.login) {
+        return;
       }
-      _accountController.text = saved['syncwatch_username'] ?? '';
-      _roomController.text = saved['syncwatch_room_id'] ?? '';
-    });
+      setState(() {
+        if (saved.server.isNotEmpty) _serverController.text = saved.server;
+        _accountController.text = saved.username;
+        _rememberAccount = saved.remember;
+      });
+    } catch (_) {
+      NetworkLogController.instance.add(
+        '无法读取登录偏好',
+        level: NetworkLogLevel.warning,
+      );
+    }
   }
 
   @override
@@ -1198,13 +1217,16 @@ class _LoginDialogState extends State<LoginDialog> {
     });
 
     final action = widget.loginAction ?? AuthService.instance.login;
+    final serverUrl = _serverController.text;
+    final username = _accountController.text;
+    final roomId = _roomController.text.trim();
+    final remember = _rememberAccount;
     final result = await action(
-      serverUrl: _serverController.text,
-      username: _accountController.text,
+      serverUrl: serverUrl,
+      username: username,
       password: _passwordController.text,
-      roomId: _roomController.text,
-      roomPassword: _roomPasswordController.text,
-      rememberAccount: _rememberAccount,
+      roomId: roomId,
+      roomPassword: roomId.isEmpty ? '' : _roomPasswordController.text,
     );
     if (!mounted) return;
     if (!result.success) {
@@ -1214,7 +1236,25 @@ class _LoginDialogState extends State<LoginDialog> {
       });
       return;
     }
-    Navigator.of(context).pop(result);
+    try {
+      await AuthService.instance.saveLoginPreferences(
+        remember: remember,
+        serverUrl: serverUrl,
+        username: username,
+      );
+    } catch (_) {
+      NetworkLogController.instance.add(
+        '无法保存登录偏好',
+        level: NetworkLogLevel.warning,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('登录成功，但无法保存账号设置')));
+      }
+    }
+    if (!mounted) return;
+    final joined = roomId.isNotEmpty && (result.room?.isNotEmpty ?? false);
+    Navigator.of(context).pop(joined);
   }
 
   Future<void> _submitAccountAction() async {
@@ -1521,7 +1561,10 @@ class _LoginDialogState extends State<LoginDialog> {
                     textInputAction: TextInputAction.next,
                     keyboardType: TextInputType.url,
                     autofillHints: const [AutofillHints.url],
-                    onChanged: (_) => _clearFieldError('server'),
+                    onChanged: (_) {
+                      _editedLogin = true;
+                      _clearFieldError('server');
+                    },
                     decoration: _fieldDecoration(
                       errorColor: colors.error,
                       key: 'server',
@@ -1537,7 +1580,10 @@ class _LoginDialogState extends State<LoginDialog> {
                       controller: _accountController,
                       textInputAction: TextInputAction.next,
                       autofillHints: const [AutofillHints.username],
-                      onChanged: (_) => _clearFieldError('account'),
+                      onChanged: (_) {
+                        _editedLogin = true;
+                        _clearFieldError('account');
+                      },
                       decoration: _fieldDecoration(
                         errorColor: colors.error,
                         key: 'account',
@@ -1599,8 +1645,12 @@ class _LoginDialogState extends State<LoginDialog> {
                     const SizedBox(height: 8),
                     CheckboxListTile(
                       value: _rememberAccount,
-                      onChanged: (value) =>
-                          setState(() => _rememberAccount = value ?? false),
+                      onChanged: _busy
+                          ? null
+                          : (value) {
+                              _editedLogin = true;
+                              setState(() => _rememberAccount = value ?? false);
+                            },
                       contentPadding: EdgeInsets.zero,
                       dense: true,
                       controlAffinity: ListTileControlAffinity.leading,

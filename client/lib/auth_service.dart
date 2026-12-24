@@ -73,18 +73,39 @@ class AuthService {
   io.Socket? _socket;
   String? sessionToken;
 
-  Future<Map<String, String>> loadSavedLogin() async {
+  Future<({bool remember, String server, String username})>
+  loadSavedLogin() async {
     final prefs = await SharedPreferences.getInstance();
-    final values = <String, String>{};
-    for (final key in const [
-      'syncwatch_server_url',
-      'syncwatch_username',
-      'syncwatch_room_id',
-    ]) {
-      final value = prefs.getString(key);
-      if (value != null && value.isNotEmpty) values[key] = value;
-    }
-    return values;
+    final remember = prefs.getBool('syncwatch_remember_account') ?? true;
+    return (
+      remember: remember,
+      server: remember ? prefs.getString('syncwatch_server_url') ?? '' : '',
+      username: remember ? prefs.getString('syncwatch_username') ?? '' : '',
+    );
+  }
+
+  Future<void> saveLoginPreferences({
+    required bool remember,
+    required String serverUrl,
+    required String username,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final server = _normalizeServerUrl(serverUrl);
+    final results = await Future.wait([
+      prefs.setBool('syncwatch_remember_account', remember),
+      if (remember && server != null)
+        prefs.setString('syncwatch_server_url', server)
+      else
+        prefs.remove('syncwatch_server_url'),
+      if (remember)
+        prefs.setString('syncwatch_username', username.trim())
+      else
+        prefs.remove('syncwatch_username'),
+      // Remove legacy room and session data. Only the account is remembered.
+      prefs.remove('syncwatch_room_id'),
+      prefs.remove('syncwatch_session_token'),
+    ]);
+    if (results.contains(false)) throw StateError('登录偏好保存失败');
   }
 
   Future<LoginResult> login({
@@ -93,7 +114,6 @@ class AuthService {
     required String password,
     String roomId = '',
     String roomPassword = '',
-    bool rememberAccount = true,
   }) async {
     final baseUrl = _normalizeServerUrl(serverUrl);
     if (baseUrl == null) {
@@ -145,16 +165,6 @@ class AuthService {
 
       final token = response['token']?.toString();
       sessionToken = token?.isEmpty == true ? null : token;
-      if (rememberAccount) {
-        await _saveLogin(
-          serverUrl: baseUrl,
-          username: username.trim(),
-          token: sessionToken,
-          roomId: roomId.trim().toUpperCase(),
-        );
-      } else {
-        await _clearSavedLogin();
-      }
       return LoginResult(
         success: true,
         token: sessionToken,
@@ -301,14 +311,6 @@ class AuthService {
     return response.future.timeout(const Duration(seconds: 20));
   }
 
-  Future<void> _clearSavedLogin() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('syncwatch_server_url');
-    await prefs.remove('syncwatch_username');
-    await prefs.remove('syncwatch_session_token');
-    await prefs.remove('syncwatch_room_id');
-  }
-
   Future<void> logout() async {
     final socket = _socket;
     if (socket != null) _disposeSocket(socket);
@@ -390,23 +392,6 @@ class AuthService {
       },
     );
     return response.future.timeout(const Duration(seconds: 20));
-  }
-
-  Future<void> _saveLogin({
-    required String serverUrl,
-    required String username,
-    required String? token,
-    required String roomId,
-  }) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('syncwatch_server_url', serverUrl);
-    await prefs.setString('syncwatch_username', username);
-    await prefs.setString('syncwatch_room_id', roomId);
-    if (token == null) {
-      await prefs.remove('syncwatch_session_token');
-    } else {
-      await prefs.setString('syncwatch_session_token', token);
-    }
   }
 
   String? _normalizeServerUrl(String raw) {
