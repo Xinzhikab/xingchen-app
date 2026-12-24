@@ -535,8 +535,7 @@ class _FloatingNavigationBar extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
         child: Material(
           color: Colors.white,
-          elevation: 5,
-          shadowColor: const Color(0x22041133),
+          elevation: 0,
           borderRadius: BorderRadius.circular(34),
           child: SizedBox(
             height: 76,
