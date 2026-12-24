@@ -69,9 +69,18 @@ class _HomeQuickActionCardState extends State<HomeQuickActionCard> {
   bool _focused = false;
 
   @override
+  void didUpdateWidget(covariant HomeQuickActionCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.action.onTap == null) {
+      _hovered = false;
+      _focused = false;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final enabled = widget.action.onTap != null;
-    final emphasized = _hovered || _focused;
+    final emphasized = enabled && (_hovered || _focused);
     final foreground = enabled ? P.ink : P.ink3;
     return Semantics(
       button: true,
