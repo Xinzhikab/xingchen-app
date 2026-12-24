@@ -63,7 +63,10 @@ class AuthService {
     final socket = io.io(
       baseUrl,
       io.OptionBuilder()
-          .setTransports(['websocket', 'polling'])
+          // The public reverse proxy reliably supports Engine.IO polling.
+          // Starting with WebSocket can hang on some mobile networks before
+          // Socket.IO gets a chance to fall back.
+          .setTransports(['polling'])
           .enableForceNew()
           .disableAutoConnect()
           .build(),
@@ -173,7 +176,7 @@ class AuthService {
     final socket = io.io(
       baseUrl,
       io.OptionBuilder()
-          .setTransports(['websocket', 'polling'])
+          .setTransports(['polling'])
           .enableForceNew()
           .disableAutoConnect()
           .build(),
