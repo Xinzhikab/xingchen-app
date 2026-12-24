@@ -15,3 +15,9 @@ A few resources to get you started if this is your first Flutter project:
 For help getting started with Flutter development, view the
 [online documentation](https://docs.flutter.dev/), which offers tutorials,
 samples, guidance on mobile development, and a full API reference.
+
+## Android release
+
+每次发布前运行仓库根目录的 `scripts/release_android.sh`。脚本会自动递增
+`client/pubspec.yaml` 中的补丁版本和 Android `versionCode`，然后构建按 ABI
+拆分的 release APK。
