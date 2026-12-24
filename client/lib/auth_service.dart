@@ -25,13 +25,15 @@ class NetworkLogController extends ChangeNotifier {
 
   List<NetworkLogEntry> get entries => List.unmodifiable(_entries);
 
+  void setConnected(bool value) {
+    if (connected == value) return;
+    connected = value;
+    notifyListeners();
+  }
+
   void add(String message, {NetworkLogLevel level = NetworkLogLevel.info}) {
     _entries.add(NetworkLogEntry(message, level));
     if (_entries.length > 120) _entries.removeAt(0);
-    if (level == NetworkLogLevel.success) connected = true;
-    if (level == NetworkLogLevel.error || level == NetworkLogLevel.warning) {
-      connected = false;
-    }
     notifyListeners();
   }
 
@@ -93,7 +95,10 @@ class AuthService {
   }) async {
     final baseUrl = _normalizeServerUrl(serverUrl);
     if (baseUrl == null) {
-      NetworkLogController.instance.add('服务器地址无效', level: NetworkLogLevel.error);
+      NetworkLogController.instance.add(
+        '服务器地址无效',
+        level: NetworkLogLevel.error,
+      );
       return const LoginResult(success: false, message: '请输入有效的服务器地址');
     }
 
@@ -222,7 +227,10 @@ class AuthService {
   ) async {
     final baseUrl = _normalizeServerUrl(serverUrl);
     if (baseUrl == null) {
-      NetworkLogController.instance.add('服务器地址无效', level: NetworkLogLevel.error);
+      NetworkLogController.instance.add(
+        '服务器地址无效',
+        level: NetworkLogLevel.error,
+      );
       return const LoginResult(success: false, message: '请输入有效的服务器地址');
     }
     final logs = NetworkLogController.instance;
@@ -264,7 +272,7 @@ class AuthService {
       logs.add('连接异常', level: NetworkLogLevel.error);
       return const LoginResult(success: false, message: '连接失败，请确认这是星辰服务端');
     } finally {
-      socket.dispose();
+      _disposeSocket(socket);
     }
   }
 
@@ -310,30 +318,36 @@ class AuthService {
     }
 
     socket.onConnect((_) {
+      logs.setConnected(true);
       logs.add('Socket.IO 已建立连接', level: NetworkLogLevel.success);
       if (!connected.isCompleted) connected.complete();
     });
     socket.onConnectError((error) {
-      logs.add('Socket.IO 连接错误：${error.toString()}', level: NetworkLogLevel.error);
+      logs.setConnected(false);
+      logs.add(
+        'Socket.IO 连接错误：${error.toString()}',
+        level: NetworkLogLevel.error,
+      );
       completeError(SocketException(error.toString()));
     });
     socket.onError((error) {
-      logs.add('Socket.IO 错误：${error.toString()}', level: NetworkLogLevel.error);
+      logs.setConnected(false);
+      logs.add(
+        'Socket.IO 错误：${error.toString()}',
+        level: NetworkLogLevel.error,
+      );
       completeError(SocketException(error.toString()));
     });
     socket.onDisconnect((reason) {
-      logs.add('Socket.IO 连接断开：${reason ?? '未知原因'}', level: NetworkLogLevel.warning);
+      logs.setConnected(false);
+      logs.add(
+        'Socket.IO 连接断开：${reason ?? '未知原因'}',
+        level: NetworkLogLevel.warning,
+      );
     });
     logs.add('开始 Socket.IO polling 连接');
     socket.connect();
-    try {
-      await connected.future.timeout(const Duration(seconds: 15));
-    } finally {
-      socket.off('connect');
-      socket.off('connect_error');
-      socket.off('error');
-      socket.off('disconnect');
-    }
+    await connected.future.timeout(const Duration(seconds: 15));
   }
 
   Future<Map<String, dynamic>> _emitLogin(
@@ -405,6 +419,7 @@ class AuthService {
   }
 
   void _disposeSocket(io.Socket socket) {
+    NetworkLogController.instance.setConnected(false);
     socket.dispose();
   }
 

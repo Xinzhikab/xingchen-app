@@ -253,6 +253,8 @@ class _NetworkLogOverlayState extends State<_NetworkLogOverlay> {
               ? '已连接'
               : hasError
               ? '连接异常'
+              : entries.isEmpty
+              ? '待连接'
               : '未连接';
           final statusColor = logs.connected
               ? const Color(0xFF4ADE80)
@@ -271,13 +273,7 @@ class _NetworkLogOverlayState extends State<_NetworkLogOverlay> {
               child: Transform.translate(
                 offset: _offset,
                 child: _expanded
-                    ? _buildPanel(
-                        context,
-                        width,
-                        entries,
-                        status,
-                        statusColor,
-                      )
+                    ? _buildPanel(context, width, entries, status, statusColor)
                     : _buildChip(status, statusColor, entries.length),
               ),
             ),
@@ -342,7 +338,8 @@ class _NetworkLogOverlayState extends State<_NetworkLogOverlay> {
           mainAxisSize: MainAxisSize.min,
           children: [
             GestureDetector(
-              onPanUpdate: (details) => setState(() => _offset += details.delta),
+              onPanUpdate: (details) =>
+                  setState(() => _offset += details.delta),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 13, 8, 10),
                 child: Row(

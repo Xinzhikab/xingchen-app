@@ -36,6 +36,18 @@ Future<LoginResult> successfulAccountAction({
 );
 
 void main() {
+  test('网络日志状态由连接事件控制，不被业务警告覆盖', () {
+    final logs = NetworkLogController.instance;
+    logs.clear();
+    logs.setConnected(true);
+    logs.add('登录被服务端拒绝', level: NetworkLogLevel.warning);
+
+    expect(logs.connected, isTrue);
+
+    logs.setConnected(false);
+    expect(logs.connected, isFalse);
+  });
+
   testWidgets('房间页点击进入房间后显示居中登录弹窗', (tester) async {
     await tester.pumpWidget(const SwApp(loginAction: successfulLogin));
 
