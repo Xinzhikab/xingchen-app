@@ -1,4 +1,4 @@
-package top.syncwe.sw_app
+package top.syncwe.xingchen
 
 import io.flutter.embedding.android.FlutterActivity
 
