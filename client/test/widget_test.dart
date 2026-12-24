@@ -19,10 +19,20 @@ Future<LoginResult> successfulRoomLogin({
   required String roomId,
   required String roomPassword,
   required bool rememberAccount,
-}) async => const LoginResult(
+}) async =>
+    const LoginResult(success: true, token: 'test-token', room: {'id': '203'});
+
+Future<LoginResult> successfulAccountAction({
+  required AccountActionKind kind,
+  required String serverUrl,
+  required String username,
+  required String email,
+  required String password,
+  required String verificationCode,
+  required String inviteCode,
+}) async => LoginResult(
   success: true,
-  token: 'test-token',
-  room: {'id': '203'},
+  status: kind == AccountActionKind.register ? 'pending' : null,
 );
 
 void main() {
@@ -163,8 +173,92 @@ void main() {
     await tester.tap(find.widgetWithText(TextButton, '注册账号'));
     await tester.pumpAndSettle();
     expect(find.text('注册星辰账号'), findsOneWidget);
-    expect(find.byKey(const ValueKey('confirm-password-field')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('confirm-password-field')),
+      findsOneWidget,
+    );
     expect(find.text('返回登录'), findsOneWidget);
+  });
+
+  testWidgets('注册流程发送验证码并提示待审核状态', (tester) async {
+    await tester.pumpWidget(
+      SwApp(
+        loginAction: successfulLogin,
+        accountAction: successfulAccountAction,
+      ),
+    );
+    await tester.tap(find.text('未加入房间'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('注册账号'));
+    await tester.tap(find.text('注册账号'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byKey(const ValueKey('server-field')),
+      'https://watch.example.com',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('account-action-username-field')),
+      'new_user',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('email-field')),
+      'new@example.com',
+    );
+    await tester.ensureVisible(find.text('发送验证码'));
+    await tester.tap(find.text('发送验证码'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('重新发送'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('account-action-password-field')),
+      'secret-password',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('confirm-password-field')),
+      'secret-password',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('verification-field')),
+      '12345678',
+    );
+    await tester.tap(find.text('提交注册'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('登录星辰'), findsOneWidget);
+    expect(find.text('注册申请已提交，请等待审核后登录'), findsOneWidget);
+  });
+
+  testWidgets('注册前校验用户名和邮箱格式', (tester) async {
+    await tester.pumpWidget(
+      SwApp(
+        loginAction: successfulLogin,
+        accountAction: successfulAccountAction,
+      ),
+    );
+    await tester.tap(find.text('未加入房间'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('注册账号'));
+    await tester.tap(find.text('注册账号'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('server-field')),
+      'https://watch.example.com',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('account-action-username-field')),
+      'bad-user!',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('email-field')),
+      'invalid-email',
+    );
+    await tester.ensureVisible(find.text('发送验证码'));
+    await tester.tap(find.text('发送验证码'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('用户名需为 1-32 位字母、数字、下划线或中文'), findsOneWidget);
+    expect(find.text('请输入有效的邮箱地址'), findsOneWidget);
   });
 
   testWidgets('有房间时点击播放卡进入房间页', (tester) async {
@@ -172,9 +266,18 @@ void main() {
 
     await tester.tap(find.text('未加入房间'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(const ValueKey('server-field')), 'https://watch.example.com');
-    await tester.enterText(find.byKey(const ValueKey('account-field')), 'demo-user');
-    await tester.enterText(find.byKey(const ValueKey('password-field')), 'demo-password');
+    await tester.enterText(
+      find.byKey(const ValueKey('server-field')),
+      'https://watch.example.com',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('account-field')),
+      'demo-user',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('password-field')),
+      'demo-password',
+    );
     await tester.ensureVisible(find.widgetWithText(FilledButton, '登录'));
     await tester.tap(find.text('登录'));
     await tester.pumpAndSettle();

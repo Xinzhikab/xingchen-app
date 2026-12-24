@@ -11,6 +11,7 @@ class LoginResult {
     this.token,
     this.user,
     this.room,
+    this.status,
   });
 
   final bool success;
@@ -18,6 +19,7 @@ class LoginResult {
   final String? token;
   final Map<String, dynamic>? user;
   final Map<String, dynamic>? room;
+  final String? status;
 }
 
 enum AccountActionKind { registrationCode, register, resetCode, resetPassword }
@@ -117,11 +119,10 @@ class AuthService {
     required String serverUrl,
     required String username,
     required String email,
-  }) => _accountAction(
-        serverUrl,
-        AccountActionKind.registrationCode,
-        {'username': username.trim(), 'email': email.trim()},
-      );
+  }) => _accountAction(serverUrl, AccountActionKind.registrationCode, {
+    'username': username.trim(),
+    'email': email.trim(),
+  });
 
   Future<LoginResult> register({
     required String serverUrl,
@@ -129,26 +130,23 @@ class AuthService {
     required String email,
     required String password,
     required String verificationCode,
-  }) => _accountAction(
-        serverUrl,
-        AccountActionKind.register,
-        {
-          'username': username.trim(),
-          'email': email.trim(),
-          'password': password,
-          'emailVerificationCode': verificationCode.trim(),
-        },
-      );
+    String inviteCode = '',
+  }) => _accountAction(serverUrl, AccountActionKind.register, {
+    'username': username.trim(),
+    'email': email.trim(),
+    'password': password,
+    'emailVerificationCode': verificationCode.trim(),
+    if (inviteCode.trim().isNotEmpty) 'inviteCode': inviteCode.trim(),
+  });
 
   Future<LoginResult> requestPasswordReset({
     required String serverUrl,
     required String username,
     required String email,
-  }) => _accountAction(
-        serverUrl,
-        AccountActionKind.resetCode,
-        {'username': username.trim(), 'email': email.trim()},
-      );
+  }) => _accountAction(serverUrl, AccountActionKind.resetCode, {
+    'username': username.trim(),
+    'email': email.trim(),
+  });
 
   Future<LoginResult> confirmPasswordReset({
     required String serverUrl,
@@ -156,16 +154,12 @@ class AuthService {
     required String email,
     required String verificationCode,
     required String password,
-  }) => _accountAction(
-        serverUrl,
-        AccountActionKind.resetPassword,
-        {
-          'username': username.trim(),
-          'email': email.trim(),
-          'emailVerificationCode': verificationCode.trim(),
-          'password': password,
-        },
-      );
+  }) => _accountAction(serverUrl, AccountActionKind.resetPassword, {
+    'username': username.trim(),
+    'email': email.trim(),
+    'emailVerificationCode': verificationCode.trim(),
+    'password': password,
+  });
 
   Future<LoginResult> _accountAction(
     String serverUrl,
@@ -196,7 +190,7 @@ class AuthService {
       if (response['success'] != true) {
         return LoginResult(success: false, message: _messageFor(response));
       }
-      return const LoginResult(success: true);
+      return LoginResult(success: true, status: response['status']?.toString());
     } on TimeoutException {
       return const LoginResult(success: false, message: '服务器响应超时，请检查地址和网络');
     } on SocketException {
@@ -214,9 +208,13 @@ class AuthService {
     Map<String, dynamic> payload,
   ) async {
     final response = Completer<Map<String, dynamic>>();
-    socket.emitWithAck(event, payload, ack: (raw) {
-      if (!response.isCompleted) response.complete(_map(raw));
-    });
+    socket.emitWithAck(
+      event,
+      payload,
+      ack: (raw) {
+        if (!response.isCompleted) response.complete(_map(raw));
+      },
+    );
     return response.future.timeout(const Duration(seconds: 20));
   }
 
@@ -347,7 +345,20 @@ class AuthService {
     final message = response['message'] ?? response['error'];
     if (message is String && message.trim().isNotEmpty) return message;
     return switch (code) {
+      'INVALID_USERNAME' => '用户名需为 1-32 位字母、数字、下划线或中文',
+      'INVALID_EMAIL' => '请输入有效的邮箱地址',
+      'ACCOUNT_EXISTS' => '用户名已存在',
+      'EMAIL_EXISTS' => '邮箱已被注册',
       'INVALID_CREDENTIALS' => '账号或密码错误',
+      'ACCOUNT_INACTIVE' => '账号正在审核中或已被禁用',
+      'VERIFICATION_INVALID' => '验证码已过期，请重新获取',
+      'VERIFICATION_INCORRECT' => '验证码错误，请检查后重试',
+      'VERIFICATION_SUPERSEDED' => '验证码已失效，请重新获取',
+      'RESET_INVALID' => '验证码无效或已过期，请重新获取',
+      'RATE_LIMITED' => '操作频繁，请稍后再试',
+      'MAIL_NOT_CONFIGURED' => '服务器未配置邮件服务',
+      'MAIL_SEND_FAILED' => '验证码发送失败，请稍后再试',
+      'STORE_UNAVAILABLE' => '服务器暂时不可用，请稍后再试',
       'MAINTENANCE' => '服务器正在维护，请稍后再试',
       'ROOM_NOT_FOUND' => '房间不存在',
       'ROOM_PASSWORD_REQUIRED' => '该房间需要密码',

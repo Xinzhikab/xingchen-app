@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
@@ -13,12 +15,23 @@ typedef LoginAction = Future<LoginResult> Function({
   required bool rememberAccount,
 });
 
+typedef AccountAction = Future<LoginResult> Function({
+  required AccountActionKind kind,
+  required String serverUrl,
+  required String username,
+  required String email,
+  required String password,
+  required String verificationCode,
+  required String inviteCode,
+});
+
 enum _AccountMode { login, register, recover }
 
 class SwApp extends StatelessWidget {
-  const SwApp({super.key, this.loginAction});
+  const SwApp({super.key, this.loginAction, this.accountAction});
 
   final LoginAction? loginAction;
+  final AccountAction? accountAction;
 
   @override
   Widget build(BuildContext context) {
@@ -63,15 +76,16 @@ class SwApp extends StatelessWidget {
           labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
         ),
       ),
-      home: MainPage(loginAction: loginAction),
+      home: MainPage(loginAction: loginAction, accountAction: accountAction),
     );
   }
 }
 
 class MainPage extends StatefulWidget {
-  const MainPage({super.key, this.loginAction});
+  const MainPage({super.key, this.loginAction, this.accountAction});
 
   final LoginAction? loginAction;
+  final AccountAction? accountAction;
 
   @override
   State<MainPage> createState() => _MainPageState();
@@ -106,7 +120,10 @@ class _MainPageState extends State<MainPage> {
       context: context,
       barrierDismissible: true,
       barrierColor: Colors.black54,
-      builder: (_) => LoginDialog(loginAction: widget.loginAction),
+      builder: (_) => LoginDialog(
+        loginAction: widget.loginAction,
+        accountAction: widget.accountAction,
+      ),
     );
     if (!mounted || result == null || !result.success) return;
     setState(() {
@@ -149,8 +166,14 @@ class _MainPageState extends State<MainPage> {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.pop(context), child: const Text('加入')),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('加入'),
+          ),
         ],
       ),
     );
@@ -163,14 +186,14 @@ class _MainPageState extends State<MainPage> {
       backgroundColor: const Color(0xFFEBF2FC),
       body: index == 0
           ? (_inRoom
-              ? RoomPlayerPage(onBack: () => setState(() => _inRoom = false))
-              : RoomHomePage(
-                  hasRoom: _hasRoom,
-                  isAuthenticated: _authenticated,
-                  onJoinRoom: _joinRoom,
-                  onCardTap: _openRoom,
-                  onLogin: () => _openLogin(targetIndex: 0),
-                ))
+                ? RoomPlayerPage(onBack: () => setState(() => _inRoom = false))
+                : RoomHomePage(
+                    hasRoom: _hasRoom,
+                    isAuthenticated: _authenticated,
+                    onJoinRoom: _joinRoom,
+                    onCardTap: _openRoom,
+                    onLogin: () => _openLogin(targetIndex: 0),
+                  ))
           : _PlaceholderPage(page: page),
       bottomNavigationBar: _FloatingNavigationBar(
         selectedIndex: index,
@@ -206,7 +229,9 @@ class RoomHomePage extends StatelessWidget {
             _RoomToolbar(
               hasRoom: hasRoom,
               onRoomTap: hasRoom ? () => _showRoomPicker(context) : onJoinRoom,
-              onBellTap: isAuthenticated ? () => _showNotifications(context) : onLogin,
+              onBellTap: isAuthenticated
+                  ? () => _showNotifications(context)
+                  : onLogin,
             ),
             Expanded(
               child: Padding(
@@ -218,7 +243,8 @@ class RoomHomePage extends StatelessWidget {
                       // Give the current room state more visual weight. The four
                       // quick actions keep the lower half compact instead of
                       // stretching to fill the remaining viewport.
-                      final heroHeight = (bodyConstraints.maxHeight * .42).clamp(180.0, 300.0);
+                      final heroHeight = (bodyConstraints.maxHeight * .42)
+                          .clamp(180.0, 300.0);
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
@@ -258,7 +284,11 @@ class RoomHomePage extends StatelessWidget {
             children: [
               Text('切换房间', style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 12),
-              _RoomChoice(title: '房间 203', subtitle: '客厅 · 正在播放', selected: true),
+              _RoomChoice(
+                title: '房间 203',
+                subtitle: '客厅 · 正在播放',
+                selected: true,
+              ),
               _RoomChoice(title: '房间 108', subtitle: '卧室 · 暂停中'),
             ],
           ),
@@ -286,7 +316,11 @@ class RoomHomePage extends StatelessWidget {
 }
 
 class _RoomToolbar extends StatelessWidget {
-  const _RoomToolbar({required this.hasRoom, required this.onRoomTap, required this.onBellTap});
+  const _RoomToolbar({
+    required this.hasRoom,
+    required this.onRoomTap,
+    required this.onBellTap,
+  });
 
   final bool hasRoom;
   final VoidCallback onRoomTap;
@@ -303,9 +337,15 @@ class _RoomToolbar extends StatelessWidget {
             style: TextButton.styleFrom(
               foregroundColor: const Color(0xFF101835),
               padding: const EdgeInsets.symmetric(horizontal: 4),
-              textStyle: const TextStyle(fontSize: 21, fontWeight: FontWeight.w700),
+              textStyle: const TextStyle(
+                fontSize: 21,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-            icon: Icon(hasRoom ? Icons.keyboard_arrow_down : Icons.add, size: 22),
+            icon: Icon(
+              hasRoom ? Icons.keyboard_arrow_down : Icons.add,
+              size: 22,
+            ),
             label: Text(hasRoom ? '房间 203' : '加入房间'),
           ),
           const Spacer(),
@@ -322,11 +362,14 @@ class _RoomToolbar extends StatelessWidget {
       ),
     );
   }
-
 }
 
 class _RoomChoice extends StatelessWidget {
-  const _RoomChoice({required this.title, required this.subtitle, this.selected = false});
+  const _RoomChoice({
+    required this.title,
+    required this.subtitle,
+    this.selected = false,
+  });
 
   final String title;
   final String subtitle;
@@ -371,78 +414,128 @@ class _NowPlayingCard extends StatelessWidget {
                   ? const [Color(0xFF172D68), Color(0xFF0B1029)]
                   : const [Color(0xFF27334E), Color(0xFF121A2B)],
             ),
-            boxShadow: const [BoxShadow(color: Color(0x1A041133), blurRadius: 18, offset: Offset(0, 8))],
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x1A041133),
+                blurRadius: 18,
+                offset: Offset(0, 8),
+              ),
+            ],
           ),
           child: Stack(
             children: [
-          Positioned(
-            top: -50,
-            right: -20,
-            child: Container(
-              width: 240,
-              height: 240,
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(colors: [Color(0xFF6B8BDB), Color(0x006B8BDB)]),
+              Positioned(
+                top: -50,
+                right: -20,
+                child: Container(
+                  width: 240,
+                  height: 240,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(
+                      colors: [Color(0xFF6B8BDB), Color(0x006B8BDB)],
+                    ),
+                  ),
+                ),
               ),
-            ),
-          ),
-          Positioned(
-            left: -30,
-            bottom: 65,
-            child: Container(
-              width: 220,
-              height: 130,
-              decoration: const BoxDecoration(
-                borderRadius: BorderRadius.all(Radius.circular(120)),
-                gradient: LinearGradient(colors: [Color(0xFF314E96), Color(0x00172D68)]),
+              Positioned(
+                left: -30,
+                bottom: 65,
+                child: Container(
+                  width: 220,
+                  height: 130,
+                  decoration: const BoxDecoration(
+                    borderRadius: BorderRadius.all(Radius.circular(120)),
+                    gradient: LinearGradient(
+                      colors: [Color(0xFF314E96), Color(0x00172D68)],
+                    ),
+                  ),
+                ),
               ),
-            ),
-          ),
-            Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                Row(
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Container(
-                      width: 9,
-                      height: 9,
-                      decoration: BoxDecoration(
-                        color: hasRoom ? const Color(0xFF70F6CA) : const Color(0xFFFFC857),
-                        shape: BoxShape.circle,
+                    Row(
+                      children: [
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: hasRoom
+                                ? const Color(0xFF70F6CA)
+                                : const Color(0xFFFFC857),
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          hasRoom ? '房间正在播放' : '未加入房间',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const Spacer(),
+                    Text(
+                      hasRoom ? '星际穿越' : '准备开始观影',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 26,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Text(hasRoom ? '房间正在播放' : '未加入房间', style: const TextStyle(color: Colors.white, fontSize: 13)),
-                  ],
-                ),
-                const Spacer(),
-                Text(hasRoom ? '星际穿越' : '准备开始观影', style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w700)),
-                if (hasRoom) ...[
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      const Text('1:10:59', style: TextStyle(color: Color(0xFFE2E6FF), fontSize: 12)),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.all(Radius.circular(8)),
-                          child: LinearProgressIndicator(value: .42, minHeight: 5, backgroundColor: Color(0x45FFFFFF), color: Color(0xFFC2D4FF)),
+                    if (hasRoom) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          const Text(
+                            '1:10:59',
+                            style: TextStyle(
+                              color: Color(0xFFE2E6FF),
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          const Expanded(
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(8),
+                              ),
+                              child: LinearProgressIndicator(
+                                value: .42,
+                                minHeight: 5,
+                                backgroundColor: Color(0x45FFFFFF),
+                                color: Color(0xFFC2D4FF),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          const Text(
+                            '2:49:00',
+                            style: TextStyle(
+                              color: Color(0xFFE2E6FF),
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ] else ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        '点击卡片加入一个房间',
+                        style: TextStyle(
+                          color: Color(0xFFC9D3EA),
+                          fontSize: 14,
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      const Text('2:49:00', style: TextStyle(color: Color(0xFFE2E6FF), fontSize: 12)),
                     ],
-                  ),
-                ] else ...[
-                  const SizedBox(height: 6),
-                  const Text('点击卡片加入一个房间', style: TextStyle(color: Color(0xFFC9D3EA), fontSize: 14)),
-                ],
-              ],
-            ),
-            ),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
@@ -457,10 +550,34 @@ class _QuickActionGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const items = [
-      (icon: Icons.group_outlined, title: '房间成员', subtitle: '2 人在线', color: Color(0xFFD7E5FF), iconColor: Color(0xFF103D82)),
-      (icon: Icons.photo_library_outlined, title: '观影相册', subtitle: '2 张照片', color: Color(0xFFCFEFE8), iconColor: Color(0xFF075E55)),
-      (icon: Icons.play_circle_outline, title: '一起刷抖音', subtitle: '共享屏幕', color: Color(0xFFE6E2FF), iconColor: Color(0xFF49399C)),
-      (icon: Icons.event_available_outlined, title: '观影日历', subtitle: '12 月 23 日', color: Color(0xFFFFE8EF), iconColor: Color(0xFFA52D56)),
+      (
+        icon: Icons.group_outlined,
+        title: '房间成员',
+        subtitle: '2 人在线',
+        color: Color(0xFFD7E5FF),
+        iconColor: Color(0xFF103D82),
+      ),
+      (
+        icon: Icons.photo_library_outlined,
+        title: '观影相册',
+        subtitle: '2 张照片',
+        color: Color(0xFFCFEFE8),
+        iconColor: Color(0xFF075E55),
+      ),
+      (
+        icon: Icons.play_circle_outline,
+        title: '一起刷抖音',
+        subtitle: '共享屏幕',
+        color: Color(0xFFE6E2FF),
+        iconColor: Color(0xFF49399C),
+      ),
+      (
+        icon: Icons.event_available_outlined,
+        title: '观影日历',
+        subtitle: '12 月 23 日',
+        color: Color(0xFFFFE8EF),
+        iconColor: Color(0xFFA52D56),
+      ),
     ];
     return Column(
       children: [
@@ -471,7 +588,9 @@ class _QuickActionGrid extends StatelessWidget {
               children: [
                 for (var column = 0; column < 2; column++) ...[
                   if (column > 0) const SizedBox(width: 12),
-                  Expanded(child: _QuickActionCard(item: items[row * 2 + column])),
+                  Expanded(
+                    child: _QuickActionCard(item: items[row * 2 + column]),
+                  ),
                 ],
               ],
             ),
@@ -485,7 +604,14 @@ class _QuickActionGrid extends StatelessWidget {
 class _QuickActionCard extends StatelessWidget {
   const _QuickActionCard({required this.item});
 
-  final ({IconData icon, String title, String subtitle, Color color, Color iconColor}) item;
+  final ({
+    IconData icon,
+    String title,
+    String subtitle,
+    Color color,
+    Color iconColor,
+  })
+  item;
 
   @override
   Widget build(BuildContext context) {
@@ -504,15 +630,30 @@ class _QuickActionCard extends StatelessWidget {
               Container(
                 width: 38,
                 height: 38,
-                decoration: BoxDecoration(color: item.color, shape: BoxShape.circle),
+                decoration: BoxDecoration(
+                  color: item.color,
+                  shape: BoxShape.circle,
+                ),
                 child: Icon(item.icon, color: item.iconColor),
               ),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(item.title, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                  Text(
+                    item.title,
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   const SizedBox(height: 2),
-                  Text(item.subtitle, style: const TextStyle(fontSize: 13, color: Color(0xFF48546B))),
+                  Text(
+                    item.subtitle,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: Color(0xFF48546B),
+                    ),
+                  ),
                 ],
               ),
             ],
@@ -524,7 +665,11 @@ class _QuickActionCard extends StatelessWidget {
 }
 
 class _FloatingNavigationBar extends StatelessWidget {
-  const _FloatingNavigationBar({required this.selectedIndex, required this.onDestinationSelected, required this.pages});
+  const _FloatingNavigationBar({
+    required this.selectedIndex,
+    required this.onDestinationSelected,
+    required this.pages,
+  });
 
   final int selectedIndex;
   final ValueChanged<int> onDestinationSelected;
@@ -690,11 +835,25 @@ class RoomPlayerPage extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.play_circle_outline, size: 64, color: Colors.white),
+                      Icon(
+                        Icons.play_circle_outline,
+                        size: 64,
+                        color: Colors.white,
+                      ),
                       SizedBox(height: 16),
-                      Text('星际穿越', style: TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.w700)),
+                      Text(
+                        '星际穿越',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 26,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                       SizedBox(height: 8),
-                      Text('房间播放页占位', style: TextStyle(color: Color(0xFFC9D3EA))),
+                      Text(
+                        '房间播放页占位',
+                        style: TextStyle(color: Color(0xFFC9D3EA)),
+                      ),
                     ],
                   ),
                 ),
@@ -735,9 +894,10 @@ class _PlaceholderPage extends StatelessWidget {
 }
 
 class LoginDialog extends StatefulWidget {
-  const LoginDialog({super.key, this.loginAction});
+  const LoginDialog({super.key, this.loginAction, this.accountAction});
 
   final LoginAction? loginAction;
+  final AccountAction? accountAction;
 
   @override
   State<LoginDialog> createState() => _LoginDialogState();
@@ -755,13 +915,17 @@ class _LoginDialogState extends State<LoginDialog> {
   final _emailController = TextEditingController();
   final _verificationController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
+  final _inviteController = TextEditingController();
   bool _obscurePassword = true;
   bool _rememberAccount = true;
   bool _busy = false;
   bool _sendingCode = false;
+  int _codeCooldown = 0;
   _AccountMode _mode = _AccountMode.login;
   String? _error;
+  String? _notice;
   final Map<String, String> _fieldErrors = {};
+  Timer? _cooldownTimer;
 
   @override
   void initState() {
@@ -791,6 +955,8 @@ class _LoginDialogState extends State<LoginDialog> {
     _emailController.dispose();
     _verificationController.dispose();
     _confirmPasswordController.dispose();
+    _inviteController.dispose();
+    _cooldownTimer?.cancel();
     super.dispose();
   }
 
@@ -803,6 +969,7 @@ class _LoginDialogState extends State<LoginDialog> {
     setState(() {
       _busy = true;
       _error = null;
+      _notice = null;
     });
 
     final action = widget.loginAction ?? AuthService.instance.login;
@@ -830,23 +997,13 @@ class _LoginDialogState extends State<LoginDialog> {
     setState(() {
       _busy = true;
       _error = null;
+      _notice = null;
     });
-    final service = AuthService.instance;
-    final result = _mode == _AccountMode.register
-        ? await service.register(
-            serverUrl: _serverController.text,
-            username: _accountController.text,
-            email: _emailController.text,
-            password: _passwordController.text,
-            verificationCode: _verificationController.text,
-          )
-        : await service.confirmPasswordReset(
-            serverUrl: _serverController.text,
-            username: _accountController.text,
-            email: _emailController.text,
-            verificationCode: _verificationController.text,
-            password: _passwordController.text,
-          );
+    final result = await _runAccountAction(
+      _mode == _AccountMode.register
+          ? AccountActionKind.register
+          : AccountActionKind.resetPassword,
+    );
     if (!mounted) return;
     if (!result.success) {
       setState(() {
@@ -857,20 +1014,19 @@ class _LoginDialogState extends State<LoginDialog> {
     }
     setState(() {
       _busy = false;
-      _error = _mode == _AccountMode.register
-          ? '注册申请已提交，请返回登录'
+      _notice = _mode == _AccountMode.register
+          ? (result.status == 'active' ? '注册成功，请使用新账号登录' : '注册申请已提交，请等待审核后登录')
           : '密码已重置，请使用新密码登录';
       _mode = _AccountMode.login;
       _passwordController.clear();
       _verificationController.clear();
+      _confirmPasswordController.clear();
     });
   }
 
   bool _validateAccountFields() {
     final errors = <String, String>{};
-    if (_serverController.text.trim().isEmpty) errors['server'] = '请输入服务器地址';
-    if (_accountController.text.trim().isEmpty) errors['account'] = '请输入用户名';
-    if (_emailController.text.trim().isEmpty) errors['email'] = '请输入邮箱';
+    _addIdentityErrors(errors);
     if (_passwordController.text.length < 6) errors['password'] = '密码至少 6 位';
     if (_verificationController.text.trim().length != 8) {
       errors['verification'] = '请输入 8 位验证码';
@@ -888,11 +1044,9 @@ class _LoginDialogState extends State<LoginDialog> {
   }
 
   Future<void> _sendCode() async {
-    if (_sendingCode) return;
+    if (_sendingCode || _codeCooldown > 0) return;
     final errors = <String, String>{};
-    if (_serverController.text.trim().isEmpty) errors['server'] = '请输入服务器地址';
-    if (_accountController.text.trim().isEmpty) errors['account'] = '请输入用户名';
-    if (_emailController.text.trim().isEmpty) errors['email'] = '请输入邮箱';
+    _addIdentityErrors(errors);
     if (errors.isNotEmpty) {
       setState(() {
         _fieldErrors
@@ -904,23 +1058,104 @@ class _LoginDialogState extends State<LoginDialog> {
     setState(() {
       _sendingCode = true;
       _error = null;
+      _notice = null;
     });
-    final result = _mode == _AccountMode.register
-        ? await AuthService.instance.requestRegistrationCode(
-            serverUrl: _serverController.text,
-            username: _accountController.text,
-            email: _emailController.text,
-          )
-        : await AuthService.instance.requestPasswordReset(
-            serverUrl: _serverController.text,
-            username: _accountController.text,
-            email: _emailController.text,
-          );
+    final result = await _runAccountAction(
+      _mode == _AccountMode.register
+          ? AccountActionKind.registrationCode
+          : AccountActionKind.resetCode,
+    );
     if (!mounted) return;
-    setState(() {
-      _sendingCode = false;
-      _error = result.success ? '验证码已发送，请检查邮箱' : result.message;
+    if (result.success) {
+      _startCodeCooldown();
+      setState(() {
+        _sendingCode = false;
+        _notice = '验证码已发送，请检查邮箱，10 分钟内有效';
+      });
+    } else {
+      setState(() {
+        _sendingCode = false;
+        _error = result.message ?? '验证码发送失败，请稍后重试';
+      });
+    }
+  }
+
+  Future<LoginResult> _runAccountAction(AccountActionKind kind) {
+    final action = widget.accountAction;
+    if (action != null) {
+      return action(
+        kind: kind,
+        serverUrl: _serverController.text,
+        username: _accountController.text,
+        email: _emailController.text,
+        password: _passwordController.text,
+        verificationCode: _verificationController.text,
+        inviteCode: _inviteController.text,
+      );
+    }
+    final service = AuthService.instance;
+    return switch (kind) {
+      AccountActionKind.registrationCode => service.requestRegistrationCode(
+        serverUrl: _serverController.text,
+        username: _accountController.text,
+        email: _emailController.text,
+      ),
+      AccountActionKind.register => service.register(
+        serverUrl: _serverController.text,
+        username: _accountController.text,
+        email: _emailController.text,
+        password: _passwordController.text,
+        verificationCode: _verificationController.text,
+        inviteCode: _inviteController.text,
+      ),
+      AccountActionKind.resetCode => service.requestPasswordReset(
+        serverUrl: _serverController.text,
+        username: _accountController.text,
+        email: _emailController.text,
+      ),
+      AccountActionKind.resetPassword => service.confirmPasswordReset(
+        serverUrl: _serverController.text,
+        username: _accountController.text,
+        email: _emailController.text,
+        verificationCode: _verificationController.text,
+        password: _passwordController.text,
+      ),
+    };
+  }
+
+  void _startCodeCooldown() {
+    _cooldownTimer?.cancel();
+    setState(() => _codeCooldown = 60);
+    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_codeCooldown <= 1) {
+        timer.cancel();
+        setState(() => _codeCooldown = 0);
+      } else {
+        setState(() => _codeCooldown--);
+      }
     });
+  }
+
+  void _addIdentityErrors(Map<String, String> errors) {
+    final server = _serverController.text.trim();
+    final username = _accountController.text.trim();
+    final email = _emailController.text.trim();
+    if (server.isEmpty) errors['server'] = '请输入服务器地址';
+    if (username.isEmpty) {
+      errors['account'] = '请输入用户名';
+    } else if (!RegExp(r'^[A-Za-z0-9_\u4e00-\u9fff]{1,32}$')
+        .hasMatch(username)) {
+      errors['account'] = '用户名需为 1-32 位字母、数字、下划线或中文';
+    }
+    if (email.isEmpty) {
+      errors['email'] = '请输入邮箱';
+    } else if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
+      errors['email'] = '请输入有效的邮箱地址';
+    }
   }
 
   bool _validateRequiredFields() {
@@ -977,7 +1212,12 @@ class _LoginDialogState extends State<LoginDialog> {
     setState(() {
       _mode = register ? _AccountMode.register : _AccountMode.recover;
       _error = null;
+      _notice = null;
       _fieldErrors.clear();
+      _passwordController.clear();
+      _verificationController.clear();
+      _confirmPasswordController.clear();
+      _inviteController.clear();
     });
   }
 
@@ -985,7 +1225,12 @@ class _LoginDialogState extends State<LoginDialog> {
     setState(() {
       _mode = _AccountMode.login;
       _error = null;
+      _notice = null;
       _fieldErrors.clear();
+      _passwordController.clear();
+      _verificationController.clear();
+      _confirmPasswordController.clear();
+      _inviteController.clear();
     });
   }
 
@@ -1019,8 +1264,8 @@ class _LoginDialogState extends State<LoginDialog> {
                               _mode == _AccountMode.login
                                   ? '登录星辰'
                                   : _mode == _AccountMode.register
-                                      ? '注册星辰账号'
-                                      : '找回密码',
+                                  ? '注册星辰账号'
+                                  : '找回密码',
                               style: textTheme.headlineSmall?.copyWith(
                                 fontWeight: FontWeight.w700,
                               ),
@@ -1062,80 +1307,80 @@ class _LoginDialogState extends State<LoginDialog> {
                   ),
                   const SizedBox(height: 16),
                   if (_mode == _AccountMode.login) ...[
-                  TextFormField(
-                    key: const ValueKey('account-field'),
-                    controller: _accountController,
-                    textInputAction: TextInputAction.next,
-                    autofillHints: const [AutofillHints.username],
-                    onChanged: (_) => _clearFieldError('account'),
-                    decoration: _fieldDecoration(
-                      errorColor: colors.error,
-                      key: 'account',
-                      label: '账号或邮箱',
-                      hint: '输入账号或邮箱',
-                      prefixIcon: const Icon(Icons.person_outline),
+                    TextFormField(
+                      key: const ValueKey('account-field'),
+                      controller: _accountController,
+                      textInputAction: TextInputAction.next,
+                      autofillHints: const [AutofillHints.username],
+                      onChanged: (_) => _clearFieldError('account'),
+                      decoration: _fieldDecoration(
+                        errorColor: colors.error,
+                        key: 'account',
+                        label: '账号或邮箱',
+                        hint: '输入账号或邮箱',
+                        prefixIcon: const Icon(Icons.person_outline),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    key: const ValueKey('password-field'),
-                    controller: _passwordController,
-                    obscureText: _obscurePassword,
-                    textInputAction: TextInputAction.next,
-                    autofillHints: const [AutofillHints.password],
-                    onChanged: (_) => _clearFieldError('password'),
-                    decoration: _fieldDecoration(
-                      errorColor: colors.error,
-                      key: 'password',
-                      label: '密码',
-                      hint: '输入密码',
-                      prefixIcon: const Icon(Icons.lock_outline),
-                      suffixIcon: IconButton(
-                        tooltip: _obscurePassword ? '显示密码' : '隐藏密码',
-                        onPressed: () => setState(
-                          () => _obscurePassword = !_obscurePassword,
-                        ),
-                        icon: Icon(
-                          _obscurePassword
-                              ? Icons.visibility_outlined
-                              : Icons.visibility_off_outlined,
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      key: const ValueKey('password-field'),
+                      controller: _passwordController,
+                      obscureText: _obscurePassword,
+                      textInputAction: TextInputAction.next,
+                      autofillHints: const [AutofillHints.password],
+                      onChanged: (_) => _clearFieldError('password'),
+                      decoration: _fieldDecoration(
+                        errorColor: colors.error,
+                        key: 'password',
+                        label: '密码',
+                        hint: '输入密码',
+                        prefixIcon: const Icon(Icons.lock_outline),
+                        suffixIcon: IconButton(
+                          tooltip: _obscurePassword ? '显示密码' : '隐藏密码',
+                          onPressed: () => setState(
+                            () => _obscurePassword = !_obscurePassword,
+                          ),
+                          icon: Icon(
+                            _obscurePassword
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    key: const ValueKey('room-field'),
-                    controller: _roomController,
-                    textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(
-                      labelText: '房间号（可选）',
-                      hintText: '登录后进入指定房间',
-                      prefixIcon: Icon(Icons.meeting_room_outlined),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      key: const ValueKey('room-field'),
+                      controller: _roomController,
+                      textInputAction: TextInputAction.next,
+                      decoration: const InputDecoration(
+                        labelText: '房间号（可选）',
+                        hintText: '登录后进入指定房间',
+                        prefixIcon: Icon(Icons.meeting_room_outlined),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-                  TextFormField(
-                    key: const ValueKey('room-password-field'),
-                    controller: _roomPasswordController,
-                    obscureText: true,
-                    textInputAction: TextInputAction.done,
-                    decoration: const InputDecoration(
-                      labelText: '房间密码（可选）',
-                      hintText: '私密房间需要填写',
-                      prefixIcon: Icon(Icons.key_outlined),
+                    const SizedBox(height: 16),
+                    TextFormField(
+                      key: const ValueKey('room-password-field'),
+                      controller: _roomPasswordController,
+                      obscureText: true,
+                      textInputAction: TextInputAction.done,
+                      decoration: const InputDecoration(
+                        labelText: '房间密码（可选）',
+                        hintText: '私密房间需要填写',
+                        prefixIcon: Icon(Icons.key_outlined),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  CheckboxListTile(
-                    value: _rememberAccount,
-                    onChanged: (value) =>
-                        setState(() => _rememberAccount = value ?? false),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    title: const Text('记住账号'),
-                  ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      value: _rememberAccount,
+                      onChanged: (value) =>
+                          setState(() => _rememberAccount = value ?? false),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: const Text('记住账号'),
+                    ),
                   ] else ...[
                     TextFormField(
                       key: const ValueKey('account-action-username-field'),
@@ -1196,6 +1441,17 @@ class _LoginDialogState extends State<LoginDialog> {
                           prefixIcon: const Icon(Icons.lock_reset_outlined),
                         ),
                       ),
+                      const SizedBox(height: 16),
+                      TextFormField(
+                        key: const ValueKey('invite-code-field'),
+                        controller: _inviteController,
+                        textInputAction: TextInputAction.next,
+                        decoration: const InputDecoration(
+                          labelText: '注册邀请码（可选）',
+                          hintText: '有邀请码时可直接激活账号',
+                          prefixIcon: Icon(Icons.confirmation_number_outlined),
+                        ),
+                      ),
                     ],
                     const SizedBox(height: 16),
                     Row(
@@ -1218,14 +1474,22 @@ class _LoginDialogState extends State<LoginDialog> {
                         ),
                         const SizedBox(width: 8),
                         OutlinedButton(
-                          onPressed: _sendingCode ? null : _sendCode,
+                          onPressed: _sendingCode || _codeCooldown > 0
+                              ? null
+                              : _sendCode,
                           child: _sendingCode
                               ? const SizedBox(
                                   width: 18,
                                   height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
                                 )
-                              : const Text('发送验证码'),
+                              : Text(
+                                  _codeCooldown > 0
+                                      ? '重新发送（${_codeCooldown}s）'
+                                      : '发送验证码',
+                                ),
                         ),
                       ],
                     ),
@@ -1235,6 +1499,16 @@ class _LoginDialogState extends State<LoginDialog> {
                     Text(
                       _error!,
                       style: TextStyle(color: colors.error, fontSize: 13),
+                    ),
+                  ],
+                  if (_notice != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _notice!,
+                      style: TextStyle(
+                        color: Colors.green.shade700,
+                        fontSize: 13,
+                      ),
                     ),
                   ],
                   const SizedBox(height: 8),
@@ -1248,11 +1522,13 @@ class _LoginDialogState extends State<LoginDialog> {
                               height: 20,
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
-                          : Text(_mode == _AccountMode.login
-                              ? '登录'
-                              : _mode == _AccountMode.register
+                          : Text(
+                              _mode == _AccountMode.login
+                                  ? '登录'
+                                  : _mode == _AccountMode.register
                                   ? '提交注册'
-                                  : '重置密码'),
+                                  : '重置密码',
+                            ),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -1260,19 +1536,19 @@ class _LoginDialogState extends State<LoginDialog> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                      TextButton(
-                        onPressed: _busy
-                            ? null
-                            : () => _showAccountHelp(register: false),
-                        child: const Text('找回密码'),
-                      ),
-                      Text(' · ', style: TextStyle(color: colors.outline)),
-                      TextButton(
-                        onPressed: _busy
-                            ? null
-                            : () => _showAccountHelp(register: true),
-                        child: const Text('注册账号'),
-                      ),
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _showAccountHelp(register: false),
+                          child: const Text('找回密码'),
+                        ),
+                        Text(' · ', style: TextStyle(color: colors.outline)),
+                        TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => _showAccountHelp(register: true),
+                          child: const Text('注册账号'),
+                        ),
                       ],
                     )
                   else
