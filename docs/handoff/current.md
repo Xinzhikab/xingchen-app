@@ -1,5 +1,10 @@
-# 房间独立片源与片库（正式版开发进行中）
+# 房间独立片源与片库（正式版待验收）
 - 正式版目标及范围：沿用本卡，默认关闭体验数据，统一包名与示例开关。验收覆盖未入房引导、房间搜索、直播分流及切房隔离。
+- 正式版交付与证据：7516003 在 client/ 运行 flutter analyze --no-pub 通过。flutter test --no-pub 默认 32 项通过、2 项预览专属跳过，追加 --dart-define=XINGCHEN_SOURCE_PREVIEW=true 后 33 项通过、1 项正式专属跳过。测试使用房间数据夹具和本地 Socket.IO。
+- 构建：Gradle release 变体 applicationId 分别核对为 top.syncwe.xingchen 和 top.syncwe.xingchen.preview。今后预览构建使用 --dart-define=XINGCHEN_SOURCE_PREVIEW=true，历史记录中的单独环境变量已停用。本轮未生成或发布 APK。
+- 风险及下一步：ADB 无设备。待构建候选包、检查 Manifest、真机登录并验证有权限房间的 Kazumi 搜索及直播列表。网盘配对、选片和播放未接入。
+
+## 已发布的隔离预览版
 - 目标：把交互稿落到 client/，交付可安装的隔离预览 APK，覆盖多房间片源和片库、身份视角、导入核对及搜索。
 - 背景：交互稿 [房间独立片源与片库](kettu://artifact/art_01MANW5YWACGYKT3240PR64ZZZ) 已完成。
 - 范围：仅改 Flutter 客户端、对应测试和预览包。示例数据按房间及房主/成员身份隔离。
