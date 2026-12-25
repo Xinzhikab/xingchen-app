@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[统一片源列表与片库搜索任务卡](docs/handoff/current.md)
+[房间独立片源与片库设计](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`

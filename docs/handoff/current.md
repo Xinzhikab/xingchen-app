@@ -1,3 +1,7 @@
+# 房间独立片源与片库设计（待验收）
+- 交互稿 [房间独立片源与片库](kettu://artifact/art_01MANW5YWACGYKT3240PR64ZZZ) 已完成。每个房间独立维护网盘、网络、直播、片库、观看进度和待确认导入。
+- 测试预览覆盖 CX1219 导入确认、XY0628 空房间、NEW520 添加网盘、同一作品多版本合并、房主与成员视角。设计稿使用示例数据，未修改客户端或服务端。
+
 # 片源选取与片库搜索（待验收）
 - 统一片源列表沿用本卡，右上角添加网盘、网络或直播。验收覆盖返回列表、启停和跨页联动，保持示例与房间隔离。
 - 7eddc50 在 client 下执行 flutter analyze --no-pub 和 flutter test --no-pub -r expanded，通过全部 30 项。Flutter 截图验证列表、添加菜单和直播示例；本机示例不改变真实房间权限。已发布 [preview.2](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-preview-20261225-v1.0.23-preview.2)，正式 Latest 保持 v1.0.22。
