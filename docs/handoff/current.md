@@ -1,4 +1,12 @@
-# RC3 后续开发（进行中）
+# RC3 后续开发（RC5 待真机验收）
+
+## 2026-12-25 RC4 测试包交付
+
+- 工作流结束后按用户要求继续打包，沿用用户自行真机验收的候选包流程。仅从 client/ 提交 7e0fa8c 构建，未开启预览。静态分析通过，默认 50 通过 2 跳过，预览 51 通过 1 跳过。package_info_plus 提示未来 Kotlin 兼容性警告。
+- [GitHub 预发布 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-rc-20261225-v1.0.23-rc.4/xingchen-v1.0.23-rc.4.apk) 与 ~/Downloads/xingchen-v1.0.23-rc.4.apk 逐字节一致，56,321,968 字节，SHA-256 e2f32007a8312bd69a125546aa55ff1566851e555caf94c52d830c71b5718be2。正式 Latest 保持 v1.0.22。
+- aapt 核实 top.syncwe.xingchen、1.0.23-rc.4+27、INTERNET、三种 ABI。apksigner 核实与 RC3 同证书。ADB 无设备，覆盖安装、网络登录、真实解码、双机同步与授权片源仍待实测。夸克设备超限继续暂缓。
+
+## 前期工作流记录
 
 唯一负责人为本任务 Kettu 主 Agent。目标是在 client/ 交付可实际观看的房间和独立个人页。当前按 A–F 实施。
 
@@ -18,7 +26,7 @@
 - 2026-12-25 复核 PATH 中 Flutter 和 adb 均可执行。`adb devices -l` 只有表头，没有连接设备，因此 Android 实机验收当前因无设备而阻塞。未以模拟结果代替。
 - 伪播放器测试覆盖续播开关、暂停、seek、屏幕尺寸切换、切集与资源释放。双连接本地合成素材验证 9 对同步快照服务端位置差 0 秒，重连样本 48.7 ms。这些没有验证 Android 解码和两设备画面偏差。
 - 附件隔离协议测试 17 项通过，providers_test.dart 2 项通过。真实外部上游、挂载、直播待验。
-- adb 未发现设备。没有 APK、生产服务、推送或 Release 操作。
+- 工作流软件阶段 adb 未发现设备。当时没有 APK、生产服务、推送或 Release 操作。
 - 本步提交 411b166、ab65388、b6b5cb3、64d17aa、5d5b411。模块证据和风险见下。
 
 ## 模块完成度与复审点
@@ -30,7 +38,7 @@
 - E 复用 TMDB enrich/artwork API。当前没有房间匹配纠正写入接口。迅雷、UC 走已有 OpenList 挂载，未证实独立 OAuth 或真实授权。
 - F Kazumi Plus 自身不提供播放地址。Kazumi/TVBox 需要已启用规则且授权搜索。IPTV 需要可发现的公开许可 provider。没有上游时不会出现伪播放源。
 - 审查请重点核验播放器自动播时的客户端本地播放命令、后端推进方式、长时间同步以及实际 Android 网络响应与格式。
-- 后续真机验收安排为取得 Android 设备后安装候选包，验证登录/切账号/强停重启、已授权片库导入、实际首帧、暂停、seek、横竖屏、切集和断网恢复。当前没有设备或本轮构建 APK，尚未执行。
+- 后续真机验收安排为取得 Android 设备后安装候选包，验证登录/切账号/强停重启、已授权片库导入、实际首帧、暂停、seek、横竖屏、切集和断网恢复。工作流软件阶段无设备，尚未执行。
 - 外部 provider 验收安排在隔离非生产服务与有授权的挂载上逐项核验 OpenList browse/import/resolve，再以真实已启用规则验证 Kazumi/TVBox 搜索、分集和解析，并核验后端可发现的许可 IPTV provider。缺 capability、许可或授权时记录 provider 和具体响应，不绕过授权、不计通过。
 - 双设备验收安排使用两台已登录 Android 客户端和隔离房间，分别验证房主/成员权限、进度、倍速、换集、断网恢复和切房无串播，记录同时间戳位置差和恢复耗时。当前只有合成账号的双 Socket 协议证据。
 - 以上真机、provider 上游和双设备事项等待测试设备、隔离服务端点及外部授权，均保持待验，不接触生产房间。
@@ -58,6 +66,28 @@
 - 本步静态核对 client/lib、依赖、测试目录及主树 .t3-runs/server-source-20261223/src 附件。附件不能证明部署版本。协议差异先在临时副本、临时数据、本地 Socket.IO 与模拟上游验证，必要补丁与测试放 server-patches 独立目录，不部署。
 - 在 client/ 把 ~/flutter/bin 和 ~/android-sdk/platform-tools 加入 PATH，执行 flutter pub get、flutter analyze、flutter test -r expanded 和 flutter test -r expanded --dart-define=XINGCHEN_SOURCE_PREVIEW=true。扩展 test 下 mobile_room_test、session_restore_test、room_drive_test、source_picker_test，新增播放器及双连接测试。检查 320/360 宽点击、键盘、滚动、返回和旋转。用 adb devices 核实设备条件，区分模拟、实际解码、真机网络和双设备证据。
 - 每批审查差异和隔离边界、修复复测，同卡回填模块完成度、命令、结果、提交、阻塞与下一步，完成时同步 PROJECT.md。当前仅分析，无新 APK 或功能实测。
+
+## 历史候选包记录（RC2、RC3）
+
+## 2026-12-25 RC3 测试包交付
+- 主会话在 feature/source-picker 的 75a82ca 构建，目标为片库布局和片源本地缓存验收。仅构建 client/，不更改服务器和夸克授权。flutter analyze --no-pub 通过，flutter test --no-pub -r expanded 通过 41 项，2 项预览专属跳过。flutter build apk --release --no-pub --build-name=1.0.23-rc.3 --build-number=26。
+- aapt 核实 top.syncwe.xingchen、版本码 26、INTERNET 和三种 ABI，apksigner 核验签名证书与 RC2 一致。[GitHub 预发布 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-rc-20261225-v1.0.23-rc.3/xingchen-v1.0.23-rc.3.apk) 回下载与 ~/Downloads/xingchen-v1.0.23-rc.3.apk 逐字节相同，共 54,085,096 字节。SHA-256 b3353a84893ea3e583ea82d1b0d20099daa7dc950aca565e1fe05c2ba5c8ec44。正式 Latest 保持 v1.0.22。
+- ADB 无设备，待真机覆盖安装、网络登录、片库与重启缓存验收。已有绑定首次可从房号菜单刷新。下一版正式包版本码需高于 26。
+
+## 2026-12-25 片库布局与片源缓存（RC2 后，待真机验收）
+- 目标与背景：用户反馈真实房间片库只有文件列表，片源反复刷新。主会话沿用 feature/source-picker 同卡，限 client/ 及测试，不改服务器扫描、夸克授权或播放。
+- 交付及验收：75a82ca 共用 preview.3 分类、收藏、排序、继续观看和网格。真实作品使用房间快照与可用的 library 接口，缺图使用内置底图。片源列表本机持久缓存按服务器、账号、房间和角色区分。进入不请求，房号菜单手动刷新，失败保留缓存，返回上级用内存目录，取消加载条。
+- 证据：client/ 下 flutter analyze --no-pub 无问题，flutter test --no-pub -r expanded 通过 41 项，追加 --dart-define=XINGCHEN_SOURCE_PREVIEW=true 通过 42 项。Flutter 360 宽测试数据渲染已核对。ADB 无设备，未打包；下一步真机核对海报、历史、收藏和重启后缓存。外部新增绑定需手动刷新。夸克额度问题仍在。
+
+## 2026-12-25 RC2 候选包交付
+- 主会话沿用 feature/source-picker 的 6d11d99，按用户要求交付片源布局测试包。仅构建 client/，不改线上服务及授权逻辑。flutter analyze --no-pub 和 flutter test --no-pub -r expanded 通过，39 项通过，2 项预览专属跳过。flutter build apk --release --no-pub --build-name=1.0.23-rc.2 --build-number=25。
+- aapt 核实 top.syncwe.xingchen、版本码 25、INTERNET 及三种 ABI，apksigner 验签与 RC1 相同。[GitHub 预发布 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-rc-20261225-v1.0.23-rc.2/xingchen-v1.0.23-rc.2.apk) 回下载与 ~/Downloads/xingchen-v1.0.23-rc.2.apk 逐字节一致，共 53,708,096 字节。SHA-256 a601b50cb5400cb4e8a82441275c584d82f4a893538a9e1ab63d9c0844548c7e。正式 Latest 仍为 v1.0.22。
+- ADB 无设备，待真机覆盖安装、网络登录、片源列表及菜单验收。下一版正式包使用高于 25 的版本码。
+
+## 2026-12-25 片源页按 1.0.23-preview.3 整理（待真机验收）
+- 目标与背景：正式房间的两层工具栏、配置项和列表与用户选定的预览不一致。主会话沿用 feature/source-picker 和本卡。仅调整 client/ 片源界面及测试，不改授权协议、不接迅雷、不发布。
+- 交付及验收：6d11d99 共用预览的列表、图标、状态及房号按钮。加号进入网盘、网络、直播，网盘选择夸克后绑定。房号菜单管理刷新、扫描及房主 TMDB 设置。网盘详情可调整扫描。网络与直播按已有能力跳转，未开放时禁用。
+- 证据：client/ 下 flutter analyze --no-pub 通过，flutter test --no-pub -r expanded 正式模式 39 项通过，追加 --dart-define=XINGCHEN_SOURCE_PREVIEW=true 后 40 项通过。检查 320 宽窄屏和 360 宽 Flutter 测试数据截图。风险及下一步：无 ADB 设备，待后续候选包真机验收，夸克设备限制仍存在。
 
 # 房间独立片源与片库（v1.0.23-rc.1 待真机验收）
 - 本轮目标：主会话沿用 feature/source-picker，接入 room-drive 的夸克扫码、合规目录浏览、选片导入和版本确认。验收覆盖权限、失效引用和重连隔离。仅改 client/，不操作线上服务。

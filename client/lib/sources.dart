@@ -902,28 +902,35 @@ class _SourceTabState extends State<SourceTab> {
 
   Widget filters() => Padding(
     padding: const EdgeInsets.symmetric(vertical: 12),
-    child: Wrap(
-      spacing: 5,
-      runSpacing: 4,
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         for (final (i, t) in categories.indexed)
-          Material(
-            color: i == category ? blue : Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(14),
-              onTap: () => setState(() => category = i),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 9,
-                ),
-                child: Text(
-                  t,
-                  style: TextStyle(
-                    color: i == category ? Colors.white : muted,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.only(
+                right: i == categories.length - 1 ? 0 : 5,
+              ),
+              child: Material(
+                color: i == category ? blue : Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => setState(() => category = i),
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 9),
+                      child: Text(
+                        t,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: i == category ? Colors.white : muted,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -961,17 +968,9 @@ class _SourceTabState extends State<SourceTab> {
         children: [
           if (f.sample != null)
             Image.asset(f.sample!.image, fit: BoxFit.cover)
-          else if (f.work != null && slots is List && slots.contains(slot))
-            Artwork(
-              key: ValueKey((f.work, slot)),
-              room: widget.room!,
-              work: f.work!,
-              slot: slot,
-              fallback: fallback,
-            )
-          else if (url == null)
-            fallback
-          else
+          // Prefer the resolved poster URL. The metadata image endpoint is
+          // only a fallback for works that have no direct artwork URL.
+          else if (url != null)
             Image.network(
               url,
               fit: BoxFit.cover,
@@ -979,7 +978,17 @@ class _SourceTabState extends State<SourceTab> {
               frameBuilder: (_, child, frame, _) =>
                   frame == null ? fallback : child,
               errorBuilder: (_, _, _) => fallback,
-            ),
+            )
+          else if (f.work != null)
+            Artwork(
+              key: ValueKey((f.work, slot)),
+              room: widget.room!,
+              work: f.work!,
+              slot: slot,
+              fallback: fallback,
+            )
+          else
+            fallback,
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(
