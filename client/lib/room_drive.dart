@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
 import 'source_list.dart';
+import 'drive_cache.dart';
 
 typedef DriveData = Map<String, dynamic>;
 typedef DriveRequest = Future<DriveData> Function(DriveData fields);
@@ -18,6 +19,7 @@ class RoomDrive extends StatefulWidget {
     required this.request,
     required this.owner,
     required this.roomId,
+    this.cacheScope,
     this.otherSources = const [],
     this.network = false,
     this.openLive,
@@ -26,6 +28,7 @@ class RoomDrive extends StatefulWidget {
   final DriveRequest request;
   final bool owner;
   final String roomId;
+  final String? cacheScope;
   final List<Widget> otherSources;
   final bool network;
   final VoidCallback? openLive;
@@ -46,10 +49,26 @@ class _RoomDriveState extends State<RoomDrive> {
   final path = <DriveData>[];
   DriveData? drive, selected;
   int page = 1, versions = 0;
+  final parents = <(List<DriveData>, int, bool)>[];
+  DriveCache? cache;
+  bool hasSnapshot = false;
   @override
   void initState() {
     super.initState();
-    load();
+    final scope = widget.cacheScope;
+    if (scope != null) {
+      cache = DriveCache(scope, widget.roomId, widget.owner);
+      final previous = cache!.read();
+      if (previous != null) {
+        drives = previous;
+        hasSnapshot = true;
+      }
+    }
+  }
+
+  void remember() {
+    hasSnapshot = true;
+    if (cache != null) unawaited(cache!.write(drives));
   }
 
   void releasePairing() {
@@ -118,19 +137,25 @@ class _RoomDriveState extends State<RoomDrive> {
     }
   }
 
-  void load() {
+  void showList() {
+    if (busy) return;
     releasePairing();
     keyInput.clear();
-    path.clear();
-    entries = [];
-    drive = null;
-    selected = null;
-    step = _Step.list;
-    drives = [];
-    run({'action': 'list'}, (r) {
-      drives = (r['drives'] as List).whereType<DriveData>().toList();
+    setState(() {
+      parents.clear();
+      path.clear();
+      entries = [];
+      drive = null;
+      selected = null;
+      error = null;
+      step = _Step.list;
     });
   }
+
+  void refresh() => run({'action': 'list'}, (r) {
+    drives = DriveCache.parse(r['drives']);
+    remember();
+  });
 
   void start() => run({'action': 'start'}, (r) {
     flow = r['flow'] as String;
@@ -166,13 +191,20 @@ class _RoomDriveState extends State<RoomDrive> {
       return;
     }
     run({'action': 'save', 'flow': flow, 'folder': folder, 'name': label}, (r) {
-      if (r['saved'] != true) throw const FormatException();
+      if (r['saved'] != true || r['drive'] is! String) {
+        throw const FormatException();
+      }
+      drives.removeWhere((d) => d['drive'] == r['drive']);
+      drives.add({
+        'name': label,
+        'drive': r['drive'],
+        'canBrowse': true,
+        'scanEveryHours': 6,
+      });
+      remember();
       flow = null;
       releasePairing();
       step = _Step.list;
-      scheduleMicrotask(() {
-        if (mounted) load();
-      });
     });
   }
 
@@ -191,6 +223,7 @@ class _RoomDriveState extends State<RoomDrive> {
               v['name'] is String &&
               v['directory'] is bool,
         );
+        if (next.length > path.length) parents.add((entries, page, more));
         entries = [if (number > 1) ...entries, ...batch];
         page = number;
         more = r['more'] == true;
@@ -231,10 +264,17 @@ class _RoomDriveState extends State<RoomDrive> {
       return;
     }
     if (step == _Step.browse && path.isNotEmpty) {
-      browse(drive!, path.sublist(0, path.length - 1));
+      setState(() {
+        path.removeLast();
+        final parent = parents.removeLast();
+        entries = parent.$1;
+        page = parent.$2;
+        more = parent.$3;
+        error = null;
+      });
       return;
     }
-    load();
+    showList();
   }
 
   Widget button(String label, VoidCallback action) => Padding(
@@ -250,8 +290,8 @@ class _RoomDriveState extends State<RoomDrive> {
     leading: Icon(icon),
     title: Text(title),
     subtitle: Text(subtitle),
-    enabled: !busy && onTap != null,
-    onTap: busy ? null : onTap,
+    enabled: onTap != null,
+    onTap: onTap,
     trailing: onTap == null ? null : const Icon(Icons.chevron_right),
   );
 
@@ -356,7 +396,7 @@ class _RoomDriveState extends State<RoomDrive> {
       ],
     );
     if (!mounted || busy) return;
-    if (action == 'refresh') load();
+    if (action == 'refresh') refresh();
     if (action == 'metadata' && widget.owner) {
       run({'op': 'status'}, (r) {
         configured = r['configured'] == true;
@@ -371,6 +411,7 @@ class _RoomDriveState extends State<RoomDrive> {
           throw const FormatException();
         }
         d['scanEveryHours'] = r['scanEveryHours'];
+        remember();
       });
     }
   }
@@ -396,14 +437,10 @@ class _RoomDriveState extends State<RoomDrive> {
               ...widget.otherSources,
             ],
             widget.owner ? '房主管理' : '管理员',
-            emptyHint: error == null ? '点击右上角 ＋ 添加' : null,
-            loading: busy && drives.isEmpty,
+            emptyHint: error == null && hasSnapshot ? '点击右上角 ＋ 添加' : null,
           ),
-          if (error != null)
-            TextButton(
-              onPressed: busy ? null : load,
-              child: const Text('刷新片源'),
-            ),
+          if (error != null || !hasSnapshot && widget.otherSources.isEmpty)
+            TextButton(onPressed: refresh, child: const Text('刷新片源')),
         ];
       case _Step.metadata:
         return [
@@ -582,21 +619,25 @@ class _RoomDriveState extends State<RoomDrive> {
             if (step == _Step.list) ...[
               roomChip(
                 '房间 ${widget.roomId}',
-                onTap: busy ? null : () => settings(),
+                onTap: () {
+                  if (!busy) settings();
+                },
               ),
               const SizedBox(width: 6),
-              addSourceButton(busy ? null : addSource),
+              addSourceButton(() {
+                if (!busy) addSource();
+              }),
             ] else if (step == _Step.review ||
                 step == _Step.browse && path.isNotEmpty)
               IconButton(
                 tooltip: '返回片源列表',
-                onPressed: busy ? null : load,
+                onPressed: busy ? null : showList,
                 icon: const Icon(Icons.close),
               ),
           ],
         ),
         const SizedBox(height: 12),
-        if (busy) const LinearProgressIndicator(),
+
         if (error != null)
           Text(
             error!,

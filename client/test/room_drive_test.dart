@@ -1,3 +1,6 @@
+import 'package:xingchen/drive_cache.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -82,6 +85,8 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
+    await tap(t, '房间 CX1219');
+    await tap(t, '刷新片源');
     expect(find.text('当前房间 · 2 个片源'), findsOneWidget);
     expect(find.byType(SwitchListTile), findsNothing);
     expect(find.text('已绑定'), findsOneWidget);
@@ -241,7 +246,7 @@ void main() {
         ),
       ),
     );
-    expect(find.text('电影'), findsOneWidget);
+    expect(find.text('电影'), findsWidgets);
     await tap(t, '2 个版本');
     expect(find.text('首选'), findsOneWidget);
   });
@@ -287,5 +292,138 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('二维码已过期'), findsOneWidget);
     expect(find.text('已扫码，确认授权'), findsNothing);
+  });
+  testWidgets('只在手动刷新时请求，缓存隔离，失败保留列表，返回不请求', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    await DriveCache.prepare();
+    final calls = <String>[];
+    final waiting = Completer<DriveData>();
+    Future<DriveData> request(DriveData fields) async {
+      calls.add(fields['action']);
+      if (fields['action'] == 'driveBrowse') {
+        return {
+          'items': [
+            if (fields['folder'] == null)
+              {'ref': 'folder', 'directory': true, 'name': '影片目录'},
+          ],
+        };
+      }
+      if (calls.length == 1) return waiting.future;
+      throw const SourceFailure('BUSY');
+    }
+
+    Widget page(String scope) => MaterialApp(
+      home: Scaffold(
+        body: RoomDrive(
+          key: ValueKey(scope),
+          cacheScope: scope,
+          roomId: 'ABC',
+          owner: true,
+          request: request,
+          openLibrary: () {},
+        ),
+      ),
+    );
+    await t.pumpWidget(page('account1'));
+    await t.pumpAndSettle();
+    expect(calls, isEmpty);
+    await tap(t, '刷新片源');
+    expect(calls, ['list']);
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    waiting.complete({
+      'drives': [
+        {...binding, 'unused': 'not-persisted'},
+      ],
+    });
+    await t.pumpAndSettle();
+    expect(find.text('夸克网盘'), findsOneWidget);
+    expect(DriveCache('account1', 'ABC', true).read()!.single, binding);
+    expect(DriveCache('account1', 'DEF', true).read(), isNull);
+    expect(DriveCache('account1', 'ABC', false).read(), isNull);
+    await t.pumpWidget(page('account2'));
+    await t.pumpAndSettle();
+    expect(find.text('夸克网盘'), findsNothing);
+    await t.pumpWidget(page('account1'));
+    await t.pumpAndSettle();
+    expect(find.text('夸克网盘'), findsOneWidget);
+    expect(calls, ['list']);
+    await tap(t, '房间 ABC');
+    await tap(t, '刷新片源');
+    expect(find.text('夸克网盘'), findsOneWidget);
+    await tap(t, '夸克网盘');
+    await tap(t, '影片目录');
+    for (int i = 0; i < 2; i++) {
+      await t.tap(find.byTooltip('返回'));
+      await t.pumpAndSettle();
+    }
+    expect(calls, ['list', 'list', 'driveBrowse', 'driveBrowse']);
+    expect(find.text('夸克网盘'), findsOneWidget);
+  });
+  testWidgets('真实片库分类、观看记录、多集归并和收藏', (t) async {
+    t.view.physicalSize = const Size(360, 760);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final room = Room.parse({
+      'id': 'ROOM',
+      'playback': {'fileId': 'a', 'currentTime': 71, 'duration': 100},
+      'files': [
+        {
+          'id': 'a',
+          'title': '海上日出',
+          'year': 2024,
+          'genres': ['纪录片'],
+        },
+        {'id': 'b', 'title': '城市旅行', 'year': 2025, 'type': 'movie'},
+        {
+          'id': 'c',
+          'work': 'series',
+          'episodeId': 'ep1',
+          'episode': 1,
+          'workTitle': '湖边',
+          'title': '湖边 S01E01',
+        },
+        {
+          'id': 'd',
+          'work': 'series',
+          'episodeId': 'ep2',
+          'episode': 2,
+          'workTitle': '湖边',
+          'title': '湖边 S01E02',
+        },
+      ],
+    });
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SourceTab(
+            library: true,
+            preview: null,
+            room: room,
+            openLibrary: () {},
+            openSources: () {},
+            openRoom: () {},
+          ),
+        ),
+      ),
+    );
+    expect(find.text('继续观看'), findsOneWidget);
+    expect(find.text('已观看 1 分 11 秒'), findsOneWidget);
+    expect(find.text('2 集'), findsOneWidget);
+    expect(find.text('雪线之上'), findsNothing);
+    await tap(t, '按年份');
+    expect(
+      t.getTopLeft(find.text('城市旅行')).dx,
+      lessThan(t.getTopLeft(find.text('湖边')).dx),
+    );
+    await t.tap(find.text('剧集').first);
+    await t.pumpAndSettle();
+    expect(find.text('城市旅行'), findsNothing);
+    expect(find.text('湖边'), findsOneWidget);
+    await tap(t, '湖边');
+    await tap(t, '本机收藏');
+    await t.tap(find.byTooltip('我的收藏'));
+    await t.pumpAndSettle();
+    expect(find.text('湖边'), findsOneWidget);
+    expect(find.text('城市旅行'), findsNothing);
   });
 }

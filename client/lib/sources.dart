@@ -4,6 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
 import 'room.dart';
+import 'library_entry.dart';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'room_drive.dart';
 import 'source_list.dart';
 import 'media_preview.dart';
@@ -18,7 +22,7 @@ List<List<Map>> _movies(List<Map> files) {
   final groups = <Object, List<Map>>{};
   for (final f in files) {
     if (f['isLive'] == true) continue;
-    final id = f['episodeId'];
+    final id = f['work'] ?? f['episodeId'];
     final key = id is String && id.isNotEmpty ? id : Object();
     (groups[key] ??= []).add(f);
   }
@@ -107,6 +111,165 @@ class _SourceTabState extends State<SourceTab> {
     {'title': '葬送的芙莉莲', 'year': '2023'},
     {'title': '夏目友人帐', 'year': '2008'},
   ];
+  final metadata = <String, Map>{};
+  final saved = <String>{};
+  List<Map> history = [];
+  bool favoritesReady = false;
+  bool get hasCatalog {
+    final caps = widget.room?.data['capabilities'];
+    return caps is Map && caps['libraryActivity'] == true;
+  }
+
+  String? get localKey {
+    final scope = auth.cacheScope(widget.room!);
+    return scope == null ? null : 'library.local.$scope';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.library && widget.room != null) {
+      readLibrary();
+    }
+  }
+
+  Future<void> readLibrary() async {
+    final current = widget.room!;
+    final key = localKey;
+    if (key != null) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        if (!mounted) return;
+        setState(() => saved.addAll(prefs.getStringList(key) ?? []));
+      } catch (_) {
+        /* Catalog access does not depend on local storage. */
+      }
+    }
+    if (!hasCatalog ||
+        !mounted ||
+        !_files(current).any((f) => f['work'] is String)) {
+      return;
+    }
+    Future<void> read(String op) async {
+      final cursors = <String>{};
+      String? after;
+      try {
+        do {
+          final result = await auth.libraryRequest(current, {
+            'op': op,
+            if (op == 'history') 'scope': 'personal',
+            'after': ?after,
+          });
+          if (!mounted) return;
+          final items = (result['items'] as List).whereType<Map>();
+          setState(() {
+            if (op == 'search') {
+              for (final m in items) {
+                if (m['uid'] is String) metadata[m['uid']] = m;
+              }
+            } else if (op == 'favorites') {
+              saved.addAll(items.map((m) => m['work']).whereType<String>());
+            } else {
+              history = items.toList();
+            }
+          });
+          after = result['next'] as String?;
+        } while (op != 'history' && after != null && cursors.add(after));
+        if (op == 'favorites' && mounted) setState(() => favoritesReady = true);
+      } catch (_) {
+        // The room snapshot remains available when enrichment is offline.
+      }
+    }
+
+    await Future.wait([read('search'), read('favorites'), read('history')]);
+  }
+
+  Future<void> toggleSaved(LibraryEntry item) async {
+    final enabled = !saved.contains(item.key);
+    try {
+      if (hasCatalog && item.work != null) {
+        final response = await auth.libraryRequest(widget.room!, {
+          'op': 'favorite',
+          'work': item.work,
+          'enabled': enabled,
+        });
+        if (response['favorite'] != enabled) throw const FormatException();
+      } else {
+        final key = localKey;
+        if (key != null) {
+          final prefs = await SharedPreferences.getInstance();
+          final keys = (prefs.getStringList(key) ?? []).toSet();
+          if (enabled) {
+            keys.add(item.key);
+          } else {
+            keys.remove(item.key);
+          }
+          if (!await prefs.setStringList(key, keys.toList())) {
+            throw StateError('保存失败');
+          }
+        }
+      }
+      if (mounted) {
+        setState(() {
+          if (enabled) {
+            saved.add(item.key);
+          } else {
+            saved.remove(item.key);
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('收藏未更新，请稍后重试')));
+      }
+    }
+  }
+
+  void openEntry(LibraryEntry item) {
+    if (item.sample != null) {
+      detail(item.sample!);
+      return;
+    }
+    final starred = saved.contains(item.key);
+    final synced = hasCatalog && item.work != null;
+    _sheet(context, item.title, [
+      Text(item.caption),
+      if (item.meta['overview'] is String)
+        Text(
+          item.meta['overview'],
+          maxLines: 4,
+          overflow: TextOverflow.ellipsis,
+        ),
+      TextButton.icon(
+        onPressed: synced && !favoritesReady
+            ? null
+            : () {
+                Navigator.pop(context);
+                toggleSaved(item);
+              },
+        icon: Icon(starred ? Icons.favorite : Icons.favorite_border),
+        label: Text(
+          synced && !favoritesReady
+              ? '收藏暂不可用'
+              : starred
+              ? '取消收藏'
+              : synced
+              ? '收藏'
+              : '本机收藏',
+        ),
+      ),
+      for (final (index, f) in item.files.indexed)
+        ListTile(
+          title: Text(f['episode'] != null ? _name(f) : '版本 ${index + 1}'),
+          subtitle: Text(
+            (f['versionTags'] ?? f['originalName'] ?? _name(f)).toString(),
+          ),
+          trailing: f['priority'] == 100 ? const Text('首选') : null,
+        ),
+    ]);
+  }
+
   @override
   void dispose() {
     debounce?.cancel();
@@ -412,20 +575,44 @@ class _SourceTabState extends State<SourceTab> {
 
   Widget library() {
     if (widget.room == null && !demo) return noRoomState();
-    bool contains(String s) => s.toLowerCase().contains(query.toLowerCase());
-    final local = _movies(_files(widget.room))
-        .where((group) => group.any((f) => contains(_name(f))))
-        .toList();
-    final films = (demo ? room.items.values : const <Film>[])
-        .toList()
-        .reversed
+    final all = demo
+        ? room.items.values.map(LibraryEntry.example).toList()
+        : [
+            for (final group in _movies(_files(widget.room)))
+              LibraryEntry(group, metadata[group.first['work']] ?? const {}),
+          ];
+    final films = all.reversed
         .where(
           (f) =>
-              contains(f.title) &&
+              f.matches(query) &&
               (category == 0 || f.genre == category) &&
-              (!favoritesOnly || room.favorites[owner]!.contains(f.id)),
+              (!favoritesOnly ||
+                  (demo
+                      ? room.favorites[owner]!.contains(f.sample!.id)
+                      : saved.contains(f.key))),
         )
         .toList();
+    final playback = widget.room?.playback;
+    final last = history
+        .where(
+          (h) =>
+              h['seconds'] is num &&
+              h['seconds'] > 0 &&
+              all.any((f) => f.work == h['work']),
+        )
+        .firstOrNull;
+    final resume = demo
+        ? all.where((f) => f.sample!.id == room.resume).firstOrNull
+        : all
+              .where(
+                (f) => last != null
+                    ? f.work == last['work']
+                    : playback?['fileId'] != null &&
+                          f.files.any((v) => v['id'] == playback?['fileId']),
+              )
+              .firstOrNull;
+    final seconds = last?['seconds'] ?? playback?['currentTime'];
+    final duration = playback?['duration'];
     if (byYear) films.sort((a, b) => b.year.compareTo(a.year));
     return Column(
       children: [
@@ -444,80 +631,53 @@ class _SourceTabState extends State<SourceTab> {
           child: ListView(
             key: ValueKey(query),
             children: [
-              if (!demo) ...[
-                label('房间片库'),
-                if (local.isEmpty)
-                  Text(query.isEmpty ? '当前房间暂无影片' : '没有匹配的房间影片')
-                else
-                  for (final group in local)
-                    if (group.length == 1)
-                      ListTile(
-                        leading: const Icon(Icons.movie_outlined),
-                        title: Text(_name(group.first)),
-                      )
-                    else
-                      ExpansionTile(
-                        leading: const Icon(Icons.movie_outlined),
-                        title: Text(_name(group.first)),
-                        subtitle: Text('${group.length} 个版本'),
-                        children: [
-                          for (final (index, f) in group.indexed)
-                            ListTile(
-                              title: Text(
-                                '版本 ${index + 1} ${f['versionTags'] ?? ''}',
-                              ),
-                              trailing: f['priority'] == 100
-                                  ? const Text('首选')
-                                  : null,
-                            ),
-                        ],
-                      ),
-              ],
-              if (demo) ...[
-                filters(),
-                if (category == 0 &&
-                    query.isEmpty &&
-                    !favoritesOnly &&
-                    room.resume != null)
-                  hero(room.items[room.resume]!),
-                Row(
-                  children: [
-                    Expanded(
-                      child: label(
-                        favoritesOnly
-                            ? '我的收藏'
-                            : query.isNotEmpty
-                            ? '房间片库'
-                            : byYear
-                            ? '按年份排列'
-                            : '最近添加',
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () => setState(() => byYear = !byYear),
-                      child: Text(byYear ? '最近添加' : '按年份'),
-                    ),
-                  ],
+              filters(),
+              if (category == 0 &&
+                  query.isEmpty &&
+                  !favoritesOnly &&
+                  resume != null)
+                hero(
+                  resume,
+                  seconds is num ? seconds : 0,
+                  last == null && duration is num ? duration : 0,
                 ),
-                if (films.isEmpty)
-                  box([
-                    ListTile(
-                      title: Text(
-                        favoritesOnly
-                            ? '还没有收藏'
-                            : room.items.isEmpty
-                            ? '房间片库还是空的'
-                            : '没有匹配的影片',
-                      ),
-                      subtitle: TextButton(
-                        onPressed: widget.openSources,
-                        child: const Text('前往片源'),
-                      ),
+              Row(
+                children: [
+                  Expanded(
+                    child: label(
+                      favoritesOnly
+                          ? '我的收藏'
+                          : query.isNotEmpty
+                          ? '房间片库'
+                          : byYear
+                          ? '按年份排列'
+                          : '最近添加',
                     ),
-                  ])
-                else
-                  posters(films),
-              ],
+                  ),
+                  TextButton(
+                    onPressed: () => setState(() => byYear = !byYear),
+                    child: Text(byYear ? '最近添加' : '按年份'),
+                  ),
+                ],
+              ),
+              if (films.isEmpty)
+                box([
+                  ListTile(
+                    title: Text(
+                      favoritesOnly
+                          ? '还没有收藏'
+                          : all.isEmpty
+                          ? '房间片库还是空的'
+                          : '没有匹配的影片',
+                    ),
+                    subtitle: TextButton(
+                      onPressed: widget.openSources,
+                      child: const Text('前往片源'),
+                    ),
+                  ),
+                ])
+              else
+                posters(films),
               if (network &&
                   query.isNotEmpty &&
                   !favoritesOnly &&
@@ -611,30 +771,67 @@ class _SourceTabState extends State<SourceTab> {
       ],
     ),
   );
-  Widget art(Film f, Widget child, {double radius = 15}) => ClipRRect(
-    borderRadius: BorderRadius.circular(radius),
-    child: Stack(
-      fit: StackFit.expand,
-      children: [
-        Image.asset(f.image, fit: BoxFit.cover),
-        const DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Color(0x15082142), Color(0x05082142), Color(0xe2091835)],
+  Widget art(
+    LibraryEntry f,
+    Widget child, {
+    double radius = 15,
+    bool wide = false,
+  }) {
+    final url = f.poster(wide);
+    // Use the bundled scenic artwork when the server has no cover.
+    const scenes = [0, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13];
+    final seed = f.title.runes.fold<int>(
+      0,
+      (h, c) => (31 * h + c) & 0x7fffffff,
+    );
+    final fallback = Image.asset(
+      'assets/media/${scenes[seed % scenes.length]}.jpg',
+      fit: BoxFit.cover,
+      cacheWidth: wide ? 780 : 342,
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (f.sample != null)
+            Image.asset(f.sample!.image, fit: BoxFit.cover)
+          else if (url == null)
+            fallback
+          else
+            Image.network(
+              url,
+              fit: BoxFit.cover,
+              cacheWidth: wide ? 780 : 342,
+              frameBuilder: (_, child, frame, _) =>
+                  frame == null ? fallback : child,
+              errorBuilder: (_, _, _) => fallback,
+            ),
+          const DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0x15082142),
+                  Color(0x05082142),
+                  Color(0xe2091835),
+                ],
+              ),
             ),
           ),
-        ),
-        DefaultTextStyle(
-          style: const TextStyle(color: Colors.white, fontSize: 13),
-          child: child,
-        ),
-      ],
-    ),
-  );
-  Widget hero(Film f) => GestureDetector(
-    onTap: () => detail(f),
+          DefaultTextStyle(
+            style: DefaultTextStyle.of(context).style
+                .copyWith(color: Colors.white, fontSize: 13),
+            child: child,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget hero(LibraryEntry f, num seconds, num duration) => GestureDetector(
+    onTap: () => openEntry(f),
     child: SizedBox(
       height: 166,
       child: art(
@@ -644,13 +841,15 @@ class _SourceTabState extends State<SourceTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              pill('继续观看'),
+              pill(demo || seconds > 0 ? '继续观看' : '房间当前影片'),
               const Spacer(),
               Row(
                 children: [
                   Expanded(
                     child: Text(
                       f.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 24,
                         fontWeight: FontWeight.bold,
@@ -663,17 +862,27 @@ class _SourceTabState extends State<SourceTab> {
                   ),
                 ],
               ),
-              Text(f.id == 0 ? '第 3 集 · 剩余 26 分钟' : '电影 · 剩余 48 分钟'),
-              const SizedBox(height: 10),
-              LinearProgressIndicator(
-                value: room.progress,
-                backgroundColor: Colors.white30,
-                color: const Color(0xff8dc3ff),
+              Text(
+                demo
+                    ? (f.sample!.id == 0 ? '第 3 集 · 剩余 26 分钟' : '电影 · 剩余 48 分钟')
+                    : seconds > 0
+                    ? '已观看 ${seconds ~/ 60} 分 ${seconds.toInt() % 60} 秒'
+                    : f.caption,
               ),
+              const SizedBox(height: 10),
+              if (demo || duration > 0)
+                LinearProgressIndicator(
+                  value: demo
+                      ? room.progress
+                      : (seconds / duration).clamp(0.0, 1.0),
+                  backgroundColor: Colors.white30,
+                  color: const Color(0xff8dc3ff),
+                ),
             ],
           ),
         ),
         radius: 22,
+        wide: true,
       ),
     ),
   );
@@ -685,7 +894,7 @@ class _SourceTabState extends State<SourceTab> {
     ),
     child: Text(text, style: const TextStyle(fontSize: 11)),
   );
-  Widget posters(List<Film> films) => LayoutBuilder(
+  Widget posters(List<LibraryEntry> films) => LayoutBuilder(
     builder: (c, size) {
       final cols = (size.maxWidth / 112).round().clamp(2, 6);
       final w = (size.maxWidth - 10 * (cols - 1)) / cols;
@@ -697,7 +906,7 @@ class _SourceTabState extends State<SourceTab> {
             SizedBox(
               width: w,
               child: InkWell(
-                onTap: () => detail(f),
+                onTap: () => openEntry(f),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -707,33 +916,31 @@ class _SourceTabState extends State<SourceTab> {
                         f,
                         Stack(
                           children: [
-                            Positioned(
-                              right: 6,
-                              top: 6,
-                              child: pill(
-                                f.sources.length > 1
-                                    ? '${f.sources.length} 版本'
-                                    : f.genre == 2 || f.genre == 3
-                                    ? '剧集'
-                                    : '4K',
-                              ),
-                            ),
-                            Positioned(
-                              left: 5,
-                              right: 5,
-                              bottom: 12,
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(
-                                  f.title,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 18,
-                                    letterSpacing: 1,
+                            Positioned(right: 6, top: 6, child: pill(f.badge)),
+                            if (demo || f.poster(false) == null)
+                              Positioned(
+                                left: 5,
+                                right: 5,
+                                bottom: 12,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: ExcludeSemantics(
+                                    child: RichText(
+                                      text: TextSpan(
+                                        text: f.title,
+                                        style: DefaultTextStyle.of(context)
+                                            .style
+                                            .copyWith(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.bold,
+                                              fontSize: 18,
+                                              letterSpacing: 1,
+                                            ),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
                           ],
                         ),
                       ),
@@ -746,7 +953,7 @@ class _SourceTabState extends State<SourceTab> {
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     Text(
-                      '${f.year} · ${categories[f.genre]}',
+                      f.caption,
                       style: const TextStyle(color: muted, fontSize: 12),
                     ),
                   ],
@@ -946,7 +1153,8 @@ class _SourceTabState extends State<SourceTab> {
         ];
         if (manager) {
           return RoomDrive(
-            key: ValueKey(auth.isDriveOwner),
+            key: ValueKey((auth.isDriveOwner, auth.cacheScope(current))),
+            cacheScope: auth.cacheScope(current),
             roomId: current.id,
             owner: auth.isDriveOwner,
             request: (fields) => auth.driveRequest(current, fields),
@@ -1133,8 +1341,11 @@ class _SourceTabState extends State<SourceTab> {
                           ),
                         ),
                       ),
-                      if (demo && !browsing) ...[
-                        roomChip('示例 ${room.id}', onTap: switchRoom),
+                      if ((demo || widget.room != null) && !browsing) ...[
+                        if (demo)
+                          roomChip('示例 ${room.id}', onTap: switchRoom)
+                        else
+                          roomChip('房间 ${widget.room!.id}'),
                         const SizedBox(width: 6),
                         if (widget.library)
                           IconButton.filled(

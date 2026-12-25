@@ -71,30 +71,26 @@ Widget sourceIcon(String s) => switch (s) {
   _ => _badge(Icons.live_tv, const Color(0xffcf4069)),
 };
 
-Widget sourceList(
-  List<Widget> rows,
-  String role, {
-  String? emptyHint,
-  bool loading = false,
-}) => Column(
-  children: [
-    Row(
+Widget sourceList(List<Widget> rows, String role, {String? emptyHint}) =>
+    Column(
       children: [
-        Expanded(child: Text(loading ? '当前房间' : '当前房间 · ${rows.length} 个片源')),
-        Text(role),
+        Row(
+          children: [
+            Expanded(child: Text('当前房间 · ${rows.length} 个片源')),
+            Text(role),
+          ],
+        ),
+        const SizedBox(height: 12),
+        box([
+          if (rows.isEmpty && emptyHint != null)
+            ListTile(title: const Text('还没有片源'), subtitle: Text(emptyHint)),
+          for (final (index, row) in rows.indexed) ...[
+            if (index > 0) const Divider(height: 1, indent: 76),
+            row,
+          ],
+        ]),
       ],
-    ),
-    const SizedBox(height: 12),
-    box([
-      if (rows.isEmpty && !loading && emptyHint != null)
-        ListTile(title: const Text('还没有片源'), subtitle: Text(emptyHint)),
-      for (final (index, row) in rows.indexed) ...[
-        if (index > 0) const Divider(height: 1, indent: 76),
-        row,
-      ],
-    ]),
-  ],
-);
+    );
 
 Widget roomChip(String text, {VoidCallback? onTap}) => Expanded(
   child: Align(

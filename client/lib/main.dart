@@ -6,10 +6,15 @@ import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
 import 'room.dart';
+import 'drive_cache.dart';
 import 'sources.dart';
 import 'room_dialog.dart';
 
-void main() => runApp(const SwApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await DriveCache.prepare();
+  runApp(const SwApp());
+}
 
 typedef LoginAction = Future<LoginResult> Function({
   required String serverUrl,

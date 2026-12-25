@@ -421,6 +421,32 @@ class AuthService {
   }
 
   String? _sourceUser;
+  String? cacheScope(Room expected) {
+    final origin = _adminPage?.origin;
+    if (origin == null ||
+        _sourceUser == null ||
+        expected.id != room.value?.id ||
+        expected.data['generation'] != _generation) {
+      return null;
+    }
+    return jsonEncode([
+      origin,
+      _sourceUser,
+      expected.id,
+      expected.data['ownerUsername'],
+    ]);
+  }
+
+  Future<Map<String, dynamic>> libraryRequest(
+    Room expected,
+    Map<String, dynamic> fields,
+  ) => _sourceRequest('library', fields, () {
+    final caps = room.value?.data['capabilities'];
+    return caps is Map &&
+        caps['libraryActivity'] == true &&
+        cacheScope(expected) != null;
+  });
+
   bool get canSearchAnime =>
       room.value?.managesSource(_sourceUser, 'kazumiPlus') == true;
   bool get canManageDrive =>
