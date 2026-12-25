@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
 import 'room.dart';
+import 'sources.dart';
 import 'room_dialog.dart';
 
 void main() => runApp(const SwApp());
@@ -101,6 +102,7 @@ class MainPage extends StatefulWidget {
 }
 
 class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
+  final preview = PreviewDrive();
   int index = 0;
   bool _authenticated = false;
   final auth = AuthService.instance;
@@ -265,7 +267,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     final page = pages[index];
     return Scaffold(
       // Dialog routes handle keyboard insets independently of the home grid.
-      resizeToAvoidBottomInset: false,
+      resizeToAvoidBottomInset: index == 1,
       backgroundColor: const Color(0xFFEBF2FC),
       body: index == 0
           ? (_inRoom
@@ -277,6 +279,14 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                     onCardTap: _openRoom,
                     onLogin: () => _openLogin(targetIndex: 0),
                   ))
+          : index == 1 || index == 2
+          ? SourceTab(
+              key: ValueKey((index, _room?.id, _room?.data['generation'])),
+              library: index == 1,
+              preview: preview,
+              room: _room,
+              openLibrary: () => _selectTab(1),
+            )
           : index == 3 && _authenticated
           ? Center(
               child: OutlinedButton.icon(
@@ -1001,9 +1011,9 @@ class _QuickActionGrid extends StatelessWidget {
         iconColor: Color(0xFF075E55),
       ),
       (
-        icon: Icons.play_circle_outline,
-        title: '一起刷抖音',
-        subtitle: '共享屏幕',
+        icon: Icons.live_tv_outlined,
+        title: '直播',
+        subtitle: '房间频道',
         color: Color(0xFFE6E2FF),
         iconColor: Color(0xFF49399C),
       ),
@@ -1028,6 +1038,8 @@ class _QuickActionGrid extends StatelessWidget {
                     child: _QuickActionCard(
                       onTap: row == 0 && column == 0
                           ? () => members(context)
+                          : row == 1 && column == 0
+                          ? () => showLive(context, room)
                           : null,
                       item: items[row * 2 + column],
                     ),

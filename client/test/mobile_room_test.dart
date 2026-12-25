@@ -19,7 +19,7 @@ void main() {
     await t.pumpWidget(const SwApp());
     await t.pumpAndSettle();
     List<Rect> positions() => [
-      for (final label in ['未加入房间', '房间成员', '观影相册', '一起刷抖音', '观影日历', '片库'])
+      for (final label in ['未加入房间', '房间成员', '观影相册', '直播', '观影日历', '片库'])
         t.getRect(find.text(label)),
     ];
     final original = positions();
