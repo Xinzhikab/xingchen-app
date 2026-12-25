@@ -43,12 +43,6 @@ class SwApp extends StatelessWidget {
     return MaterialApp(
       title: '星辰',
       debugShowCheckedModeBanner: false,
-      builder: (context, child) => Stack(
-        children: [
-          if (child != null) Positioned.fill(child: child),
-          const _NetworkLogOverlay(),
-        ],
-      ),
       theme: ThemeData(
         useMaterial3: true,
         colorScheme: ColorScheme.fromSeed(seedColor: primary),
@@ -86,7 +80,18 @@ class SwApp extends StatelessWidget {
           labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
         ),
       ),
-      home: MainPage(loginAction: loginAction, accountAction: accountAction),
+      // Keep modal routes above the draggable diagnostics chip.
+      home: Stack(
+        children: [
+          Positioned.fill(
+            child: MainPage(
+              loginAction: loginAction,
+              accountAction: accountAction,
+            ),
+          ),
+          const _NetworkLogOverlay(),
+        ],
+      ),
     );
   }
 }
@@ -273,6 +278,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
           ? (_inRoom
                 ? RoomPlayerPage(room: _room!, onBack: _back)
                 : RoomHomePage(
+                    previewLive: preview.live,
                     room: _room,
                     isAuthenticated: _authenticated,
                     onJoinRoom: _joinRoom,
@@ -529,7 +535,9 @@ class _NetworkLogOverlayState extends State<_NetworkLogOverlay> {
 }
 
 class RoomHomePage extends StatelessWidget {
+  final bool previewLive;
   const RoomHomePage({
+    this.previewLive = false,
     super.key,
     required this.room,
     required this.isAuthenticated,
@@ -585,6 +593,7 @@ class RoomHomePage extends StatelessWidget {
                           const SizedBox(height: 12),
                           Expanded(
                             child: _QuickActionGrid(
+                              previewLive: previewLive,
                               room: room,
                               onJoin: onJoinRoom,
                             ),
@@ -947,7 +956,12 @@ class _NowPlayingCard extends StatelessWidget {
 }
 
 class _QuickActionGrid extends StatelessWidget {
-  const _QuickActionGrid({required this.room, required this.onJoin});
+  const _QuickActionGrid({
+    required this.room,
+    required this.onJoin,
+    required this.previewLive,
+  });
+  final bool previewLive;
   final Room? room;
   final VoidCallback onJoin;
   void members(BuildContext context) {
@@ -1039,7 +1053,7 @@ class _QuickActionGrid extends StatelessWidget {
                       onTap: row == 0 && column == 0
                           ? () => members(context)
                           : row == 1 && column == 0
-                          ? () => showLive(context, room)
+                          ? () => showLive(context, room, preview: previewLive)
                           : null,
                       item: items[row * 2 + column],
                     ),

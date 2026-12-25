@@ -29,10 +29,17 @@ Future<void> _sheet(BuildContext context, String title, List<Widget> rows) =>
         ),
       ),
     );
-void showLive(BuildContext context, Room? room) {
+void showLive(BuildContext context, Room? room, {required bool preview}) {
   final live = _files(room).where((f) => f['isLive'] == true);
   _sheet(context, '直播', [
-    if (live.isEmpty) Text(room == null ? '加入房间后可查看直播频道' : '当前房间暂未开放直播频道'),
+    if (preview && room == null)
+      const ListTile(
+        leading: Icon(Icons.live_tv),
+        title: Text('IPTV 示例频道'),
+        subtitle: Text('本机预览 · 暂不支持播放'),
+      )
+    else if (live.isEmpty)
+      Text(room == null ? '加入房间后可查看直播频道' : '当前房间暂未开放直播频道'),
     for (final f in live)
       ListTile(
         leading: const Icon(Icons.live_tv),
@@ -44,7 +51,10 @@ void showLive(BuildContext context, Room? room) {
 
 // Isolated fixture. No IDs, paths or mutations from this drive go to a room.
 class PreviewDrive {
-  bool bound = false;
+  bool bound = true;
+  bool? kazumi = true;
+  bool? iptv;
+  bool get live => iptv == true;
   final imported = <String>{};
   final selected = <String>{};
   String path = '';
@@ -103,7 +113,8 @@ class _SourceTabState extends State<SourceTab> {
   int request = 0;
   final auth = AuthService.instance;
   bool get demo => widget.room == null;
-  bool get network => demo || auth.canSearchAnime;
+  bool get network => demo ? drive.kazumi == true : auth.canSearchAnime;
+  bool browsing = false;
   static const blue = Color(0xff3163ce);
   static const muted = Color(0xff526783);
   static const examples = [
@@ -225,7 +236,12 @@ class _SourceTabState extends State<SourceTab> {
         ],
       ),
     );
-    if (mounted && yes == true) setState(() => drive.bound = true);
+    if (mounted && yes == true) {
+      setState(() {
+        drive.bound = true;
+        browsing = true;
+      });
+    }
   }
 
   void back() {
@@ -235,6 +251,8 @@ class _SourceTabState extends State<SourceTab> {
       } else if (drive.path.isNotEmpty) {
         final p = drive.path;
         drive.path = p.substring(0, p.lastIndexOf('/', p.length - 2) + 1);
+      } else {
+        browsing = false;
       }
     });
   }
@@ -306,28 +324,6 @@ class _SourceTabState extends State<SourceTab> {
 
   Widget picker() {
     final d = drive;
-    if (!d.bound) {
-      return Center(
-        child: SingleChildScrollView(
-          child: box([
-            const SizedBox(height: 32),
-            cloud,
-            label('绑定夸克网盘'),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 24),
-              child: Text(
-                '打开文件夹，选择影片，核对匹配结果后导入本机示例片库。',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: muted),
-              ),
-            ),
-            const SizedBox(height: 20),
-            action('体验绑定', bind),
-            const SizedBox(height: 30),
-          ]),
-        ),
-      );
-    }
     final missing = d.selected.any((f) => d.title(f).isEmpty);
     final count = d.selected.length;
     return Column(
@@ -340,12 +336,13 @@ class _SourceTabState extends State<SourceTab> {
                 '夸克网盘',
                 style: TextStyle(fontWeight: FontWeight.bold),
               ),
-              subtitle: const Text('模拟绑定 · 星辰影库'),
+              subtitle: const Text('星辰影库 · 示例'),
               trailing: TextButton(
                 onPressed: () => setState(() {
                   d.path = '';
                   d.selected.clear();
                   d.bound = false;
+                  browsing = false;
                 }),
                 child: const Text('断开示例'),
               ),
@@ -526,34 +523,233 @@ class _SourceTabState extends State<SourceTab> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) => SafeArea(
-    bottom: false,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Text(
-                widget.library ? '片库' : '片源',
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 27,
-                ),
-              ),
-              const Spacer(),
-              Text(
-                widget.library && !demo
-                    ? '房间 ${widget.room!.id}'
-                    : '本机体验 · 示例数据',
-                style: const TextStyle(color: muted, fontSize: 13),
-              ),
-            ],
+  Widget badge(IconData icon, Color color) => Container(
+    width: 48,
+    height: 48,
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: .11),
+      borderRadius: BorderRadius.circular(16),
+    ),
+    child: Icon(icon, color: color, size: 26),
+  );
+
+  Widget sourceRow(
+    Widget icon,
+    String name,
+    String caption,
+    String status,
+    VoidCallback open,
+  ) => ListTile(
+    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+    leading: icon,
+    title: Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
+    subtitle: Text(caption, style: const TextStyle(fontSize: 12, color: muted)),
+    trailing: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          status,
+          style: TextStyle(
+            fontSize: 12,
+            color: status == '已停用' ? muted : const Color(0xff087762),
           ),
-          const SizedBox(height: 14),
-          Expanded(child: widget.library ? library() : picker()),
-        ],
+        ),
+        const Icon(Icons.chevron_right, color: muted, size: 20),
+      ],
+    ),
+    onTap: open,
+  );
+
+  void addSource() {
+    Widget choice(
+      Widget icon,
+      String title,
+      String subtitle,
+      VoidCallback open,
+    ) => ListTile(
+      leading: icon,
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () {
+        Navigator.pop(context);
+        open();
+      },
+    );
+    _sheet(context, '添加片源', [
+      choice(
+        cloud,
+        '网盘',
+        drive.bound ? '夸克网盘 · 打开文件夹' : '夸克网盘 · 模拟绑定',
+        () => drive.bound ? setState(() => browsing = true) : bind(),
+      ),
+      choice(
+        badge(Icons.travel_explore, const Color(0xff7250c4)),
+        '网络',
+        'Kazumi · 片库搜索',
+        () => manage(false),
+      ),
+      choice(
+        badge(Icons.live_tv, const Color(0xffcb4565)),
+        '直播',
+        'IPTV · 房间直播',
+        () => manage(true),
+      ),
+      const SizedBox(height: 36),
+    ]);
+  }
+
+  void manage(bool live) {
+    final enabled = live ? drive.iptv : drive.kazumi;
+    final name = live ? 'IPTV' : 'Kazumi';
+    void save(bool? value) {
+      Navigator.pop(context);
+      setState(() {
+        if (live) {
+          drive.iptv = value;
+        } else {
+          drive.kazumi = value;
+        }
+      });
+    }
+
+    _sheet(context, name, [
+      Text(
+        live
+            ? '启用后，可在未入房时从「房间 → 直播」查看示例频道。暂不支持播放。'
+            : '启用后，可在未入房时从「片库」搜索番剧示例。真实房间的查询权限由服务端决定。',
+      ),
+      const SizedBox(height: 20),
+      action(
+        enabled == null
+            ? '添加并启用'
+            : enabled
+            ? '停用'
+            : '启用',
+        () => save(enabled != true),
+      ),
+      if (enabled != null)
+        TextButton(onPressed: () => save(null), child: const Text('移除示例片源')),
+      const SizedBox(height: 32),
+    ]);
+  }
+
+  Widget sources() {
+    final rows = [
+      if (drive.bound)
+        sourceRow(
+          cloud,
+          '夸克网盘',
+          '网盘 · 选择文件导入',
+          '已绑定',
+          () => setState(() => browsing = true),
+        ),
+      if (drive.kazumi != null)
+        sourceRow(
+          badge(Icons.travel_explore, const Color(0xff7250c4)),
+          'Kazumi',
+          '网络 · 片库搜索',
+          drive.kazumi! ? '已启用' : '已停用',
+          () => manage(false),
+        ),
+      if (drive.iptv != null)
+        sourceRow(
+          badge(Icons.live_tv, const Color(0xffcb4565)),
+          'IPTV',
+          '直播 · 房间频道',
+          drive.live ? '已启用' : '已停用',
+          () => manage(true),
+        ),
+    ];
+    return ListView(
+      children: [
+        if (rows.isEmpty)
+          box([
+            const SizedBox(height: 30),
+            const Icon(Icons.link_outlined, color: blue, size: 38),
+            label('还没有片源'),
+            action('添加片源', addSource),
+            const SizedBox(height: 30),
+          ])
+        else
+          box(
+            ListTile.divideTiles(
+              context: context,
+              tiles: rows,
+              color: const Color(0xffe8edf6),
+            ).toList(),
+          ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(8, 14, 8, 40),
+          child: Text(
+            '本机体验 · 使用示例数据，退出进程后重置。',
+            style: TextStyle(color: muted, fontSize: 12),
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: !browsing,
+    onPopInvokedWithResult: (popped, result) {
+      if (!popped && browsing) back();
+    },
+    child: SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                if (browsing)
+                  IconButton(
+                    tooltip: '返回片源列表',
+                    onPressed: () => setState(() {
+                      review = false;
+                      browsing = false;
+                    }),
+                    icon: const Icon(Icons.arrow_back),
+                  ),
+                Expanded(
+                  child: Text(
+                    widget.library
+                        ? '片库'
+                        : browsing
+                        ? '选择文件'
+                        : '片源',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 27,
+                    ),
+                  ),
+                ),
+                if (widget.library)
+                  Text(
+                    demo ? '本机体验 · 示例数据' : '房间 ${widget.room!.id}',
+                    style: const TextStyle(color: muted, fontSize: 13),
+                  )
+                else if (!browsing)
+                  IconButton.filled(
+                    tooltip: '添加片源',
+                    onPressed: addSource,
+                    icon: const Icon(Icons.add),
+                    style: IconButton.styleFrom(backgroundColor: blue),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Expanded(
+              child: widget.library
+                  ? library()
+                  : browsing
+                  ? picker()
+                  : sources(),
+            ),
+          ],
+        ),
       ),
     ),
   );
