@@ -1,4 +1,4 @@
-# 房间独立片源与片库（体验版已构建，待发布验收）
+# 房间独立片源与片库（体验版已发布，待真机验收）
 - 目标：把交互稿落到 client/，交付可安装的隔离预览 APK，覆盖多房间片源和片库、身份视角、导入核对及搜索。
 - 背景：交互稿 [房间独立片源与片库](kettu://artifact/art_01MANW5YWACGYKT3240PR64ZZZ) 已完成。
 - 范围：仅改 Flutter 客户端、对应测试和预览包。示例数据按房间及房主/成员身份隔离。
@@ -8,7 +8,8 @@
 - 验收标准：切房保留各自状态；房主和成员入口有区别；同片多版本合并；跨目录选择、确认匹配、导入去重；片库搜索和直播空态可用；未知文件名不崩溃。
 - 证据：flutter analyze --no-pub 通过，flutter test --no-pub -r expanded 通过 32 项。APK 为 top.syncwe.xingchen.preview，版本 1.0.23-preview.3 / 26，包含 INTERNET 权限并使用正式签名证书。SHA-256 8d26086ab30a52955d7afcf70ca36d18e91dd0ddae4ebe7dc5ea3a5aef9fbb67。
 - 风险：当前没有 ADB 设备，安装、真实登录和实体机交互尚未验证。
-- 下一步：发布 GitHub 预发布版并回下载比对，然后等待真机验收。
+- 发布：GitHub [preview.3](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-preview-20261225-v1.0.23-preview.3) 已上传为预发布，正式 Latest 保持 v1.0.22。回下载与本地 APK 逐字节一致，SHA-256 相同。ADB 当前无设备，安装与真机交互待验收。
+- 下一步：真机安装独立预览包，验证切房、导入、真实登录与网络交互。真实网盘选片仍需服务端能力支持。
 
 # 片源选取与片库搜索（待验收）
 - 统一片源列表沿用本卡，右上角添加网盘、网络或直播。验收覆盖返回列表、启停和跨页联动，保持示例与房间隔离。
