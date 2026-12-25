@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[v1.0.23-rc.1 夸克绑定与片库导入真机验收](docs/handoff/current.md)
+[RC3 后续开发 · 我的与设置、片库播放、同步和多片源](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -22,6 +22,13 @@
 - 服务端核查记录：`docs/handoff/auth-20261224.md`
 - 发布记录索引：[docs/releases/README.md](docs/releases/README.md)
 - 决策记录索引：[docs/decisions/README.md](docs/decisions/README.md)
+
+## 当前任务进展
+- RC3 客户端阶段交付待独立审查，真机及外部 provider 权限待验。
+- 最近提交 411b166、ab65388、b6b5cb3、64d17aa、5d5b411。
+- Flutter 静态检查通过，最终默认 50 通过、2 跳过，预览 51 通过、1 跳过。adb 可执行但 `devices -l` 无设备，真机和双设备验收阻塞待安排。外部 provider 需非生产隔离端点与实际授权。未构建或发布。
+- `client/scripts/rc3_final_gate.sh --software-only` 已复跑并通过软件门禁。无参数的实体机门禁仍在无设备时阻塞，外部 provider 和双设备继续待验。
+- 本轮确认本机 SDK 没有 emulator/system-images，且 `/dev/kvm` 不存在，因此无法用本地模拟器替代实体设备验收。
 
 ## 当前版本
 - 应用名称：星辰
@@ -44,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] 已核对 RC3 基线 75a82ca 和接口。客户端阶段实现见唯一任务卡，提交 411b166、ab65388、b6b5cb3、64d17aa、5d5b411 待审。
 - [x] [v1.0.23-rc.1](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-rc-20261225-v1.0.23-rc.1) 正式签名候选包已回下载核验，待真机测试。正式 Latest 保持 v1.0.22。
 - [x] d5d1b2f 接入夸克扫码、按文件导入和首选版本。客户端双模式与本地服务端专项测试通过，待真机扫码验收。
 - [x] 7516003 正式版默认关闭示例，房间影片搜索、直播分流和切房隔离通过双模式自动化测试。待真机验收。

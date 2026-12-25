@@ -1,3 +1,64 @@
+# RC3 后续开发（进行中）
+
+唯一负责人为本任务 Kettu 主 Agent。目标是在 client/ 交付可实际观看的房间和独立个人页。当前按 A–F 实施。
+
+### 执行证据（本工作树）
+
+- A 411b166 已接入我的、当前房间历史与收藏、设置、连接状态与重试、按账号续播偏好、安装版本和定向清缓存。flutter pub add --offline，默认测试 41 通过 2 跳过，新增 profile_test.dart 320×568 往返及偏好重载与账号隔离 2 项通过。真机重启待测。
+
+- B–D 详情、投票与播放器接线后，修复首选标识缺失与强类型集合归并错误，flutter test --no-pub test/playback_test.dart test/room_drive_test.dart test/room_test.dart 13 项通过。隔离附件 test/library-http.test.js 定向 13 项通过（模拟上游）。将 client/tool/rc3-sync.cjs 拼到隔离副本 test/integration.test.js 后运行 node --test --test-name-pattern=RC3，双 WebSocket 使用合成账号、自动同意投票与占位媒体，权限、队列、暂停、拖动、1.5 倍、换集、切房通过，9 对服务端同时间戳偏差 0 秒，重连单次 48.7 ms。未测真实解码或设备间偏差。
+
+- B–D 客户端提交 b6b5cb3。E–F 复用已配置 OpenList 挂载与规则，不请求额外扫码。房主导入后自动 enrich，海报按槽读取，按名称和年份纠正仅覆盖本机显示。Kazumi Plus 分集触发授权规则检索，Kazumi/TVBox 候选经 rulePlay 后投票，IPTV 通过 providers/catalog。默认 45 通过 2 跳过，新增 providers_test.dart 2 项通过。隔离副本 node --test test/{library-links,provider-b2,kazumi-plus,source-http-v2}.test.js 17 项通过，均为本地协议测试。未证实迅雷、UC 独立官方 Android 授权，未实测挂载、直播及外部上游。房间级重绑错误作品 ID 超出现有 metadata 接口能力。
+
+### 当前复测
+
+- client/flutter analyze --no-pub 通过，No issues found。
+- client/flutter test --no-pub -r expanded 50 通过、2 跳过。
+- client/flutter test --no-pub -r expanded --dart-define=XINGCHEN_SOURCE_PREVIEW=true 51 通过、1 跳过。
+- 2026-12-25 复核 PATH 中 Flutter 和 adb 均可执行。`adb devices -l` 只有表头，没有连接设备，因此 Android 实机验收当前因无设备而阻塞。未以模拟结果代替。
+- 伪播放器测试覆盖续播开关、暂停、seek、屏幕尺寸切换、切集与资源释放。双连接本地合成素材验证 9 对同步快照服务端位置差 0 秒，重连样本 48.7 ms。这些没有验证 Android 解码和两设备画面偏差。
+- 附件隔离协议测试 17 项通过，providers_test.dart 2 项通过。真实外部上游、挂载、直播待验。
+- adb 未发现设备。没有 APK、生产服务、推送或 Release 操作。
+- 本步提交 411b166、ab65388、b6b5cb3、64d17aa、5d5b411。模块证据和风险见下。
+
+## 模块完成度与复审点
+
+- A 我的和设置已实现。账户隔离、窄屏和缓存键边界已有模拟测试。真实强停恢复、切换用户端到端待验。
+- B 详情含季集版本选择、导入元数据、收藏和匹配纠正。纠正只改变本机显示。真实挂载和房间同步待验。
+- C 播放功能已接线并用伪播放器测试。实际媒体解码、Android 容器兼容性、真机首帧和横竖屏仍待设备。
+- D 同步以隔离服务端双连接合成媒体验证过权限、投票、seek、倍速、换集、断线恢复和切房。未做真实网络双设备。
+- E 复用 TMDB enrich/artwork API。当前没有房间匹配纠正写入接口。迅雷、UC 走已有 OpenList 挂载，未证实独立 OAuth 或真实授权。
+- F Kazumi Plus 自身不提供播放地址。Kazumi/TVBox 需要已启用规则且授权搜索。IPTV 需要可发现的公开许可 provider。没有上游时不会出现伪播放源。
+- 审查请重点核验播放器自动播时的客户端本地播放命令、后端推进方式、长时间同步以及实际 Android 网络响应与格式。
+- 后续真机验收安排为取得 Android 设备后安装候选包，验证登录/切账号/强停重启、已授权片库导入、实际首帧、暂停、seek、横竖屏、切集和断网恢复。当前没有设备或本轮构建 APK，尚未执行。
+- 外部 provider 验收安排在隔离非生产服务与有授权的挂载上逐项核验 OpenList browse/import/resolve，再以真实已启用规则验证 Kazumi/TVBox 搜索、分集和解析，并核验后端可发现的许可 IPTV provider。缺 capability、许可或授权时记录 provider 和具体响应，不绕过授权、不计通过。
+- 双设备验收安排使用两台已登录 Android 客户端和隔离房间，分别验证房主/成员权限、进度、倍速、换集、断网恢复和切房无串播，记录同时间戳位置差和恢复耗时。当前只有合成账号的双 Socket 协议证据。
+- 以上真机、provider 上游和双设备事项等待测试设备、隔离服务端点及外部授权，均保持待验，不接触生产房间。
+- `client/scripts/rc3_final_gate.sh --software-only` 可复现完成软件门禁并以 0 退出，输出 `SOFTWARE-ONLY PASS`。不带参数仍在无设备时以 2 阻塞，保留实体机门禁。
+- 软件门禁执行证据，本轮默认模式 50 通过、2 跳过，预览模式 51 通过、1 跳过，Flutter analyze 无问题。设备门禁执行证据，`adb devices -l` 只有表头。
+- 本轮再次执行 `bash -n client/scripts/rc3_final_gate.sh && client/scripts/rc3_final_gate.sh --software-only`，软件门禁通过，默认 50 通过/2 跳过，预览 51 通过/1 跳过。环境核对显示 SDK 只有 build-tools/platform-tools/platforms，没有 emulator 或 system-images，`/dev/kvm` 也不存在，无法在本机补造 Android 模拟器证据。
+
+## 基线与边界
+
+- git worktree list 和 git status 核实 kettu/rc3-p0-p1-p2 与 feature/source-picker 起点均为 75a82ca。主树 PROJECT.md 与本卡有未提交交接，仅只读核对，集成时保留 RC2、RC3 历史。主树记载 RC3 版本码 26、默认测试通过 41 项，属于历史记录。
+- 仅排除夸克设备数超限诊断和修复，旧卡重复扫码安排失效。保留正常绑定，复用已有授权。不操作 syncwatch-server，不改生产、不推送、不发布、不跑自动上传脚本。日志与截图排除凭据和签名地址。测试素材仅用于验证。
+- 保留 preview.3 手机房间首页与房间、片库、片源、我的顺序。source_list.dart 和 room_drive.dart 保持统一列表、右上角加号分网盘/网络/直播、本地缓存、手动静默刷新。验收切页和返回零自动请求、无加载条。
+
+## 执行与通过条件（客户端文件相对 client/lib）
+
+1. **A 独立 P0**。main.dart 第四项登录后只有退出。新增 profile_page.dart、settings_page.dart，复用 auth_service.dart 登录、changeRoom、logout 和 room_dialog.dart。抽取 sources.dart 的个人 history、favorites 和 favorite 请求。展示账号、我的房间、历史、收藏并支持跳转和退出。用 shared_preferences 按服务器和账号保存续播等偏好并接入 C，复用连接状态与手动重试做诊断，读取安装包版本。drive_cache.dart 只清当前范围可重建缓存。测未登录、设置返回、切账号、换房、重启和清缓存，检查登录及房间保留、无串号、偏好实际影响续播。
+2. **B 片库 P0**。复用 room_drive.dart 的 canBrowse、driveBrowse 分页和 driveAdd，核对 drivePairing 和房主 TMDB 权限。library_entry.dart 按作品、季集与文件标识归并。将 sources.dart 的 openEntry 拆成电影、剧集独立页。用已授权目录验证选片、导入、匹配、重复导入、多版本刷新、失效版本重选、元数据、收藏、选季选集和成员可见性。授权不可用时用受控数据继续，单列真实网盘欠测。
+3. **C 播放 P0，依赖 B**。client/pubspec.yaml 尚无视频引擎，接入 video_player 或兼容实现。新增房间播放控制器和视图，接 main.dart 大卡。核对 resolve-version、openlist-playback、queue-action 和 select-file，按需取临时播放地址。按账号、房间、作品和集记进度，房间已有播放时遵从房间状态。用受控电影和两集验证待播不抢播、立即播放首帧与进度前进、暂停、拖动、横竖屏、切集、续播、失败重试及退出释放。
+4. **D 同步 P1，依赖 C**。auth_service.dart 和 room.dart 已收 playback-state。对照本地附件 src/server.js 补 playback-command、playback-progress、playback-ended 和 playback-sync 收发及 ACK。按控制权限和 generation、revision、operationId 防越权、回声和迟到响应。隔离房主与成员两连接测控制及拒绝、进度差、倍速、换集、断线重入取快照和切房无串播，记录恢复耗时。
+5. **E 元数据与网盘 P1，依赖 B**。对照 source-v2/library-metadata.js、providers.js 和 room-drive.js 补海报回退、自动刮削和手动纠错。测同名异年与重扫保留。先核迅雷再核 UC 官方授权、目录、播放与房间协议，按能力接入。缺许可仍交付可测适配和契约测试，列官方依据与外部阻塞。
+6. **F 网络与直播 P2**。auth_service.dart 已有 kazumi-plus 查询，sources.dart 和 media_preview.dart 有示例。按实际权限接 Kazumi、TVBox 搜索、选集和解析，房间直播入口接 IPTV 频道、换台并复用 C。测无权隐藏、空结果、失效链接、首帧及换台。正式模式不回退示例。
+
+## 验证与风险
+
+- 本步静态核对 client/lib、依赖、测试目录及主树 .t3-runs/server-source-20261223/src 附件。附件不能证明部署版本。协议差异先在临时副本、临时数据、本地 Socket.IO 与模拟上游验证，必要补丁与测试放 server-patches 独立目录，不部署。
+- 在 client/ 把 ~/flutter/bin 和 ~/android-sdk/platform-tools 加入 PATH，执行 flutter pub get、flutter analyze、flutter test -r expanded 和 flutter test -r expanded --dart-define=XINGCHEN_SOURCE_PREVIEW=true。扩展 test 下 mobile_room_test、session_restore_test、room_drive_test、source_picker_test，新增播放器及双连接测试。检查 320/360 宽点击、键盘、滚动、返回和旋转。用 adb devices 核实设备条件，区分模拟、实际解码、真机网络和双设备证据。
+- 每批审查差异和隔离边界、修复复测，同卡回填模块完成度、命令、结果、提交、阻塞与下一步，完成时同步 PROJECT.md。当前仅分析，无新 APK 或功能实测。
+
 # 房间独立片源与片库（v1.0.23-rc.1 待真机验收）
 - 本轮目标：主会话沿用 feature/source-picker，接入 room-drive 的夸克扫码、合规目录浏览、选片导入和版本确认。验收覆盖权限、失效引用和重连隔离。仅改 client/，不操作线上服务。
 - 背景与交付：通用 OpenList 浏览受限，专用 room-drive 支持 driveBrowse 和 driveAdd。d5d1b2f 接入夸克扫码、星辰影库目录校验、分页、单文件确认、同片同集合并和首选版本。列表通过 canBrowse 判断选片支持，scanEveryHours 控制定时扫描，首个新作品由配置 TMDB 的房主导入。普通成员从 room-state 接收更新。
