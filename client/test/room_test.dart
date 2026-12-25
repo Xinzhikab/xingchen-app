@@ -37,6 +37,7 @@ void main() {
     final disconnected = Completer<void>();
     final noRoomRestored = Completer<void>();
     late WebSocket latest;
+    WebSocket? closing;
     void observe() {
       if (auth.recovering.value && !disconnected.isCompleted) {
         disconnected.complete();
@@ -84,6 +85,8 @@ void main() {
         final args = jsonDecode(msg.substring(i));
         final body = args[1];
         if (args[0] == 'client-foreground') return;
+        // Logout can race the deliberate transport close at the end of this test.
+        if (args[0] == 'user-logout' && identical(ws, closing)) return;
         if (args[0] == 'session-resume') {
           resumes++;
           expect(body.containsKey('password'), isFalse);
@@ -91,6 +94,7 @@ void main() {
           expect(body['token'], resumes != 3 ? 'initial' : 'renewed');
         }
         final result = switch (args[0]) {
+          'user-logout' => {'success': true},
           'session-resume' when resumes == 1 => {
             'success': false,
             'code': 'REQUEST_FAILED',
@@ -228,6 +232,7 @@ void main() {
     await noRoomRestored.future.timeout(const Duration(seconds: 5));
     expect(auth.signedIn.value, isTrue);
     expect(auth.room.value, isNull);
+    closing = latest;
     await latest.close();
     await auth.logout();
     await Future<void>.delayed(const Duration(milliseconds: 1200));

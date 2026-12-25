@@ -110,6 +110,11 @@ class _MainPageState extends State<MainPage> {
     super.initState();
     auth.room.addListener(_syncRoom);
     auth.signedIn.addListener(_syncLogin);
+    if (widget.loginAction == null) {
+      _authenticated = auth.signedIn.value;
+      _room = auth.room.value;
+      unawaited(auth.restore());
+    }
   }
 
   void _syncRoom() {
@@ -120,7 +125,12 @@ class _MainPageState extends State<MainPage> {
   }
 
   void _syncLogin() {
-    if (!auth.signedIn.value) {
+    if (auth.signedIn.value) {
+      setState(() {
+        _authenticated = true;
+        _room = auth.room.value;
+      });
+    } else {
       setState(() {
         _authenticated = false;
         _inRoom = false;
@@ -164,6 +174,29 @@ class _MainPageState extends State<MainPage> {
   }
 
   Future<void> _openLogin({required int targetIndex}) async {
+    if (widget.loginAction == null && auth.recovering.value) {
+      final cancel = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('正在恢复登录'),
+          content: const Text('网络恢复后会自动重试。重新登录将清除本机保存的会话。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('继续等待'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('重新登录'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || cancel != true || auth.signedIn.value) return;
+      await auth.logout();
+      if (!mounted) return;
+    }
+    if (widget.loginAction == null) auth.cancelPendingRestore();
     final joinedRoom = await showDialog<LoginResult>(
       context: context,
       barrierDismissible: true,
@@ -230,6 +263,14 @@ class _MainPageState extends State<MainPage> {
                     onCardTap: _openRoom,
                     onLogin: () => _openLogin(targetIndex: 0),
                   ))
+          : index == 3 && _authenticated
+          ? Center(
+              child: OutlinedButton.icon(
+                onPressed: auth.logout,
+                icon: const Icon(Icons.logout),
+                label: const Text('退出登录'),
+              ),
+            )
           : _PlaceholderPage(page: page),
       bottomNavigationBar: _FloatingNavigationBar(
         selectedIndex: index,
@@ -1370,18 +1411,27 @@ class _LoginDialogState extends State<LoginDialog> {
       _notice = null;
     });
 
-    final action = widget.loginAction ?? AuthService.instance.login;
+    final action = widget.loginAction;
     final serverUrl = _serverController.text;
     final username = _accountController.text;
     final roomId = _roomController.text.trim();
     final remember = _rememberAccount;
-    final result = await action(
-      serverUrl: serverUrl,
-      username: username,
-      password: _passwordController.text,
-      roomId: roomId,
-      roomPassword: roomId.isEmpty ? '' : _roomPasswordController.text,
-    );
+    final result = action == null
+        ? await AuthService.instance.login(
+            serverUrl: serverUrl,
+            username: username,
+            password: _passwordController.text,
+            roomId: roomId,
+            roomPassword: roomId.isEmpty ? '' : _roomPasswordController.text,
+            remember: remember,
+          )
+        : await action(
+            serverUrl: serverUrl,
+            username: username,
+            password: _passwordController.text,
+            roomId: roomId,
+            roomPassword: roomId.isEmpty ? '' : _roomPasswordController.text,
+          );
     if (!mounted) return;
     if (!result.success) {
       setState(() {
@@ -1809,7 +1859,16 @@ class _LoginDialogState extends State<LoginDialog> {
                       contentPadding: EdgeInsets.zero,
                       dense: true,
                       controlAffinity: ListTileControlAffinity.leading,
-                      title: const Text('记住账号'),
+                      title: const Wrap(
+                        spacing: 8,
+                        children: [
+                          Text('记住账号'),
+                          Text(
+                            '下次自动登录',
+                            style: TextStyle(color: Color(0xFF53627A)),
+                          ),
+                        ],
+                      ),
                     ),
                   ] else ...[
                     TextFormField(

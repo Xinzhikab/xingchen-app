@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:flutter/services.dart' show MethodChannel;
 
 import 'room.dart';
 
@@ -68,7 +71,75 @@ class LoginResult {
 enum AccountActionKind { registrationCode, register, resetCode, resetPassword }
 
 class AuthService {
-  AuthService._();
+  AuthService._() : _vault = const MethodChannel('xingchen/session');
+  @visibleForTesting
+  AuthService.forTest(this._vault);
+
+  final MethodChannel _vault;
+  int _epoch = 0;
+  String? _savedServer;
+  bool _showRoom = false;
+  bool get _active => signedIn.value || recovering.value;
+
+  Future<void> _store(String method, [String? value]) async {
+    try {
+      await _vault.invokeMethod<void>(method, value);
+    } catch (_) {
+      NetworkLogController.instance.add(
+        '无法更新本机登录凭据',
+        level: NetworkLogLevel.warning,
+      );
+    }
+  }
+
+  Future<void> _persist() async {
+    final server = _savedServer;
+    final token = sessionToken;
+    if (server == null || token == null) return;
+    await _store(
+      'write',
+      jsonEncode({'server': server, 'token': token, 'showRoom': _showRoom}),
+    );
+  }
+
+  void cancelPendingRestore() {
+    if (!_active) _epoch++;
+  }
+
+  Future<void> restore() async {
+    if (_active || _socket != null) return;
+    final epoch = ++_epoch;
+    try {
+      final raw = await _vault.invokeMethod<String>('read');
+      if (epoch != _epoch || raw == null) return;
+      final record = jsonDecode(raw) as Map;
+      final server = _normalizeServerUrl(record['server'] as String);
+      final token = record['token'] as String;
+      if (server == null || token.isEmpty || !_canPersist(server)) {
+        await _store('clear');
+        return;
+      }
+      _savedServer = server;
+      sessionToken = token;
+      _showRoom = record['showRoom'] == true;
+      recovering.value = true;
+      await _resume(server);
+    } catch (_) {
+      if (epoch == _epoch) {
+        NetworkLogController.instance.add(
+          '未能读取本机登录状态，请手动登录',
+          level: NetworkLogLevel.warning,
+        );
+      }
+    }
+  }
+
+  bool _canPersist(String server) {
+    final uri = Uri.parse(server);
+    return uri.scheme == 'https' ||
+        uri.host == '127.0.0.1' ||
+        uri.host == 'localhost';
+  }
 
   static final instance = AuthService._();
 
@@ -111,7 +182,7 @@ class AuthService {
     );
     _socket = socket;
     socket.onDisconnect((_) {
-      if (_socket == socket && signedIn.value) {
+      if (_socket == socket && _active) {
         _retryLater(socket, baseUrl);
       }
     });
@@ -131,7 +202,7 @@ class AuthService {
   }
 
   void _retryLater(io.Socket socket, String baseUrl) {
-    if (_socket != socket || !signedIn.value) return;
+    if (_socket != socket || !_active) return;
     _socket = null;
     _changing = false;
     recovering.value = true;
@@ -153,7 +224,7 @@ class AuthService {
 
   Future<void> _resume(String baseUrl) async {
     final token = sessionToken;
-    if (!signedIn.value || token == null || !recovering.value) return;
+    if (token == null || !recovering.value) return;
     final socket = _newSocket(baseUrl);
     final logs = NetworkLogController.instance;
     try {
@@ -167,9 +238,15 @@ class AuthService {
       });
       if (_socket != socket || !socket.connected) return;
       if (response['success'] != true) {
-        if (response['code'] == 'SESSION_EXPIRED' ||
+        if (const {
+              'SESSION_EXPIRED',
+              'INVALID_SESSION',
+              'UNAUTHORIZED',
+              'ACCOUNT_INACTIVE',
+            }.contains(response['code']) ||
+            response['message'] == '登录已失效' ||
             response['error'] == '登录已失效') {
-          _endSession();
+          await _endSession();
           logs.add('登录已失效，请重新登录', level: NetworkLogLevel.warning);
           return;
         }
@@ -181,10 +258,16 @@ class AuthService {
       if (response.containsKey('roomState') ||
           response.containsKey('room') ||
           response.containsKey('roomId')) {
-        _acceptRoom(response, visible: room.value != null);
+        _acceptRoom(response, visible: _showRoom);
       }
       _attempt = 0;
+      _adminPage = Uri.parse(baseUrl).scheme == 'https'
+          ? Uri.parse(baseUrl).resolve('/admin')
+          : null;
+      signedIn.value = true;
       recovering.value = false;
+      await _persist();
+      if (_socket != socket) return;
       reportPlayer(_playerOpen && room.value != null);
       logs.add('登录会话已恢复', level: NetworkLogLevel.success);
     } catch (_) {
@@ -192,7 +275,11 @@ class AuthService {
     }
   }
 
-  void _endSession() {
+  Future<void> _endSession() {
+    _epoch++;
+    _savedServer = null;
+    _showRoom = false;
+    final cleared = _store('clear');
     _retry?.cancel();
     _retry = null;
     _attempt = 0;
@@ -209,6 +296,7 @@ class AuthService {
     _serverRoom = null;
     _envelope = false;
     _changing = false;
+    return cleared;
   }
 
   bool _acceptRoom(
@@ -228,6 +316,7 @@ class AuthService {
     if (response.containsKey('roomEventEnvelope')) {
       _envelope = response['roomEventEnvelope'] == 1;
     }
+    _showRoom = visible && next != null;
     room.value = visible ? next : null;
     return true;
   }
@@ -310,6 +399,7 @@ class AuthService {
         return '服务端未返回房间号，请重新加入';
       }
       reportPlayer(false);
+      await _persist();
       logs.add('已加入房间', level: NetworkLogLevel.success);
       return null;
     } on TimeoutException {
@@ -349,7 +439,7 @@ class AuthService {
         prefs.setString('syncwatch_username', username.trim())
       else
         prefs.remove('syncwatch_username'),
-      // Remove legacy room and session data. Only the account is remembered.
+      // Never keep credentials in unencrypted preferences.
       prefs.remove('syncwatch_room_id'),
       prefs.remove('syncwatch_session_token'),
     ]);
@@ -362,6 +452,7 @@ class AuthService {
     required String password,
     String roomId = '',
     String roomPassword = '',
+    bool remember = false,
   }) async {
     final baseUrl = _normalizeServerUrl(serverUrl);
     if (baseUrl == null) {
@@ -410,6 +501,10 @@ class AuthService {
       final origin = Uri.parse(baseUrl);
       _adminPage = origin.scheme == 'https' ? origin.resolve('/admin') : null;
       signedIn.value = true;
+      if (remember && _canPersist(baseUrl)) {
+        _savedServer = baseUrl;
+        await _persist();
+      }
       reportPlayer(false);
       return LoginResult(
         success: true,
@@ -558,7 +653,28 @@ class AuthService {
   }
 
   Future<void> logout() async {
-    _endSession();
+    final socket = _socket;
+    final notify = socket != null && signedIn.value && socket.connected;
+    if (notify) _socket = null;
+    final cleared = _endSession();
+    if (notify) {
+      NetworkLogController.instance.setConnected(false);
+      try {
+        await _emitAck(
+          socket,
+          'user-logout',
+          {},
+        ).timeout(const Duration(seconds: 2));
+      } catch (_) {
+        NetworkLogController.instance.add(
+          '本机已退出，服务器未确认',
+          level: NetworkLogLevel.warning,
+        );
+      } finally {
+        socket.dispose();
+      }
+    }
+    await cleared;
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('syncwatch_session_token');
     await prefs.remove('syncwatch_room_id');
