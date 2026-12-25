@@ -39,8 +39,7 @@ void main() {
     }
 
     await tap('片源');
-    await tap('体验绑定');
-    await tap('模拟绑定');
+    await tap('夸克网盘');
     await tap('电视剧');
     await tap('庆余年 第二季');
     await tap('第01集.mp4');
@@ -65,5 +64,66 @@ void main() {
     await tap('房间');
     await tap('直播');
     expect(find.text('加入房间后可查看直播频道'), findsOneWidget);
+  });
+  testWidgets('统一列表管理、添加直播、停用搜索并重新绑定', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 680);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      SwApp(
+        loginAction: ({
+          required serverUrl,
+          required username,
+          required password,
+          required roomId,
+          required roomPassword,
+        }) => throw UnimplementedError(),
+      ),
+    );
+    Future<void> tap(String s) async {
+      await t.tap(find.text(s).last);
+      await t.pumpAndSettle();
+    }
+
+    Future<void> add() async {
+      await t.tap(find.byTooltip('添加片源'));
+      await t.pumpAndSettle();
+    }
+
+    await tap('片源');
+    expect(find.text('全部文件'), findsNothing);
+    await tap('Kazumi');
+    await tap('停用');
+    await tap('片库');
+    expect(find.text('搜索片库'), findsOneWidget);
+    await tap('片源');
+    await add();
+    await tap('直播');
+    await tap('添加并启用');
+    expect(find.text('IPTV'), findsOneWidget);
+    await tap('房间');
+    await tap('直播');
+    expect(find.text('IPTV 示例频道'), findsOneWidget);
+    Navigator.pop(t.element(find.text('IPTV 示例频道')));
+    await t.pumpAndSettle();
+    await tap('片源');
+    await tap('IPTV');
+    await tap('移除示例片源');
+    expect(find.text('IPTV'), findsNothing);
+    await tap('夸克网盘');
+    await tap('电影');
+    await tap('全选');
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('Kazumi'), findsOneWidget);
+    await tap('夸克网盘');
+    expect(find.text('已选 2 个文件'), findsOneWidget);
+    await tap('断开示例');
+    await add();
+    await tap('网盘');
+    await tap('模拟绑定');
+    expect(find.text('已选 0 个文件'), findsOneWidget);
   });
 }
