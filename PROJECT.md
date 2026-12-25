@@ -26,10 +26,10 @@
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.15+16`（房间系统接入，已发布）
+- 版本：`1.0.16+17`（断线自动恢复，已发布）
 - 真机与网络登录回归待验证
 - 当前开发分支：`fix/transport-resume`
-- 最新 GitHub Release：[星辰客户端 v1.0.15](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261224-v1.0.15)
+- 最新 GitHub Release：[星辰客户端 v1.0.16](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261225-v1.0.16)
 
 ## 已验证成果
 - 登录、注册、找回密码使用真实 Socket.IO 接口
@@ -58,6 +58,7 @@
 - [x] v1.0.14 子会话打包并核对上一版签名证书
 - [x] v1.0.14 正式发布及回下载校验，接入签名包自动上传
 - [x] v1.0.15 房间加入、切换、创建、成员和播放状态同步，签名包自动上传及下载核验
+- [x] v1.0.16 断线保留会话和房间、自动重试及灰点提示（模拟服务验证）
 - [ ] 实体机回归测试
 - [ ] 生产服务地址和健康检查
 

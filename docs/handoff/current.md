@@ -1,7 +1,10 @@
-# 断线恢复（进行中）
+# 断线恢复（已发布，待真机验收）
 - 负责人：主会话，fix/transport-resume。目标：修复 transport close 被当成退出登录。
 - 范围与交付：client 连接生命周期、灰点提示、恢复测试、签名包。不改服务端和冷启动凭据存储。
 - 验收：断线保留账号与房间、自动恢复、临时失败可重试、失效或主动退出清理。子会话核查 session-resume 协议。风险：真实服务端与手机切网待实测。
+- 证据：b916dc9 修复断线无条件清空状态。flutter analyze --no-pub 和 flutter test --no-pub 全部 17 项通过。模拟 WebSocket 断线、临时拒绝、恢复、过期、无房重连和退出停止重试均通过。
+- 子会话执行 scripts/release_android.sh，构建 88575c1，[正式版 v1.0.16+17](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261225-v1.0.16) 已上传。主会话回下载比对一致，SHA-256 33b3ab809191932398c7aa768663ecdcb9d41ce527f43df446fc3b740c5d40c1。
+- 下一步：adb 无设备，待真机切换 Wi-Fi 与移动网络验证小测服会话恢复。
 
 # 房间系统接入（已发布，待真机验收）
 - 负责人：主会话，feature/client-rooms。目标：登录无房改为红点，接通房间交互。
