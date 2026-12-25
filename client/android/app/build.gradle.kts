@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.io.File
 import java.io.FileInputStream
 import java.util.Properties
@@ -76,7 +77,13 @@ android {
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
-        val sourcePreview = System.getenv("XINGCHEN_SOURCE_PREVIEW") == "1"
+        val sourcePreview = project.findProperty("dart-defines")?.toString().orEmpty()
+            .split(',').any {
+                String(Base64.getDecoder().decode(it), Charsets.UTF_8) == "XINGCHEN_SOURCE_PREVIEW=true"
+            }
+        require(System.getenv("XINGCHEN_SOURCE_PREVIEW") != "1" || sourcePreview) {
+            "Preview builds require --dart-define=XINGCHEN_SOURCE_PREVIEW=true"
+        }
         if (sourcePreview) applicationIdSuffix = ".preview"
         manifestPlaceholders["appTitle"] = if (sourcePreview) "星辰预览" else "星辰"
         versionCode = flutter.versionCode

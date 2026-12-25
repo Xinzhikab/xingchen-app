@@ -1,4 +1,6 @@
 // Demo storage is scoped to one MainPage, separate from authenticated rooms.
+const sourcePreviewBuild = bool.fromEnvironment('XINGCHEN_SOURCE_PREVIEW');
+
 class PreviewRooms {
   final rooms = [
     MediaRoom(

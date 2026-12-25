@@ -52,17 +52,18 @@ void showLive(BuildContext context, Room? room, {required bool preview}) {
 }
 
 class SourceTab extends StatefulWidget {
-  const SourceTab({
-    super.key,
+  SourceTab({
     required this.library,
     required this.preview,
     required this.room,
     required this.openLibrary,
     required this.openSources,
-  });
+    required this.openRoom,
+  }) : super(key: ValueKey((library, room?.id, room?.data["generation"])));
   final bool library;
-  final PreviewRooms preview;
+  final PreviewRooms? preview;
   final VoidCallback openSources;
+  final VoidCallback openRoom;
   final Room? room;
   final VoidCallback openLibrary;
   @override
@@ -70,8 +71,8 @@ class SourceTab extends StatefulWidget {
 }
 
 class _SourceTabState extends State<SourceTab> {
-  MediaRoom get room => widget.preview.current;
-  bool get owner => widget.preview.owner;
+  MediaRoom get room => widget.preview!.current;
+  bool get owner => widget.preview!.owner;
   String active = '夸克网盘';
   PreviewDrive get drive => room.drives[active]!;
   int category = 0;
@@ -83,7 +84,7 @@ class _SourceTabState extends State<SourceTab> {
   Timer? debounce;
   int request = 0;
   final auth = AuthService.instance;
-  bool get demo => widget.room == null;
+  bool get demo => sourcePreviewBuild && widget.room == null;
   bool get network =>
       demo ? owner && room.rules.isNotEmpty : auth.canSearchAnime;
   bool browsing = false;
@@ -416,11 +417,12 @@ class _SourceTabState extends State<SourceTab> {
   }
 
   Widget library() {
+    if (widget.room == null && !demo) return noRoomState();
     bool contains(String s) => s.toLowerCase().contains(query.toLowerCase());
     final local = _files(widget.room)
         .where((f) => f['isLive'] != true && contains(_name(f)))
         .toList();
-    final films = room.items.values
+    final films = (demo ? room.items.values : const <Film>[])
         .toList()
         .reversed
         .where(
@@ -451,7 +453,7 @@ class _SourceTabState extends State<SourceTab> {
               if (!demo) ...[
                 label('房间片库'),
                 if (local.isEmpty)
-                  const Text('没有匹配的房间影片')
+                  Text(query.isEmpty ? '当前房间暂无影片' : '没有匹配的房间影片')
                 else
                   ...local.map(
                     (f) => ListTile(
@@ -536,6 +538,35 @@ class _SourceTabState extends State<SourceTab> {
       ],
     );
   }
+
+  Widget noRoomState() => Center(
+    child: Padding(
+      padding: const EdgeInsets.all(28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.meeting_room_outlined, size: 48, color: muted),
+          const SizedBox(height: 12),
+          const Text(
+            '加入房间后查看房间片源和片库',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '片源、影片和播放状态会随当前房间同步',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: muted),
+          ),
+          const SizedBox(height: 14),
+          OutlinedButton(
+            onPressed: () => widget.openRoom(),
+            child: const Text('前往房间'),
+          ),
+        ],
+      ),
+    ),
+  );
 
   Widget badge(IconData icon, Color color) => Container(
     width: 48,
@@ -921,8 +952,12 @@ class _SourceTabState extends State<SourceTab> {
   }
 
   Widget sources() {
+    if (widget.room == null && !demo) return noRoomState();
     if (!demo) {
-      final caps = widget.room!.data['capabilities'];
+      final current = widget.room!;
+      final caps = current.data['capabilities'];
+      final files = _files(current);
+      final channels = files.where((f) => f['isLive'] == true).length;
       return ListView(
         children: [
           label('当前房间 · ${widget.room!.id}'),
@@ -939,9 +974,21 @@ class _SourceTabState extends State<SourceTab> {
                 subtitle: const Text('在片库搜索番剧'),
                 onTap: widget.openLibrary,
               ),
-            ListTile(title: const Text('查看房间片库'), onTap: widget.openLibrary),
+            ListTile(
+              leading: const Icon(Icons.movie_outlined),
+              title: const Text('查看房间片库'),
+              subtitle: Text('${files.length - channels} 部影片'),
+              onTap: widget.openLibrary,
+            ),
+            if (channels > 0)
+              ListTile(
+                leading: const Icon(Icons.live_tv),
+                title: const Text('直播'),
+                subtitle: Text('$channels 个频道'),
+                onTap: () => showLive(context, current, preview: false),
+              ),
           ]),
-          const Text('本机示例与真实房间分开，未入房时可体验模拟导入。'),
+          if (sourcePreviewBuild) const Text('本机示例与真实房间分开，未入房时可体验模拟导入。'),
         ],
       );
     }
@@ -1017,7 +1064,7 @@ class _SourceTabState extends State<SourceTab> {
   }
 
   void switchRoom() {
-    final preview = widget.preview;
+    final preview = widget.preview!;
     void change(MediaRoom target, bool asOwner) {
       Navigator.pop(context);
       debounce?.cancel();
@@ -1137,14 +1184,14 @@ class _SourceTabState extends State<SourceTab> {
                       style: IconButton.styleFrom(backgroundColor: blue),
                       icon: const Icon(Icons.add),
                     ),
-                ] else if (!demo)
+                ] else if (!demo && widget.room != null)
                   Text('房间 ${widget.room!.id}'),
               ],
             ),
             const SizedBox(height: 12),
             Expanded(
               child: KeyedSubtree(
-                key: ValueKey((room.id, owner)),
+                key: ValueKey(demo ? (room.id, owner) : widget.room?.id),
                 child: widget.library
                     ? library()
                     : browsing

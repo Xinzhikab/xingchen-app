@@ -1,3 +1,4 @@
+import 'package:xingchen/room.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/main.dart';
@@ -98,7 +99,7 @@ void main() {
     await tap('房间');
     await tap('直播');
     expect(find.text('加入房间后可查看直播频道'), findsOneWidget);
-  });
+  }, skip: !sourcePreviewBuild);
   testWidgets('统一列表管理、添加直播、停用搜索并重新绑定', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 680);
@@ -163,5 +164,80 @@ void main() {
     await tap('夸克网盘');
     await tap('模拟绑定');
     expect(find.text('已选 0 个文件'), findsOneWidget);
+  }, skip: !sourcePreviewBuild);
+  testWidgets('正式包无房时不显示体验房间和样例影片', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 780);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      SwApp(
+        loginAction: ({
+          required serverUrl,
+          required username,
+          required password,
+          required roomId,
+          required roomPassword,
+        }) => throw UnimplementedError(),
+      ),
+    );
+    await t.tap(find.text('片库').last);
+    await t.pumpAndSettle();
+    expect(find.text('加入房间后查看房间片源和片库'), findsOneWidget);
+    expect(find.text('示例 CX1219'), findsNothing);
+    expect(find.text('雪线之上'), findsNothing);
+    await t.tap(find.text('片源').last);
+    await t.pumpAndSettle();
+    expect(find.text('加入房间后查看房间片源和片库'), findsOneWidget);
+    expect(find.byTooltip('添加片源'), findsNothing);
+    await t.tap(find.text('前往房间'));
+    await t.pumpAndSettle();
+    expect(find.text('前往房间'), findsNothing);
+  }, skip: sourcePreviewBuild);
+  testWidgets('真实房间按类型分流、过滤文件，切房清空搜索', (t) async {
+    Future<void> show(String id, bool library) async {
+      final room = Room.parse({
+        'id': id,
+        'files': [
+          {'name': '$id.mp4'},
+          {'originalName': '电影.mkv'},
+          {'title': '频道', 'isLive': true},
+          null,
+        ],
+      });
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SourceTab(
+              library: library,
+              room: room,
+              preview: null,
+              openSources: () {},
+              openLibrary: () {},
+              openRoom: () {},
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+    }
+
+    await show('ABC', false);
+    expect(find.text('2 部影片'), findsOneWidget);
+    expect(find.text('Kazumi'), findsNothing);
+    await t.tap(find.text('直播'));
+    await t.pumpAndSettle();
+    expect(find.text('频道'), findsOneWidget);
+    expect(find.text('ABC.mp4'), findsNothing);
+    Navigator.pop(t.element(find.text('频道')));
+    await t.pumpAndSettle();
+    await show('ABC', true);
+    expect(find.text('频道'), findsNothing);
+    await t.enterText(find.byType(TextField), ' abc ');
+    await t.pumpAndSettle();
+    expect(find.text('ABC.mp4'), findsOneWidget);
+    expect(find.text('电影.mkv'), findsNothing);
+    await show('DEF', true);
+    expect(find.text('DEF.mp4'), findsOneWidget);
+    expect(find.text('ABC.mp4'), findsNothing);
   });
 }
