@@ -1,10 +1,12 @@
-# 删房后保留登录（进行中）
+# 删房后保留登录（本地已验证，待 NAS 部署与真机验收）
 - 负责人为主会话，沿用 fix/room-rejection-details。用户确认删除旧房并要求两端修复。目标是撤销房间访问时保留有效账号会话。
 - 交付为 client 修改及小测服 20261223 快照的可部署补丁和测试。范围不含旧服、恢复已撤销的会话或绕过账号校验。
 - 验收覆盖删房、批准退房、移出、重连后无房与重新建房，失效及退出保持原逻辑。风险为线上版本未知，先在独立副本和临时库联调，上线前备份并核对差异。
 - 证据为截图和本地服务端快照。用户确认弹窗“每账号最多拥有一间房间”。服务端确认已有自建房后隐藏创建入口，已知原房号时支持填入。
 - eb77fed 在 client 下 flutter analyze --no-pub 和 flutter test --no-pub -r expanded 通过，22 项。覆盖恢复后建房被拒仍保留登录、隐藏房号和登出清理。未打包。NAS 反馈该时间段缺少业务日志，事后查询仅有大厅、会话数为零，无法还原拒绝瞬间。
-- 20261223 快照的原版与修复版在 Node 26.13.1 全量测试失败项相同（77 项，主要缺少 source-v2/credentials），修复版通过 209 项。Flutter 分析和 22 项回归通过，另用补丁副本与 Flutter 连续 5 轮联调通过。下一步验证签名包并交付 NAS 补丁。
+- 20261223 快照的原版与修复版在 Node 26.13.1 全量测试失败项相同（77 项，主要缺少 source-v2/credentials），修复版通过 209 项。Flutter 分析和 22 项回归通过，另用补丁副本与 Flutter 连续 5 轮联调通过。专项测试 node --test test/room-isolation.test.js test/access.test.js test/integration.test.js test/quickwin.test.js test/sqlite-local-chat.test.js 共 41 项通过。子会话核查旧连接和媒体访问。Flutter 执行 flutter analyze --no-pub、flutter test --no-pub -r expanded，联调另指定 test/room_detach_integration.dart。
+- 构建提交 a8aafac，client 下 flutter build apk --release --no-pub，aapt 和 apksigner 核验 top.syncwe.xingchen 1.0.21+22，正式签名、网络权限通过。~/Downloads/xingchen-v1.0.21-release.apk SHA-256 fbea37dd9dfbcbe7d6de29e4c06b72118e9a2a8ce422974a4179ececf1c71014。
+- ~/Downloads/xingchen-room-detach-1.0.21.zip 来自 server-patches/room-detach，补丁已应用至干净副本，校验通过。仅本机可达，未连接 NAS 或实体机。下一步由 NAS 端按包内说明备份、核对版本后部署并真机验收。公开发布客户端前分离服务端补丁，勿直接推送含服务端源码的提交。
 
 # 自动登录（已发布，待用户真机验收）
 - 负责人：本会话，feature/secure-session-restore。背景与目标：进程结束和覆盖安装后恢复有效会话。
