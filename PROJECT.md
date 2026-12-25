@@ -26,10 +26,10 @@
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.21+22`（删房后保留有效登录，已发布）
+- 版本：`1.0.22+23`（DNS 重连，已发布）
 - 真机与网络登录回归待验证
-- 当前开发分支：`fix/client-dns-recovery`
-- 最新 GitHub Release：[星辰客户端 v1.0.21](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261225-v1.0.21)
+- 当前开发分支：`release/client-dns-1.0.22`
+- 最新 GitHub Release：[星辰客户端 v1.0.22](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261225-v1.0.22)
 
 ## 已验证成果
 - 登录、注册、找回密码使用真实 Socket.IO 接口
@@ -44,7 +44,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
-- [x] 已登录会话 DNS 备用入口与前台重试通过本地回归，待 5G 真机验收
+- [x] 已登录会话 DNS 备用入口与前台重试已随 v1.0.22 发布，待 5G 真机验收
 - [x] v1.0.21+22 删房保留有效登录，服务端补丁和客户端本地联调通过，NAS 小测服已部署，客户端已发布，待真机验收
 - [x] 区分已有自建房和当前入房状态，细化拒绝提示（已随 v1.0.21 发布）
 - [x] 首页布局和底栏
