@@ -32,6 +32,18 @@ void main() {
       'library.local.a',
     });
   });
+  test('没有缓存时清理仍成功且保留账号和房间数据', () async {
+    SharedPreferences.setMockInitialValues({
+      'login': 'saved',
+      'room': 'ROOM1',
+      'library.local.account': 'catalog',
+    });
+    await expectLater(DriveCache.clearRoom('account', 'ROOM1'), completes);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getKeys(), {'login', 'room', 'library.local.account'});
+    expect(prefs.getString('login'), 'saved');
+    expect(prefs.getString('room'), 'ROOM1');
+  });
   test('续播偏好重载与账号隔离', () async {
     SharedPreferences.setMockInitialValues({});
     await PlaybackPreferences('a').save(false);

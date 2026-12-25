@@ -12,8 +12,9 @@ class DriveCache {
   static Future<void> clearRoom(String scope, String room) async {
     final prefs = await SharedPreferences.getInstance();
     for (final owner in [true, false]) {
-      if (!await prefs.remove(DriveCache(scope, room, owner).key)) {
-        throw StateError('清除失败');
+      final key = DriveCache(scope, room, owner).key;
+      if (prefs.containsKey(key)) {
+        await prefs.remove(key);
       }
     }
   }
