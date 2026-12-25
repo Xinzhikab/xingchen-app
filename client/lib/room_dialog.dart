@@ -17,7 +17,9 @@ class _RoomDialogState extends State<RoomDialog> {
   final password = TextEditingController();
   bool busy = false;
   String? error;
-  late _Mode mode = widget.startCreating ? _Mode.create : _Mode.id;
+  late _Mode mode = widget.startCreating && !AuthService.instance.ownsRoom
+      ? _Mode.create
+      : _Mode.id;
   final creationCode = TextEditingController();
   final customId = TextEditingController();
   bool couple = false;
@@ -94,6 +96,13 @@ class _RoomDialogState extends State<RoomDialog> {
     }
     setState(() {
       busy = false;
+      if (create && AuthService.instance.ownsRoom) {
+        mode = _Mode.id;
+        input.clear();
+        password.clear();
+        creationCode.clear();
+        customId.clear();
+      }
       final retained =
           previous != null && AuthService.instance.room.value?.id == previous;
       error = retained ? '$failure\n当前房间仍为 $previous' : failure;
@@ -102,6 +111,8 @@ class _RoomDialogState extends State<RoomDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final auth = AuthService.instance;
+    final ownedId = auth.ownedRoomId;
     final switching = !create && AuthService.instance.room.value != null;
     return PopScope(
       canPop: !busy,
@@ -122,29 +133,43 @@ class _RoomDialogState extends State<RoomDialog> {
               spacing: 6,
               children: [
                 for (final option in _Mode.values)
-                  ChoiceChip(
-                    showCheckmark: false,
-                    label: Text(['房间号', '口令', '创建'][option.index]),
-                    selected: mode == option,
-                    onSelected: busy
-                        ? null
-                        : (_) {
-                            if (option != mode) {
-                              setState(() {
-                                pasteRequest++;
-                                mode = option;
-                                input.clear();
-                                password.clear();
-                                creationCode.clear();
-                                customId.clear();
-                                couple = false;
-                                error = null;
-                              });
-                            }
-                          },
-                  ),
+                  if (option != _Mode.create || !auth.ownsRoom)
+                    ChoiceChip(
+                      showCheckmark: false,
+                      label: Text(['房间号', '口令', '创建'][option.index]),
+                      selected: mode == option,
+                      onSelected: busy
+                          ? null
+                          : (_) {
+                              if (option != mode) {
+                                setState(() {
+                                  pasteRequest++;
+                                  mode = option;
+                                  input.clear();
+                                  password.clear();
+                                  creationCode.clear();
+                                  customId.clear();
+                                  couple = false;
+                                  error = null;
+                                });
+                              }
+                            },
+                    ),
               ],
             ),
+            if (mode == _Mode.id &&
+                ownedId != null &&
+                ownedId != auth.room.value?.id)
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () {
+                        input.text = ownedId;
+                        password.clear();
+                        clearError(ownedId);
+                      },
+                child: Text('填入我的房号 $ownedId'),
+              ),
             const SizedBox(height: 14),
             TextField(
               controller: input,

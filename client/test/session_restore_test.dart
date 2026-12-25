@@ -98,6 +98,15 @@ void main() {
           );
         }
         final response = switch (args[0]) {
+          'room-create' when args[1]['roomName'] == 'existing' => {
+            'success': false,
+            'error': '每账号最多拥有一间房间',
+          },
+          'room-create' => {
+            'success': false,
+            'code': 'INVALID_INVITE',
+            'error': 'private-test-data',
+          },
           'session-resume' when resumes == 1 => {
             'success': false,
             'code': 'REQUEST_FAILED',
@@ -156,7 +165,44 @@ void main() {
     await noRoom.restore();
     expect(noRoom.signedIn.value, isTrue);
     expect(noRoom.room.value, isNull);
+    final logs = NetworkLogController.instance;
+    logs.clear();
+    expect(
+      await noRoom.changeRoom(
+        'demo',
+        '',
+        create: true,
+        creationCode: 'private-test-data',
+      ),
+      contains('建房码无效'),
+    );
+    expect(logs.entries.last.message, contains('建房码无效'));
+    expect(
+      logs.entries.any((e) => e.message.contains('private-test-data')),
+      isFalse,
+    );
+    expect(noRoom.ownsRoom, isFalse);
+    expect(
+      await noRoom.changeRoom(
+        'existing',
+        '',
+        create: true,
+        creationCode: 'fixture',
+      ),
+      contains('原房号'),
+    );
+    expect(logs.entries.last.message, contains('已有自建房'));
+    expect(noRoom.ownsRoom, isTrue);
+    expect(noRoom.ownedRoomId, isNull);
+    expect(noRoom.signedIn.value, isTrue);
+    expect(noRoom.room.value, isNull);
+    expect(vault.saved, isNotNull);
     await noRoom.logout();
+    expect(noRoom.ownsRoom, isFalse);
+    expect(
+      logs.entries.any((e) => e.message.contains('io client disconnect')),
+      isFalse,
+    );
     expect(logoutContext, {'roomId': 'B', 'generation': 3});
     expect(vault.saved, isNull);
     await login(start(), false);

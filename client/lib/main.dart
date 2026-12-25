@@ -672,18 +672,19 @@ class RoomHomePage extends StatelessWidget {
                   onJoinRoom();
                 },
               ),
-              ListTile(
-                leading: const Icon(Icons.add_home_outlined),
-                title: const Text('创建房间'),
-                onTap: () {
-                  Navigator.pop(context);
-                  showDialog<void>(
-                    context: parent,
-                    barrierDismissible: false,
-                    builder: (_) => const RoomDialog(startCreating: true),
-                  );
-                },
-              ),
+              if (!AuthService.instance.ownsRoom)
+                ListTile(
+                  leading: const Icon(Icons.add_home_outlined),
+                  title: const Text('创建房间'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    showDialog<void>(
+                      context: parent,
+                      barrierDismissible: false,
+                      builder: (_) => const RoomDialog(startCreating: true),
+                    );
+                  },
+                ),
               ListTile(
                 leading: const Icon(Icons.delete_outline),
                 title: const Text('删除房间'),
