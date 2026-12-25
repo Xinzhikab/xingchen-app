@@ -541,6 +541,30 @@ class AuthService {
     }
   }
 
+  Future<Map<String, dynamic>> provider(
+    Room r,
+    String endpoint,
+    Map<String, dynamic> fields,
+  ) => _sourceRequest(
+    endpoint,
+    fields,
+    () =>
+        cacheScope(r) != null &&
+        r.data['capabilities']?['sourceV2'] == true &&
+        (endpoint == 'metadata' && fields['op'] == 'image' || canControl(r)),
+  );
+  void mergeEntries(Room r, List entries) {
+    if (cacheScope(r) == null) return;
+    final current = room.value!;
+    final merged = {for (final f in current.files) f['id']: f};
+    for (final entry in entries.whereType<Map>()) {
+      if (entry['id'] is String) merged[entry['id']] = entry;
+    }
+    room.value = current.apply('room-state', {
+      'files': merged.values.toList(),
+    }, envelope: false);
+  }
+
   int _operation = 0;
   bool canControl(Room r) =>
       username != null && r.data['ownerUsername'] == username;

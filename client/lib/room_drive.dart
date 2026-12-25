@@ -21,6 +21,7 @@ class RoomDrive extends StatefulWidget {
     required this.roomId,
     this.cacheScope,
     this.otherSources = const [],
+    this.mounts,
     this.network = false,
     this.openLive,
     required this.openLibrary,
@@ -30,6 +31,7 @@ class RoomDrive extends StatefulWidget {
   final String roomId;
   final String? cacheScope;
   final List<Widget> otherSources;
+  final VoidCallback? mounts;
   final bool network;
   final VoidCallback? openLive;
   final VoidCallback openLibrary;
@@ -328,7 +330,7 @@ class _RoomDriveState extends State<RoomDrive> {
         ListTile(
           leading: sourceIcon('Kazumi'),
           title: const Text('网络'),
-          subtitle: Text(widget.network ? 'Kazumi · 前往片库搜索' : '当前房间未开放网络片源'),
+          subtitle: Text(widget.network ? '前往片库搜索' : '当前房间未开放网络片源'),
           enabled: widget.network,
           trailing: widget.network ? const Icon(Icons.chevron_right) : null,
           onTap: () => Navigator.pop(c, 'network'),
@@ -352,6 +354,13 @@ class _RoomDriveState extends State<RoomDrive> {
     final bind = await menu<bool>(
       '选择网盘',
       (c) => [
+        if (widget.mounts != null)
+          ListTile(
+            leading: cloud,
+            title: const Text('已授权挂载'),
+            subtitle: const Text('通过 OpenList 查看迅雷、UC 等目录'),
+            onTap: () => Navigator.pop(c, false),
+          ),
         ListTile(
           leading: cloud,
           title: const Text('夸克网盘'),
@@ -361,6 +370,7 @@ class _RoomDriveState extends State<RoomDrive> {
         ),
       ],
     );
+    if (mounted && !busy && bind == false) widget.mounts?.call();
     if (mounted && !busy && bind == true) {
       setState(() {
         step = _Step.add;
@@ -550,13 +560,11 @@ class _RoomDriveState extends State<RoomDrive> {
                       : f['added'] == true
                       ? '已入库 · 可设为首选'
                       : '核对并导入',
-                  f['preferred'] == true
-                      ? null
-                      : () => setState(() {
-                          selected = f;
-                          step = _Step.review;
-                          error = null;
-                        }),
+                  () => setState(() {
+                    selected = f;
+                    step = _Step.review;
+                    error = null;
+                  }),
                 ),
           ]),
           if (more)

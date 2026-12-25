@@ -98,6 +98,7 @@ class RoomVideo extends StatefulWidget {
 class _RoomVideoState extends State<RoomVideo> {
   final auth = AuthService.instance;
   VideoPlayerController? video;
+  double? dragging;
   int epoch = 0, offset = 0;
   bool failed = false, ended = false, rotated = false;
   late final Timer timer;
@@ -131,6 +132,7 @@ class _RoomVideoState extends State<RoomVideo> {
     final ticket = ++epoch;
     video?.dispose();
     video = null;
+    dragging = null;
     failed = false;
     ended = false;
     if (!auth.recovering.value && (room.playback['fileId'] ?? '') != '') {
@@ -172,6 +174,7 @@ class _RoomVideoState extends State<RoomVideo> {
     epoch++;
     video?.dispose();
     video = null;
+    dragging = null;
     setState(() => failed = true);
   }
 
@@ -413,24 +416,31 @@ class _RoomVideoState extends State<RoomVideo> {
                         valueListenable: c,
                         builder: (_, v, _) => Slider(
                           padding: const EdgeInsets.symmetric(horizontal: 8),
-                          value: v.position.inMilliseconds
-                              .clamp(0, v.duration.inMilliseconds)
-                              .toDouble(),
+                          value:
+                              dragging ??
+                              v.position.inMilliseconds
+                                  .clamp(0, v.duration.inMilliseconds)
+                                  .toDouble(),
                           max: v.duration.inMilliseconds.toDouble(),
-                          onChanged: control ? (_) {} : null,
-                          onChangeEnd: (ms) => run(
-                            () => command(
-                              auth,
-                              room,
-                              'seek',
-                              seconds:
-                                  (ms - offset).clamp(
-                                    0,
-                                    v.duration.inMilliseconds,
-                                  ) /
-                                  1000,
-                            ),
-                          ),
+                          onChanged: control
+                              ? (value) => setState(() => dragging = value)
+                              : null,
+                          onChangeEnd: (ms) {
+                            setState(() => dragging = null);
+                            run(
+                              () => command(
+                                auth,
+                                room,
+                                'seek',
+                                seconds:
+                                    (ms - offset).clamp(
+                                      0,
+                                      v.duration.inMilliseconds,
+                                    ) /
+                                    1000,
+                              ),
+                            );
+                          },
                         ),
                       ),
               ),

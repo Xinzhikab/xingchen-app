@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'artwork.dart';
+import 'providers.dart';
 import 'details.dart';
 
 import 'dart:async';
@@ -50,8 +54,14 @@ Future<void> _sheet(BuildContext context, String title, List<Widget> rows) =>
         ),
       ),
     );
-void showLive(BuildContext context, Room? room, {required bool preview}) {
-  final live = _files(room).where((f) => f['isLive'] == true);
+Future<void> showLive(
+  BuildContext context,
+  Room? room, {
+  required bool preview,
+  VoidCallback? openPlayer,
+}) async {
+  final live = room == null ? <Map>[] : await channels(room);
+  if (!context.mounted) return;
   _sheet(context, '直播', [
     if (preview && room == null)
       const ListTile(
@@ -65,7 +75,15 @@ void showLive(BuildContext context, Room? room, {required bool preview}) {
       ListTile(
         leading: const Icon(Icons.live_tv),
         title: Text(_name(f)),
-        subtitle: const Text('频道预览 · 暂不支持播放'),
+        onTap:
+            room != null &&
+                AuthService.instance.canControl(room) &&
+                openPlayer != null
+            ? () {
+                Navigator.pop(context);
+                chooseStream(context, room, f, openPlayer);
+              }
+            : null,
       ),
   ]);
 }
@@ -116,8 +134,9 @@ class _SourceTabState extends State<SourceTab> {
   int request = 0;
   final auth = AuthService.instance;
   bool get demo => sourcePreviewBuild && widget.room == null;
-  bool get network =>
-      demo ? owner && room.rules.isNotEmpty : auth.canSearchAnime;
+  bool get network => demo
+      ? owner && room.rules.isNotEmpty
+      : auth.canSearchAnime || auth.canManageDrive;
   bool browsing = false;
   static const blue = Color(0xff3163ce);
   static const muted = Color(0xff526783);
@@ -125,6 +144,7 @@ class _SourceTabState extends State<SourceTab> {
     {'title': '葬送的芙莉莲', 'year': '2023'},
     {'title': '夏目友人帐', 'year': '2008'},
   ];
+  final corrections = <String, Map>{};
   final metadata = <String, Map>{};
   final saved = <String>{};
   List<Map> history = [];
@@ -155,6 +175,13 @@ class _SourceTabState extends State<SourceTab> {
       try {
         final prefs = await SharedPreferences.getInstance();
         if (!mounted) return;
+        for (final f in current.files) {
+          final w = f['work'];
+          if (w is String) {
+            final raw = prefs.getString('match.${auth.cacheScope(current)}.$w');
+            if (raw != null) corrections[w] = jsonDecode(raw);
+          }
+        }
         setState(() => saved.addAll(prefs.getStringList(key) ?? []));
       } catch (_) {
         /* Catalog access does not depend on local storage. */
@@ -241,6 +268,73 @@ class _SourceTabState extends State<SourceTab> {
     }
   }
 
+  Future<void> correct(LibraryEntry item) async {
+    final r = widget.room!, scope = auth.cacheScope(r);
+    if (scope == null) return;
+    try {
+      final query = await showDialog<String>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('纠正本机匹配'),
+          content: TextField(
+            maxLength: 120,
+            autofocus: true,
+            decoration: const InputDecoration(hintText: '输入片名并搜索'),
+            textInputAction: TextInputAction.search,
+            onSubmitted: (v) => Navigator.pop(c, v),
+          ),
+        ),
+      );
+      if (query == null || !mounted || query.trim().isEmpty) return;
+      final data = await auth.driveRequest(r, {
+        'op': 'lookup',
+        'type': item.files.first['episode'] != null ? 'tv' : 'movie',
+        'query': query.trim(),
+      });
+      if (!mounted) return;
+      final chosen = await showModalBottomSheet<Map>(
+        context: context,
+        builder: (c) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const ListTile(
+                title: Text('选择作品'),
+                subtitle: Text('只更改本机展示，不移动房间文件或观看记录'),
+              ),
+              for (final m in data['items'])
+                ListTile(
+                  title: Text(m['title']),
+                  subtitle: Text([m['year'], m['external']].join(' · ')),
+                  onTap: () => Navigator.pop(c, m),
+                ),
+              ListTile(
+                title: const Text('恢复房间匹配'),
+                onTap: () => Navigator.pop(c, {}),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (!mounted || chosen == null || auth.cacheScope(r) != scope) return;
+      final store = await SharedPreferences.getInstance();
+      final key = 'match.$scope.${item.key}';
+      if (chosen.isEmpty) {
+        await store.remove(key);
+      } else {
+        await store.setString(key, jsonEncode(chosen));
+      }
+      if (mounted) {
+        setState(() => corrections[item.key] = chosen);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('匹配未更新，请检查 TMDB 配置')));
+      }
+    }
+  }
+
   void openEntry(LibraryEntry item) {
     if (item.sample != null) {
       detail(item.sample!);
@@ -253,6 +347,9 @@ class _SourceTabState extends State<SourceTab> {
       MaterialPageRoute(
         builder: (_) => WorkDetails(
           item: item,
+          correct: auth.isDriveOwner && item.work != null
+              ? () => correct(item)
+              : null,
           room: widget.room!,
           episode: history
               .where((h) => h['work'] == item.work)
@@ -279,6 +376,27 @@ class _SourceTabState extends State<SourceTab> {
     super.dispose();
   }
 
+  Future<List<Map>> online(String text) async {
+    final list = <Map>[];
+    if (auth.canManageDrive) {
+      try {
+        list.addAll(await ruleResults(auth, widget.room!, text));
+      } catch (_) {
+        if (!auth.canSearchAnime) rethrow;
+      }
+    }
+    if (auth.canSearchAnime) {
+      try {
+        list.addAll(
+          ((await auth.anime(query: text))['items'] as List).whereType<Map>(),
+        );
+      } catch (_) {
+        if (list.isEmpty) rethrow;
+      }
+    }
+    return list;
+  }
+
   void search(String value) {
     final seq = ++request;
     debounce?.cancel();
@@ -293,7 +411,7 @@ class _SourceTabState extends State<SourceTab> {
       try {
         final list = demo
             ? examples.where((e) => e['title']!.contains(query)).toList()
-            : (await auth.anime(query: query))['items'] as List;
+            : await online(query);
         if (mounted && request == seq) {
           setState(() {
             results = list.whereType<Map>().toList();
@@ -312,6 +430,15 @@ class _SourceTabState extends State<SourceTab> {
   }
 
   Future<void> episodes(Map item) async {
+    if (item['ruleId'] != null) {
+      await chooseStream(
+        context,
+        widget.room!,
+        item,
+        widget.openPlayer ?? widget.openRoom,
+      );
+      return;
+    }
     final seq = ++request;
     setState(() {
       busy = true;
@@ -324,9 +451,19 @@ class _SourceTabState extends State<SourceTab> {
                 as List;
       if (!mounted || seq != request) return;
       _sheet(context, _name(item), [
-        Text(demo ? '分集示例 · 暂不支持播放' : '分集目录 · 暂不支持播放'),
+        Text(demo ? '分集示例 · 暂不支持播放' : '选择分集搜索已授权片源'),
         if (list.isEmpty) const Text('没有可用分集'),
-        for (final e in list) ListTile(title: Text(e.toString())),
+        for (final e in list)
+          ListTile(
+            title: Text(e.toString()),
+            onTap: demo || !auth.canManageDrive
+                ? null
+                : () {
+                    Navigator.pop(context);
+                    searchText.text = [_name(item), e].join(' ');
+                    search(searchText.text);
+                  },
+          ),
       ]);
     } catch (_) {
       if (mounted && seq == request) error = '分集查询失败，点此重新搜索';
@@ -580,7 +717,12 @@ class _SourceTabState extends State<SourceTab> {
         ? room.items.values.map(LibraryEntry.example).toList()
         : [
             for (final group in _movies(_files(widget.room)))
-              LibraryEntry(group, metadata[group.first['work']] ?? const {}),
+              LibraryEntry(
+                group,
+                corrections[group.first['work']]?.isNotEmpty == true
+                    ? corrections[group.first['work']]!
+                    : metadata[group.first['work']] ?? const {},
+              ),
           ];
     if (widget.activity == '观看历史') {
       return ListView(
@@ -701,9 +843,7 @@ class _SourceTabState extends State<SourceTab> {
                   query.isNotEmpty &&
                   !favoritesOnly &&
                   (category == 0 || category == 3)) ...[
-                label(
-                  demo ? '网络 · ${room.rules.join(' / ')} 示例' : '网络 · Kazumi',
-                ),
+                label(demo ? '网络 · ${room.rules.join(' / ')} 示例' : '网络片源'),
                 if (busy)
                   const LinearProgressIndicator()
                 else if (error.isNotEmpty)
@@ -715,7 +855,9 @@ class _SourceTabState extends State<SourceTab> {
                     for (final item in results)
                       ListTile(
                         title: Text(_name(item)),
-                        subtitle: Text(item['year']?.toString() ?? ''),
+                        subtitle: Text(
+                          (item['source'] ?? item['year'] ?? '').toString(),
+                        ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () => episodes(item),
                       ),
@@ -797,6 +939,10 @@ class _SourceTabState extends State<SourceTab> {
     bool wide = false,
   }) {
     final url = f.poster(wide);
+    final slots = f.meta['artwork'];
+    final slot = wide && slots is List && slots.contains('backdrop')
+        ? 'backdrop'
+        : 'poster';
     // Use the bundled scenic artwork when the server has no cover.
     const scenes = [0, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13];
     final seed = f.title.runes.fold<int>(
@@ -815,6 +961,14 @@ class _SourceTabState extends State<SourceTab> {
         children: [
           if (f.sample != null)
             Image.asset(f.sample!.image, fit: BoxFit.cover)
+          else if (f.work != null && slots is List && slots.contains(slot))
+            Artwork(
+              key: ValueKey((f.work, slot)),
+              room: widget.room!,
+              work: f.work!,
+              slot: slot,
+              fallback: fallback,
+            )
           else if (url == null)
             fallback
           else
@@ -1167,7 +1321,12 @@ class _SourceTabState extends State<SourceTab> {
               '直播',
               '直播 · $channels 个频道',
               '已启用',
-              () => showLive(context, current, preview: false),
+              () => showLive(
+                context,
+                current,
+                preview: false,
+                openPlayer: widget.openPlayer,
+              ),
             ),
         ];
         if (manager) {
@@ -1176,12 +1335,38 @@ class _SourceTabState extends State<SourceTab> {
             cacheScope: auth.cacheScope(current),
             roomId: current.id,
             owner: auth.isDriveOwner,
-            request: (fields) => auth.driveRequest(current, fields),
+            request: (fields) async {
+              final response = await auth.driveRequest(current, fields);
+              if (fields['action'] == 'driveAdd' &&
+                  auth.isDriveOwner &&
+                  response['work'] != null &&
+                  current.data['capabilities']?['libraryMetadata'] == true) {
+                try {
+                  await auth.provider(current, 'metadata', {
+                    'op': 'enrich',
+                    'work': response['work'],
+                  });
+                } catch (_) {
+                  /* imported files remain available */
+                }
+              }
+              return response;
+            },
             otherSources: rows,
             openLibrary: widget.openLibrary,
-            network: auth.canSearchAnime,
+            network: network,
+            mounts:
+                auth.canControl(current) &&
+                    current.data['capabilities']?['sourceV2'] == true
+                ? () => browseMount(context, current, widget.openLibrary)
+                : null,
             openLive: channels > 0
-                ? () => showLive(context, current, preview: false)
+                ? () => showLive(
+                    context,
+                    current,
+                    preview: false,
+                    openPlayer: widget.openPlayer,
+                  )
                 : null,
           );
         }
@@ -1195,6 +1380,12 @@ class _SourceTabState extends State<SourceTab> {
                 ),
                 const Spacer(),
                 roomChip('房间 ${current.id}'),
+                if (!recovering &&
+                    auth.canControl(current) &&
+                    current.data['capabilities']?['sourceV2'] == true)
+                  addSourceButton(
+                    () => browseMount(context, current, widget.openLibrary),
+                  ),
               ],
             ),
             const SizedBox(height: 12),

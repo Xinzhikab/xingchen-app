@@ -1,3 +1,5 @@
+import 'artwork.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
@@ -8,6 +10,7 @@ import 'room.dart';
 class WorkDetails extends StatefulWidget {
   const WorkDetails({
     super.key,
+    this.correct,
     required this.item,
     required this.room,
     required this.favorite,
@@ -15,6 +18,7 @@ class WorkDetails extends StatefulWidget {
     required this.onPlay,
     this.episode,
   });
+  final VoidCallback? correct;
   final LibraryEntry item;
   final Room room;
   final String label;
@@ -33,9 +37,8 @@ class _WorkDetailsState extends State<WorkDetails> {
   String? notice;
   int season(Map f) => int.tryParse('${f['season']}') ?? 1;
   int episode(Map f) => int.tryParse('${f['episode']}') ?? 1;
-  Map preferred(Iterable<Map> files) => List<Map>.of(files).reduce(
-    (a, b) => (a['priority'] ?? 0) >= (b['priority'] ?? 0) ? a : b,
-  );
+  Map preferred(Iterable<Map> files) => List<Map>.of(files)
+      .reduce((a, b) => (a['priority'] ?? 0) >= (b['priority'] ?? 0) ? a : b);
   @override
   void initState() {
     super.initState();
@@ -109,13 +112,27 @@ class _WorkDetailsState extends State<WorkDetails> {
     final episodes = group.map(episode).toSet().toList()..sort();
     final versions = group.where((f) => episode(file) == episode(f)).toList();
     final poster = item.poster(true);
+    final slots = item.meta['artwork'];
+    final slot = slots is List && slots.contains('backdrop')
+        ? 'backdrop'
+        : 'poster';
     return Scaffold(
       appBar: AppBar(title: Text(series ? '剧集详情' : '电影详情')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            if (poster != null)
+            if (item.work != null && slots is List && slots.contains(slot))
+              SizedBox(
+                height: 160,
+                child: Artwork(
+                  room: widget.room,
+                  work: item.work!,
+                  slot: slot,
+                  fallback: const Icon(Icons.movie_outlined),
+                ),
+              )
+            else if (poster != null)
               ClipRRect(
                 borderRadius: BorderRadius.circular(16),
                 child: Image.network(
@@ -127,6 +144,16 @@ class _WorkDetailsState extends State<WorkDetails> {
               ),
             Text(item.title, style: Theme.of(context).textTheme.headlineSmall),
             Text(item.caption),
+            if (widget.correct != null)
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () {
+                        Navigator.pop(context);
+                        widget.correct!();
+                      },
+                child: const Text('纠正本机匹配'),
+              ),
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(

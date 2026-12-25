@@ -612,6 +612,7 @@ class RoomHomePage extends StatelessWidget {
                             child: _QuickActionGrid(
                               previewLive: previewLive,
                               room: room,
+                              onPlay: onCardTap,
                               onJoin: onJoinRoom,
                             ),
                           ),
@@ -975,11 +976,13 @@ class _NowPlayingCard extends StatelessWidget {
 class _QuickActionGrid extends StatelessWidget {
   const _QuickActionGrid({
     required this.room,
+    required this.onPlay,
     required this.onJoin,
     required this.previewLive,
   });
   final bool previewLive;
   final Room? room;
+  final VoidCallback onPlay;
   final VoidCallback onJoin;
   void members(BuildContext context) {
     if (room == null) {
@@ -1070,7 +1073,12 @@ class _QuickActionGrid extends StatelessWidget {
                       onTap: row == 0 && column == 0
                           ? () => members(context)
                           : row == 1 && column == 0
-                          ? () => showLive(context, room, preview: previewLive)
+                          ? () => showLive(
+                              context,
+                              room,
+                              preview: previewLive,
+                              openPlayer: onPlay,
+                            )
                           : null,
                       item: items[row * 2 + column],
                     ),
