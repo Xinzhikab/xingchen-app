@@ -31,13 +31,46 @@ void main() {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final auth = AuthService.instance;
     final peer = Completer<WebSocket>();
+    final restored = Completer<void>();
+    final expired = Completer<void>();
+    int resumes = 0;
+    final disconnected = Completer<void>();
+    final noRoomRestored = Completer<void>();
+    late WebSocket latest;
+    void observe() {
+      if (auth.recovering.value && !disconnected.isCompleted) {
+        disconnected.complete();
+      }
+      if (!auth.recovering.value &&
+          resumes == 4 &&
+          !noRoomRestored.isCompleted) {
+        noRoomRestored.complete();
+      }
+      if (!auth.recovering.value &&
+          auth.room.value?.data['generation'] == 5 &&
+          !restored.isCompleted) {
+        restored.complete();
+      }
+    }
+
+    void signedOut() {
+      if (!auth.signedIn.value && !expired.isCompleted) expired.complete();
+    }
+
+    auth.recovering.addListener(observe);
+    auth.signedIn.addListener(signedOut);
+    addTearDown(() {
+      auth.recovering.removeListener(observe);
+      auth.signedIn.removeListener(signedOut);
+    });
     addTearDown(() async {
       await auth.logout();
       await server.close(force: true);
     });
     server.listen((req) async {
       final ws = await WebSocketTransformer.upgrade(req);
-      peer.complete(ws);
+      latest = ws;
+      if (!peer.isCompleted) peer.complete(ws);
       ws.add(
         '0{"sid":"local","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}',
       );
@@ -51,8 +84,31 @@ void main() {
         final args = jsonDecode(msg.substring(i));
         final body = args[1];
         if (args[0] == 'client-foreground') return;
+        if (args[0] == 'session-resume') {
+          resumes++;
+          expect(body.containsKey('password'), isFalse);
+          expect(body.containsKey('roomId'), isFalse);
+          expect(body['token'], resumes != 3 ? 'initial' : 'renewed');
+        }
         final result = switch (args[0]) {
+          'session-resume' when resumes == 1 => {
+            'success': false,
+            'code': 'REQUEST_FAILED',
+          },
+          'session-resume' when resumes == 2 => {
+            'success': true,
+            'token': 'renewed',
+            'generation': 5,
+            'roomState': {'id': 'C', 'name': '已恢复'},
+          },
+          'session-resume' when resumes == 4 => {
+            'success': true,
+            'roomState': {'id': 'OLD'},
+            'generation': 6,
+          },
+          'session-resume' => {'success': false, 'code': 'SESSION_EXPIRED'},
           'user-login' => {
+            'token': 'initial',
             'success': true,
             'roomEventEnvelope': 1,
             'generation': 1,
@@ -115,16 +171,36 @@ void main() {
     await updated.future.timeout(const Duration(seconds: 3));
     auth.room.removeListener(onUpdate);
     expect(auth.room.value?.members.single['username'], 'Alex');
-    final closed = Completer<void>();
-    void onClose() {
-      closed.complete();
-    }
-
-    auth.signedIn.addListener(onClose);
     await socket.close();
-    await closed.future.timeout(const Duration(seconds: 3));
-    auth.signedIn.removeListener(onClose);
+    await disconnected.future.timeout(const Duration(seconds: 3));
+    expect(auth.signedIn.value, isTrue);
+    expect(auth.recovering.value, isTrue);
+    expect(auth.room.value?.id, 'C');
+    expect(await auth.changeRoom('a', ''), contains('恢复连接'));
+    await restored.future.timeout(const Duration(seconds: 10));
+    expect(auth.signedIn.value, isTrue);
+    expect(auth.room.value?.title, '已恢复');
+    expect(resumes, 2);
+    await latest.close();
+    await expired.future.timeout(const Duration(seconds: 5));
+    expect(auth.recovering.value, isFalse);
+    expect(auth.sessionToken, isNull);
     expect(auth.room.value, isNull);
     expect(auth.signedIn.value, isFalse);
+    await auth.login(
+      serverUrl: 'http://127.0.0.1:${server.port}',
+      username: 'test',
+      password: '',
+    );
+    await latest.close();
+    await noRoomRestored.future.timeout(const Duration(seconds: 5));
+    expect(auth.signedIn.value, isTrue);
+    expect(auth.room.value, isNull);
+    await latest.close();
+    await auth.logout();
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(resumes, 4);
+    expect(auth.signedIn.value, isFalse);
+    expect(auth.recovering.value, isFalse);
   });
 }

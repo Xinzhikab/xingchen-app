@@ -51,6 +51,24 @@ void main() {
         ),
       ),
     );
+    final recovering = AuthService.instance.recovering;
+    addTearDown(() => recovering.value = false);
+    recovering.value = true;
+    await t.pump();
+    expect(find.text('正在重连…'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Container &&
+            w.decoration is BoxDecoration &&
+            (w.decoration as BoxDecoration).color == const Color(0xFF9CA3AF),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('1 人在线'), findsOneWidget);
+    recovering.value = false;
+    await t.pump();
+    expect(find.text('正在重连…'), findsNothing);
     expect(find.text('1 人在线'), findsOneWidget);
     await t.tap(find.text('房间成员'));
     await t.pumpAndSettle();

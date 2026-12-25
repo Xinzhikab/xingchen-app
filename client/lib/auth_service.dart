@@ -82,7 +82,123 @@ class AuthService {
   String? _serverRoom;
   bool _changing = false;
 
-  void _reset() {
+  final recovering = ValueNotifier(false);
+  Timer? _retry;
+  int _attempt = 0;
+  bool _playerOpen = false;
+
+  static const _device = {
+    'clientCapabilities': {'roomEventEnvelope': 1},
+    'deviceName': '星辰 Android 客户端',
+    'platform': 'Android',
+    'browser': '星辰 App',
+    'client': 'SyncWatchApp',
+    'device': 'android-flutter',
+  };
+
+  io.Socket _newSocket(String baseUrl) {
+    // One retry owner. A new transport must authenticate before room events.
+    final socket = io.io(
+      baseUrl,
+      io.OptionBuilder()
+          .setTransports(['websocket'])
+          .enableForceNew()
+          .disableAutoConnect()
+          .disableReconnection()
+          .build(),
+    );
+    _socket = socket;
+    socket.onDisconnect((_) {
+      if (_socket == socket && signedIn.value) {
+        _retryLater(socket, baseUrl);
+      }
+    });
+    for (final event in ['room-state', 'users-list', 'playback-state']) {
+      socket.on(event, (raw) {
+        if (_socket != socket ||
+            recovering.value ||
+            _changing ||
+            room.value == null) {
+          return;
+        }
+        room.value = room.value!.apply(event, raw, envelope: _envelope);
+      });
+    }
+
+    return socket;
+  }
+
+  void _retryLater(io.Socket socket, String baseUrl) {
+    if (_socket != socket || !signedIn.value) return;
+    _socket = null;
+    _changing = false;
+    recovering.value = true;
+    final logs = NetworkLogController.instance;
+    logs.setConnected(false);
+    // Let the disconnect notification finish before removing listeners.
+    scheduleMicrotask(socket.dispose);
+    if (sessionToken == null) {
+      logs.add('缺少会话信息，请重新登录', level: NetworkLogLevel.warning);
+      _endSession();
+      return;
+    }
+    final delay = const [1, 2, 4, 8, 16, 30][_attempt.clamp(0, 5)];
+    _attempt++;
+    logs.add('连接中断，$delay 秒后重试', level: NetworkLogLevel.warning);
+    _retry?.cancel();
+    _retry = Timer(Duration(seconds: delay), () => _resume(baseUrl));
+  }
+
+  Future<void> _resume(String baseUrl) async {
+    final token = sessionToken;
+    if (!signedIn.value || token == null || !recovering.value) return;
+    final socket = _newSocket(baseUrl);
+    final logs = NetworkLogController.instance;
+    try {
+      await _connect(socket);
+      if (_socket != socket || !socket.connected) return;
+      final response = await _emitAck(socket, 'session-resume', {
+        ..._device,
+        'token': token,
+        'foreground': true,
+        'inRoom': _playerOpen,
+      });
+      if (_socket != socket || !socket.connected) return;
+      if (response['success'] != true) {
+        if (response['code'] == 'SESSION_EXPIRED' ||
+            response['error'] == '登录已失效') {
+          _endSession();
+          logs.add('登录已失效，请重新登录', level: NetworkLogLevel.warning);
+          return;
+        }
+        _retryLater(socket, baseUrl);
+        return;
+      }
+      final renewed = response['token'];
+      if (renewed is String && renewed.isNotEmpty) sessionToken = renewed;
+      if (response.containsKey('roomState') ||
+          response.containsKey('room') ||
+          response.containsKey('roomId')) {
+        _acceptRoom(response, visible: room.value != null);
+      }
+      _attempt = 0;
+      recovering.value = false;
+      reportPlayer(_playerOpen && room.value != null);
+      logs.add('登录会话已恢复', level: NetworkLogLevel.success);
+    } catch (_) {
+      _retryLater(socket, baseUrl);
+    }
+  }
+
+  void _endSession() {
+    _retry?.cancel();
+    _retry = null;
+    _attempt = 0;
+    _playerOpen = false;
+    final socket = _socket;
+    _socket = null;
+    if (socket != null) _disposeSocket(socket);
+    recovering.value = false;
     signedIn.value = false;
     room.value = null;
     sessionToken = null;
@@ -108,6 +224,8 @@ class AuthService {
   }
 
   void reportPlayer(bool open) {
+    _playerOpen = open;
+    if (recovering.value) return;
     if (room.value == null || _socket?.connected != true) return;
     _socket!.emit('client-foreground', {
       'foreground': true,
@@ -125,6 +243,7 @@ class AuthService {
     bool create = false,
     bool invite = false,
   }) async {
+    if (recovering.value) return '正在恢复连接，请稍后重试';
     final socket = _socket;
     if (socket == null || !socket.connected || !signedIn.value) {
       return '连接已断开，请重新登录';
@@ -152,7 +271,7 @@ class AuthService {
           if (_envelope && _generation != null) 'generation': _generation,
         },
       );
-      if (_socket != socket || !socket.connected) return '连接已断开，请重新登录';
+      if (_socket != socket || !socket.connected) return '连接已变化，请重试';
       if (response['success'] != true) {
         logs.add('房间请求被拒绝', level: NetworkLogLevel.warning);
         return _messageFor(response);
@@ -225,32 +344,8 @@ class AuthService {
     final logs = NetworkLogController.instance;
     logs.add('准备连接 $baseUrl');
 
-    _socket?.dispose();
-    _reset();
-    final socket = io.io(
-      baseUrl,
-      io.OptionBuilder()
-          // socket_io_client on Flutter/Dart requires the WebSocket transport.
-          // Engine.IO polling works with curl but does not complete in the
-          // Dart client used by the Android app.
-          .setTransports(['websocket'])
-          .enableForceNew()
-          .disableAutoConnect()
-          .build(),
-    );
-    _socket = socket;
-    socket.onDisconnect((_) {
-      if (_socket != socket) return;
-      _socket = null;
-      _reset();
-      socket.dispose();
-    });
-    for (final event in ['room-state', 'users-list', 'playback-state']) {
-      socket.on(event, (raw) {
-        if (_socket != socket || _changing || room.value == null) return;
-        room.value = room.value!.apply(event, raw, envelope: _envelope);
-      });
-    }
+    _endSession();
+    final socket = _newSocket(baseUrl);
 
     try {
       await _connect(socket);
@@ -276,12 +371,13 @@ class AuthService {
         return const LoginResult(success: false, message: '连接已断开，请重新登录');
       }
       _acceptRoom(response, visible: roomId.trim().isNotEmpty);
-      signedIn.value = true;
-      reportPlayer(false);
+
       logs.add('登录响应成功', level: NetworkLogLevel.success);
 
       final token = response['token']?.toString();
       sessionToken = token?.isEmpty == true ? null : token;
+      signedIn.value = true;
+      reportPlayer(false);
       return LoginResult(
         success: true,
         token: sessionToken,
@@ -429,10 +525,7 @@ class AuthService {
   }
 
   Future<void> logout() async {
-    final socket = _socket;
-    if (socket != null) _disposeSocket(socket);
-    _socket = null;
-    _reset();
+    _endSession();
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('syncwatch_session_token');
     await prefs.remove('syncwatch_room_id');
@@ -496,12 +589,7 @@ class AuthService {
         'password': password,
         'roomId': roomId,
         'roomPassword': roomPassword,
-        'clientCapabilities': {'roomEventEnvelope': 1},
-        'deviceName': '星辰 Android 客户端',
-        'platform': 'Android',
-        'browser': '星辰 App',
-        'client': 'SyncWatchApp',
-        'device': 'android-flutter',
+        ..._device,
       },
       ack: (raw) {
         if (response.isCompleted) return;

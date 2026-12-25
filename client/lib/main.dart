@@ -273,14 +273,18 @@ class _NetworkLogOverlayState extends State<_NetworkLogOverlay> {
           final hasError = entries.any(
             (entry) => entry.level == NetworkLogLevel.error,
           );
-          final status = logs.connected
+          final status = AuthService.instance.recovering.value
+              ? '正在重连'
+              : logs.connected
               ? '已连接'
               : hasError
               ? '连接异常'
               : entries.isEmpty
               ? '待连接'
               : '未连接';
-          final statusColor = logs.connected
+          final statusColor = AuthService.instance.recovering.value
+              ? const Color(0xFF9CA3AF)
+              : logs.connected
               ? const Color(0xFF4ADE80)
               : hasError
               ? const Color(0xFFF87171)
@@ -717,29 +721,34 @@ class _NowPlayingCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      children: [
-                        Container(
-                          width: 9,
-                          height: 9,
-                          decoration: BoxDecoration(
-                            color: hasRoom
-                                ? const Color(0xFF70F6CA)
-                                : isAuthenticated
-                                ? const Color(0xFFFF5252)
-                                : const Color(0xFFFFC857),
-                            shape: BoxShape.circle,
+                    ValueListenableBuilder<bool>(
+                      valueListenable: AuthService.instance.recovering,
+                      builder: (context, offline, _) => Row(
+                        children: [
+                          Container(
+                            width: 9,
+                            height: 9,
+                            decoration: BoxDecoration(
+                              color: offline
+                                  ? const Color(0xFF9CA3AF)
+                                  : hasRoom
+                                  ? const Color(0xFF70F6CA)
+                                  : isAuthenticated
+                                  ? const Color(0xFFFF5252)
+                                  : const Color(0xFFFFC857),
+                              shape: BoxShape.circle,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          room?.status ?? '未加入房间',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13,
+                          const SizedBox(width: 8),
+                          Text(
+                            offline ? '正在重连…' : room?.status ?? '未加入房间',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                            ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                     const Spacer(),
                     Text(
