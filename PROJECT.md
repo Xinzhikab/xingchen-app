@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[删房后保留登录任务卡](docs/handoff/current.md)
+[5G 域名解析失败后重连任务卡](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -28,7 +28,7 @@
 - Android 包名：`top.syncwe.xingchen`
 - 版本：`1.0.21+22`（删房后保留有效登录，已发布）
 - 真机与网络登录回归待验证
-- 当前开发分支：`fix/room-rejection-details`
+- 当前开发分支：`fix/client-dns-recovery`
 - 最新 GitHub Release：[星辰客户端 v1.0.21](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261225-v1.0.21)
 
 ## 已验证成果
@@ -44,6 +44,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] 已登录会话 DNS 备用入口与前台重试通过本地回归，待 5G 真机验收
 - [x] v1.0.21+22 删房保留有效登录，服务端补丁和客户端本地联调通过，NAS 小测服已部署，客户端已发布，待真机验收
 - [x] 区分已有自建房和当前入房状态，细化拒绝提示（已随 v1.0.21 发布）
 - [x] 首页布局和底栏
