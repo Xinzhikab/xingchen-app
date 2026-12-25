@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/services.dart'
+    show Clipboard, ClipboardData, MethodChannel;
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
@@ -534,7 +535,50 @@ class RoomHomePage extends StatelessWidget {
     );
   }
 
+  Future<void> _manageDeletion(BuildContext context, String id) async {
+    final service = AuthService.instance;
+    final page = service.adminPage;
+    final destination = page == null ? "请先通过 HTTPS 登录服务器。" : "管理页：$page";
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        title: const Text('删除房间'),
+        content: Text(
+          '当前房号 $id\n\n仅管理员可删除。请在管理页核对房号后确认。删除后房号无法复用，房内成员需重新登录。\n\n$destination',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          if (page != null)
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('前往管理页'),
+            ),
+        ],
+      ),
+    );
+    if (!context.mounted || proceed != true || page == null) return;
+    if (service.room.value?.id != id || service.adminPage != page) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('房间或账号已变化，请重新打开')));
+      return;
+    }
+    try {
+      await const MethodChannel('xingchen/room')
+          .invokeMethod<void>('openAdmin', page.toString());
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('无法打开管理页，请检查浏览器')));
+      }
+    }
+  }
+
   void _showRoomPicker(BuildContext context) {
+    final parent = context;
     final messenger = ScaffoldMessenger.of(context);
     final id = room!.id;
     showModalBottomSheet<void>(
@@ -544,9 +588,8 @@ class RoomHomePage extends StatelessWidget {
       builder: (context) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: ListView(
+            shrinkWrap: true,
             children: [
               ListTile(
                 leading: const Icon(Icons.copy_outlined),
@@ -577,6 +620,27 @@ class RoomHomePage extends StatelessWidget {
                 onTap: () {
                   Navigator.pop(context);
                   onJoinRoom();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.add_home_outlined),
+                title: const Text('创建房间'),
+                onTap: () {
+                  Navigator.pop(context);
+                  showDialog<void>(
+                    context: parent,
+                    barrierDismissible: false,
+                    builder: (_) => const RoomDialog(startCreating: true),
+                  );
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('删除房间'),
+                subtitle: const Text('需管理员在管理页确认'),
+                onTap: () {
+                  Navigator.pop(context);
+                  _manageDeletion(parent, id);
                 },
               ),
               ListTile(

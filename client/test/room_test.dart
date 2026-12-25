@@ -137,6 +137,9 @@ void main() {
             },
           'room-create'
               when body['roomName'] == '新房间' &&
+                  body['inviteCode'] == 'fixture' &&
+                  body['customRoomId'] == 'AB12' &&
+                  body['roomType'] == 'couple' &&
                   body['roomId'] == 'B' &&
                   body['generation'] == 3 =>
             {'success': true, 'generation': 4, 'roomId': 'C'},
@@ -163,7 +166,29 @@ void main() {
     expect(auth.room.value?.id, 'A');
     expect(await auth.changeRoom('invite', '', invite: true), isNull);
     expect(auth.room.value?.id, 'B');
-    expect(await auth.changeRoom('新房间', '', create: true), isNull);
+    expect(await auth.changeRoom('新房间', '', create: true), contains('建房码'));
+    expect(
+      await auth.changeRoom(
+        '新房间',
+        '',
+        create: true,
+        creationCode: 'fixture',
+        customRoomId: 'a',
+      ),
+      contains('房号'),
+    );
+    expect(auth.room.value?.id, 'B');
+    expect(
+      await auth.changeRoom(
+        '新房间',
+        '',
+        create: true,
+        creationCode: ' fixture ',
+        customRoomId: 'ab12',
+        couple: true,
+      ),
+      isNull,
+    );
     expect(auth.room.value?.id, 'C');
     final updated = Completer<void>();
     void onUpdate() {

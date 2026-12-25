@@ -6,7 +6,8 @@ import 'auth_service.dart';
 enum _Mode { id, invite, create }
 
 class RoomDialog extends StatefulWidget {
-  const RoomDialog({super.key});
+  const RoomDialog({super.key, this.startCreating = false});
+  final bool startCreating;
   @override
   State<RoomDialog> createState() => _RoomDialogState();
 }
@@ -16,7 +17,10 @@ class _RoomDialogState extends State<RoomDialog> {
   final password = TextEditingController();
   bool busy = false;
   String? error;
-  _Mode mode = _Mode.id;
+  late _Mode mode = widget.startCreating ? _Mode.create : _Mode.id;
+  final creationCode = TextEditingController();
+  final customId = TextEditingController();
+  bool couple = false;
   bool get create => mode == _Mode.create;
   String get label => switch (mode) {
     _Mode.id => '房间号',
@@ -25,6 +29,8 @@ class _RoomDialogState extends State<RoomDialog> {
   };
   @override
   void dispose() {
+    creationCode.dispose();
+    customId.dispose();
     input.dispose();
     password.dispose();
     super.dispose();
@@ -76,6 +82,9 @@ class _RoomDialogState extends State<RoomDialog> {
       input.text,
       password.text,
       create: create,
+      creationCode: creationCode.text,
+      customRoomId: customId.text,
+      couple: couple,
       invite: mode == _Mode.invite,
     );
     if (!mounted) return;
@@ -126,6 +135,9 @@ class _RoomDialogState extends State<RoomDialog> {
                                 mode = option;
                                 input.clear();
                                 password.clear();
+                                creationCode.clear();
+                                customId.clear();
+                                couple = false;
                                 error = null;
                               });
                             }
@@ -136,6 +148,7 @@ class _RoomDialogState extends State<RoomDialog> {
             const SizedBox(height: 14),
             TextField(
               controller: input,
+              maxLength: create ? 80 : null,
               enabled: !busy,
               autofocus: true,
               textInputAction: TextInputAction.next,
@@ -151,6 +164,40 @@ class _RoomDialogState extends State<RoomDialog> {
               ),
             ),
             const SizedBox(height: 12),
+            if (create) ...[
+              TextField(
+                controller: creationCode,
+                enabled: !busy,
+                onChanged: clearError,
+                obscureText: true,
+                enableSuggestions: false,
+                autocorrect: false,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(
+                  labelText: '建房码',
+                  helperText: '由管理员发放，每个账号限建一间',
+                  helperMaxLines: 2,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: customId,
+                enabled: !busy,
+                onChanged: clearError,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(
+                  labelText: '自定义房号（可选）',
+                  helperText: '留空自动生成，或输入 4–32 位字母和数字',
+                  helperMaxLines: 2,
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('情侣房间'),
+                value: couple,
+                onChanged: busy ? null : (v) => setState(() => couple = v),
+              ),
+            ],
             TextField(
               controller: password,
               enabled: !busy,
@@ -180,7 +227,7 @@ class _RoomDialogState extends State<RoomDialog> {
               busy
                   ? '连接中…'
                   : create
-                  ? '创建'
+                  ? '创建并进入'
                   : switching
                   ? '切换'
                   : '加入',

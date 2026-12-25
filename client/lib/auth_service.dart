@@ -80,6 +80,8 @@ class AuthService {
   bool _envelope = false;
   int? _generation;
   String? _serverRoom;
+  Uri? _adminPage;
+  Uri? get adminPage => _adminPage;
   bool _changing = false;
 
   final recovering = ValueNotifier(false);
@@ -199,6 +201,7 @@ class AuthService {
     _socket = null;
     if (socket != null) _disposeSocket(socket);
     recovering.value = false;
+    _adminPage = null;
     signedIn.value = false;
     room.value = null;
     sessionToken = null;
@@ -248,7 +251,16 @@ class AuthService {
     String password, {
     bool create = false,
     bool invite = false,
+    String creationCode = '',
+    String customRoomId = '',
+    bool couple = false,
   }) async {
+    if (create && creationCode.trim().isEmpty) return '请输入管理员发放的建房码';
+    if (create &&
+        customRoomId.trim().isNotEmpty &&
+        !RegExp(r'^[a-zA-Z0-9]{4,32}$').hasMatch(customRoomId.trim())) {
+      return '房号需为 4 至 32 位英文字母或数字';
+    }
     if (recovering.value) return '正在恢复连接，请稍后重试';
     final socket = _socket;
     if (socket == null || !socket.connected || !signedIn.value) {
@@ -265,8 +277,10 @@ class AuthService {
         {
           if (create) ...{
             'roomName': input.trim(),
-            'maxUsers': 8,
-            'customRoomId': '',
+            'roomType': couple ? 'couple' : 'ordinary',
+            'inviteCode': creationCode.trim(),
+            if (customRoomId.trim().isNotEmpty)
+              'customRoomId': customRoomId.trim().toUpperCase(),
             if (_envelope && _generation != null && _serverRoom != null)
               'roomId': _serverRoom,
           } else if (invite)
@@ -280,6 +294,9 @@ class AuthService {
       if (_socket != socket || !socket.connected) return '连接已变化，请重试';
       if (response['success'] != true) {
         logs.add('房间请求被拒绝', level: NetworkLogLevel.warning);
+        if (response['code'] == 'INVALID_INVITE') {
+          return create ? '建房码无效、已使用或已过期，请联系管理员' : '入房口令无效、已使用或已过期';
+        }
         return _messageFor(
           response,
           fallback: create
@@ -390,6 +407,8 @@ class AuthService {
 
       final token = response['token']?.toString();
       sessionToken = token?.isEmpty == true ? null : token;
+      final origin = Uri.parse(baseUrl);
+      _adminPage = origin.scheme == 'https' ? origin.resolve('/admin') : null;
       signedIn.value = true;
       reportPlayer(false);
       return LoginResult(

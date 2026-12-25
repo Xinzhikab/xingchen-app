@@ -23,6 +23,14 @@ void main() {
     await t.tap(find.text('创建'));
     await t.pumpAndSettle();
     expect(find.text('房间名称'), findsOneWidget);
+    expect(find.text('建房码'), findsOneWidget);
+    await t.enterText(find.byType(TextField).first, '我的房间');
+    await t.tap(find.text('创建并进入'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('请输入管理员发放的建房码'), findsOneWidget);
+    await t.tap(find.text('房间号'));
+    await t.pumpAndSettle();
+    expect(find.text('建房码'), findsNothing);
     expect(t.takeException(), isNull);
   });
   testWidgets('手机首页长房号、成员名单和房主', (t) async {
@@ -66,6 +74,16 @@ void main() {
     await t.pumpAndSettle();
     expect(copied, room!.id);
     expect(find.text('房号已复制'), findsOneWidget);
+    await t.tap(find.text('房间 ABCDEFG123456789123456789').first);
+    await t.pumpAndSettle();
+    expect(find.text('创建房间'), findsOneWidget);
+    await t.tap(find.text('删除房间'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('房号无法复用'), findsOneWidget);
+    expect(find.text('前往管理页'), findsNothing);
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(AuthService.instance.room.value, same(room));
     final recovering = AuthService.instance.recovering;
     addTearDown(() => recovering.value = false);
     recovering.value = true;
