@@ -421,29 +421,47 @@ class AuthService {
   }
 
   String? _sourceUser;
-  bool get canSearchAnime {
-    final r = room.value;
-    final caps = r?.data['capabilities'];
-    return r != null &&
-        caps is Map &&
-        caps['kazumiPlus'] == true &&
-        _sourceUser != null &&
-        (r.data['ownerUsername'] == _sourceUser ||
-            r.members.any(
-              (m) =>
-                  m['username'] == _sourceUser &&
-                  (m['isRoomAdmin'] == true || m['isOwner'] == true),
-            ));
+  bool get canSearchAnime =>
+      room.value?.managesSource(_sourceUser, 'kazumiPlus') == true;
+  bool get canManageDrive =>
+      room.value?.managesSource(_sourceUser, 'drivePairing') == true;
+  bool get isDriveOwner =>
+      canManageDrive && room.value?.data['ownerUsername'] == _sourceUser;
+
+  Future<Map<String, dynamic>> anime({String? query, String? series}) =>
+      _sourceRequest('kazumi-plus', {
+        'query': ?query,
+        'series': ?series,
+      }, () => canSearchAnime);
+
+  Future<Map<String, dynamic>> driveRequest(
+    Room expected,
+    Map<String, dynamic> fields,
+  ) {
+    final metadata = fields.containsKey('op');
+    return _sourceRequest(
+      metadata ? 'tmdb-key' : 'room-drive',
+      fields,
+      () =>
+          (metadata ? isDriveOwner : canManageDrive) &&
+          room.value?.id == expected.id &&
+          expected.data['generation'] == _generation,
+    );
   }
 
-  Future<Map<String, dynamic>> anime({String? query, String? series}) async {
+  Future<Map<String, dynamic>> _sourceRequest(
+    String endpoint,
+    Map<String, dynamic> fields,
+    bool Function() allowed,
+  ) async {
     final origin = _adminPage,
         token = sessionToken,
         socket = _socket,
         generation = _generation,
         id = room.value?.id;
     bool current() =>
-        canSearchAnime &&
+        allowed() &&
+        !_changing &&
         !recovering.value &&
         socket == _socket &&
         socket?.connected == true &&
@@ -460,24 +478,20 @@ class AuthService {
     final http = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     Future<Map<String, dynamic>> send() async {
       final request = await http.postUrl(
-        origin.resolve('/api/source-v2/kazumi-plus'),
+        origin.resolve('/api/source-v2/$endpoint'),
       );
       if (!current()) throw StateError('房间已变化');
       request.followRedirects = false;
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
       request.write(
-        jsonEncode({
-          'roomId': id,
-          'generation': generation,
-          'query': ?query,
-          'series': ?series,
-        }),
+        jsonEncode({...fields, 'roomId': id, 'generation': generation}),
       );
       final response = await request.close();
       final data = _map(jsonDecode(await utf8.decoder.bind(response).join()));
-      if (!current() || response.statusCode != 200 || data['success'] != true) {
-        throw StateError('查询失败');
+      if (!current()) throw StateError('房间已变化');
+      if (response.statusCode != 200 || data['success'] != true) {
+        throw SourceFailure(data['code']?.toString());
       }
       return data;
     }
@@ -1015,4 +1029,9 @@ class AuthService {
       _ => fallback,
     };
   }
+}
+
+class SourceFailure implements Exception {
+  const SourceFailure(this.code);
+  final String? code;
 }

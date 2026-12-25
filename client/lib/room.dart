@@ -18,6 +18,20 @@ class Room {
     return list is List ? list.whereType<Map>().toList() : [];
   }
 
+  bool managesSource(String? user, String capability) {
+    final caps = data['capabilities'];
+    return user != null &&
+        user.isNotEmpty &&
+        caps is Map &&
+        caps[capability] == true &&
+        (data['ownerUsername'] == user ||
+            members.any(
+              (m) =>
+                  m['username'] == user &&
+                  (m['isRoomAdmin'] == true || m['isOwner'] == true),
+            ));
+  }
+
   Map get playback {
     final p = data['playback'] ?? data['player'];
     return p is Map ? p : const {};

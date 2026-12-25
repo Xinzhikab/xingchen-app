@@ -4,12 +4,24 @@ import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
 import 'room.dart';
+import 'room_drive.dart';
 import 'media_preview.dart';
 export 'media_preview.dart';
 
 List<Map> _files(Room? room) {
   final files = room?.data['files'];
   return files is List ? files.whereType<Map>().toList() : [];
+}
+
+List<List<Map>> _movies(List<Map> files) {
+  final groups = <Object, List<Map>>{};
+  for (final f in files) {
+    if (f['isLive'] == true) continue;
+    final id = f['episodeId'];
+    final key = id is String && id.isNotEmpty ? id : Object();
+    (groups[key] ??= []).add(f);
+  }
+  return groups.values.toList();
 }
 
 String _name(Map file) =>
@@ -419,8 +431,8 @@ class _SourceTabState extends State<SourceTab> {
   Widget library() {
     if (widget.room == null && !demo) return noRoomState();
     bool contains(String s) => s.toLowerCase().contains(query.toLowerCase());
-    final local = _files(widget.room)
-        .where((f) => f['isLive'] != true && contains(_name(f)))
+    final local = _movies(_files(widget.room))
+        .where((group) => group.any((f) => contains(_name(f))))
         .toList();
     final films = (demo ? room.items.values : const <Film>[])
         .toList()
@@ -455,12 +467,29 @@ class _SourceTabState extends State<SourceTab> {
                 if (local.isEmpty)
                   Text(query.isEmpty ? '当前房间暂无影片' : '没有匹配的房间影片')
                 else
-                  ...local.map(
-                    (f) => ListTile(
-                      leading: const Icon(Icons.movie_outlined),
-                      title: Text(_name(f)),
-                    ),
-                  ),
+                  for (final group in local)
+                    if (group.length == 1)
+                      ListTile(
+                        leading: const Icon(Icons.movie_outlined),
+                        title: Text(_name(group.first)),
+                      )
+                    else
+                      ExpansionTile(
+                        leading: const Icon(Icons.movie_outlined),
+                        title: Text(_name(group.first)),
+                        subtitle: Text('${group.length} 个版本'),
+                        children: [
+                          for (final (index, f) in group.indexed)
+                            ListTile(
+                              title: Text(
+                                '版本 ${index + 1} ${f['versionTags'] ?? ''}',
+                              ),
+                              trailing: f['priority'] == 100
+                                  ? const Text('首选')
+                                  : null,
+                            ),
+                        ],
+                      ),
               ],
               if (demo) ...[
                 filters(),
@@ -958,38 +987,56 @@ class _SourceTabState extends State<SourceTab> {
       final caps = current.data['capabilities'];
       final files = _files(current);
       final channels = files.where((f) => f['isLive'] == true).length;
-      return ListView(
-        children: [
-          label('当前房间 · ${widget.room!.id}'),
-          box([
-            if (caps is Map && caps['drivePairing'] == true)
-              const ListTile(
-                leading: Icon(Icons.cloud_outlined),
-                title: Text('网盘'),
-                subtitle: Text('房间支持配对，本版暂未接入真实绑定'),
-              ),
-            if (auth.canSearchAnime)
-              ListTile(
-                title: const Text('Kazumi'),
-                subtitle: const Text('在片库搜索番剧'),
-                onTap: widget.openLibrary,
-              ),
-            ListTile(
-              leading: const Icon(Icons.movie_outlined),
-              title: const Text('查看房间片库'),
-              subtitle: Text('${files.length - channels} 部影片'),
-              onTap: widget.openLibrary,
-            ),
-            if (channels > 0)
-              ListTile(
-                leading: const Icon(Icons.live_tv),
-                title: const Text('直播'),
-                subtitle: Text('$channels 个频道'),
-                onTap: () => showLive(context, current, preview: false),
-              ),
-          ]),
-          if (sourcePreviewBuild) const Text('本机示例与真实房间分开，未入房时可体验模拟导入。'),
-        ],
+      final links = box([
+        if (auth.canSearchAnime)
+          ListTile(
+            title: const Text('Kazumi'),
+            subtitle: const Text('在片库搜索番剧'),
+            onTap: widget.openLibrary,
+          ),
+        ListTile(
+          leading: const Icon(Icons.movie_outlined),
+          title: const Text('查看房间片库'),
+          subtitle: Text('${_movies(files).length} 部影片'),
+          onTap: widget.openLibrary,
+        ),
+        if (channels > 0)
+          ListTile(
+            leading: const Icon(Icons.live_tv),
+            title: const Text('直播'),
+            subtitle: Text('$channels 个频道'),
+            onTap: () => showLive(context, current, preview: false),
+          ),
+      ]);
+      if (caps is! Map || caps['drivePairing'] != true) {
+        return ListView(children: [links]);
+      }
+      return ValueListenableBuilder<bool>(
+        valueListenable: auth.recovering,
+        builder: (context, recovering, _) {
+          if (recovering || !auth.canManageDrive) {
+            return ListView(
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.cloud_outlined),
+                  title: const Text('网盘'),
+                  subtitle: Text(
+                    recovering ? '正在重新连接' : '房主和房管可绑定网盘，成员可在片库查看影片。',
+                  ),
+                ),
+                links,
+              ],
+            );
+          }
+          return RoomDrive(
+            key: ValueKey(auth.isDriveOwner),
+            roomId: current.id,
+            owner: auth.isDriveOwner,
+            request: (fields) => auth.driveRequest(current, fields),
+            otherSources: links,
+            openLibrary: widget.openLibrary,
+          );
+        },
       );
     }
     final pending = room.drives.entries.where(
@@ -1184,7 +1231,9 @@ class _SourceTabState extends State<SourceTab> {
                       style: IconButton.styleFrom(backgroundColor: blue),
                       icon: const Icon(Icons.add),
                     ),
-                ] else if (!demo && widget.room != null)
+                ] else if (!demo &&
+                    widget.room != null &&
+                    (widget.library || !auth.canManageDrive))
                   Text('房间 ${widget.room!.id}'),
               ],
             ),

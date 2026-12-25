@@ -272,7 +272,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     final page = pages[index];
     return Scaffold(
       // Dialog routes handle keyboard insets independently of the home grid.
-      resizeToAvoidBottomInset: index == 1,
+      resizeToAvoidBottomInset: index == 1 || index == 2,
       backgroundColor: const Color(0xFFEBF2FC),
       body: index == 0
           ? (_inRoom
