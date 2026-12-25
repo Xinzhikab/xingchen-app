@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'auth_service.dart';
 import 'room.dart';
 import 'room_drive.dart';
+import 'source_list.dart';
 import 'media_preview.dart';
 export 'media_preview.dart';
 
@@ -177,12 +178,6 @@ class _SourceTabState extends State<SourceTab> {
       style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
     ),
   );
-  Widget box(List<Widget> rows) => Material(
-    color: Colors.white,
-    borderRadius: BorderRadius.circular(21),
-    clipBehavior: Clip.antiAlias,
-    child: Column(children: rows),
-  );
   Widget action(String t, VoidCallback? onTap) => FilledButton(
     style: FilledButton.styleFrom(
       backgroundColor: blue,
@@ -190,19 +185,6 @@ class _SourceTabState extends State<SourceTab> {
     ),
     onPressed: onTap,
     child: Text(t),
-  );
-  Widget get cloud => Container(
-    width: 50,
-    height: 50,
-    decoration: BoxDecoration(
-      gradient: const LinearGradient(
-        colors: [Color(0xff83caff), blue],
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-      ),
-      borderRadius: BorderRadius.circular(17),
-    ),
-    child: const Icon(Icons.cloud_rounded, color: Colors.white, size: 31),
   );
   Future<void> bind(String name) async {
     final yes = await showDialog<bool>(
@@ -597,43 +579,6 @@ class _SourceTabState extends State<SourceTab> {
     ),
   );
 
-  Widget badge(IconData icon, Color color) => Container(
-    width: 48,
-    height: 48,
-    decoration: BoxDecoration(
-      color: color.withValues(alpha: .11),
-      borderRadius: BorderRadius.circular(16),
-    ),
-    child: Icon(icon, color: color, size: 26),
-  );
-
-  Widget sourceRow(
-    Widget icon,
-    String name,
-    String caption,
-    String status,
-    VoidCallback open,
-  ) => ListTile(
-    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-    leading: icon,
-    title: Text(name, style: const TextStyle(fontWeight: FontWeight.w600)),
-    subtitle: Text(caption, style: const TextStyle(fontSize: 12, color: muted)),
-    trailing: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          status,
-          style: TextStyle(
-            fontSize: 12,
-            color: status == '已停用' ? muted : const Color(0xff087762),
-          ),
-        ),
-        const Icon(Icons.chevron_right, color: muted, size: 20),
-      ],
-    ),
-    onTap: open,
-  );
-
   Widget filters() => Padding(
     padding: const EdgeInsets.symmetric(vertical: 12),
     child: Wrap(
@@ -849,13 +794,6 @@ class _SourceTabState extends State<SourceTab> {
     ]);
   }
 
-  Widget sourceIcon(String s) => switch (s) {
-    '夸克网盘' => cloud,
-    'UC 网盘' => badge(Icons.cloud_rounded, const Color(0xffec761b)),
-    '天翼云盘' || '115 网盘' => badge(Icons.cloud_rounded, const Color(0xff138e89)),
-    'Kazumi' || 'TVBox' => badge(Icons.auto_awesome, const Color(0xff7550c5)),
-    _ => badge(Icons.live_tv, const Color(0xffcf4069)),
-  };
   void driveOptions() {
     _sheet(context, active, [
       ListTile(
@@ -980,106 +918,114 @@ class _SourceTabState extends State<SourceTab> {
     ]);
   }
 
-  Widget sources() {
-    if (widget.room == null && !demo) return noRoomState();
-    if (!demo) {
-      final current = widget.room!;
-      final caps = current.data['capabilities'];
-      final files = _files(current);
-      final channels = files.where((f) => f['isLive'] == true).length;
-      final links = box([
-        if (auth.canSearchAnime)
-          ListTile(
-            title: const Text('Kazumi'),
-            subtitle: const Text('在片库搜索番剧'),
-            onTap: widget.openLibrary,
-          ),
-        ListTile(
-          leading: const Icon(Icons.movie_outlined),
-          title: const Text('查看房间片库'),
-          subtitle: Text('${_movies(files).length} 部影片'),
-          onTap: widget.openLibrary,
-        ),
-        if (channels > 0)
-          ListTile(
-            leading: const Icon(Icons.live_tv),
-            title: const Text('直播'),
-            subtitle: Text('$channels 个频道'),
-            onTap: () => showLive(context, current, preview: false),
-          ),
-      ]);
-      if (caps is! Map || caps['drivePairing'] != true) {
-        return ListView(children: [links]);
-      }
-      return ValueListenableBuilder<bool>(
-        valueListenable: auth.recovering,
-        builder: (context, recovering, _) {
-          if (recovering || !auth.canManageDrive) {
-            return ListView(
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.cloud_outlined),
-                  title: const Text('网盘'),
-                  subtitle: Text(
-                    recovering ? '正在重新连接' : '房主和房管可绑定网盘，成员可在片库查看影片。',
-                  ),
-                ),
-                links,
-              ],
-            );
-          }
+  Widget realSources(Room current) {
+    final files = _files(current);
+    final channels = files.where((f) => f['isLive'] == true).length;
+    final count = _movies(files).length;
+    return ValueListenableBuilder<bool>(
+      valueListenable: auth.recovering,
+      builder: (context, recovering, _) {
+        final manager = auth.canManageDrive && !recovering;
+        final rows = [
+          if (auth.canSearchAnime && !recovering)
+            sourceRow(
+              sourceIcon('Kazumi'),
+              'Kazumi',
+              '网络 · 片库搜索',
+              '已启用',
+              widget.openLibrary,
+            ),
+          if (channels > 0)
+            sourceRow(
+              sourceIcon('直播'),
+              '直播',
+              '直播 · $channels 个频道',
+              '已启用',
+              () => showLive(context, current, preview: false),
+            ),
+        ];
+        if (manager) {
           return RoomDrive(
             key: ValueKey(auth.isDriveOwner),
             roomId: current.id,
             owner: auth.isDriveOwner,
             request: (fields) => auth.driveRequest(current, fields),
-            otherSources: links,
+            otherSources: rows,
             openLibrary: widget.openLibrary,
+            network: auth.canSearchAnime,
+            openLive: channels > 0
+                ? () => showLive(context, current, preview: false)
+                : null,
           );
-        },
-      );
-    }
+        }
+        return Column(
+          children: [
+            Row(
+              children: [
+                const Text(
+                  '片源',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 27),
+                ),
+                const Spacer(),
+                roomChip('房间 ${current.id}'),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Expanded(
+              child: ListView(
+                children: [
+                  sourceList(
+                    rows,
+                    recovering ? '正在重连' : '成员只读',
+                    emptyHint: count == 0 ? '等待房主添加片源' : '已导入的影片可在片库查看',
+                  ),
+                  if (count > 0)
+                    TextButton(
+                      onPressed: widget.openLibrary,
+                      child: Text('查看房间片库 · $count 部影片'),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget sources() {
+    if (widget.room == null && !demo) return noRoomState();
     final pending = room.drives.entries.where(
       (e) => e.value.selected.isNotEmpty,
     );
     return ListView(
       children: [
-        Row(
-          children: [
-            Expanded(child: Text('当前房间 · ${room.sources.length} 个片源')),
-            Text(owner ? '房主管理' : '成员只读'),
+        sourceList(
+          [
+            for (final s in room.sources)
+              sourceRow(
+                sourceIcon(s),
+                s,
+                cloudNames.contains(s)
+                    ? (owner
+                          ? (room.drives[s]!.subscribed
+                                ? '网盘 · 已订阅 1 个文件夹'
+                                : '网盘 · 手动导入')
+                          : '网盘 · 共享已导入影片')
+                    : ['Kazumi', 'TVBox'].contains(s)
+                    ? '网络 · 片库搜索'
+                    : '直播 · 房间频道',
+                cloudNames.contains(s)
+                    ? '已绑定'
+                    : room.enabled(s)
+                    ? '已启用'
+                    : '已停用',
+                () => open(s),
+              ),
           ],
+          owner ? '房主管理' : '成员只读',
+          emptyHint: owner ? '点击右上角 ＋ 添加' : '等待房主添加片源',
         ),
-        const SizedBox(height: 12),
-        box([
-          if (room.sources.isEmpty)
-            ListTile(
-              title: const Text('还没有片源'),
-              subtitle: Text(owner ? '点击右上角 ＋ 添加' : '等待房主添加片源'),
-            ),
-          for (final s in room.sources) ...[
-            if (s != room.sources.first) const Divider(height: 1, indent: 76),
-            sourceRow(
-              sourceIcon(s),
-              s,
-              cloudNames.contains(s)
-                  ? (owner
-                        ? (room.drives[s]!.subscribed
-                              ? '网盘 · 已订阅 1 个文件夹'
-                              : '网盘 · 手动导入')
-                        : '网盘 · 共享已导入影片')
-                  : ['Kazumi', 'TVBox'].contains(s)
-                  ? '网络 · 片库搜索'
-                  : '直播 · 房间频道',
-              cloudNames.contains(s)
-                  ? '已绑定'
-                  : room.enabled(s)
-                  ? '已启用'
-                  : '已停用',
-              () => open(s),
-            ),
-          ],
-        ]),
         if (owner && pending.isNotEmpty) ...[
           label('继续导入'),
           for (final e in pending)
@@ -1159,97 +1105,75 @@ class _SourceTabState extends State<SourceTab> {
       bottom: false,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                if (browsing)
-                  IconButton(
-                    tooltip: '返回片源列表',
-                    onPressed: () => setState(() {
-                      review = false;
-                      browsing = false;
-                    }),
-                    icon: const Icon(Icons.arrow_back),
-                  ),
-                Expanded(
-                  child: Text(
-                    widget.library
-                        ? '片库'
-                        : browsing
-                        ? '选择文件'
-                        : '片源',
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 27,
-                    ),
-                  ),
-                ),
-                if (demo && !browsing) ...[
-                  TextButton(
-                    onPressed: switchRoom,
-                    style: TextButton.styleFrom(backgroundColor: Colors.white),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.circle,
-                          size: 8,
-                          color: Color(0xff188365),
+        child: !widget.library && widget.room != null
+            ? realSources(widget.room!)
+            : Column(
+                children: [
+                  Row(
+                    children: [
+                      if (browsing)
+                        IconButton(
+                          tooltip: '返回片源列表',
+                          onPressed: () => setState(() {
+                            review = false;
+                            browsing = false;
+                          }),
+                          icon: const Icon(Icons.arrow_back),
                         ),
+                      Expanded(
+                        child: Text(
+                          widget.library
+                              ? '片库'
+                              : browsing
+                              ? '选择文件'
+                              : '片源',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 27,
+                          ),
+                        ),
+                      ),
+                      if (demo && !browsing) ...[
+                        roomChip('示例 ${room.id}', onTap: switchRoom),
                         const SizedBox(width: 6),
-                        Text(
-                          '示例 ${room.id}',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        const Icon(Icons.keyboard_arrow_down, size: 16),
-                      ],
+                        if (widget.library)
+                          IconButton.filled(
+                            tooltip: '我的收藏',
+                            style: IconButton.styleFrom(
+                              backgroundColor: Colors.white,
+                              foregroundColor: blue,
+                            ),
+                            onPressed: () {
+                              favoritesOnly = !favoritesOnly;
+                              category = 0;
+                              searchText.clear();
+                              search('');
+                            },
+                            icon: Icon(
+                              favoritesOnly
+                                  ? Icons.favorite
+                                  : Icons.favorite_border,
+                            ),
+                          )
+                        else if (owner)
+                          addSourceButton(addSource),
+                      ] else if (widget.room != null)
+                        roomChip('房间 ${widget.room!.id}'),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Expanded(
+                    child: KeyedSubtree(
+                      key: ValueKey(demo ? (room.id, owner) : widget.room?.id),
+                      child: widget.library
+                          ? library()
+                          : browsing
+                          ? picker()
+                          : sources(),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  if (widget.library)
-                    IconButton.filled(
-                      tooltip: '我的收藏',
-                      style: IconButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: blue,
-                      ),
-                      onPressed: () {
-                        favoritesOnly = !favoritesOnly;
-                        category = 0;
-                        searchText.clear();
-                        search('');
-                      },
-                      icon: Icon(
-                        favoritesOnly ? Icons.favorite : Icons.favorite_border,
-                      ),
-                    )
-                  else if (owner)
-                    IconButton.filled(
-                      tooltip: '添加片源',
-                      onPressed: addSource,
-                      style: IconButton.styleFrom(backgroundColor: blue),
-                      icon: const Icon(Icons.add),
-                    ),
-                ] else if (!demo &&
-                    widget.room != null &&
-                    (widget.library || !auth.canManageDrive))
-                  Text('房间 ${widget.room!.id}'),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Expanded(
-              child: KeyedSubtree(
-                key: ValueKey(demo ? (room.id, owner) : widget.room?.id),
-                child: widget.library
-                    ? library()
-                    : browsing
-                    ? picker()
-                    : sources(),
+                ],
               ),
-            ),
-          ],
-        ),
       ),
     ),
   );

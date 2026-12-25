@@ -30,7 +30,7 @@ void main() {
         request: request,
         owner: owner,
         roomId: 'ABC',
-        otherSources: const SizedBox(),
+
         openLibrary: () {},
       ),
     ),
@@ -41,12 +41,65 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  Future<void> chooseQuark(WidgetTester t) async {
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    expect(find.text('网络'), findsOneWidget);
+    expect(find.text('直播'), findsOneWidget);
+    await tap(t, '网盘');
+    await tap(t, '夸克网盘');
+  }
+
   final binding = {
     'name': '夸克网盘',
     'drive': 'd',
     'canBrowse': true,
     'scanEveryHours': 6,
   };
+  testWidgets('窄屏统一列表只显示真实片源，管理项放入房间菜单', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 640);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: RoomDrive(
+              roomId: 'CX1219',
+              owner: false,
+              request: (p) async => {
+                'drives': [
+                  {...binding, 'name': '夸克网盘里的超长自定义名称测试'},
+                ],
+              },
+              otherSources: const [ListTile(title: Text('Kazumi'))],
+              network: true,
+              openLibrary: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('当前房间 · 2 个片源'), findsOneWidget);
+    expect(find.byType(SwitchListTile), findsNothing);
+    expect(find.text('已绑定'), findsOneWidget);
+    expect(find.text('Kazumi'), findsOneWidget);
+    expect(
+      (t.getCenter(find.byTooltip('添加片源')).dy - t.getCenter(find.text('片源')).dy)
+          .abs(),
+      lessThan(3),
+    );
+    await tap(t, '房间 CX1219');
+    expect(find.text('TMDB 作品匹配'), findsNothing);
+    expect(find.text('每 6 小时自动扫描'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await chooseQuark(t);
+    expect(find.text('获取夸克授权码'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
   testWidgets('扫码确认、保存、关闭定时扫描、分页、核对和导入多版本', (t) async {
     var saved = false, attempts = 0;
     final calls = <DriveData>[];
@@ -110,8 +163,7 @@ void main() {
       }),
     );
     await t.pumpAndSettle();
-    await t.tap(find.byTooltip('添加片源'));
-    await t.pumpAndSettle();
+    await chooseQuark(t);
     await tap(t, '获取夸克授权码');
     await tap(t, '已扫码，确认授权');
     await tap(t, '保存绑定');
@@ -121,6 +173,10 @@ void main() {
       'folder': 'root-handle',
       'name': '夸克网盘',
     });
+    expect(find.text('每 6 小时自动扫描'), findsNothing);
+    expect(find.text('TMDB 作品匹配'), findsNothing);
+    expect(find.text('当前房间 · 1 个片源'), findsOneWidget);
+    await tap(t, '房间 ABC');
     await tap(t, '每 6 小时自动扫描');
     expect(calls.last, {
       'action': 'scanSchedule',
@@ -155,8 +211,7 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.text('TMDB 作品匹配'), findsNothing);
-    await t.tap(find.byTooltip('添加片源'));
-    await t.pumpAndSettle();
+    await chooseQuark(t);
     await t.tap(find.text('获取夸克授权码'));
     await t.pump();
     await t.pumpWidget(const SizedBox());
@@ -201,6 +256,7 @@ void main() {
       }),
     );
     await t.pumpAndSettle();
+    await tap(t, '房间 ABC');
     await tap(t, 'TMDB 作品匹配');
     expect(t.widget<TextField>(find.byType(TextField)).obscureText, isTrue);
     await t.enterText(find.byType(TextField), 'test-only');
@@ -225,8 +281,7 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    await t.tap(find.byTooltip('添加片源'));
-    await t.pumpAndSettle();
+    await chooseQuark(t);
     await tap(t, '获取夸克授权码');
     await t.pump(const Duration(seconds: 11));
     await t.pumpAndSettle();

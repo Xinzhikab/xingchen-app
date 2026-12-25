@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
+import 'source_list.dart';
 
 typedef DriveData = Map<String, dynamic>;
 typedef DriveRequest = Future<DriveData> Function(DriveData fields);
@@ -17,13 +18,17 @@ class RoomDrive extends StatefulWidget {
     required this.request,
     required this.owner,
     required this.roomId,
-    required this.otherSources,
+    this.otherSources = const [],
+    this.network = false,
+    this.openLive,
     required this.openLibrary,
   });
   final DriveRequest request;
   final bool owner;
   final String roomId;
-  final Widget otherSources;
+  final List<Widget> otherSources;
+  final bool network;
+  final VoidCallback? openLive;
   final VoidCallback openLibrary;
   @override
   State<RoomDrive> createState() => _RoomDriveState();
@@ -250,51 +255,155 @@ class _RoomDriveState extends State<RoomDrive> {
     trailing: onTap == null ? null : const Icon(Icons.chevron_right),
   );
 
+  Future<T?> menu<T>(String title, List<Widget> Function(BuildContext) rows) =>
+      showModalBottomSheet<T>(
+        context: context,
+        showDragHandle: true,
+        useSafeArea: true,
+        isScrollControlled: true,
+        builder: (c) => SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 26),
+            children: [
+              Text(title, style: Theme.of(c).textTheme.titleLarge),
+              const SizedBox(height: 14),
+              ...rows(c),
+            ],
+          ),
+        ),
+      );
+
+  Future<void> addSource() async {
+    final choice = await menu<String>(
+      '添加片源',
+      (c) => [
+        ListTile(
+          leading: cloud,
+          title: const Text('网盘'),
+          subtitle: const Text('OpenList · 夸克网盘'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.pop(c, 'drive'),
+        ),
+        ListTile(
+          leading: sourceIcon('Kazumi'),
+          title: const Text('网络'),
+          subtitle: Text(widget.network ? 'Kazumi · 前往片库搜索' : '当前房间未开放网络片源'),
+          enabled: widget.network,
+          trailing: widget.network ? const Icon(Icons.chevron_right) : null,
+          onTap: () => Navigator.pop(c, 'network'),
+        ),
+        ListTile(
+          leading: sourceIcon('直播'),
+          title: const Text('直播'),
+          subtitle: Text(widget.openLive != null ? '查看房间频道' : '当前房间暂无直播频道'),
+          enabled: widget.openLive != null,
+          trailing: widget.openLive != null
+              ? const Icon(Icons.chevron_right)
+              : null,
+          onTap: () => Navigator.pop(c, 'live'),
+        ),
+      ],
+    );
+    if (!mounted || busy) return;
+    if (choice == 'network' && widget.network) widget.openLibrary();
+    if (choice == 'live') widget.openLive?.call();
+    if (choice != 'drive') return;
+    final bind = await menu<bool>(
+      '选择网盘',
+      (c) => [
+        ListTile(
+          leading: cloud,
+          title: const Text('夸克网盘'),
+          subtitle: Text('添加到房间 ${widget.roomId}'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.pop(c, true),
+        ),
+      ],
+    );
+    if (mounted && !busy && bind == true) {
+      setState(() {
+        step = _Step.add;
+        error = null;
+      });
+    }
+  }
+
+  Future<void> settings([DriveData? target]) async {
+    final action = await menu<Object>(
+      target?['name']?.toString() ?? '房间 ${widget.roomId}',
+      (c) => [
+        if (target == null)
+          ListTile(
+            leading: const Icon(Icons.refresh),
+            title: const Text('刷新片源'),
+            onTap: () => Navigator.pop(c, 'refresh'),
+          ),
+        if (widget.owner && target == null)
+          ListTile(
+            leading: const Icon(Icons.settings_outlined),
+            title: const Text('TMDB 作品匹配'),
+            onTap: () => Navigator.pop(c, 'metadata'),
+          ),
+        for (final d in target == null ? drives : [target])
+          if (d['scanEveryHours'] is int)
+            SwitchListTile(
+              title: const Text('每 6 小时自动扫描'),
+              subtitle: target == null ? Text(d['name'].toString()) : null,
+              value: d['scanEveryHours'] == 6,
+              onChanged: (enabled) => Navigator.pop(c, (d, enabled)),
+            ),
+      ],
+    );
+    if (!mounted || busy) return;
+    if (action == 'refresh') load();
+    if (action == 'metadata' && widget.owner) {
+      run({'op': 'status'}, (r) {
+        configured = r['configured'] == true;
+        step = _Step.metadata;
+      });
+    }
+    if (action case (DriveData d, bool enabled)) {
+      run({'action': 'scanSchedule', 'drive': d['drive'], 'enabled': enabled}, (
+        r,
+      ) {
+        if (r['scanEveryHours'] != (enabled ? 6 : 0)) {
+          throw const FormatException();
+        }
+        d['scanEveryHours'] = r['scanEveryHours'];
+      });
+    }
+  }
+
   List<Widget> contents() {
     switch (step) {
       case _Step.list:
         return [
-          for (final d in drives) ...[
-            tile(
-              Icons.cloud_outlined,
-              d['name'].toString(),
-              d['canBrowse'] == true ? 'OpenList · 浏览并导入' : '当前服务未开放选片',
-              d['canBrowse'] == true ? () => browse(d, []) : null,
+          sourceList(
+            [
+              for (final d in drives)
+                sourceRow(
+                  cloud,
+                  d['name'].toString(),
+                  d['canBrowse'] != true
+                      ? '网盘 · 暂不支持选片'
+                      : d['scanEveryHours'] == 6
+                      ? '网盘 · 自动扫描'
+                      : '网盘 · 手动导入',
+                  '已绑定',
+                  () => d['canBrowse'] == true ? browse(d, []) : settings(),
+                ),
+              ...widget.otherSources,
+            ],
+            widget.owner ? '房主管理' : '管理员',
+            emptyHint: error == null ? '点击右上角 ＋ 添加' : null,
+            loading: busy && drives.isEmpty,
+          ),
+          if (error != null)
+            TextButton(
+              onPressed: busy ? null : load,
+              child: const Text('刷新片源'),
             ),
-            if (d['scanEveryHours'] is int)
-              SwitchListTile(
-                title: const Text('每 6 小时自动扫描'),
-                value: d['scanEveryHours'] == 6,
-                onChanged: busy
-                    ? null
-                    : (enabled) => run(
-                        {
-                          'action': 'scanSchedule',
-                          'drive': d['drive'],
-                          'enabled': enabled,
-                        },
-                        (r) {
-                          if (r['scanEveryHours'] != (enabled ? 6 : 0)) {
-                            throw const FormatException();
-                          }
-                          d['scanEveryHours'] = r['scanEveryHours'];
-                        },
-                      ),
-              ),
-          ],
-          if (drives.isEmpty && !busy && error == null)
-            const Text('暂无可管理的网盘，点击右上角 + 绑定夸克网盘。'),
-          if (widget.owner)
-            tile(
-              Icons.settings_outlined,
-              'TMDB 作品匹配',
-              '房主配置新作品的匹配服务',
-              () => run({'op': 'status'}, (r) {
-                configured = r['configured'] == true;
-                step = _Step.metadata;
-              }),
-            ),
-          widget.otherSources,
         ];
       case _Step.metadata:
         return [
@@ -351,42 +460,68 @@ class _RoomDriveState extends State<RoomDrive> {
         ];
       case _Step.browse:
         return [
-          Text(
-            [
-              drive!['name'],
-              '星辰影库',
-              for (final f in path) f['name'],
-            ].join(' / '),
-          ),
-          if (entries.isEmpty)
-            const Text(
-              '本页没有合规文件。电影示例 [M][123] 片名.mp4，剧集示例 [TV][123] 剧名/S01E01.mkv。编号使用 TMDB ID。',
-            ),
-          for (final f in entries)
-            if (f['directory'] == true)
-              tile(
-                Icons.folder_outlined,
-                f['name'],
-                '打开目录',
-                () => browse(drive!, [...path, f]),
-              )
-            else
-              tile(
-                Icons.movie_outlined,
-                f['name'],
-                f['preferred'] == true
-                    ? '已入库 · 首选版本'
-                    : f['added'] == true
-                    ? '已入库 · 可设为首选'
-                    : '核对并导入',
-                f['preferred'] == true
-                    ? null
-                    : () => setState(() {
-                        selected = f;
-                        step = _Step.review;
-                        error = null;
-                      }),
+          box([
+            ListTile(
+              leading: cloud,
+              title: Text(
+                drive!['name'],
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontWeight: FontWeight.bold),
               ),
+              subtitle: const Text('星辰影库'),
+              trailing: drive!['scanEveryHours'] is int
+                  ? IconButton(
+                      tooltip: '网盘管理',
+                      onPressed: busy ? null : () => settings(drive),
+                      icon: const Icon(Icons.more_horiz),
+                    )
+                  : null,
+            ),
+          ]),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            child: Text(
+              path.isEmpty ? '全部文件' : path.map((f) => f['name']).join(' / '),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          box([
+            if (entries.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(16),
+                child: Text(
+                  '本页没有合规文件。电影示例 [M][123] 片名.mp4，剧集示例 [TV][123] 剧名/S01E01.mkv。编号使用 TMDB ID。',
+                ),
+              ),
+            for (final f in entries)
+              if (f['directory'] == true)
+                tile(
+                  Icons.folder_outlined,
+                  f['name'],
+                  '打开目录',
+                  () => browse(drive!, [...path, f]),
+                )
+              else
+                tile(
+                  Icons.movie_outlined,
+                  f['name'],
+                  f['preferred'] == true
+                      ? '已入库 · 首选版本'
+                      : f['added'] == true
+                      ? '已入库 · 可设为首选'
+                      : '核对并导入',
+                  f['preferred'] == true
+                      ? null
+                      : () => setState(() {
+                          selected = f;
+                          step = _Step.review;
+                          error = null;
+                        }),
+                ),
+          ]),
           if (more)
             button('加载更多', () => browse(drive!, [...path], number: page + 1)),
         ];
@@ -428,25 +563,39 @@ class _RoomDriveState extends State<RoomDrive> {
                 onPressed: busy ? null : back,
                 icon: const Icon(Icons.arrow_back),
               ),
-            Expanded(child: Text('房间 ${widget.roomId}')),
-            IconButton(
-              tooltip: step == _Step.list ? '刷新网盘' : '返回片源列表',
-              onPressed: busy ? null : load,
-              icon: Icon(step == _Step.list ? Icons.refresh : Icons.close),
+            Expanded(
+              child: Text(
+                switch (step) {
+                  _Step.list => '片源',
+                  _Step.browse => '选择文件',
+                  _Step.review => '核对影片',
+                  _Step.done => '导入完成',
+                  _Step.metadata => '作品匹配',
+                  _ => '绑定夸克',
+                },
+                style: const TextStyle(
+                  fontSize: 27,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
             ),
-            if (step == _Step.list)
-              IconButton.filled(
-                tooltip: '添加片源',
-                onPressed: busy
-                    ? null
-                    : () => setState(() {
-                        step = _Step.add;
-                        error = null;
-                      }),
-                icon: const Icon(Icons.add),
+            if (step == _Step.list) ...[
+              roomChip(
+                '房间 ${widget.roomId}',
+                onTap: busy ? null : () => settings(),
+              ),
+              const SizedBox(width: 6),
+              addSourceButton(busy ? null : addSource),
+            ] else if (step == _Step.review ||
+                step == _Step.browse && path.isNotEmpty)
+              IconButton(
+                tooltip: '返回片源列表',
+                onPressed: busy ? null : load,
+                icon: const Icon(Icons.close),
               ),
           ],
         ),
+        const SizedBox(height: 12),
         if (busy) const LinearProgressIndicator(),
         if (error != null)
           Text(
@@ -454,10 +603,31 @@ class _RoomDriveState extends State<RoomDrive> {
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
         Expanded(
-          child: ListView(
-            key: ValueKey((step, path.lastOrNull?['ref'])),
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            children: contents(),
+          child: IgnorePointer(
+            ignoring: busy,
+            child: ListView(
+              key: ValueKey((step, path.lastOrNull?['ref'])),
+              padding: const EdgeInsets.only(bottom: 48),
+              children: step == _Step.list || step == _Step.browse
+                  ? contents()
+                  : [
+                      box([
+                        Padding(
+                          padding: const EdgeInsets.all(18),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final child in contents())
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: child,
+                                ),
+                            ],
+                          ),
+                        ),
+                      ]),
+                    ],
+            ),
           ),
         ),
       ],

@@ -222,7 +222,7 @@ void main() {
     }
 
     await show('ABC', false);
-    expect(find.text('2 部影片'), findsOneWidget);
+    expect(find.textContaining('2 部影片'), findsOneWidget);
     expect(find.text('Kazumi'), findsNothing);
     await t.tap(find.text('直播'));
     await t.pumpAndSettle();
