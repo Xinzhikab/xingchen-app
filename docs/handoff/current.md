@@ -1,6 +1,7 @@
 # 片源选取与片库搜索（待验收）
 - 统一片源列表沿用本卡，右上角添加网盘、网络或直播。验收覆盖返回列表、启停和跨页联动，保持示例与房间隔离。
-- 7eddc50 在 client 下执行 flutter analyze --no-pub 和 flutter test --no-pub -r expanded，通过全部 30 项。Flutter 截图验证列表、添加菜单和直播示例；本机示例不改变真实房间权限。新版尚未打包上传，待手机验收。
+- 7eddc50 在 client 下执行 flutter analyze --no-pub 和 flutter test --no-pub -r expanded，通过全部 30 项。Flutter 截图验证列表、添加菜单和直播示例；本机示例不改变真实房间权限。已发布 [preview.2](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-preview-20261225-v1.0.23-preview.2)，正式 Latest 保持 v1.0.22。
+- 本地 f89398c 与公开 feature/source-picker-preview 的 6850e30 客户端源码一致，排除私有联调测试。client 下 XINGCHEN_SOURCE_PREVIEW=1 flutter build apk --release --no-pub --build-name=1.0.23-preview.2 --build-number=25，另存 ~/Downloads/xingchen-v1.0.23-preview.2.apk。aapt 核验 top.syncwe.xingchen.preview、版本及网络权限，apksigner 验签与 preview.1 一致。回下载 cmp 相同，SHA-256 b5de54292fcdbc8423392345e1cc0911fc3799bff5259c0474bb36467f717a38。无 ADB 设备，待真机覆盖安装、网络登录及片源菜单验收。
 - 主会话负责 feature/source-picker。目标是按新版设计提供可安装预览，网盘按需选择，网络搜索进入片库，直播替换原快捷入口。
 - 交付客户端、测试与独立预览包。验收覆盖跨目录选择、匹配、导入去重、片库搜索及直播空态。不改 NAS，不把本机示例写入房间。
 - 证据与风险：附件 source-v2/index.js 对托管网盘仅返回符合规则的目录，不能用普通文件任选流程。真实选片导入待服务端扩展。
