@@ -107,7 +107,7 @@ class MainPage extends StatefulWidget {
 }
 
 class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
-  final preview = PreviewDrive();
+  final preview = PreviewRooms();
   int index = 0;
   bool _authenticated = false;
   final auth = AuthService.instance;
@@ -278,7 +278,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
           ? (_inRoom
                 ? RoomPlayerPage(room: _room!, onBack: _back)
                 : RoomHomePage(
-                    previewLive: preview.live,
+                    previewLive: preview.current.live,
                     room: _room,
                     isAuthenticated: _authenticated,
                     onJoinRoom: _joinRoom,
@@ -292,6 +292,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               preview: preview,
               room: _room,
               openLibrary: () => _selectTab(1),
+              openSources: () => _selectTab(2),
             )
           : index == 3 && _authenticated
           ? Center(

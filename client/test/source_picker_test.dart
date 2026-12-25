@@ -4,6 +4,22 @@ import 'package:xingchen/main.dart';
 import 'package:xingchen/sources.dart';
 
 void main() {
+  test('同片合并版本与示例房间隔离', () {
+    final preview = PreviewRooms();
+    final room = preview.current;
+    for (final drive in ['夸克网盘', 'UC 网盘', '夸克网盘']) {
+      room.drives[drive]!.selected.add('电影/星际穿越.2014.mkv');
+      room.ingest(drive);
+    }
+    expect(room.items[16]!.sources.length, 2);
+    expect(room.items[16]!.files.length, 2);
+    room.favorites[true]!.add(16);
+    expect(room.favorites[false], isEmpty);
+    preview.current = preview.rooms.last;
+    expect(preview.current.items, isEmpty);
+    expect(preview.current.sources, isEmpty);
+    expect(preview.current.favorites[true], isEmpty);
+  });
   test('跨目录全选可撤销，重复导入去重', () {
     final d = PreviewDrive()..path = '电视剧/';
     d.toggle(d.files);
@@ -17,6 +33,14 @@ void main() {
       ..addAll(d.selected)
       ..addAll(d.selected);
     expect(d.imported.length, 3);
+  });
+  test('未知文件名不会崩溃或进入片库', () {
+    final preview = PreviewRooms();
+    final drive = preview.current.drives['夸克网盘']!;
+    drive.selected.add('奇怪的文件名.unknown');
+    expect(() => preview.current.ingest('夸克网盘'), returnsNormally);
+    expect(preview.current.items.length, 9);
+    expect(drive.imported, isEmpty);
   });
   testWidgets('本机预览选片、核对、导入、搜番及直播空态', (t) async {
     t.view.devicePixelRatio = 1;
@@ -39,6 +63,16 @@ void main() {
     }
 
     await tap('片源');
+    await tap('示例 CX1219');
+    await tap('NEW520');
+    expect(find.text('还没有片源'), findsOneWidget);
+    await tap('示例 NEW520');
+    await tap('切换为成员视角');
+    expect(find.byTooltip('添加片源'), findsNothing);
+    await tap('示例 NEW520');
+    await tap('切换为房主视角');
+    await tap('示例 NEW520');
+    await tap('CX1219');
     await tap('夸克网盘');
     await tap('电视剧');
     await tap('庆余年 第二季');
@@ -52,8 +86,8 @@ void main() {
     await tap('确认「英雄」');
     await tap('英雄 · 2002 · 电影');
     await tap('导入示例片库');
-    expect(find.text('本机示例片库'), findsOneWidget);
-    expect(find.text('英雄 · 2002 · 电影'), findsOneWidget);
+    expect(find.text('最近添加'), findsOneWidget);
+    expect(find.text('英雄'), findsWidgets);
     await t.enterText(find.byType(TextField), '芙莉莲');
     await t.pump(const Duration(milliseconds: 600));
     await t.pumpAndSettle();
@@ -99,7 +133,8 @@ void main() {
     await tap('片源');
     await add();
     await tap('直播');
-    await tap('添加并启用');
+    await tap('IPTV');
+    await tap('启用');
     expect(find.text('IPTV'), findsOneWidget);
     await tap('房间');
     await tap('直播');
@@ -120,9 +155,12 @@ void main() {
     expect(find.text('Kazumi'), findsOneWidget);
     await tap('夸克网盘');
     expect(find.text('已选 2 个文件'), findsOneWidget);
+    await t.tap(find.byTooltip('网盘管理'));
+    await t.pumpAndSettle();
     await tap('断开示例');
     await add();
     await tap('网盘');
+    await tap('夸克网盘');
     await tap('模拟绑定');
     expect(find.text('已选 0 个文件'), findsOneWidget);
   });
