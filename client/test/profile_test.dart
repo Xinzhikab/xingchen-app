@@ -1,3 +1,4 @@
+import 'package:xingchen/drive_cache.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -5,6 +6,32 @@ import 'package:xingchen/profile_page.dart';
 import 'package:xingchen/settings_page.dart';
 
 void main() {
+  test('清除仅影响当前账号房间的两种角色列表', () async {
+    final own = DriveCache('a', '1', true).key,
+        member = DriveCache('a', '1', false).key,
+        other = DriveCache('b', '1', false).key,
+        second = DriveCache('a', '2', true).key;
+    SharedPreferences.setMockInitialValues({
+      for (final k in [
+        own,
+        member,
+        other,
+        second,
+        'login',
+        'room',
+        'library.local.a',
+      ])
+        k: 'kept',
+    });
+    await DriveCache.clearRoom('a', '1');
+    expect((await SharedPreferences.getInstance()).getKeys(), {
+      other,
+      second,
+      'login',
+      'room',
+      'library.local.a',
+    });
+  });
   test('续播偏好重载与账号隔离', () async {
     SharedPreferences.setMockInitialValues({});
     await PlaybackPreferences('a').save(false);

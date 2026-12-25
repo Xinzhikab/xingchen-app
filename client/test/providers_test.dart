@@ -9,7 +9,7 @@ class _Rules extends Fake implements AuthService {
     Room expected,
     Map<String, dynamic> fields,
   ) async {
-    if (fields['action'] == 'rules')
+    if (fields['action'] == 'rules') {
       return {
         'rules': [
           for (final kind in ['kazumi', 'tvbox', 'disabled'])
@@ -21,6 +21,7 @@ class _Rules extends Fake implements AuthService {
             },
         ],
       };
+    }
     expect(fields['action'], 'ruleSearch');
     expect(fields['query'], '旅行');
     return {

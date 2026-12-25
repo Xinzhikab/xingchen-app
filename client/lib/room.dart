@@ -52,8 +52,12 @@ class Room {
     }
     if (files is List && playback['fileId'] != null) {
       for (final file in files.whereType<Map>()) {
-        if (file['id'] == playback['fileId'] && file['name'] != null) {
-          return file['name'].toString();
+        if (file['id'] == playback['fileId']) {
+          return (file['title'] ??
+                  file['name'] ??
+                  file['originalName'] ??
+                  '房间 $id')
+              .toString();
         }
       }
     }

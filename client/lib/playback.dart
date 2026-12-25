@@ -88,7 +88,13 @@ Future<void> playFile(Room r, Map file, {AuthService? service}) async {
 }
 
 class RoomVideo extends StatefulWidget {
-  const RoomVideo({super.key, required this.room, required this.back});
+  final AuthService? service;
+  const RoomVideo({
+    super.key,
+    this.service,
+    required this.room,
+    required this.back,
+  });
   final Room room;
   final VoidCallback back;
   @override
@@ -96,7 +102,7 @@ class RoomVideo extends StatefulWidget {
 }
 
 class _RoomVideoState extends State<RoomVideo> {
-  final auth = AuthService.instance;
+  late final auth = widget.service ?? AuthService.instance;
   VideoPlayerController? video;
   double? dragging;
   int epoch = 0, offset = 0;
@@ -113,7 +119,9 @@ class _RoomVideoState extends State<RoomVideo> {
   }
 
   void connection() {
-    if (mounted) setState(load);
+    if (mounted) {
+      setState(load);
+    }
   }
 
   @override
@@ -248,7 +256,8 @@ class _RoomVideoState extends State<RoomVideo> {
     } catch (_) {
       /* stale checkpoint */
     }
-    if (control &&
+    if (mounted &&
+        control &&
         v.duration.inMilliseconds > 0 &&
         r.playback['duration'] == null) {
       try {
@@ -455,7 +464,7 @@ class _RoomVideoState extends State<RoomVideo> {
                   ],
                   child: Text('${p['playbackRate'] ?? 1}×'),
                 ),
-              if (control && items.isNotEmpty)
+              if (mounted && control && items.isNotEmpty)
                 PopupMenuButton<Map>(
                   tooltip: live ? '换台' : '切集与版本',
                   onSelected: (file) => run(() => playFile(room, file)),

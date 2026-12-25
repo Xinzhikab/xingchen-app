@@ -9,6 +9,15 @@ class DriveCache {
     : key = 'room.drives.v1.${jsonEncode([scope, room, owner])}';
   final String key;
   static SharedPreferences? _store;
+  static Future<void> clearRoom(String scope, String room) async {
+    final prefs = await SharedPreferences.getInstance();
+    for (final owner in [true, false]) {
+      if (!await prefs.remove(DriveCache(scope, room, owner).key)) {
+        throw StateError('清除失败');
+      }
+    }
+  }
+
   static Future<void> prepare() async {
     try {
       _store = await SharedPreferences.getInstance();

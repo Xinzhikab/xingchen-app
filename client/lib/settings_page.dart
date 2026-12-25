@@ -66,12 +66,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final scope = auth.cacheScope(room);
     if (scope == null || widget.scope != auth.accountScope) return;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      for (final owner in [true, false]) {
-        if (!await prefs.remove(DriveCache(scope, room.id, owner).key)) {
-          throw StateError('cache');
-        }
-      }
+      await DriveCache.clearRoom(scope, room.id);
       notice('已清除当前房间片源缓存');
     } catch (_) {
       notice('清除失败，请重试');
