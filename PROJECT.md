@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[RC5 待真机验收 · 我的与设置、片库播放、同步和多片源](docs/handoff/current.md)
+[RC6 待真机验收 · 我的与设置、片库播放、同步和多片源](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`

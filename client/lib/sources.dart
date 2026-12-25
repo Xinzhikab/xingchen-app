@@ -971,13 +971,10 @@ class _SourceTabState extends State<SourceTab> {
           // Prefer the resolved poster URL. The metadata image endpoint is
           // only a fallback for works that have no direct artwork URL.
           else if (url != null)
-            Image.network(
-              url,
-              fit: BoxFit.cover,
+            CachedArtwork(
+              url: url,
+              fallback: fallback,
               cacheWidth: wide ? 780 : 342,
-              frameBuilder: (_, child, frame, _) =>
-                  frame == null ? fallback : child,
-              errorBuilder: (_, _, _) => fallback,
             )
           else if (f.work != null)
             Artwork(
