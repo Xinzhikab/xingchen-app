@@ -1,0 +1,75 @@
+diff --git a/test/integration.test.js b/test/integration.test.js
+index c894110..e959418 100644
+--- a/test/integration.test.js
++++ b/test/integration.test.js
+@@ -113,9 +113,10 @@ test('last-slot join competition preserves losing code; ban/delete revoke HTTP,
+   ok(await ack(a, 'add-remote-video', { url: 'https://media.example.invalid/test.mp4' }));
+   ok(await admin('delete-room', { roomId: 'FULL' })); await pause(30);
+   assert.deepEqual(deleted, ['FULL']); assert.equal(a.connected, false);
+-  assert.equal(app.store.state.sessions[digest(current.token)], undefined);
++  assert.equal(app.store.state.sessions[digest(current.token)].roomId, 'LOBBY');
+   assert.equal(fs.readFileSync(path.join(f.dir, 'media', 'FULL', 'keep.mp4'), 'utf8'), 'synthetic');
+-  assert.equal((await ack(retry, 'session-resume', { token: current.token })).success, false);
++  const resumed = ok(await ack(retry, 'session-resume', { token: current.token }));
++  assert.equal(resumed.inLobby, true); assert.equal(resumed.ownedRoomId, null);
+   const fresh = ok(await login(retry, 'alice')); assert.equal(fresh.room.id, 'LOBBY'); assert.equal(fresh.room.files.length, 0);
+   assert.equal((await create(retry, 'FULL')).success, false);
+   ok(await create(retry, 'NEXT'));
+@@ -212,3 +213,44 @@ test('in-flight media interrupted on switch/logout/ban/delete/relogin/revoke/exp
+     });
+   }
+ });
++
++test('delete detaches owner and offline member without renewing login, preserves unrelated room', async t => {
++  const {app, connect, login, create, admin} = await fixture(t);
++  for (const name of ['host','viewer','other']) app.store.createAccount(name, 'synthetic-user-password');
++  const a=await connect(), b=await connect(), c=await connect();
++  const owner=ok(await login(a,'host')), viewer=ok(await login(b,'viewer'));
++  ok(await login(c,'other'));
++  const made=ok(await create(a,'GONE'));
++  assert.equal(made.ownedRoomId,'GONE');
++  ok(await ack(b,'room-switch',{roomId:'GONE'}));
++  ok(await create(c,'STAY'));
++  const expires=app.store.state.sessions[digest(owner.token)].expiresAt;
++  b.disconnect();
++  await pause(30);
++  ok(await admin('delete-room',{roomId:'GONE'}));
++  await pause(30);
++  assert.equal(a.connected,false);
++  assert.equal(c.connected,true);
++  assert.equal(app.store.state.accounts.host.lastRoom,undefined);
++  assert.equal(app.store.state.sessions[digest(owner.token)].expiresAt, expires);
++  app.store.state.rooms.LOBBY.maxUsers=1;
++  for (const auth of [viewer,owner]) {
++    const socket=await connect();
++    const resumed=ok(await ack(socket,'session-resume',{token:auth.token}));
++    assert.equal(resumed.room.id,'LOBBY'); assert.equal(resumed.ownedRoomId,null);
++    if(auth===owner) ok(await create(socket,'AGAIN'));
++  }
++});
++
++test('approved leave retains login and clears membership',async t=>{
++  const {app,connect,login,create}=await fixture(t);
++  for(const name of ['host','viewer'])app.store.createAccount(name,'synthetic-user-password');
++  const a=await connect(),b=await connect();
++  ok(await login(a,'host')); const made=ok(await create(a,'LEAVE'));
++  const viewer=ok(await login(b,'viewer',{roomId:'LEAVE'}));
++  const request=ok(await rawAck(b,'room-membership',{roomId:'LEAVE',generation:viewer.generation,op:'leave'})).request;
++  ok(await rawAck(a,'room-membership',{roomId:'LEAVE',generation:made.generation,op:'approve',request}));
++  await pause(30); assert.equal(b.connected,false);
++  assert.equal(app.store.state.rooms.LEAVE.roster.some(x=>x.username==='viewer'),false);
++  assert.equal(ok(await ack(await connect(),'session-resume',{token:viewer.token})).inLobby,true);
++});
+diff --git a/test/quickwin.test.js b/test/quickwin.test.js
+index c586f6b..4084e9c 100644
+--- a/test/quickwin.test.js
++++ b/test/quickwin.test.js
+@@ -74,7 +74,7 @@ await new Promise(r=>setTimeout(r,20));
+ assert.equal(b.s.connected,false);
+ 
+  const again=await f.client();
+-assert.equal((await f.send(again,'session-resume',{token})).success,false);
++assert.equal((await f.send(again,'session-resume',{token})).room.id,'LOBBY');
+ again.auth=await f.send(again,'user-login',{username:'b',password:'synthetic-password',clientCapabilities:{roomEventEnvelope:1}});
+ assert.equal(again.auth.room.id,'LOBBY');
+ again.auth=await f.send(again,'room-switch',{roomId:'RONE'});

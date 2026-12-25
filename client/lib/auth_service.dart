@@ -195,6 +195,21 @@ class AuthService {
           .build(),
     );
     _socket = socket;
+    socket.on('owned-room-deleted', (raw) {
+      if (_socket != socket || !signedIn.value || raw is! Map) return;
+      final payload = _envelope ? raw['payload'] : raw;
+      if (_envelope &&
+          (raw['generation'] != _generation || raw['roomId'] != _serverRoom)) {
+        return;
+      }
+      if (payload is! Map ||
+          payload['roomId'] == null ||
+          (_ownedRoomId != null && payload['roomId'] != _ownedRoomId)) {
+        return;
+      }
+      _ownedRoomId = null;
+      _ownershipConfirmed = false;
+    });
     socket.onDisconnect((_) {
       if (_socket == socket && _active) {
         _retryLater(socket, baseUrl);
@@ -340,7 +355,11 @@ class AuthService {
     final username = user['username'] ?? response['username'];
     final owner =
         state['ownerUsername'] ?? state['owner'] ?? user['ownerUsername'];
-    if (next != null &&
+    if (response.containsKey('ownedRoomId')) {
+      final owned = response['ownedRoomId'];
+      _ownedRoomId = owned is String && owned.isNotEmpty ? owned : null;
+      _ownershipConfirmed = _ownedRoomId != null;
+    } else if (next != null &&
         next.id != 'LOBBY' &&
         (created ||
             (username is String && username.isNotEmpty && username == owner))) {
@@ -351,8 +370,11 @@ class AuthService {
     if (response.containsKey('roomEventEnvelope')) {
       _envelope = response['roomEventEnvelope'] == 1;
     }
-    _showRoom = visible && next != null;
-    room.value = visible ? next : null;
+    // Keep the lobby generation for subsequent room commands, never show it as a private room.
+    final lobby = response['inLobby'] == true || next?.id == 'LOBBY';
+    _showRoom = visible && next != null && !lobby;
+    if (!_showRoom) _playerOpen = false;
+    room.value = _showRoom ? next : null;
     return true;
   }
 

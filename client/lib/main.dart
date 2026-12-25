@@ -595,7 +595,7 @@ class RoomHomePage extends StatelessWidget {
         scrollable: true,
         title: const Text('删除房间'),
         content: Text(
-          '当前房号 $id\n\n仅管理员可删除。请在管理页核对房号后确认。删除后房号无法复用，房内成员需重新登录。\n\n$destination',
+          '当前房号 $id\n\n仅管理员可删除。请在管理页核对房号后确认。删除后房号无法复用，房内成员将离开该房间。\n\n$destination',
         ),
         actions: [
           TextButton(
