@@ -1,9 +1,10 @@
-# 房间入房与分享（待验收）
+# 房间入房与分享（已发布，待真机验收）
 - 负责人：本会话，feature/room-share-entry。背景与目标：减少手输房号和口令，切换失败时说明原因和房间状态。
 - 范围与交付：client 房间菜单、入房弹窗、错误提示、测试和签名 APK。不改服务端、首页布局及底栏顺序。
 - 验收：只复制房号，用户点击才读取口令，空剪贴板保留输入，切房失败可修改重试，不误报登录失败。
-- 证据：基于 88ee77f，现有房间菜单仅支持切房和登出。风险与下一步：adb 暂无设备，先做窄屏和模拟服务测试，再验证真机剪贴板与跨设备切房。
-- 测试：client 下 flutter analyze --no-pub 和 flutter test --no-pub -r expanded 通过，18 项覆盖长房号复制、口令粘贴、空剪贴板、错误提示及服务端漏传房号。下一步签名发布。
+- 证据：基于 88ee77f，现有房间菜单仅支持切房和登出。风险与下一步：adb 暂无设备，下一步验证真机剪贴板与跨设备切房。
+- 测试：client 下 flutter analyze --no-pub 和 flutter test --no-pub -r expanded 通过，18 项覆盖长房号复制、口令粘贴、空剪贴板、错误提示及服务端漏传房号。
+- 发布：功能 7380c4e，scripts/release_android.sh 构建 543132f，top.syncwe.xingchen 1.0.17+18，签名和 Manifest 校验通过。[正式版](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261225-v1.0.17) 回下载比对一致，~/Downloads/xingchen-v1.0.17-release.apk，SHA-256 681837fea5731fa02bb5f053169a4a416e0545e497f20bec021eb8358256b545。
 
 # 断线恢复（已发布，待真机验收）
 - 负责人：主会话，fix/transport-resume。目标：修复 transport close 被当成退出登录。
