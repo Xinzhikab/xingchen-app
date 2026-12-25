@@ -5,7 +5,7 @@
 
 - b6a85f4 在 client 下 flutter analyze --no-pub 和 flutter test --no-pub -r expanded 通过，共 29 项。另用 Flutter 测试渲染核对选片、核对、示例片库、番剧搜索、房间入口。真实房间使用推送文件列表，具备权限时请求 Kazumi Plus，直播只列频道。示例使用固定匹配，进程结束后清空。
 - XINGCHEN_SOURCE_PREVIEW=1 flutter build apk --release --no-pub --build-name=1.0.23-preview.1 --build-number=24，输出另存 ~/Downloads/xingchen-source-preview.apk。aapt 核对独立包 top.syncwe.xingchen.preview、版本与网络权限，apksigner 签名与正式版一致。SHA-256 31a777ee63d1f7e46f07b9fb0a9d1ea24ed11e3df6eccff242ba12f3e502eab4。
-- 本地体验版，未替换 GitHub Latest。ADB 无设备，下一步真机验证独立安装、网络登录和有权房间的 Kazumi 查询。未改服务器。
+- 已上传 [GitHub 预发布版](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-preview-20261225-v1.0.23-preview.1)，公开分支 feature/source-picker-preview 的 750d870 排除了私有联调测试。回下载 APK 逐字节一致，Latest 保持 v1.0.22。ADB 无设备，下一步真机验证独立安装、网络登录和有权房间的 Kazumi 查询。未改服务器。
 
 # 5G 域名解析失败后重连（待验收）
 - 负责人为主会话，分支 fix/client-dns-recovery。截图中 watch 域名解析失败，延迟重试，房间仍在。
