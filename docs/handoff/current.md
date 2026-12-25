@@ -1,11 +1,11 @@
-# 自动登录（待验收）
+# 自动登录（已发布，待用户真机验收）
 - 负责人：本会话，feature/secure-session-restore。背景与目标：进程结束和覆盖安装后恢复有效会话。
 - 范围与交付：client 登录、Android Keystore、房间恢复、测试和签名包。仅勾选记住账号时启用，不保存密码，不改服务端，不支持卸载后恢复。
 - 验收：启动先验证会话，再显示登录状态，区分无房和有房，网络中断可重试，失效和退出清理。
 - 证据与风险：服务端快照 session-resume，默认会话最长七天，实际以服务器为准。旧版没有持久会话，需重新登录一次。adb 无设备，待真机验证覆盖安装。
 - 验证：client 下 flutter analyze --no-pub 和 flutter test --no-pub -r expanded 通过，22 项。模拟存储与 Socket.IO 覆盖重建实例、会话更新、断网重试、无房、有房、失效、退出、迟到的读取和取消记忆。Android Keystore 和覆盖升级仍待真机验收。
 - 子会话核对服务端快照，退出需带房号和连接代次。已补齐并检查回执，登录提交时防误关，启动连点会等待本机读取且只打开一个弹窗。功能 b376f6d，版本 1e4e287，构建提交 6bbd6ea。
-- 子会话执行 client 下 flutter build apk --release --no-pub，主会话复核 aapt、apksigner 和 sha256sum。top.syncwe.xingchen 1.0.20+21，网络权限正常，与 v1.0.19 同签名。~/Downloads/xingchen-v1.0.20-release.apk，SHA-256 ec9401b72cf4b339402eb9659145557b797fc1dc0512e4d07bb829471a7c98f2。下一步实体机验证覆盖安装、真实登录、重启恢复及登出，再从构建提交发布并回下载校验，勿重复递增版本。
+- 子会话执行 client 下 flutter build apk --release --no-pub，主会话复核 aapt、apksigner 和 sha256sum。top.syncwe.xingchen 1.0.20+21，网络权限正常，与 v1.0.19 同签名。~/Downloads/xingchen-v1.0.20-release.apk，SHA-256 ec9401b72cf4b339402eb9659145557b797fc1dc0512e4d07bb829471a7c98f2。按用户要求已直接发布 [v1.0.20](../releases/v1.0.20-20261225.md)，子会话回下载逐字节一致。下一步由用户真机验证覆盖安装、真实登录、重启恢复及登出。
 
 # 房间弹窗键盘布局（已发布，待真机验收）
 - 负责人：本会话，fix/room-keyboard-layout。背景与目标：截图显示输入法弹出时首页卡片挤压，保持背景位置与尺寸稳定。
