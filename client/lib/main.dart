@@ -217,6 +217,8 @@ class _MainPageState extends State<MainPage> {
   Widget build(BuildContext context) {
     final page = pages[index];
     return Scaffold(
+      // Dialog routes handle keyboard insets independently of the home grid.
+      resizeToAvoidBottomInset: false,
       backgroundColor: const Color(0xFFEBF2FC),
       body: index == 0
           ? (_inRoom

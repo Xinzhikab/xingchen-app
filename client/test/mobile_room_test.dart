@@ -7,6 +7,48 @@ import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
 
 void main() {
+  testWidgets('入房和建房时键盘避让只影响弹窗，首页保持原位', (t) async {
+    final view = t.view;
+    addTearDown(view.reset);
+    view.devicePixelRatio = 1;
+    view.physicalSize = const Size(360, 780);
+    view.viewPadding = view.padding = const FakeViewPadding(
+      top: 32,
+      bottom: 20,
+    );
+    await t.pumpWidget(const SwApp());
+    await t.pumpAndSettle();
+    List<Rect> positions() => [
+      for (final label in ['未加入房间', '房间成员', '观影相册', '一起刷抖音', '观影日历', '片库'])
+        t.getRect(find.text(label)),
+    ];
+    final original = positions();
+    for (final create in [false, true]) {
+      showDialog<void>(
+        context: t.element(find.byType(RoomHomePage)),
+        builder: (_) => RoomDialog(startCreating: create),
+      );
+      await t.pumpAndSettle();
+      view.padding = const FakeViewPadding(top: 32);
+      view.viewInsets = const FakeViewPadding(bottom: 290);
+      await t.pumpAndSettle();
+      expect(positions(), original);
+      final password = find.byType(TextField).last;
+      await t.ensureVisible(password);
+      await t.pumpAndSettle();
+      expect(password.hitTestable(), findsOneWidget);
+      expect(
+        t.getBottomLeft(find.text(create ? '创建并进入' : '加入')).dy,
+        lessThan(490),
+      );
+      await t.tap(find.text('取消'));
+      view.viewInsets = const FakeViewPadding();
+      view.padding = const FakeViewPadding(top: 32, bottom: 20);
+      await t.pumpAndSettle();
+      expect(positions(), original);
+      expect(t.takeException(), isNull);
+    }
+  });
   testWidgets('手机窄屏入房模式与空值校验', (t) async {
     t.view.physicalSize = const Size(360, 740);
     t.view.devicePixelRatio = 1;
