@@ -160,6 +160,11 @@ class AuthService {
   bool _envelope = false;
   int? _generation;
   String? _serverRoom;
+  String? _ownedRoomId;
+  String? get ownedRoomId => _ownedRoomId;
+  bool _ownershipConfirmed = false;
+  bool get ownsRoom => _ownershipConfirmed;
+  static const _alreadyOwns = '你已有自建房。请用原房号加入，忘记房号可请管理员查询。';
   Uri? _adminPage;
   Uri? get adminPage => _adminPage;
   bool _changing = false;
@@ -190,6 +195,21 @@ class AuthService {
           .build(),
     );
     _socket = socket;
+    socket.on('owned-room-deleted', (raw) {
+      if (_socket != socket || !signedIn.value || raw is! Map) return;
+      final payload = _envelope ? raw['payload'] : raw;
+      if (_envelope &&
+          (raw['generation'] != _generation || raw['roomId'] != _serverRoom)) {
+        return;
+      }
+      if (payload is! Map ||
+          payload['roomId'] == null ||
+          (_ownedRoomId != null && payload['roomId'] != _ownedRoomId)) {
+        return;
+      }
+      _ownedRoomId = null;
+      _ownershipConfirmed = false;
+    });
     socket.onDisconnect((_) {
       if (_socket == socket && _active) {
         _retryLater(socket, baseUrl);
@@ -255,8 +275,14 @@ class AuthService {
             }.contains(response['code']) ||
             response['message'] == '登录已失效' ||
             response['error'] == '登录已失效') {
+          final reason = switch (response['code']) {
+            'ACCOUNT_INACTIVE' => '账号未激活或已停用',
+            'UNAUTHORIZED' => '服务器未授权恢复登录',
+            'SESSION_EXPIRED' => '登录会话已过期',
+            _ => '服务器确认登录会话已失效',
+          };
+          logs.add('$reason，请重新登录', level: NetworkLogLevel.warning);
           await _endSession();
-          logs.add('登录已失效，请重新登录', level: NetworkLogLevel.warning);
           return;
         }
         _retryLater(socket, baseUrl);
@@ -303,6 +329,8 @@ class AuthService {
     sessionToken = null;
     _generation = null;
     _serverRoom = null;
+    _ownedRoomId = null;
+    _ownershipConfirmed = false;
     _envelope = false;
     _changing = false;
     return cleared;
@@ -312,6 +340,7 @@ class AuthService {
     Map<String, dynamic> response, {
     bool visible = true,
     bool requireRoom = false,
+    bool created = false,
   }) {
     final state = _map(response['roomState'] ?? response['room']);
     if (response['generation'] != null) {
@@ -321,12 +350,31 @@ class AuthService {
     final next = Room.parse(state);
     if (requireRoom && next == null) return false;
     _serverRoom = next?.id;
+    // A login without a room can still return the owner's last room.
+    final user = _map(response['user']);
+    final username = user['username'] ?? response['username'];
+    final owner =
+        state['ownerUsername'] ?? state['owner'] ?? user['ownerUsername'];
+    if (response.containsKey('ownedRoomId')) {
+      final owned = response['ownedRoomId'];
+      _ownedRoomId = owned is String && owned.isNotEmpty ? owned : null;
+      _ownershipConfirmed = _ownedRoomId != null;
+    } else if (next != null &&
+        next.id != 'LOBBY' &&
+        (created ||
+            (username is String && username.isNotEmpty && username == owner))) {
+      _ownedRoomId = next.id;
+      _ownershipConfirmed = true;
+    }
     _generation = state['generation'] is int ? state['generation'] : null;
     if (response.containsKey('roomEventEnvelope')) {
       _envelope = response['roomEventEnvelope'] == 1;
     }
-    _showRoom = visible && next != null;
-    room.value = visible ? next : null;
+    // Keep the lobby generation for subsequent room commands, never show it as a private room.
+    final lobby = response['inLobby'] == true || next?.id == 'LOBBY';
+    _showRoom = visible && next != null && !lobby;
+    if (!_showRoom) _playerOpen = false;
+    room.value = _showRoom ? next : null;
     return true;
   }
 
@@ -353,6 +401,7 @@ class AuthService {
     String customRoomId = '',
     bool couple = false,
   }) async {
+    if (create && ownsRoom) return _alreadyOwns;
     if (create && creationCode.trim().isEmpty) return '请输入管理员发放的建房码';
     if (create &&
         customRoomId.trim().isNotEmpty &&
@@ -391,20 +440,38 @@ class AuthService {
       );
       if (_socket != socket || !socket.connected) return '连接已变化，请重试';
       if (response['success'] != true) {
-        logs.add('房间请求被拒绝', level: NetworkLogLevel.warning);
-        if (response['code'] == 'INVALID_INVITE') {
-          return create ? '建房码无效、已使用或已过期，请联系管理员' : '入房口令无效、已使用或已过期';
+        final error = response['error'] ?? response['message'];
+        if (create && error == '每账号最多拥有一间房间') {
+          _ownershipConfirmed = true;
         }
-        return _messageFor(
-          response,
-          fallback: create
-              ? '创建房间失败，请稍后重试'
-              : invite
-              ? '加入失败，请检查邀请口令后重试'
-              : '加入失败，请检查房号和密码后重试',
+        // Never copy arbitrary server text or request data into the overlay.
+        final reason = switch (response['code'] ?? error) {
+          '每账号最多拥有一间房间' => _alreadyOwns,
+          '房号非法或已存在或已退休' => '房号不可用，请更换房号',
+          'INVALID_INVITE' =>
+            create ? '建房码无效、已使用或已过期，请联系管理员' : '入房口令无效、已使用或已过期',
+          'STALE_REQUEST' => '房间状态已变化，请重新连接后再试',
+          'UNAUTHORIZED' || '请先登录' => '服务器未确认登录状态',
+          'ROOM_PASSWORD_INVALID' || '房间密码错误' => '房间密码错误',
+          'ROOM_FULL' || '房间人数已满' => '房间人数已满',
+          'ROOM_NOT_FOUND' || '房间号不存在' => '房间不存在',
+          _ => null,
+        };
+        logs.add(
+          '${create ? '建房' : '入房'}失败：${reason ?? '服务器拒绝请求'}',
+          level: NetworkLogLevel.warning,
         );
+        return reason ??
+            _messageFor(
+              response,
+              fallback: create
+                  ? '创建房间失败，请稍后重试'
+                  : invite
+                  ? '加入失败，请检查邀请口令后重试'
+                  : '加入失败，请检查房号和密码后重试',
+            );
       }
-      if (!_acceptRoom(response, requireRoom: true)) {
+      if (!_acceptRoom(response, requireRoom: true, created: create)) {
         return '服务端未返回房间号，请重新加入';
       }
       reportPlayer(false);
@@ -724,6 +791,7 @@ class AuthService {
       completeError(SocketException(error.toString()));
     });
     socket.onDisconnect((reason) {
+      if (reason == 'io client disconnect') return;
       logs.setConnected(false);
       logs.add(
         'Socket.IO 连接断开：${reason ?? '未知原因'}',

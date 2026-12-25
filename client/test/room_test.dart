@@ -107,7 +107,8 @@ void main() {
           },
           'session-resume' when resumes == 4 => {
             'success': true,
-            'roomState': {'id': 'OLD'},
+            'user': {'username': 'test'},
+            'roomState': {'id': 'OLD', 'owner': 'test'},
             'generation': 6,
           },
           'session-resume' => {'success': false, 'code': 'SESSION_EXPIRED'},
@@ -194,6 +195,7 @@ void main() {
       isNull,
     );
     expect(auth.room.value?.id, 'C');
+    expect(auth.ownedRoomId, 'C');
     final updated = Completer<void>();
     void onUpdate() {
       if (!updated.isCompleted) updated.complete();
@@ -221,6 +223,7 @@ void main() {
     await expired.future.timeout(const Duration(seconds: 5));
     expect(auth.recovering.value, isFalse);
     expect(auth.sessionToken, isNull);
+    expect(auth.ownsRoom, isFalse);
     expect(auth.room.value, isNull);
     expect(auth.signedIn.value, isFalse);
     await auth.login(
@@ -230,6 +233,7 @@ void main() {
     );
     await latest.close();
     await noRoomRestored.future.timeout(const Duration(seconds: 5));
+    expect(auth.ownedRoomId, 'OLD');
     expect(auth.signedIn.value, isTrue);
     expect(auth.room.value, isNull);
     closing = latest;
