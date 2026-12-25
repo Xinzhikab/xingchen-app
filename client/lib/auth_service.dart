@@ -241,7 +241,15 @@ class AuthService {
         _retryLater(socket, baseUrl);
       }
     });
-    for (final event in ['room-state', 'users-list', 'playback-state']) {
+    for (final event in [
+      'room-state',
+      'users-list',
+      'playback-state',
+      'playback-sync',
+      'playback-command',
+      'selection-vote',
+      'queue-state',
+    ]) {
       socket.on(event, (raw) {
         if (_socket != socket ||
             recovering.value ||
@@ -531,6 +539,64 @@ class AuthService {
     } finally {
       http.close(force: true);
     }
+  }
+
+  int _operation = 0;
+  bool canControl(Room r) =>
+      username != null && r.data['ownerUsername'] == username;
+  Future<Map<String, dynamic>> playerRequest(
+    Room r,
+    String event,
+    Map<String, dynamic> fields,
+  ) async {
+    final socket = _socket;
+    bool valid() =>
+        socket == _socket &&
+        socket?.connected == true &&
+        !_changing &&
+        !recovering.value &&
+        cacheScope(r) != null;
+    if (!valid()) throw StateError('未连接');
+    final result = await _emitAck(socket!, event, {
+      'roomId': r.id,
+      'generation': _generation,
+      'selectionVersion': r.selection,
+      if (event != 'playback-progress' && event != 'queue-action')
+        'operationId': 'mobile.${++_operation}',
+      ...fields,
+    });
+    if (!valid()) throw StateError('房间已变化');
+    if (result['playback'] is Map) {
+      room.value = room.value!.apply(
+        'playback-state',
+        result['playback'],
+        envelope: false,
+      );
+    }
+    if (result['success'] != true) throw StateError('请求被拒绝');
+    return result;
+  }
+
+  Future<Map<String, dynamic>> streamFor(Room r) {
+    final id = r.playback['fileId'];
+    final version =
+        r.currentFile?['work'] != null &&
+        r.data['capabilities']?['libraryVersions'] == true;
+    return _sourceRequest(
+      version ? 'resolve-version' : 'resolve',
+      {
+        'resourceId': id,
+        if (version) ...{
+          'fileId': id,
+          'selectionVersion': r.selection,
+          'fallback': true,
+        },
+      },
+      () =>
+          cacheScope(r) != null &&
+          room.value?.selection == r.selection &&
+          room.value?.playback['fileId'] == id,
+    );
   }
 
   void reportPlayer(bool open) {

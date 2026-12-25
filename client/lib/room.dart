@@ -37,6 +37,13 @@ class Room {
     return p is Map ? p : const {};
   }
 
+  int get selection =>
+      playback['selectionVersion'] ?? data['selectionVersion'] ?? 0;
+  List<Map> get files => data['files'] is List
+      ? (data['files'] as List).whereType<Map>().toList()
+      : [];
+  Map? get currentFile =>
+      files.where((f) => f['id'] == playback['fileId']).firstOrNull;
   String get title {
     final remote = playback['remote'];
     final files = data['files'] ?? data['media'] ?? data['fileList'];
@@ -98,7 +105,29 @@ class Room {
       final users = value is Map ? value['users'] : value;
       if (users is List) return Room._(id, {...data, 'users': users});
     }
-    if (event == 'playback-state' && value is Map) {
+    if (event == 'selection-vote' && value is Map) {
+      return Room._(id, {
+        ...data,
+        'activeVote': value['type'] == 'vote-decided' ? null : value,
+      });
+    }
+    if (event == 'queue-state' && value is List) {
+      return Room._(id, {...data, 'queue': value});
+    }
+    if ([
+          'playback-state',
+          'playback-sync',
+          'playback-command',
+        ].contains(event) &&
+        value is Map) {
+      if ((value['selectionVersion'] ?? selection) < selection ||
+          (value['revision'] ?? 0) < (playback['revision'] ?? 0)) {
+        return this;
+      }
+      if (value['revision'] == playback['revision'] &&
+          (value['serverTime'] ?? 0) < (playback['serverTime'] ?? 0)) {
+        return this;
+      }
       return Room._(id, {...data, 'playback': value});
     }
     return this;

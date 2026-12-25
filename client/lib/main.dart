@@ -1,3 +1,4 @@
+import 'playback.dart';
 import 'profile_page.dart';
 
 import 'dart:async';
@@ -261,7 +262,10 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     auth.reportPlayer(true);
-    setState(() => _inRoom = true);
+    setState(() {
+      index = 0;
+      _inRoom = true;
+    });
   }
 
   Future<void> _joinRoom() async {
@@ -302,6 +306,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               room: _room,
               openLibrary: () => _selectTab(1),
               openSources: () => _selectTab(2),
+              openPlayer: _openRoom,
               openRoom: () => _selectTab(0),
             )
           : index == 3 && _authenticated
@@ -1286,67 +1291,15 @@ class RoomPlayerPage extends StatelessWidget {
   final VoidCallback onBack;
 
   @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: onBack,
-                icon: const Icon(Icons.arrow_back),
-                label: Text('房间 ${room.id}'),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Expanded(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(24),
-                  gradient: const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [Color(0xFF172D68), Color(0xFF0B1029)],
-                  ),
-                ),
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.play_circle_outline,
-                        size: 64,
-                        color: Colors.white,
-                      ),
-                      SizedBox(height: 16),
-                      Text(
-                        room.title,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 26,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      SizedBox(height: 8),
-                      Text(
-                        room.status,
-                        style: TextStyle(color: Color(0xFFC9D3EA)),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => RoomVideo(
+    key: ValueKey((
+      room.id,
+      room.data['generation'],
+      AuthService.instance.accountScope,
+    )),
+    room: room,
+    back: onBack,
+  );
 }
 
 class _PlaceholderPage extends StatelessWidget {

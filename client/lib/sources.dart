@@ -1,3 +1,5 @@
+import 'details.dart';
+
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
@@ -70,6 +72,7 @@ void showLive(BuildContext context, Room? room, {required bool preview}) {
 
 class SourceTab extends StatefulWidget {
   SourceTab({
+    this.openPlayer,
     this.activity,
     required this.library,
     required this.preview,
@@ -86,6 +89,7 @@ class SourceTab extends StatefulWidget {
            room?.data["generation"],
          )),
        );
+  final VoidCallback? openPlayer;
   final String? activity;
   final bool library;
   final PreviewRooms? preview;
@@ -244,41 +248,27 @@ class _SourceTabState extends State<SourceTab> {
     }
     final starred = saved.contains(item.key);
     final synced = hasCatalog && item.work != null;
-    _sheet(context, item.title, [
-      Text(item.caption),
-      if (item.meta['overview'] is String)
-        Text(
-          item.meta['overview'],
-          maxLines: 4,
-          overflow: TextOverflow.ellipsis,
-        ),
-      TextButton.icon(
-        onPressed: synced && !favoritesReady
-            ? null
-            : () {
-                Navigator.pop(context);
-                toggleSaved(item);
-              },
-        icon: Icon(starred ? Icons.favorite : Icons.favorite_border),
-        label: Text(
-          synced && !favoritesReady
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => WorkDetails(
+          item: item,
+          room: widget.room!,
+          episode: history
+              .where((h) => h['work'] == item.work)
+              .firstOrNull?['episodeId'],
+          favorite: synced && !favoritesReady ? null : () => toggleSaved(item),
+          label: synced && !favoritesReady
               ? '收藏暂不可用'
               : starred
               ? '取消收藏'
               : synced
               ? '收藏'
               : '本机收藏',
+          onPlay: widget.openPlayer ?? widget.openRoom,
         ),
       ),
-      for (final (index, f) in item.files.indexed)
-        ListTile(
-          title: Text(f['episode'] != null ? _name(f) : '版本 ${index + 1}'),
-          subtitle: Text(
-            (f['versionTags'] ?? f['originalName'] ?? _name(f)).toString(),
-          ),
-          trailing: f['priority'] == 100 ? const Text('首选') : null,
-        ),
-    ]);
+    );
   }
 
   @override
