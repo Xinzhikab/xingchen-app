@@ -1,9 +1,11 @@
-# 房间独立片源与片库（网盘接入待验收）
+# 房间独立片源与片库（v1.0.23-rc.1 待真机验收）
 - 本轮目标：主会话沿用 feature/source-picker，接入 room-drive 的夸克扫码、合规目录浏览、选片导入和版本确认。验收覆盖权限、失效引用和重连隔离。仅改 client/，不操作线上服务。
 - 背景与交付：通用 OpenList 浏览受限，专用 room-drive 支持 driveBrowse 和 driveAdd。d5d1b2f 接入夸克扫码、星辰影库目录校验、分页、单文件确认、同片同集合并和首选版本。列表通过 canBrowse 判断选片支持，scanEveryHours 控制定时扫描，首个新作品由配置 TMDB 的房主导入。普通成员从 room-state 接收更新。
 - 客户端证据：client 下 flutter analyze --no-pub 无问题，flutter test --no-pub -r expanded 通过 38 项，追加 --dart-define=XINGCHEN_SOURCE_PREVIEW=true 后通过 39 项。新增 6 项测试使用模拟请求，覆盖设备授权流程、定时扫描开关、导入重试、权限、过期及迟到响应、配置输入清除、版本合并。
 - 服务端证据：在临时目录复制 20261223 附件并从本机另一份服务端源码补齐缺失的 credentials.js，使用模拟上游运行 library-http.test.js 和 room-drive.test.js 共 8 项专项测试通过。未改线上服务，未验证当前部署版本。
-- 风险及下一步：ADB 无设备。本轮未打包发布。待真机登录有 drivePairing 能力的房间，核对扫码、TMDB 匹配、导入及另一成员片库同步。绑定后服务端默认每六小时扫描，需手动选片时可关闭。未接入任意目录、其他网盘或播放。
+- 候选包交付：主会话在 feature/source-picker 的 31c65fa 下执行 client/ 的 flutter analyze --no-pub 和 flutter test --no-pub -r expanded，静态检查通过，38 项通过、2 项预览专属跳过。flutter build apk --release --no-pub --build-name=1.0.23-rc.1 --build-number=24，未开启预览参数。aapt 核实 top.syncwe.xingchen、版本码 24、INTERNET，apksigner 验签与 v1.0.22 一致。
+- [GitHub 预发布 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-rc-20261225-v1.0.23-rc.1/xingchen-v1.0.23-rc.1.apk) 回下载与 ~/Downloads/xingchen-v1.0.23-rc.1.apk 逐字节相同，53,642,472 字节，SHA-256 c7426d18c904853d12d9c3fac3ec416c0743d5422c17c2409ec1a522f6281bcb。Latest 保持 v1.0.22。后续正式包建议版本码至少 25。
+- 风险及下一步：ADB 无设备。待真机登录有 drivePairing 能力的房间，核对扫码、TMDB 匹配、导入及另一成员片库同步。绑定后服务端默认每六小时扫描，需手动选片时可关闭。未接入任意目录、其他网盘或播放。
 
 ## 前一阶段的正式版隔离
 - 正式版目标及范围：沿用本卡，默认关闭体验数据，统一包名与示例开关。验收覆盖未入房引导、房间搜索、直播分流及切房隔离。

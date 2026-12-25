@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[正式版夸克绑定与片库导入验收](docs/handoff/current.md)
+[v1.0.23-rc.1 夸克绑定与片库导入真机验收](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -44,6 +44,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] [v1.0.23-rc.1](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-rc-20261225-v1.0.23-rc.1) 正式签名候选包已回下载核验，待真机测试。正式 Latest 保持 v1.0.22。
 - [x] d5d1b2f 接入夸克扫码、按文件导入和首选版本。客户端双模式与本地服务端专项测试通过，待真机扫码验收。
 - [x] 7516003 正式版默认关闭示例，房间影片搜索、直播分流和切房隔离通过双模式自动化测试。待真机验收。
 - [x] 房间独立片源与片库隔离预览版 1.0.23-preview.3 已发布并回下载校验，待真机验收。
