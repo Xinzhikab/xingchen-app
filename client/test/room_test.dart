@@ -114,6 +114,7 @@ void main() {
             'generation': 1,
             'room': {'id': 'OLD'},
           },
+          'room-switch' when body['roomId'] == 'EMPTY' => {'success': true},
           'room-switch' when body['roomId'] == 'BAD' => {
             'success': false,
             'code': 'ROOM_PASSWORD_INVALID',
@@ -153,6 +154,12 @@ void main() {
     expect(auth.room.value, isNull);
     expect(await auth.changeRoom('a', 'sample'), isNull);
     expect(await auth.changeRoom('bad', ''), '房间密码错误');
+    expect(auth.room.value?.id, 'A');
+    expect(await auth.changeRoom('empty', ''), contains('未返回房间号'));
+    expect(
+      await auth.changeRoom('invalid', '', invite: true),
+      contains('邀请口令'),
+    );
     expect(auth.room.value?.id, 'A');
     expect(await auth.changeRoom('invite', '', invite: true), isNull);
     expect(auth.room.value?.id, 'B');

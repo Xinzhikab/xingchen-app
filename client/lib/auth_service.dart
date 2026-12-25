@@ -208,19 +208,25 @@ class AuthService {
     _changing = false;
   }
 
-  void _acceptRoom(Map<String, dynamic> response, {bool visible = true}) {
+  bool _acceptRoom(
+    Map<String, dynamic> response, {
+    bool visible = true,
+    bool requireRoom = false,
+  }) {
     final state = _map(response['roomState'] ?? response['room']);
     if (response['generation'] != null) {
       state['generation'] = response['generation'];
     }
     if (response['roomId'] != null) state['roomId'] = response['roomId'];
     final next = Room.parse(state);
+    if (requireRoom && next == null) return false;
     _serverRoom = next?.id;
     _generation = state['generation'] is int ? state['generation'] : null;
     if (response.containsKey('roomEventEnvelope')) {
       _envelope = response['roomEventEnvelope'] == 1;
     }
     room.value = visible ? next : null;
+    return true;
   }
 
   void reportPlayer(bool open) {
@@ -274,10 +280,18 @@ class AuthService {
       if (_socket != socket || !socket.connected) return '连接已变化，请重试';
       if (response['success'] != true) {
         logs.add('房间请求被拒绝', level: NetworkLogLevel.warning);
-        return _messageFor(response);
+        return _messageFor(
+          response,
+          fallback: create
+              ? '创建房间失败，请稍后重试'
+              : invite
+              ? '加入失败，请检查邀请口令后重试'
+              : '加入失败，请检查房号和密码后重试',
+        );
       }
-      _acceptRoom(response);
-      if (room.value == null) return '服务端未返回房间号，请重新加入';
+      if (!_acceptRoom(response, requireRoom: true)) {
+        return '服务端未返回房间号，请重新加入';
+      }
       reportPlayer(false);
       logs.add('已加入房间', level: NetworkLogLevel.success);
       return null;
@@ -632,7 +646,10 @@ class AuthService {
     return <String, dynamic>{};
   }
 
-  static String _messageFor(Map<String, dynamic> response) {
+  static String _messageFor(
+    Map<String, dynamic> response, {
+    String fallback = '登录失败，请检查账号、密码和房间信息',
+  }) {
     final code = response['code']?.toString();
     final message = response['message'] ?? response['error'];
     if (message is String && message.trim().isNotEmpty) return message;
@@ -656,7 +673,7 @@ class AuthService {
       'ROOM_NOT_FOUND' => '房间不存在',
       'ROOM_PASSWORD_REQUIRED' => '该房间需要密码',
       'ROOM_PASSWORD_INVALID' => '房间密码错误',
-      _ => '登录失败，请检查账号、密码和房间信息',
+      _ => fallback,
     };
   }
 }

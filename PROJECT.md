@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[断线恢复任务卡](docs/handoff/current.md)
+[房间入房与分享任务卡](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -28,7 +28,7 @@
 - Android 包名：`top.syncwe.xingchen`
 - 版本：`1.0.16+17`（断线自动恢复，已发布）
 - 真机与网络登录回归待验证
-- 当前开发分支：`fix/transport-resume`
+- 当前开发分支：`feature/room-share-entry`
 - 最新 GitHub Release：[星辰客户端 v1.0.16](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261225-v1.0.16)
 
 ## 已验证成果

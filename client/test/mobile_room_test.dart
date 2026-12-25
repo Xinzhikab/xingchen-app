@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/room_dialog.dart';
@@ -51,6 +52,20 @@ void main() {
         ),
       ),
     );
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      },
+    );
+    await t.tap(find.text('房间 ABCDEFG123456789123456789').first);
+    await t.pumpAndSettle();
+    await t.tap(find.text('复制房号'));
+    await t.pumpAndSettle();
+    expect(copied, room!.id);
+    expect(find.text('房号已复制'), findsOneWidget);
     final recovering = AuthService.instance.recovering;
     addTearDown(() => recovering.value = false);
     recovering.value = true;
@@ -75,5 +90,44 @@ void main() {
     expect(find.text('Alex'), findsOneWidget);
     expect(find.text('房主'), findsOneWidget);
     expect(t.takeException(), isNull);
+  });
+  testWidgets('口令仅点击后读取，空剪贴板不覆盖，切换失败保留输入', (t) async {
+    final auth = AuthService.instance;
+    auth.room.value = Room.parse({'id': 'A'});
+    auth.recovering.value = true;
+    addTearDown(() {
+      auth.room.value = null;
+      auth.recovering.value = false;
+    });
+    String value = '  invite  ';
+    int reads = 0;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method != 'Clipboard.getData') return null;
+        reads++;
+        return {'text': value};
+      },
+    );
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: RoomDialog())));
+    await t.pumpAndSettle();
+    expect(find.text('粘贴'), findsNothing);
+    await t.tap(find.text('口令'));
+    await t.pumpAndSettle();
+    expect(reads, 0);
+    await t.tap(find.text('粘贴'));
+    await t.pumpAndSettle();
+    expect(find.text('invite'), findsOneWidget);
+    value = ' ';
+    await t.tap(find.text('粘贴'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('剪贴板里没有口令'), findsOneWidget);
+    await t.tap(find.text('切换'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('当前房间仍为 A'), findsOneWidget);
+    expect(find.text('invite'), findsOneWidget);
+    await t.enterText(find.byType(TextField).first, 'new');
+    await t.pumpAndSettle();
+    expect(find.textContaining('当前房间仍为'), findsNothing);
   });
 }

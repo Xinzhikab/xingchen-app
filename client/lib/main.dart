@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
@@ -534,6 +535,8 @@ class RoomHomePage extends StatelessWidget {
   }
 
   void _showRoomPicker(BuildContext context) {
+    final messenger = ScaffoldMessenger.of(context);
+    final id = room!.id;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -545,6 +548,29 @@ class RoomHomePage extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              ListTile(
+                leading: const Icon(Icons.copy_outlined),
+                title: const Text('复制房号'),
+                subtitle: Text(
+                  id,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: () async {
+                  Navigator.pop(context);
+                  var message = '房号已复制';
+                  try {
+                    await Clipboard.setData(ClipboardData(text: id));
+                  } catch (_) {
+                    message = '复制失败，请稍后重试';
+                  }
+                  if (messenger.mounted) {
+                    messenger
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(SnackBar(content: Text(message)));
+                  }
+                },
+              ),
               ListTile(
                 leading: const Icon(Icons.swap_horiz),
                 title: const Text('切换房间'),
