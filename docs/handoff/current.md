@@ -1,9 +1,10 @@
-# 房间弹窗键盘布局（待验收）
+# 房间弹窗键盘布局（已发布，待真机验收）
 - 负责人：本会话，fix/room-keyboard-layout。背景与目标：截图显示输入法弹出时首页卡片挤压，保持背景位置与尺寸稳定。
 - 范围与交付：client 首页布局、键盘回归测试、签名包。不改首页内容、顺序及房间服务。
 - 验收：键盘升降前后首页几何位置一致，入房和建房可滚动操作，无溢出。
-- 证据与风险：主 Scaffold 默认随键盘缩小，剩余高度按比例分配到卡片。adb 无设备，下一步模拟手机键盘并待 vivo 实测。
+- 证据与风险：主 Scaffold 默认随键盘缩小，剩余高度按比例分配到卡片。adb 无设备，待 vivo 实测。
 - 验证：360×780、键盘高 290，修复前四卡各溢出 19 像素。关闭主 Scaffold 自动缩放后，入房与建房弹窗滚动可用，标题、四卡文字与底栏坐标不变。client 下 flutter analyze --no-pub、flutter test --no-pub -r expanded 共 19 项通过。
+- 发布：修复 4b2119d，scripts/release_android.sh 构建 68ac4f3，top.syncwe.xingchen 1.0.19+20，签名和 Manifest 校验通过。[正式版](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261225-v1.0.19) 回下载一致，~/Downloads/xingchen-v1.0.19-release.apk，SHA-256 05ea8dce0aeb016cb33d5943097a59304792e7ee8d3121e4e573f61d11774860。
 
 # 建房和删除房间（已发布，待真机验收）
 - 负责人：本会话，feature/room-management。背景与目标：原建房缺少建房码，需按现有权限提供删除路径。

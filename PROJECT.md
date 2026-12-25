@@ -26,10 +26,10 @@
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.18+19`（建房码和管理员删房入口，已发布）
+- 版本：`1.0.19+20`（修复键盘挤压首页，已发布）
 - 真机与网络登录回归待验证
 - 当前开发分支：`fix/room-keyboard-layout`
-- 最新 GitHub Release：[星辰客户端 v1.0.18](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261225-v1.0.18)
+- 最新 GitHub Release：[星辰客户端 v1.0.19](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261225-v1.0.19)
 
 ## 已验证成果
 - 登录、注册、找回密码使用真实 Socket.IO 接口
@@ -61,6 +61,7 @@
 - [x] v1.0.16 断线保留会话和房间、自动重试及灰点提示（模拟服务验证）
 - [x] v1.0.17 复制房号、粘贴口令、切换失败保留输入及房间信息，正式发布及下载核验
 - [x] v1.0.18 建房码、自定义房号、情侣房间及管理员删房入口，发布和下载核验
+- [x] v1.0.19 修复键盘挤压房间首页，发布及下载核验
 - [ ] 实体机回归测试
 - [ ] 生产服务地址和健康检查
 
