@@ -350,6 +350,7 @@ class AuthService {
   }
 
   Future<void> _endSession() {
+    _sourceUser = null;
     _pendingServer = null;
     _epoch++;
     _savedServer = null;
@@ -393,6 +394,7 @@ class AuthService {
     // A login without a room can still return the owner's last room.
     final user = _map(response['user']);
     final username = user['username'] ?? response['username'];
+    if (username is String) _sourceUser = username;
     final owner =
         state['ownerUsername'] ?? state['owner'] ?? user['ownerUsername'];
     if (response.containsKey('ownedRoomId')) {
@@ -416,6 +418,75 @@ class AuthService {
     if (!_showRoom) _playerOpen = false;
     room.value = _showRoom ? next : null;
     return true;
+  }
+
+  String? _sourceUser;
+  bool get canSearchAnime {
+    final r = room.value;
+    final caps = r?.data['capabilities'];
+    return r != null &&
+        caps is Map &&
+        caps['kazumiPlus'] == true &&
+        _sourceUser != null &&
+        (r.data['ownerUsername'] == _sourceUser ||
+            r.members.any(
+              (m) =>
+                  m['username'] == _sourceUser &&
+                  (m['isRoomAdmin'] == true || m['isOwner'] == true),
+            ));
+  }
+
+  Future<Map<String, dynamic>> anime({String? query, String? series}) async {
+    final origin = _adminPage,
+        token = sessionToken,
+        socket = _socket,
+        generation = _generation,
+        id = room.value?.id;
+    bool current() =>
+        canSearchAnime &&
+        !recovering.value &&
+        socket == _socket &&
+        socket?.connected == true &&
+        generation == _generation &&
+        room.value?.id == id &&
+        token == sessionToken;
+    if (origin == null ||
+        token == null ||
+        id == null ||
+        generation == null ||
+        !current()) {
+      throw StateError('未连接');
+    }
+    final http = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    Future<Map<String, dynamic>> send() async {
+      final request = await http.postUrl(
+        origin.resolve('/api/source-v2/kazumi-plus'),
+      );
+      if (!current()) throw StateError('房间已变化');
+      request.followRedirects = false;
+      request.headers.contentType = ContentType.json;
+      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      request.write(
+        jsonEncode({
+          'roomId': id,
+          'generation': generation,
+          'query': ?query,
+          'series': ?series,
+        }),
+      );
+      final response = await request.close();
+      final data = _map(jsonDecode(await utf8.decoder.bind(response).join()));
+      if (!current() || response.statusCode != 200 || data['success'] != true) {
+        throw StateError('查询失败');
+      }
+      return data;
+    }
+
+    try {
+      return await send().timeout(const Duration(seconds: 22));
+    } finally {
+      http.close(force: true);
+    }
   }
 
   void reportPlayer(bool open) {

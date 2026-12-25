@@ -220,7 +220,7 @@ void main() {
 
     expect(find.text('加入房间'), findsOneWidget);
     expect(find.text('观影相册'), findsOneWidget);
-    expect(find.text('一起刷抖音'), findsOneWidget);
+    expect(find.text('直播'), findsOneWidget);
     expect(find.text('观影日历'), findsOneWidget);
     expect(find.text('片库'), findsOneWidget);
     expect(find.text('片源'), findsOneWidget);
