@@ -14,6 +14,14 @@ enum NetworkLogLevel { info, success, warning, error }
 
 class _SocketConnectionTimeoutException implements Exception {}
 
+class _DnsFailure implements Exception {}
+
+// Only these two HTTPS origins serve the same account and room database.
+const _alternate = {
+  'https://watch.xzkb0703.xyz': 'https://xc-smoke.xzkb0703.xyz',
+  'https://xc-smoke.xzkb0703.xyz': 'https://watch.xzkb0703.xyz',
+};
+
 class NetworkLogEntry {
   NetworkLogEntry(this.message, this.level) : time = DateTime.now();
 
@@ -71,9 +79,16 @@ class LoginResult {
 enum AccountActionKind { registrationCode, register, resetCode, resetPassword }
 
 class AuthService {
-  AuthService._() : _vault = const MethodChannel('xingchen/session');
+  AuthService._()
+    : _vault = const MethodChannel('xingchen/session'),
+      _socketFactory = io.io;
   @visibleForTesting
-  AuthService.forTest(this._vault);
+  AuthService.forTest(
+    this._vault, {
+    io.Socket Function(String, Map<String, dynamic>)? socketFactory,
+  }) : _socketFactory = socketFactory ?? io.io;
+
+  final io.Socket Function(String, Map<String, dynamic>) _socketFactory;
 
   final MethodChannel _vault;
   int _epoch = 0;
@@ -171,6 +186,17 @@ class AuthService {
 
   final recovering = ValueNotifier(false);
   Timer? _retry;
+  String? _pendingServer;
+
+  Future<void> retryNow() async {
+    final server = _pendingServer;
+    if (server == null || !recovering.value || _socket != null) return;
+    _retry?.cancel();
+    _retry = null;
+    _pendingServer = null;
+    await _resume(server);
+  }
+
   int _attempt = 0;
   bool _playerOpen = false;
 
@@ -185,7 +211,7 @@ class AuthService {
 
   io.Socket _newSocket(String baseUrl) {
     // One retry owner. A new transport must authenticate before room events.
-    final socket = io.io(
+    final socket = _socketFactory(
       baseUrl,
       io.OptionBuilder()
           .setTransports(['websocket'])
@@ -248,10 +274,11 @@ class AuthService {
     _attempt++;
     logs.add('连接中断，$delay 秒后重试', level: NetworkLogLevel.warning);
     _retry?.cancel();
-    _retry = Timer(Duration(seconds: delay), () => _resume(baseUrl));
+    _pendingServer = baseUrl;
+    _retry = Timer(Duration(seconds: delay), retryNow);
   }
 
-  Future<void> _resume(String baseUrl) async {
+  Future<void> _resume(String baseUrl, {bool allowAlternate = true}) async {
     final token = sessionToken;
     if (token == null || !recovering.value) return;
     final socket = _newSocket(baseUrl);
@@ -301,16 +328,29 @@ class AuthService {
           : null;
       signedIn.value = true;
       recovering.value = false;
+      if (_savedServer != null) _savedServer = baseUrl;
       await _persist();
       if (_socket != socket) return;
       reportPlayer(_playerOpen && room.value != null);
       logs.add('登录会话已恢复', level: NetworkLogLevel.success);
+    } on _DnsFailure {
+      if (_socket != socket) return;
+      final alternate = _alternate[baseUrl];
+      if (!allowAlternate || alternate == null) {
+        _retryLater(socket, baseUrl);
+        return;
+      }
+      _socket = null;
+      socket.dispose();
+      logs.add('切换至备用入口 ${Uri.parse(alternate).host}');
+      await _resume(alternate, allowAlternate: false);
     } catch (_) {
       _retryLater(socket, baseUrl);
     }
   }
 
   Future<void> _endSession() {
+    _pendingServer = null;
     _epoch++;
     _savedServer = null;
     _showRoom = false;
@@ -596,6 +636,12 @@ class AuthService {
       logs.add('登录响应超时', level: NetworkLogLevel.error);
       _disposeSocket(socket);
       return const LoginResult(success: false, message: '登录响应超时，请稍后重试');
+    } on _DnsFailure {
+      _disposeSocket(socket);
+      return const LoginResult(
+        success: false,
+        message: '无法解析服务器域名，请检查网络或服务器地址',
+      );
     } on SocketException {
       logs.add('网络连接失败', level: NetworkLogLevel.error);
       _disposeSocket(socket);
@@ -668,12 +714,13 @@ class AuthService {
     }
     final logs = NetworkLogController.instance;
     logs.add('准备连接 $baseUrl');
-    final socket = io.io(
+    final socket = _socketFactory(
       baseUrl,
       io.OptionBuilder()
           .setTransports(['websocket'])
           .enableForceNew()
           .disableAutoConnect()
+          .disableReconnection()
           .build(),
     );
     try {
@@ -701,6 +748,11 @@ class AuthService {
     } on TimeoutException {
       logs.add('账号请求响应超时', level: NetworkLogLevel.error);
       return const LoginResult(success: false, message: '账号请求响应超时，请稍后重试');
+    } on _DnsFailure {
+      return const LoginResult(
+        success: false,
+        message: '无法解析服务器域名，请检查网络或服务器地址',
+      );
     } on SocketException {
       logs.add('网络连接失败', level: NetworkLogLevel.error);
       return const LoginResult(success: false, message: '无法连接服务器，请检查地址和网络');
@@ -765,8 +817,20 @@ class AuthService {
   Future<void> _connect(io.Socket socket) async {
     final logs = NetworkLogController.instance;
     final connected = Completer<void>();
-    void completeError(Object error) {
-      if (!connected.isCompleted) connected.completeError(error);
+    void failed(dynamic error) {
+      if (connected.isCompleted) return;
+      final message = error.toString().toLowerCase();
+      final dns =
+          message.contains('failed host lookup') ||
+          message.contains('no address associated with hostname');
+      logs.setConnected(false);
+      logs.add(
+        dns ? '域名解析失败，请检查网络或 DNS' : 'Socket.IO 连接失败',
+        level: NetworkLogLevel.error,
+      );
+      connected.completeError(
+        dns ? _DnsFailure() : const SocketException('连接失败'),
+      );
     }
 
     socket.onConnect((_) {
@@ -774,22 +838,8 @@ class AuthService {
       logs.add('Socket.IO 已建立连接', level: NetworkLogLevel.success);
       if (!connected.isCompleted) connected.complete();
     });
-    socket.onConnectError((error) {
-      logs.setConnected(false);
-      logs.add(
-        'Socket.IO 连接错误：${error.toString()}',
-        level: NetworkLogLevel.error,
-      );
-      completeError(SocketException(error.toString()));
-    });
-    socket.onError((error) {
-      logs.setConnected(false);
-      logs.add(
-        'Socket.IO 错误：${error.toString()}',
-        level: NetworkLogLevel.error,
-      );
-      completeError(SocketException(error.toString()));
-    });
+    socket.onConnectError(failed);
+    socket.onError(failed);
     socket.onDisconnect((reason) {
       if (reason == 'io client disconnect') return;
       logs.setConnected(false);

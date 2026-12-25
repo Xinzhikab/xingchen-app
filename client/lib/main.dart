@@ -100,7 +100,7 @@ class MainPage extends StatefulWidget {
   State<MainPage> createState() => _MainPageState();
 }
 
-class _MainPageState extends State<MainPage> {
+class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   int index = 0;
   bool _authenticated = false;
   final auth = AuthService.instance;
@@ -108,6 +108,7 @@ class _MainPageState extends State<MainPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     auth.room.addListener(_syncRoom);
     auth.signedIn.addListener(_syncLogin);
     if (widget.loginAction == null) {
@@ -115,6 +116,11 @@ class _MainPageState extends State<MainPage> {
       _room = auth.room.value;
       unawaited(auth.restore());
     }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) auth.retryNow();
   }
 
   void _syncRoom() {
@@ -142,6 +148,7 @@ class _MainPageState extends State<MainPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     auth.room.removeListener(_syncRoom);
     auth.signedIn.removeListener(_syncLogin);
     super.dispose();

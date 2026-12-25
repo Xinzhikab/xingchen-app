@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:xingchen/auth_service.dart';
 
 class _MemoryVault extends MethodChannel {
@@ -30,7 +31,130 @@ class _MemoryVault extends MethodChannel {
   }
 }
 
+class _TestSocket extends io.Socket {
+  _TestSocket(String url, Map<String, dynamic> options, this.error)
+    : super(io.io(url, options).io, '/', options);
+  final String? error;
+
+  @override
+  io.Socket connect() {
+    if (error != null) {
+      emitReserved('connect_error', SocketException(error!));
+      emitReserved('error', SocketException(error!));
+    } else {
+      connected = true;
+      emitReserved('connect');
+    }
+    return this;
+  }
+
+  @override
+  void emitWithAck(
+    String event,
+    dynamic data, {
+    Function? ack,
+    bool binary = false,
+  }) {
+    expect(event, anyOf('session-resume', 'user-logout'));
+    expect(data, isNot(contains('password')));
+    ack!({'success': true});
+  }
+
+  @override
+  void dispose() {
+    connected = false;
+    clearListeners();
+  }
+}
+
 void main() {
+  group('网络恢复', () {
+    const primary = 'https://watch.xzkb0703.xyz';
+    const alternate = 'https://xc-smoke.xzkb0703.xyz';
+    const dns = 'Failed host lookup';
+    late _MemoryVault vault;
+    late AuthService auth;
+    late List<String> attempts;
+    late List<String?> errors;
+    void prepare(List<String?> outcomes, {String server = primary}) {
+      NetworkLogController.instance.clear();
+      attempts = [];
+      errors = outcomes;
+      vault = _MemoryVault()
+        ..saved = jsonEncode({'server': server, 'token': 'fixture'});
+      auth = AuthService.forTest(
+        vault,
+        socketFactory: (url, options) {
+          attempts.add(url);
+          return _TestSocket(url, options, errors.removeAt(0));
+        },
+      );
+    }
+
+    testWidgets('解析失败只记录一次，备用入口恢复成功后保存', (tester) async {
+      prepare([dns, null]);
+      await auth.restore();
+      expect(attempts, [primary, alternate]);
+      expect(
+        NetworkLogController.instance.entries.where(
+          (e) => e.message.contains('域名解析失败'),
+        ),
+        hasLength(1),
+      );
+      expect(auth.signedIn.value, isTrue);
+      expect(jsonDecode(vault.saved!)['server'], alternate);
+      await auth.logout();
+    });
+    testWidgets('双失败按秒退避，前台唤醒仅重试一次并取消旧计时器', (tester) async {
+      prepare([dns, dns, dns, dns, null]);
+      await auth.restore();
+      expect(jsonDecode(vault.saved!)['server'], primary);
+      await tester.pump(const Duration(milliseconds: 999));
+      expect(attempts, [primary, alternate]);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(attempts, [primary, alternate, alternate, primary]);
+      await tester.pump(const Duration(seconds: 1));
+      expect(attempts, hasLength(4));
+      final resumed = auth.retryNow();
+      auth.retryNow();
+      await resumed;
+      expect(attempts, hasLength(5));
+      expect(auth.signedIn.value, isTrue);
+      await tester.pump(const Duration(seconds: 31));
+      expect(attempts, hasLength(5));
+      await auth.logout();
+    });
+    for (final (server, error) in [
+      (primary, 'Connection refused'),
+      ('https://example.invalid', dns),
+    ]) {
+      testWidgets('$server 保持原入口，退出后停止重试', (tester) async {
+        prepare([error, error], server: server);
+        await auth.restore();
+        await tester.pump(const Duration(seconds: 1));
+        expect(auth.recovering.value, isTrue);
+        await auth.logout();
+        auth.retryNow();
+        await tester.pump(const Duration(seconds: 31));
+        expect(attempts, [server, server]);
+        expect(vault.saved, isNull);
+      });
+    }
+    testWidgets('手动登录与注册请求解析失败均不切入口', (tester) async {
+      prepare([dns, dns]);
+      await auth.login(
+        serverUrl: primary,
+        username: 'test',
+        password: 'fixture',
+      );
+      await auth.requestRegistrationCode(
+        serverUrl: primary,
+        username: 'test',
+        email: 'test@example.invalid',
+      );
+      expect(attempts, [primary, primary]);
+    });
+  });
   setUp(() => SharedPreferences.setMockInitialValues({}));
   test('退出后忽略迟到的读取结果', () async {
     final vault = _MemoryVault()
