@@ -1,7 +1,11 @@
-# 片源选取与片库搜索（进行中）
+# 片源选取与片库搜索（待验收）
 - 主会话负责 feature/source-picker。目标是按新版设计提供可安装预览，网盘按需选择，网络搜索进入片库，直播替换原快捷入口。
 - 交付客户端、测试与独立预览包。验收覆盖跨目录选择、匹配、导入去重、片库搜索及直播空态。不改 NAS，不把本机示例写入房间。
-- 证据与风险：附件 source-v2/index.js 对托管网盘仅返回符合规则的目录，不能用普通文件任选流程。下一步用本机样例验证，真实选片导入待服务端扩展。
+- 证据与风险：附件 source-v2/index.js 对托管网盘仅返回符合规则的目录，不能用普通文件任选流程。真实选片导入待服务端扩展。
+
+- b6a85f4 在 client 下 flutter analyze --no-pub 和 flutter test --no-pub -r expanded 通过，共 29 项。另用 Flutter 测试渲染核对选片、核对、示例片库、番剧搜索、房间入口。真实房间使用推送文件列表，具备权限时请求 Kazumi Plus，直播只列频道。示例使用固定匹配，进程结束后清空。
+- XINGCHEN_SOURCE_PREVIEW=1 flutter build apk --release --no-pub --build-name=1.0.23-preview.1 --build-number=24，输出另存 ~/Downloads/xingchen-source-preview.apk。aapt 核对独立包 top.syncwe.xingchen.preview、版本与网络权限，apksigner 签名与正式版一致。SHA-256 31a777ee63d1f7e46f07b9fb0a9d1ea24ed11e3df6eccff242ba12f3e502eab4。
+- 本地体验版，未替换 GitHub Latest。ADB 无设备，下一步真机验证独立安装、网络登录和有权房间的 Kazumi 查询。未改服务器。
 
 # 5G 域名解析失败后重连（待验收）
 - 负责人为主会话，分支 fix/client-dns-recovery。截图中 watch 域名解析失败，延迟重试，房间仍在。
