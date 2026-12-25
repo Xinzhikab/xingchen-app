@@ -102,13 +102,23 @@ class AuthService {
     );
   }
 
-  void cancelPendingRestore() {
-    if (!_active) _epoch++;
-  }
+  // Manual login waits for local storage only, never for a network retry.
+  Future<void>? _reading;
+  Future<void>? get readingSession => _reading;
 
   Future<void> restore() async {
-    if (_active || _socket != null) return;
+    if (_active || _socket != null || _reading != null) return;
     final epoch = ++_epoch;
+    try {
+      await (_reading = _readSession(epoch));
+    } finally {
+      _reading = null;
+    }
+    final server = _savedServer;
+    if (epoch == _epoch && server != null) await _resume(server);
+  }
+
+  Future<void> _readSession(int epoch) async {
     try {
       final raw = await _vault.invokeMethod<String>('read');
       if (epoch != _epoch || raw == null) return;
@@ -123,7 +133,6 @@ class AuthService {
       sessionToken = token;
       _showRoom = record['showRoom'] == true;
       recovering.value = true;
-      await _resume(server);
     } catch (_) {
       if (epoch == _epoch) {
         NetworkLogController.instance.add(
@@ -654,17 +663,23 @@ class AuthService {
 
   Future<void> logout() async {
     final socket = _socket;
+    // Even a hidden room is part of the server's connection context.
+    final context = <String, dynamic>{
+      if (_serverRoom != null) 'roomId': _serverRoom,
+      if (_generation != null) 'generation': _generation,
+    };
     final notify = socket != null && signedIn.value && socket.connected;
     if (notify) _socket = null;
     final cleared = _endSession();
     if (notify) {
       NetworkLogController.instance.setConnected(false);
       try {
-        await _emitAck(
+        final response = await _emitAck(
           socket,
           'user-logout',
-          {},
+          context,
         ).timeout(const Duration(seconds: 2));
+        if (response['success'] != true) throw StateError('退出未确认');
       } catch (_) {
         NetworkLogController.instance.add(
           '本机已退出，服务器未确认',

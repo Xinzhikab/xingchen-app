@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -36,6 +39,29 @@ Future<LoginResult> successfulAccountAction({
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+  testWidgets('启动时点击登录等待本机会话读完，连续点击只打开一次', (tester) async {
+    const channel = MethodChannel('xingchen/session');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final read = Completer<String?>();
+    messenger.setMockMethodCallHandler(channel, (call) {
+      expect(call.method, 'read');
+      return read.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(const SwApp());
+    await tester.tap(find.text('未加入房间'));
+    await tester.pump();
+    expect(find.byType(LoginDialog), findsNothing);
+    await tester.tap(find.text('未加入房间'));
+    read.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.byType(LoginDialog), findsOneWidget);
+    expect(find.text('下次自动登录'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(LoginDialog), findsNothing);
+  });
+
   test('网络日志状态由连接事件控制，不被业务警告覆盖', () {
     final logs = NetworkLogController.instance;
     logs.clear();

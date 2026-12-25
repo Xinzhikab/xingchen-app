@@ -72,6 +72,7 @@ void main() {
       await server.close(force: true);
     });
     int resumes = 0;
+    Map? logoutContext;
     server.listen((req) async {
       final ws = await WebSocketTransformer.upgrade(req);
       peers.add(ws);
@@ -87,6 +88,7 @@ void main() {
         final i = msg.indexOf('[');
         final args = jsonDecode(msg.substring(i));
         if (args[0] == 'client-foreground') return;
+        if (args[0] == 'user-logout') logoutContext = args[1];
         if (args[0] == 'session-resume') {
           resumes++;
           expect(args[1].containsKey('password'), isFalse);
@@ -107,6 +109,8 @@ void main() {
           'session-resume' => {
             'success': true,
             'token': 'updated',
+            'generation': 3,
+            'roomEventEnvelope': 1,
             'roomId': 'B',
           },
           'room-switch' => {'success': true, 'roomId': 'B'},
@@ -153,6 +157,7 @@ void main() {
     expect(noRoom.signedIn.value, isTrue);
     expect(noRoom.room.value, isNull);
     await noRoom.logout();
+    expect(logoutContext, {'roomId': 'B', 'generation': 3});
     expect(vault.saved, isNull);
     await login(start(), false);
     expect(vault.saved, isNull);

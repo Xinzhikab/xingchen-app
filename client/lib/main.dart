@@ -174,6 +174,14 @@ class _MainPageState extends State<MainPage> {
   }
 
   Future<void> _openLogin({required int targetIndex}) async {
+    if (widget.loginAction == null && auth.readingSession != null) {
+      await auth.readingSession;
+      if (!mounted ||
+          auth.signedIn.value ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+    }
     if (widget.loginAction == null && auth.recovering.value) {
       final cancel = await showDialog<bool>(
         context: context,
@@ -196,7 +204,6 @@ class _MainPageState extends State<MainPage> {
       await auth.logout();
       if (!mounted) return;
     }
-    if (widget.loginAction == null) auth.cancelPendingRestore();
     final joinedRoom = await showDialog<LoginResult>(
       context: context,
       barrierDismissible: true,
@@ -1708,6 +1715,13 @@ class _LoginDialogState extends State<LoginDialog> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
+    return PopScope<LoginResult>(
+      canPop: !_busy,
+      child: _buildDialog(colors, textTheme),
+    );
+  }
+
+  Widget _buildDialog(ColorScheme colors, TextTheme textTheme) {
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
       backgroundColor: Colors.transparent,
