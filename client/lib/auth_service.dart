@@ -421,6 +421,10 @@ class AuthService {
   }
 
   String? _sourceUser;
+  String? get username => _sourceUser;
+  String? get accountScope => _sourceUser == null || _adminPage == null
+      ? null
+      : jsonEncode([_adminPage!.origin, _sourceUser]);
   String? cacheScope(Room expected) {
     final origin = _adminPage?.origin;
     if (origin == null ||

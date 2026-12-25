@@ -1,3 +1,5 @@
+import 'profile_page.dart';
+
 import 'dart:async';
 
 import 'package:flutter/services.dart'
@@ -113,6 +115,7 @@ class MainPage extends StatefulWidget {
 
 class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   final preview = sourcePreviewBuild ? PreviewRooms() : null;
+  String? activity;
   int index = 0;
   bool _authenticated = false;
   final auth = AuthService.instance;
@@ -187,6 +190,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       return;
     }
     setState(() {
+      activity = null;
       index = value;
       _inRoom = false;
     });
@@ -292,6 +296,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                   ))
           : index == 1 || index == 2
           ? SourceTab(
+              activity: activity,
               library: index == 1,
               preview: preview,
               room: _room,
@@ -300,12 +305,13 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
               openRoom: () => _selectTab(0),
             )
           : index == 3 && _authenticated
-          ? Center(
-              child: OutlinedButton.icon(
-                onPressed: auth.logout,
-                icon: const Icon(Icons.logout),
-                label: const Text('退出登录'),
-              ),
+          ? ProfilePage(
+              room: _room,
+              join: _joinRoom,
+              activity: (filter) => setState(() {
+                index = 1;
+                activity = filter;
+              }),
             )
           : _PlaceholderPage(page: page),
       bottomNavigationBar: _FloatingNavigationBar(

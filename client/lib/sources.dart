@@ -70,13 +70,23 @@ void showLive(BuildContext context, Room? room, {required bool preview}) {
 
 class SourceTab extends StatefulWidget {
   SourceTab({
+    this.activity,
     required this.library,
     required this.preview,
     required this.room,
     required this.openLibrary,
     required this.openSources,
     required this.openRoom,
-  }) : super(key: ValueKey((library, room?.id, room?.data["generation"])));
+  }) : super(
+         key: ValueKey((
+           activity,
+           AuthService.instance.accountScope,
+           library,
+           room?.id,
+           room?.data["generation"],
+         )),
+       );
+  final String? activity;
   final bool library;
   final PreviewRooms? preview;
   final VoidCallback openSources;
@@ -128,6 +138,7 @@ class _SourceTabState extends State<SourceTab> {
   @override
   void initState() {
     super.initState();
+    favoritesOnly = widget.activity == "我的收藏";
     if (widget.library && widget.room != null) {
       readLibrary();
     }
@@ -581,6 +592,24 @@ class _SourceTabState extends State<SourceTab> {
             for (final group in _movies(_files(widget.room)))
               LibraryEntry(group, metadata[group.first['work']] ?? const {}),
           ];
+    if (widget.activity == '观看历史') {
+      return ListView(
+        children: [
+          label('观看历史'),
+          if (history.isEmpty) const ListTile(title: Text('当前房间暂无观看记录')),
+          for (final h in history)
+            for (final item in all.where(
+              (e) => e.work != null && e.work == h['work'],
+            ))
+              ListTile(
+                title: Text(item.title),
+                subtitle: Text('已观看 ${h["seconds"] ?? 0} 秒'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => openEntry(item),
+              ),
+        ],
+      );
+    }
     final films = all.reversed
         .where(
           (f) =>
