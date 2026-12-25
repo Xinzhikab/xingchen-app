@@ -1,8 +1,15 @@
-# 房间独立片源与片库（正式版待验收）
+# 房间独立片源与片库（网盘接入待验收）
+- 本轮目标：主会话沿用 feature/source-picker，接入 room-drive 的夸克扫码、合规目录浏览、选片导入和版本确认。验收覆盖权限、失效引用和重连隔离。仅改 client/，不操作线上服务。
+- 背景与交付：通用 OpenList 浏览受限，专用 room-drive 支持 driveBrowse 和 driveAdd。d5d1b2f 接入夸克扫码、星辰影库目录校验、分页、单文件确认、同片同集合并和首选版本。列表通过 canBrowse 判断选片支持，scanEveryHours 控制定时扫描，首个新作品由配置 TMDB 的房主导入。普通成员从 room-state 接收更新。
+- 客户端证据：client 下 flutter analyze --no-pub 无问题，flutter test --no-pub -r expanded 通过 38 项，追加 --dart-define=XINGCHEN_SOURCE_PREVIEW=true 后通过 39 项。新增 6 项测试使用模拟请求，覆盖设备授权流程、定时扫描开关、导入重试、权限、过期及迟到响应、配置输入清除、版本合并。
+- 服务端证据：在临时目录复制 20261223 附件并从本机另一份服务端源码补齐缺失的 credentials.js，使用模拟上游运行 library-http.test.js 和 room-drive.test.js 共 8 项专项测试通过。未改线上服务，未验证当前部署版本。
+- 风险及下一步：ADB 无设备。本轮未打包发布。待真机登录有 drivePairing 能力的房间，核对扫码、TMDB 匹配、导入及另一成员片库同步。绑定后服务端默认每六小时扫描，需手动选片时可关闭。未接入任意目录、其他网盘或播放。
+
+## 前一阶段的正式版隔离
 - 正式版目标及范围：沿用本卡，默认关闭体验数据，统一包名与示例开关。验收覆盖未入房引导、房间搜索、直播分流及切房隔离。
 - 正式版交付与证据：7516003 在 client/ 运行 flutter analyze --no-pub 通过。flutter test --no-pub 默认 32 项通过、2 项预览专属跳过，追加 --dart-define=XINGCHEN_SOURCE_PREVIEW=true 后 33 项通过、1 项正式专属跳过。测试使用房间数据夹具和本地 Socket.IO。
 - 构建：Gradle release 变体 applicationId 分别核对为 top.syncwe.xingchen 和 top.syncwe.xingchen.preview。今后预览构建使用 --dart-define=XINGCHEN_SOURCE_PREVIEW=true，历史记录中的单独环境变量已停用。本轮未生成或发布 APK。
-- 风险及下一步：ADB 无设备。待构建候选包、检查 Manifest、真机登录并验证有权限房间的 Kazumi 搜索及直播列表。网盘配对、选片和播放未接入。
+- 风险及下一步：ADB 无设备。待构建候选包、检查 Manifest、真机登录并验证有权限房间的 Kazumi 搜索及直播列表。此阶段尚未接入网盘配对、选片和播放。
 
 ## 已发布的隔离预览版
 - 目标：把交互稿落到 client/，交付可安装的隔离预览 APK，覆盖多房间片源和片库、身份视角、导入核对及搜索。
