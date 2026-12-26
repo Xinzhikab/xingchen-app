@@ -754,62 +754,6 @@ class _WorkDetailsState extends State<WorkDetails> {
                     ),
                   ),
                 ),
-              if (hasBackdrop)
-                Positioned(
-                  left: 18,
-                  right: 18,
-                  bottom: 22,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      SizedBox(
-                        width: 104,
-                        height: 156,
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: art('poster', _TitlePoster(item.title)),
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                item.title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: t(
-                                  28,
-                                  w: FontWeight.w800,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                [
-                                  if (item.year > 0) '${item.year}',
-                                  movie ? '电影' : '剧集',
-                                  if (item.meta['runtime'] != null)
-                                    '${item.meta['runtime']} 分钟',
-                                ].join('  ·  '),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: t(
-                                  13,
-                                  color: Colors.white.withValues(alpha: .86),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               if (collapsed > 0)
                 Opacity(
                   opacity: collapsed,
@@ -836,73 +780,6 @@ class _WorkDetailsState extends State<WorkDetails> {
           );
         },
       ),
-    );
-  }
-
-  Widget _identity(WorkInfo info, Map data, {required bool showTitle}) {
-    final meta = [
-      if (info.year.isNotEmpty) info.year,
-      movie ? '电影' : '剧集',
-      if (info.summary.isNotEmpty) info.summary,
-    ].join(' · ');
-    final genres = workNames(data['genres']).take(3).join(' / ');
-    final title = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (showTitle) ...[
-          Text(
-            item.title,
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w800,
-              height: 1.2,
-              letterSpacing: -.4,
-            ),
-          ),
-          const SizedBox(height: 8),
-        ],
-        Text(meta, style: t(13, color: colors.onSurfaceVariant)),
-        if (info.rating != null || genres.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Wrap(
-              spacing: 10,
-              runSpacing: 4,
-              children: [
-                if (info.rating case final double score)
-                  Text(
-                    '★ ${score.toStringAsFixed(1)}',
-                    style: t(
-                      14,
-                      w: FontWeight.bold,
-                      color: Theme.of(context).brightness == Brightness.dark
-                          ? Colors.amber.shade200
-                          : const Color(0xff966000),
-                    ),
-                  ),
-                if (genres.isNotEmpty)
-                  Text(genres, style: t(13, color: colors.onSurfaceVariant)),
-              ],
-            ),
-          ),
-      ],
-    );
-    if (!showTitle) return title;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: 86,
-          height: 129,
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            boxShadow: kElevationToShadow[3],
-          ),
-          child: art('poster', _TitlePoster(item.title)),
-        ),
-        const SizedBox(width: 16),
-        Expanded(child: title),
-      ],
     );
   }
 
@@ -949,6 +826,11 @@ class _WorkDetailsState extends State<WorkDetails> {
                 const Text('评分', style: TextStyle(color: Colors.white70)),
                 Row(
                   children: [
+                    if (score != null)
+                      Text(
+                        '★ ${score.toStringAsFixed(1)}',
+                        style: const TextStyle(color: Colors.white),
+                      ),
                     Text(
                       score?.toStringAsFixed(1) ?? '—',
                       style: const TextStyle(
@@ -975,6 +857,16 @@ class _WorkDetailsState extends State<WorkDetails> {
                     icon: Icon(saved ? Icons.favorite : Icons.favorite_border),
                     label: Text(saved ? '已收藏' : '收藏'),
                   ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  [
+                    if (item.year > 0) '${item.year}',
+                    movie ? '电影' : '剧集',
+                    if (item.meta['runtime'] is num)
+                      '${(item.meta['runtime'] as num).toInt() ~/ 60} 小时 ${(item.meta['runtime'] as num).toInt() % 60} 分钟',
+                  ].join(' · '),
+                  style: const TextStyle(color: Colors.white70, fontSize: 13),
                 ),
               ],
             ),
@@ -1521,10 +1413,6 @@ class _WorkDetailsState extends State<WorkDetails> {
                         children: [
                           _kazumiInfoCard(info, data),
                           const SizedBox(height: 20),
-                          DefaultTextStyle.merge(
-                            style: const TextStyle(color: Colors.white),
-                            child: _identity(info, data, showTitle: false),
-                          ),
                           const SizedBox(height: 18),
                           _actions(canVote),
                           if (episodes.isNotEmpty) ...[
