@@ -56,7 +56,7 @@ Object reply(Uri u) {
     'actors': [
       {
         'name': '演员甲',
-        'pic': {'large': poster},
+        'pic': {'large': 'invalid', 'normal': poster},
       },
     ],
     'genres': ['动画'],
@@ -99,6 +99,14 @@ void main() {
   tearDown(() async {
     LocalMetadata.automatic = true;
     await dir.delete(recursive: true);
+  });
+  test('迁移保留合法演员图，丢弃未授权地址', () async {
+    final store = open();
+    await store.seed('a', {
+      'w': {'cast0': poster, 'cast1': 'https://invalid.example/photo.jpg'},
+    });
+    expect((await store.seeds('a'))['w'], {'cast0': poster});
+    await (await store.db).close();
   });
   test('标题清洗、年份消歧、剧照筛选、演员图与并发去重', () async {
     expect(TitleCleaner.parse('远方 (2021) [4K]').cleanTitle, '远方');

@@ -312,7 +312,11 @@ class LocalMetadata {
           'artwork',
         ])
           if (e.value[key] != null) key: e.value[key],
-        for (final key in ['poster', 'backdrop'])
+        for (final key in [
+          'poster',
+          'backdrop',
+          for (var i = 0; i < 12; i++) 'cast$i',
+        ])
           key: ?LibraryEntry.artworkUrl(e.value[key], key == 'backdrop'),
       };
       batch.insert('seeds', {

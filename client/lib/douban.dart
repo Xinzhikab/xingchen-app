@@ -7,7 +7,8 @@ import 'cupo_matching.dart';
 import 'library_entry.dart';
 
 class MetadataFailure implements Exception {
-  const MetadataFailure(this.message);
+  const MetadataFailure(this.message, {this.statusCode});
+  final int? statusCode;
   final String message;
 }
 
@@ -28,6 +29,12 @@ Future<Uint8List> publicBytes(
   Future<Uint8List> read() async {
     final request = await http.getUrl(uri);
     request.followRedirects = false;
+    if (image && uri.host.endsWith('.doubanio.com')) {
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        'Xingchen/1.0 (Android)',
+      );
+    }
     if (uri.host.endsWith('.douban.com') ||
         uri.host.endsWith('.doubanio.com')) {
       request.headers.set(
@@ -39,7 +46,10 @@ Future<Uint8List> publicBytes(
     }
     final response = await request.close();
     if (response.statusCode != 200) {
-      throw MetadataFailure('资料请求失败（HTTP ${response.statusCode}）');
+      throw MetadataFailure(
+        '资料请求失败（HTTP ${response.statusCode}）',
+        statusCode: response.statusCode,
+      );
     }
     if (response.contentLength > limit ||
         (image && response.headers.contentType?.primaryType != 'image')) {
@@ -76,7 +86,8 @@ class Douban {
   static String? _poster(Map data) {
     final pic = data['pic'];
     return _image(data['cover_url']) ??
-        _image(pic is Map ? pic['large'] ?? pic['normal'] : null) ??
+        _image(pic is Map ? pic['large'] : null) ??
+        _image(pic is Map ? pic['normal'] : null) ??
         _image(data['img']);
   }
 
@@ -86,7 +97,9 @@ class Douban {
       RegExp(r'^[1-9][0-9]{0,14}$').hasMatch('$id');
   Future<List<Map>> search(String title, String kind) async {
     final query = title.trim();
-    if (query.isEmpty || query.length > 120 || !['tv', 'movie'].contains(kind)) {
+    if (query.isEmpty ||
+        query.length > 120 ||
+        !['tv', 'movie'].contains(kind)) {
       return [];
     }
     final raw = await get(

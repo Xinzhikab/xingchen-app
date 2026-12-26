@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter/foundation.dart';
@@ -122,7 +124,6 @@ class ArtworkCache {
       );
       return Future.value(hit);
     }
-    ArtworkLog.instance.add('海报开始请求 · ${ArtworkLog.source(request.source)}');
     final pendingKey = (
       key,
       request.public ? null : request.room.data['generation'],
@@ -141,10 +142,23 @@ class ArtworkCache {
     final ArtworkData? data;
     if (!request.allowed) return null;
     try {
+      if (request.public) {
+        ArtworkLog.instance.add(
+          '海报开始请求 · ${ArtworkLog.source(request.source)}',
+        );
+      }
       data = await read(request);
-    } catch (_) {
+    } catch (error) {
+      final reason = switch (error) {
+        MetadataFailure(:final statusCode?) => 'HTTP $statusCode',
+        TimeoutException() => '超时',
+        HandshakeException() => 'TLS',
+        SocketException() => '网络连接',
+        FormatException() => '格式或大小异常',
+        _ => '读取异常',
+      };
       ArtworkLog.instance.add(
-        '海报请求失败 · ${ArtworkLog.source(request.source)}',
+        '海报请求失败（$reason） · ${ArtworkLog.source(request.source)}',
         level: NetworkLogLevel.warning,
       );
       if (request.allowed) _miss(request.key);
@@ -152,6 +166,11 @@ class ArtworkCache {
     }
     if (!request.allowed) return null;
     if (data == null || data.bytes.isEmpty) {
+      // Legacy room slots only probe disk. A miss is normal on new installs.
+      if (!request.public) {
+        _miss(request.key);
+        return null;
+      }
       ArtworkLog.instance.add(
         '海报返回空内容 · ${ArtworkLog.source(request.source)}',
         level: NetworkLogLevel.warning,

@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/artwork_log.dart';
+import 'package:xingchen/douban.dart';
 import 'package:xingchen/artwork.dart';
 import 'package:xingchen/artwork_cache.dart';
 import 'package:xingchen/library_entry.dart';
@@ -88,6 +90,52 @@ Widget _gallery(
 }
 
 void main() {
+  testWidgets('豆瓣拒绝和旧磁盘缺图不重复，日志仅记录域名和状态', (t) async {
+    final calls = <String>[];
+    ArtworkLog.instance.clear();
+    final cache = ArtworkCache(
+      read: (r) async {
+        calls.add(r.source);
+        if (r.public) throw const MetadataFailure('private', statusCode: 403);
+        return null;
+      },
+    );
+    const url = 'https://img3.doubanio.com/view/photo/l/public/private.jpg';
+    final item = LibraryEntry(
+      [
+        {'work': 'w'},
+      ],
+      {
+        'poster': url,
+        'artwork': ['cast0'],
+      },
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            for (final slot in ['poster', 'poster', 'cast0'])
+              Artwork(
+                room: room,
+                service: _FixedScope('s'),
+                entry: item,
+                slot: slot,
+                cache: cache,
+                fallback: const Text('等待'),
+              ),
+          ],
+        ),
+      ),
+    );
+    await t.pump();
+    await t.pump(const Duration(seconds: 3));
+    expect(calls, unorderedEquals([url, 'poster', 'backdrop', 'cast0']));
+    final logs = ArtworkLog.instance.entries.map((e) => e.message).toList();
+    expect(logs, [
+      '海报开始请求 · img3.doubanio.com',
+      '海报请求失败（HTTP 403） · img3.doubanio.com',
+    ]);
+  });
   testWidgets('同房间连续重连，已显示的海报和继续观看不退回占位图', (t) async {
     final service = _Membership();
     var reads = 0;

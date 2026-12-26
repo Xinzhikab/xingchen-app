@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'artwork_cache.dart';
 import 'artwork_log.dart';
 import 'auth_service.dart';
+import 'douban.dart';
 import 'library_entry.dart';
 import 'room.dart';
 
@@ -184,6 +185,7 @@ class _ImageView extends StatefulWidget {
 
 class _ImageViewState extends State<_ImageView> {
   final attempted = <String>{};
+  final retryable = <String>{};
   final repaired = <String>{};
   ArtworkData? image;
   ArtworkRequest? chosen;
@@ -210,6 +212,7 @@ class _ImageViewState extends State<_ImageView> {
       return;
     }
     attempted.clear();
+    retryable.clear();
     retried = true;
     _load();
   }
@@ -297,7 +300,10 @@ class _ImageViewState extends State<_ImageView> {
         try {
           final data = await widget.cache.load(request);
           if (!mounted || run != loadEpoch) return;
-          if (data == null || !request.allowed) continue;
+          if (data == null || !request.allowed) {
+            if (request.public) retryable.add(request.key);
+            continue;
+          }
           retry?.cancel();
           final id = widget.coverId;
           if (id != null) widget.cache.rememberCover(id, request.key);
@@ -310,8 +316,14 @@ class _ImageViewState extends State<_ImageView> {
             level: NetworkLogLevel.success,
           );
           return;
-        } catch (_) {
-          // Exhaust alternatives before scheduling a single retry.
+        } catch (error) {
+          if (!mounted || run != loadEpoch) return;
+          final status = error is MetadataFailure ? error.statusCode : null;
+          if (request.public &&
+              error is! FormatException &&
+              (status == null || status == 408 || status >= 500)) {
+            retryable.add(request.key);
+          }
         }
       }
     } finally {
@@ -320,8 +332,13 @@ class _ImageViewState extends State<_ImageView> {
         if (retryRequested) {
           retryRequested = false;
           _restart();
-        } else if (!retried && widget.requests.any((r) => r.allowed)) {
-          retry ??= Timer(const Duration(seconds: 2), _restart);
+        } else if (!retried && retryable.isNotEmpty) {
+          retry ??= Timer(const Duration(seconds: 2), () {
+            if (!mounted || recovery.value || image != null) return;
+            attempted.removeAll(retryable);
+            retried = true;
+            _load();
+          });
         }
       }
     }
