@@ -1,3 +1,4 @@
+import 'douban.dart';
 import 'source_discovery.dart';
 import 'library_work_info.dart';
 import 'library_settings.dart';
@@ -99,6 +100,7 @@ class WorkDetails extends StatefulWidget {
   const WorkDetails({
     super.key,
     this.correct,
+    this.localLookup,
     this.personal,
     this.refresh,
     required this.item,
@@ -109,6 +111,7 @@ class WorkDetails extends StatefulWidget {
     this.episode,
   });
   final VoidCallback? correct, refresh;
+  final Future<Map?> Function(bool force)? localLookup;
   final Map? personal;
   final LibraryEntry item;
   final Room room;
@@ -124,7 +127,8 @@ class _WorkDetailsState extends State<WorkDetails> {
   final auth = AuthService.instance;
   late final scope = auth.cacheScope(widget.room);
 
-  LibraryEntry get item => widget.item;
+  LibraryEntry? updated;
+  LibraryEntry get item => updated ?? widget.item;
   Room get room => scope == null ? widget.room : auth.room.value ?? widget.room;
   bool invalidated = false;
   bool get allowed => mounted && !invalidated && inScope;
@@ -146,10 +150,7 @@ class _WorkDetailsState extends State<WorkDetails> {
                 r['work'] == row['work'],
           ));
   bool get canTune => item.work != null && auth.canManageDrive;
-  bool get canEnrich =>
-      item.work != null &&
-      auth.isDriveOwner &&
-      room.data['capabilities']?['libraryMetadata'] == true;
+  bool get canEnrich => widget.localLookup != null;
   bool get canDiscover => auth.canManageDrive;
   bool get canPropose => auth.canControl(room) && !auth.recovering.value;
   bool get voting => room.data['capabilities']?['selectionVote'] == true;
@@ -344,6 +345,7 @@ class _WorkDetailsState extends State<WorkDetails> {
     auth.recovering.addListener(_changed);
     _state();
     _modes();
+    if (canEnrich) _updateLocal(false);
   }
 
   @override
@@ -411,22 +413,30 @@ class _WorkDetailsState extends State<WorkDetails> {
     widget.refresh?.call();
   }
 
-  Future<void> _enrich() async {
-    if (!canEnrich || !allowed) return;
-    setState(() => updating = true);
+  int localRead = 0;
+  bool refreshing = false;
+  Future<void> _updateLocal(bool force) async {
+    if (!allowed || !canEnrich || refreshing) return;
+    final ticket = ++localRead;
+    if (force) setState(() => refreshing = true);
     try {
-      await auth.provider(room, 'metadata', {
-        'op': 'enrich',
-        'work': item.work,
-      });
-      if (allowed) _refresh();
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          updating = false;
-          feedback = '补充失败，请检查元数据服务设置';
-        });
+      final data = await widget.localLookup!(force);
+      if (!mounted || !allowed || ticket != localRead) return;
+      if (data != null) {
+        setState(
+          () => updated = LibraryEntry(widget.item.files, {
+            ...widget.item.meta,
+            ...data,
+          }),
+        );
       }
+      if (force) showToast(context, data == null ? '暂无匹配资料' : '本机资料已更新');
+    } catch (e) {
+      if (force && mounted && allowed) {
+        showToast(context, e is MetadataFailure ? e.message : '资料更新失败，已保留本机内容');
+      }
+    } finally {
+      if (force && mounted) setState(() => refreshing = false);
     }
   }
 
@@ -1294,6 +1304,11 @@ class _WorkDetailsState extends State<WorkDetails> {
                           _grid(ready),
                         ],
                         const SizedBox(height: 18),
+                        if (item.meta['doubanId'] != null)
+                          Text(
+                            '资料来源 · 豆瓣',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
                         WorkSummary(
                           info: info,
                           showMetadata: false,
@@ -1333,8 +1348,12 @@ class _WorkDetailsState extends State<WorkDetails> {
                                     icon: const Icon(
                                       Icons.auto_fix_high_outlined,
                                     ),
-                                    onPressed: ready ? _enrich : null,
-                                    label: Text(updating ? '正在补充…' : '补充资料'),
+                                    onPressed: ready && !refreshing
+                                        ? () => _updateLocal(true)
+                                        : null,
+                                    label: Text(
+                                      refreshing ? '正在更新…' : '刷新本机资料',
+                                    ),
                                   ),
                               ],
                             ),

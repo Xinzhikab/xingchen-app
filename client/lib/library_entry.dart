@@ -72,7 +72,11 @@ class LibraryEntry {
     final uri = Uri.tryParse(raw);
     return uri != null &&
             uri.scheme == 'https' &&
-            uri.host == 'image.tmdb.org' &&
+            (uri.host == 'image.tmdb.org' ||
+                (RegExp(r'^img[0-9]*[.]doubanio[.]com$').hasMatch(uri.host) &&
+                    uri.path.startsWith('/view/'))) &&
+            uri.port == 443 &&
+            !uri.hasFragment &&
             uri.userInfo.isEmpty &&
             !uri.hasQuery
         ? raw

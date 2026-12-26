@@ -25,7 +25,7 @@ List<String> artworkSources(
       ? cache?.resolve(scope, entry.work, slot, url) ?? url
       : url;
   return <String>{
-    if (cover) ...[?resolved, ?fileUrl],
+    if (cover) ...[?resolved, ?fileUrl] else ?url,
     if (entry.work != null &&
         (cover || (slots is List && slots.contains(slot))))
       slot,

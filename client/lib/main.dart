@@ -1,4 +1,5 @@
 import 'diagnostics.dart';
+import 'local_metadata.dart';
 import 'artwork.dart';
 import 'artwork_cache.dart';
 import 'library_entry.dart';
@@ -21,6 +22,7 @@ import 'room_dialog.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await DriveCache.prepare();
+  await LocalMetadata.loadPreference();
   runApp(const SwApp());
 }
 
@@ -124,6 +126,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    LocalMetadata.shared.cleared.addListener(libraryCache.clear);
     auth.room.addListener(_syncRoom);
     auth.signedIn.addListener(_syncLogin);
     if (widget.loginAction == null) {
@@ -187,6 +190,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    LocalMetadata.shared.cleared.removeListener(libraryCache.clear);
     auth.room.removeListener(_syncRoom);
     auth.signedIn.removeListener(_syncLogin);
     super.dispose();
@@ -639,6 +643,54 @@ class _RoomToolbar extends StatelessWidget {
   }
 }
 
+class _HomeArtwork extends StatefulWidget {
+  const _HomeArtwork({super.key, required this.room, required this.file});
+  final Room room;
+  final Map file;
+  @override
+  State<_HomeArtwork> createState() => _HomeArtworkState();
+}
+
+class _HomeArtworkState extends State<_HomeArtwork> {
+  Map info = const {};
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final work = widget.file['work'];
+    final auth = AuthService.instance;
+    final scope = auth.cacheScope(widget.room);
+    if (scope == null || work is! String || widget.file['isLive'] == true) {
+      return;
+    }
+    bool current() => mounted && auth.cacheScope(widget.room) == scope;
+    final store = LocalMetadata.shared;
+    try {
+      final base = await store.base(scope, work);
+      if (!current()) return;
+      final item = LibraryEntry([widget.file], base);
+      final cached = await store.cached(scope, item);
+      if (!current()) return;
+      setState(() => info = {...base, ...?cached});
+      final data = await store.resolve(scope, item, current: current);
+      if (current() && data != null) setState(() => info = {...base, ...data});
+    } catch (_) {
+      /* Keep file artwork when offline. */
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PlaybackArtwork(
+    room: widget.room,
+    entry: LibraryEntry([widget.file], info),
+    fallback: const SizedBox.shrink(),
+    shade: true,
+  );
+}
+
 class _NowPlayingCard extends StatelessWidget {
   const _NowPlayingCard({
     required this.isAuthenticated,
@@ -713,11 +765,15 @@ class _NowPlayingCard extends StatelessWidget {
               ),
               if (file != null)
                 Positioned.fill(
-                  child: PlaybackArtwork(
+                  child: _HomeArtwork(
+                    key: ValueKey((
+                      AuthService.instance.cacheScope(room!),
+                      file['work'],
+                      file['id'],
+                      room!.data['generation'],
+                    )),
                     room: room!,
-                    entry: LibraryEntry([file], const {}),
-                    fallback: const SizedBox.shrink(),
-                    shade: true,
+                    file: file,
                   ),
                 ),
               Padding(

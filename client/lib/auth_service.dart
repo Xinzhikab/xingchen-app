@@ -551,7 +551,7 @@ class AuthService {
     () =>
         cacheScope(r) != null &&
         r.data['capabilities']?['sourceV2'] == true &&
-        (endpoint == 'metadata' && fields['op'] == 'image' || canControl(r)),
+        canControl(r),
   );
   void mergeEntries(Room r, List entries) {
     if (cacheScope(r) == null) return;

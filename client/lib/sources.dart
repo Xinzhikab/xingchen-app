@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'artwork.dart';
+import 'local_metadata.dart';
 import 'providers.dart';
 import 'details.dart';
 
@@ -96,6 +97,7 @@ Future<void> showLive(
 class LibraryMetadataCache {
   String? _scope;
   final metadata = <String, Map>{};
+  final local = <String, Map>{};
   final corrections = <String, Map>{};
   final resolved = <String>{};
   Set<String>? favorites;
@@ -103,6 +105,7 @@ class LibraryMetadataCache {
   void clear() {
     _scope = null;
     metadata.clear();
+    local.clear();
     corrections.clear();
     resolved.clear();
     favorites = null;
@@ -114,6 +117,7 @@ class LibraryMetadataCache {
     metadata.removeWhere((id, _) => !works.contains(id));
     corrections.removeWhere((id, _) => !works.contains(id));
     resolved.retainAll(works);
+    local.removeWhere((id, _) => !works.contains(id));
   }
 }
 
@@ -183,6 +187,16 @@ class _SourceTabState extends State<SourceTab> {
   Map<String, Map> get metadata => catalog.metadata;
   bool loadingMetadata = false;
   int libraryRead = 0;
+  final _scheduled = <String>{};
+  void scheduleLookup(LibraryEntry entry) {
+    if (loadingMetadata || entry.work == null || !_scheduled.add(entry.key)) {
+      return;
+    }
+    final read = libraryRead;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && read == libraryRead) unawaited(fetchLocal(entry));
+    });
+  }
 
   bool awaitingDetails(LibraryEntry item) =>
       loadingMetadata &&
@@ -258,33 +272,64 @@ class _SourceTabState extends State<SourceTab> {
         .toSet();
     _works = works;
     final readId = ++libraryRead;
+    _scheduled.clear();
     bool valid() =>
         mounted && libraryRead == readId && auth.cacheScope(current) == scope;
     catalog.bind(scope, works);
-    if (!hasCatalog) {
-      metadata.clear();
-      catalog.resolved.clear();
+    loadingMetadata = scope != null && works.isNotEmpty;
+    if (scope == null) return;
+    final store = LocalMetadata.shared;
+    bool migratedBefore = false;
+    if (catalog.favorites == null) loadingFavorites = loadFavorites(scope);
+    try {
+      migratedBefore = await store.migrated(scope);
+      final seeds = await store.seeds(scope);
+      if (!valid()) return;
+      metadata.addAll({
+        for (final k in works)
+          if (seeds.containsKey(k)) k: seeds[k]!,
+      });
+    } catch (_) {
+      /* The catalog remains usable without a database. */
     }
-    loadingMetadata = scope != null && works.isNotEmpty && hasCatalog;
-    if (scope != null) {
-      if (catalog.favorites == null) loadingFavorites = loadFavorites(scope);
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        if (!valid()) return;
-        for (final w in works) {
-          final raw = prefs.getString('match.$scope.$w');
-          if (raw == null) {
-            corrections.remove(w);
-          } else {
-            corrections[w] = jsonDecode(raw);
-          }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!valid()) return;
+      for (final w in works) {
+        final raw = prefs.getString('match.$scope.$w');
+        if (raw == null) {
+          corrections.remove(w);
+        } else {
+          corrections[w] = jsonDecode(raw);
         }
-        setState(() {});
-      } catch (_) {
-        /* Catalog access does not depend on local storage. */
       }
+      setState(() {});
+    } catch (_) {
+      /* Catalog access does not depend on local storage. */
     }
-    if (!valid() || !loadingMetadata) return;
+    if (!valid()) return;
+    try {
+      final snapshot = await store.snapshot(
+        scope,
+        _movies(current.files).map(baseEntry),
+      );
+      if (!valid()) return;
+      setState(() => catalog.local.addAll(snapshot));
+    } catch (_) {
+      /* A cold cache must not block the library. */
+    }
+    if (!valid()) return;
+    final missing = migratedBefore
+        ? <String>{}
+        : works.difference(metadata.keys.toSet());
+    final migrated = <String, Map>{};
+    if (!hasCatalog || missing.isEmpty) {
+      setState(() {
+        loadingMetadata = false;
+        catalog.resolved.addAll(works);
+      });
+    }
+    if (!hasCatalog || works.isEmpty) return;
     Future<void> read(String op) async {
       final cursors = <String>{};
       final seen = <String>{};
@@ -303,7 +348,10 @@ class _SourceTabState extends State<SourceTab> {
               for (final m in items) {
                 final id = m['uid'];
                 if (id is String && works.contains(id)) {
-                  metadata[id] = m;
+                  if (missing.contains(id)) {
+                    metadata[id] = m;
+                    migrated[id] = m;
+                  }
                   seen.add(id);
                 }
               }
@@ -314,7 +362,10 @@ class _SourceTabState extends State<SourceTab> {
           after = result['next'] as String?;
         } while (op != 'history' && after != null && cursors.add(after));
         if (op == 'search' && after == null && valid()) {
-          metadata.removeWhere((id, _) => !seen.contains(id));
+          for (final id in missing.difference(seen)) {
+            migrated[id] = const {};
+          }
+          await store.seed(scope, migrated);
         }
       } catch (_) {
         // The room snapshot remains available when enrichment is offline.
@@ -328,7 +379,10 @@ class _SourceTabState extends State<SourceTab> {
       }
     }
 
-    await Future.wait([read('search'), read('history')]);
+    await Future.wait([
+      if (missing.isNotEmpty) read('search'),
+      read('history'),
+    ]);
   }
 
   Future<bool> toggleSaved(LibraryEntry item, String scope) async {
@@ -371,6 +425,55 @@ class _SourceTabState extends State<SourceTab> {
     }
   }
 
+  LibraryEntry baseEntry(List<Map> files) {
+    final w = files.first['work'];
+    return LibraryEntry(
+      files,
+      corrections[w]?.isNotEmpty == true
+          ? corrections[w]!
+          : metadata[w] ?? const {},
+    );
+  }
+
+  LibraryEntry displayEntry(List<Map> files) {
+    final base = baseEntry(files);
+    return LibraryEntry(files, {...base.meta, ...?catalog.local[base.work]});
+  }
+
+  Future<Map?> fetchLocal(LibraryEntry entry, {bool force = false}) async {
+    final r = widget.room!;
+    final scope = auth.cacheScope(r);
+    final work = entry.work;
+    if (scope == null || work == null) return null;
+    final base = baseEntry(entry.files);
+    final read = libraryRead;
+    bool valid() =>
+        mounted &&
+        libraryRead == read &&
+        auth.cacheScope(r) == scope &&
+        catalog._scope == scope &&
+        identical(baseEntry(entry.files).meta, base.meta);
+    final store = LocalMetadata.shared;
+    try {
+      final disk = await store.cached(scope, base);
+      if (!valid()) return null;
+      if (disk != null && catalog.local[work] == null) {
+        setState(() => catalog.local[work] = disk);
+      }
+      final data = await store.resolve(
+        scope,
+        base,
+        force: force,
+        current: valid,
+      );
+      if (valid() && data != null) setState(() => catalog.local[work] = data);
+      return valid() ? data : null;
+    } catch (_) {
+      if (force) rethrow;
+      return null;
+    }
+  }
+
   Future<void> correct(LibraryEntry item) async {
     final r = widget.room!, scope = auth.cacheScope(r);
     if (scope == null) return;
@@ -389,12 +492,11 @@ class _SourceTabState extends State<SourceTab> {
         ),
       );
       if (query == null || !mounted || query.trim().isEmpty) return;
-      final data = await auth.driveRequest(r, {
-        'op': 'lookup',
-        'type': item.files.first['episode'] != null ? 'tv' : 'movie',
-        'query': query.trim(),
-      });
-      if (!mounted) return;
+      final results = await LocalMetadata.shared.provider.search(
+        query,
+        LocalMetadata.kind(item),
+      );
+      if (!mounted || auth.cacheScope(r) != scope) return;
       final chosen = await showModalBottomSheet<Map>(
         context: context,
         builder: (c) => SafeArea(
@@ -405,10 +507,10 @@ class _SourceTabState extends State<SourceTab> {
                 title: Text('选择作品'),
                 subtitle: Text('只更改本机展示，不移动房间文件或观看记录'),
               ),
-              for (final m in data['items'])
+              for (final m in results)
                 ListTile(
                   title: Text(m['title']),
-                  subtitle: Text([m['year'], m['external']].join(' · ')),
+                  subtitle: Text([m['year'], '豆瓣'].join(' · ')),
                   onTap: () => Navigator.pop(c, m),
                 ),
               ListTile(
@@ -427,13 +529,17 @@ class _SourceTabState extends State<SourceTab> {
       } else {
         await store.setString(key, jsonEncode(chosen));
       }
-      if (mounted) {
-        setState(() => corrections[item.key] = chosen);
+      if (mounted && auth.cacheScope(r) == scope) {
+        setState(() {
+          corrections[item.key] = chosen;
+          catalog.local.remove(item.key);
+        });
+        await fetchLocal(item, force: true);
       }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('匹配未更新，请检查 TMDB 配置')));
+            .showSnackBar(const SnackBar(content: Text('豆瓣资料暂不可用，请稍后重试')));
       }
     }
   }
@@ -458,7 +564,10 @@ class _SourceTabState extends State<SourceTab> {
       MaterialPageRoute(
         builder: (_) => WorkDetails(
           item: item,
-          correct: auth.isDriveOwner && item.work != null
+          localLookup: scope != null && item.work != null
+              ? (force) => fetchLocal(item, force: force)
+              : null,
+          correct: scope != null && item.work != null
               ? () => correct(item)
               : null,
           room: widget.room!,
@@ -825,12 +934,7 @@ class _SourceTabState extends State<SourceTab> {
         ? room.items.values.map(LibraryEntry.example).toList()
         : [
             for (final group in _movies(_files(widget.room)))
-              LibraryEntry(
-                group,
-                corrections[group.first['work']]?.isNotEmpty == true
-                    ? corrections[group.first['work']]!
-                    : metadata[group.first['work']] ?? const {},
-              ),
+              displayEntry(group),
           ];
     if (widget.activity == '观看历史') {
       return ListView(
@@ -904,98 +1008,120 @@ class _SourceTabState extends State<SourceTab> {
           ),
         ),
         Expanded(
-          child: ListView(
+          child: CustomScrollView(
             key: ValueKey(query),
-            children: [
-              filters(),
-              if (category == 0 &&
-                  query.isEmpty &&
-                  !favoritesOnly &&
-                  resume != null)
-                hero(
-                  resume,
-                  seconds is num ? seconds : 0,
-                  active != null && duration is num ? duration : 0,
-                  last?['resourceId'] ?? last?['fileId'],
-                ),
-              Row(
-                children: [
-                  Expanded(
-                    child: label(
-                      favoritesOnly
-                          ? '我的收藏'
-                          : query.isNotEmpty
-                          ? '房间片库'
-                          : byYear
-                          ? '按年份排列'
-                          : '最近添加',
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () => setState(() => byYear = !byYear),
-                    child: Text(byYear ? '最近添加' : '按年份'),
-                  ),
-                ],
-              ),
-              if (favoritesOnly && !demo && catalog.favorites == null)
-                if (favoriteReadFailed || auth.cacheScope(widget.room!) == null)
-                  const ListTile(title: Text('暂时无法读取本机收藏'))
-                else
-                  const SizedBox.shrink()
-              else if (favoritesOnly && !demo && films.isEmpty)
-                box([
-                  ListTile(
-                    title: Text(
-                      query.isNotEmpty || category != 0
-                          ? '没有匹配的收藏'
-                          : '当前房间还没有可显示的收藏',
-                    ),
-                    subtitle: const Text('在影片详情页点击爱心，收藏仅保存在本机。'),
-                  ),
-                ])
-              else if (films.isEmpty)
-                box([
-                  ListTile(
-                    title: Text(
-                      favoritesOnly
-                          ? '还没有收藏'
-                          : all.isEmpty
-                          ? '房间片库还是空的'
-                          : '没有匹配的影片',
-                    ),
-                    subtitle: TextButton(
-                      onPressed: widget.openSources,
-                      child: const Text('前往片源'),
-                    ),
-                  ),
-                ])
-              else
-                posters(films),
-              if (network &&
-                  query.isNotEmpty &&
-                  !favoritesOnly &&
-                  (category == 0 || category == 3)) ...[
-                label(demo ? '网络 · ${room.rules.join(' / ')} 示例' : '网络片源'),
-                if (busy)
-                  const LinearProgressIndicator()
-                else if (error.isNotEmpty)
-                  TextButton(onPressed: () => search(query), child: Text(error))
-                else if (results.isEmpty)
-                  const Text('未找到相关番剧')
-                else
-                  box([
-                    for (final item in results)
-                      ListTile(
-                        title: Text(_name(item)),
-                        subtitle: Text(
-                          (item['source'] ?? item['year'] ?? '').toString(),
-                        ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () => episodes(item),
+            slivers: [
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    filters(),
+                    if (category == 0 &&
+                        query.isEmpty &&
+                        !favoritesOnly &&
+                        resume != null)
+                      hero(
+                        resume,
+                        seconds is num ? seconds : 0,
+                        active != null && duration is num ? duration : 0,
+                        last?['resourceId'] ?? last?['fileId'],
                       ),
-                  ]),
-              ],
-              const SizedBox(height: 40),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: label(
+                            favoritesOnly
+                                ? '我的收藏'
+                                : query.isNotEmpty
+                                ? '房间片库'
+                                : byYear
+                                ? '按年份排列'
+                                : '最近添加',
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () => setState(() => byYear = !byYear),
+                          child: Text(byYear ? '最近添加' : '按年份'),
+                        ),
+                      ],
+                    ),
+                    if (favoritesOnly && !demo && catalog.favorites == null)
+                      if (favoriteReadFailed ||
+                          auth.cacheScope(widget.room!) == null)
+                        const ListTile(title: Text('暂时无法读取本机收藏'))
+                      else
+                        const SizedBox.shrink()
+                    else if (favoritesOnly && !demo && films.isEmpty)
+                      box([
+                        ListTile(
+                          title: Text(
+                            query.isNotEmpty || category != 0
+                                ? '没有匹配的收藏'
+                                : '当前房间还没有可显示的收藏',
+                          ),
+                          subtitle: const Text('在影片详情页点击爱心，收藏仅保存在本机。'),
+                        ),
+                      ])
+                    else if (films.isEmpty)
+                      box([
+                        ListTile(
+                          title: Text(
+                            favoritesOnly
+                                ? '还没有收藏'
+                                : all.isEmpty
+                                ? '房间片库还是空的'
+                                : '没有匹配的影片',
+                          ),
+                          subtitle: TextButton(
+                            onPressed: widget.openSources,
+                            child: const Text('前往片源'),
+                          ),
+                        ),
+                      ]),
+                  ],
+                ),
+              ),
+              if (films.isNotEmpty &&
+                  (!favoritesOnly || demo || catalog.favorites != null))
+                posters(films),
+              SliverToBoxAdapter(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (network &&
+                        query.isNotEmpty &&
+                        !favoritesOnly &&
+                        (category == 0 || category == 3)) ...[
+                      label(
+                        demo ? '网络 · ${room.rules.join(' / ')} 示例' : '网络片源',
+                      ),
+                      if (busy)
+                        const LinearProgressIndicator()
+                      else if (error.isNotEmpty)
+                        TextButton(
+                          onPressed: () => search(query),
+                          child: Text(error),
+                        )
+                      else if (results.isEmpty)
+                        const Text('未找到相关番剧')
+                      else
+                        box([
+                          for (final item in results)
+                            ListTile(
+                              title: Text(_name(item)),
+                              subtitle: Text(
+                                (item['source'] ?? item['year'] ?? '')
+                                    .toString(),
+                              ),
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: () => episodes(item),
+                            ),
+                        ]),
+                    ],
+                    const SizedBox(height: 40),
+                  ],
+                ),
+              ),
             ],
           ),
         ),
@@ -1078,6 +1204,7 @@ class _SourceTabState extends State<SourceTab> {
     double radius = 15,
     bool wide = false,
   }) {
+    if (f.sample == null) scheduleLookup(f);
     // Use the bundled scenic artwork when the server has no cover.
     const scenes = [0, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13];
     final seed = f.title.runes.fold<int>(
@@ -1225,57 +1352,59 @@ class _SourceTabState extends State<SourceTab> {
       ),
     ),
   );
-  Widget posters(List<LibraryEntry> films) => LayoutBuilder(
+  Widget posters(List<LibraryEntry> films) => SliverLayoutBuilder(
     builder: (c, size) {
-      final cols = (size.maxWidth / 112).round().clamp(2, 6);
-      final w = (size.maxWidth - 10 * (cols - 1)) / cols;
-      return Wrap(
-        spacing: 10,
-        runSpacing: 16,
-        children: [
-          for (final f in films)
-            SizedBox(
-              width: w,
-              child: InkWell(
-                onTap: () => openEntry(f),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SizedBox(
-                      height: w * 1.38,
-                      child: art(
-                        f,
-                        Stack(
-                          children: [
-                            if (f.files.length != 1 || !awaitingDetails(f))
-                              Positioned(
-                                right: 6,
-                                top: 6,
-                                child: pill(f.badge),
-                              ),
-                            if (demo) _posterTitle(f),
-                          ],
-                        ),
+      final cols = (size.crossAxisExtent / 112).round().clamp(2, 6);
+      final w = (size.crossAxisExtent - 10 * (cols - 1)) / cols;
+      final extra = MediaQuery.textScalerOf(c).scale(14) * 3.3 + 14;
+      return SliverGrid.builder(
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: cols,
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 12,
+          mainAxisExtent: w * 1.38 + extra,
+        ),
+        itemCount: films.length,
+        itemBuilder: (context, index) {
+          final f = films[index];
+          return SizedBox(
+            width: w,
+            child: InkWell(
+              onTap: () => openEntry(f),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    height: w * 1.38,
+                    child: art(
+                      f,
+                      Stack(
+                        children: [
+                          if (f.files.length != 1 || !awaitingDetails(f))
+                            Positioned(right: 6, top: 6, child: pill(f.badge)),
+                          if (demo) _posterTitle(f),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    Text(
-                      f.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    Text(
-                      caption(f),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: muted, fontSize: 12),
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    f.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  Text(
+                    caption(f),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: muted, fontSize: 12),
+                  ),
+                ],
               ),
             ),
-        ],
+          );
+        },
       );
     },
   );
@@ -1480,16 +1609,6 @@ class _SourceTabState extends State<SourceTab> {
             isCurrent: () =>
                 auth.cacheScope(current) != null && auth.canManageDrive,
             request: (fields) => auth.driveRequest(current, fields),
-            enrich:
-                auth.isDriveOwner &&
-                    current.data['capabilities']?['libraryMetadata'] == true
-                ? (work) async {
-                    await auth.provider(current, 'metadata', {
-                      'op': 'enrich',
-                      'work': work,
-                    });
-                  }
-                : null,
             otherSources: rows,
             openLibrary: widget.openLibrary,
             network: network,

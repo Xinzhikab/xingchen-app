@@ -5,8 +5,9 @@ import 'package:flutter/foundation.dart';
 
 import 'auth_service.dart';
 import 'room.dart';
+import 'douban.dart';
 
-/// Public TMDB files keep their URL keys. Room artwork is scoped to the
+/// Public TMDB and Douban files keep their URL keys. Room artwork is scoped to the
 /// authenticated server, account, room and owner, independently of episode.
 class ArtworkRequest {
   ArtworkRequest(this.room, this.scope, this.work, this.source, {this.service});
@@ -31,7 +32,7 @@ typedef ArtworkData = ({Uint8List bytes, DateTime expires});
 /// images when widgets use the same bytes and decode width.
 class ArtworkCache {
   ArtworkCache({
-    this.maxBytes = 16 * 1024 * 1024,
+    this.maxBytes = 32 * 1024 * 1024,
     this.maxEntries = 128,
     this.read = _read,
     this.remove = _remove,
@@ -180,36 +181,44 @@ class ArtworkCache {
     final manager = DefaultCacheManager();
     final key = request.key;
     final now = DateTime.now();
+    ArtworkData? stale;
     try {
       final cached = await manager.getFileFromCache(key);
-      if (cached != null && cached.validTill.isAfter(now)) {
+      if (cached != null) {
         try {
           final bytes = await cached.file.readAsBytes();
           if (bytes.isNotEmpty) {
-            return (bytes: bytes, expires: cached.validTill);
+            if (cached.validTill.isAfter(now)) {
+              return (bytes: bytes, expires: cached.validTill); }
+            stale = (
+              bytes: bytes,
+              expires: now.add(const Duration(minutes: 10)),
+            );
           }
         } catch (_) {
           /* Missing cache file. */
         }
-        await manager.removeFile(key);
+        if (stale == null) await manager.removeFile(key);
       }
     } catch (_) {
       // A disk read failure must not block a fresh room image request.
     }
-    if (request.public) {
-      final fresh = await manager.downloadFile(request.source);
-      return (bytes: await fresh.file.readAsBytes(), expires: fresh.validTill);
+    // Slot keys only read previously cached files from older releases.
+    // New downloads always go directly to the public image host.
+    if (!request.public) return stale;
+    final Uint8List bytes;
+    try {
+      bytes = await publicBytes(
+        Uri.parse(request.source),
+        limit: 8 * 1024 * 1024,
+        image: true,
+      );
+    } catch (_) {
+      if (stale != null) return stale;
+      rethrow;
     }
-    if (!request.allowed) return null;
-    final result = await (request.service ?? AuthService.instance).provider(
-      request.room,
-      'metadata',
-      {'op': 'image', 'work': request.work, 'slot': request.source},
-    );
-    final raw = result['data'];
-    if (!request.allowed || raw is! String || raw.isEmpty) return null;
-    final bytes = base64Decode(raw);
-    const age = Duration(days: 30);
+    if (bytes.isEmpty) return stale;
+    const age = Duration(days: 90);
     try {
       await manager.putFile(key, bytes, fileExtension: 'jpg', maxAge: age);
     } catch (_) {

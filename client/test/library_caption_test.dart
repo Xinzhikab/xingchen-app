@@ -67,7 +67,7 @@ void main() {
       },
     ],
   };
-  testWidgets('初次等待不猜剧集，返回首帧保留年份分类，后台失败不回退', (t) async {
+  testWidgets('初次等待不猜剧集，返回首帧保留年份分类且不重复索取资料', (t) async {
     await t.pumpWidget(page());
     await t.pump();
     // The category filter is the only visible occurrence.
@@ -80,8 +80,7 @@ void main() {
     await t.pumpWidget(page());
     expect(find.text('2024 · 纪录片'), findsOneWidget);
     await t.pump();
-    expect(service.searches, hasLength(2));
-    service.searches.last.completeError(StateError('offline'));
+    expect(service.searches, hasLength(1));
     await t.pumpAndSettle();
     expect(find.text('2024 · 纪录片'), findsOneWidget);
   });
@@ -122,7 +121,7 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pumpWidget(page());
     expect(find.text('2020 · 动漫'), findsOneWidget);
-    service.searches.last.complete(response);
+    expect(service.searches, hasLength(1));
     await t.pumpAndSettle();
   });
 }

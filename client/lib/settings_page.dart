@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_service.dart';
 import 'drive_cache.dart';
 import 'room.dart';
+import 'local_metadata.dart';
 
 class PlaybackPreferences {
   PlaybackPreferences(this.scope);
@@ -121,6 +122,35 @@ class _SettingsPageState extends State<SettingsPage> {
           onTap: widget.room == null ? null : clear,
         ),
         ListTile(title: const Text('应用版本'), subtitle: Text(version)),
+        SwitchListTile(
+          title: const Text('自动补充影视资料'),
+          subtitle: const Text('按需用作品片名向豆瓣查询，结果仅保存在本机'),
+          value: LocalMetadata.automatic,
+          onChanged: (value) async {
+            try {
+              await LocalMetadata.setAutomatic(value);
+              if (mounted) setState(() {});
+            } catch (_) {
+              if (mounted) notice('设置未保存');
+            }
+          },
+        ),
+        ListTile(
+          title: const Text('清除本机影视资料'),
+          subtitle: const Text('仅当前房间，保留图片、手动匹配、收藏和观看进度'),
+          onTap: widget.room == null
+              ? null
+              : () async {
+                  final scope = auth.cacheScope(widget.room!);
+                  if (scope == null) return;
+                  try {
+                    await LocalMetadata.shared.clear(scope);
+                    if (mounted) notice('已清除当前房间的影视资料');
+                  } catch (_) {
+                    if (mounted) notice('清除失败，请重试');
+                  }
+                },
+        ),
       ],
     ),
   );

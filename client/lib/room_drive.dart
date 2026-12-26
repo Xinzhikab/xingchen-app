@@ -558,7 +558,7 @@ class _RoomDriveState extends State<RoomDrive> {
       case _Step.metadata:
         return [
           Text(configured ? '已配置。保存新密钥将替换当前配置。' : '未配置。首次匹配新作品需要 TMDB API 密钥。'),
-          const Text('密钥将发送到当前房间服务器保存，客户端不留存。'),
+          const Text('仅用于房间入库识别，密钥保存在房间服务器。影视资料由本机补充。'),
           TextField(
             controller: keyInput,
             obscureText: true,
