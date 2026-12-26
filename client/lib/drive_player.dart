@@ -1,0 +1,110 @@
+import 'dart:async';
+
+import 'package:flutter/widgets.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:video_player/video_player.dart';
+
+bool useDriveEngine(Object? mode, {Object? provider, bool live = false}) =>
+    !live &&
+    (mode == 'provider-direct' ||
+        (mode == 'authorized-direct' && provider == 'openlist'));
+const driveConfig = PlayerConfiguration(
+  bufferSize: 64 * 1024 * 1024,
+  protocolWhitelist: ['https', 'tls', 'tcp', 'crypto', 'data'],
+);
+
+DrivePlayer createDrivePlayer(Uri uri) {
+  MediaKit.ensureInitialized();
+  return DrivePlayer(uri);
+}
+
+// Adapt mpv's state to the existing room timeline without changing global video_player settings.
+class DrivePlayer extends VideoPlayerController {
+  DrivePlayer(super.uri) : super.networkUrl();
+  final Player player = Player(configuration: driveConfig);
+  late final output = VideoController(player);
+  final ready = Completer<void>();
+  final subscriptions = <StreamSubscription<dynamic>>[];
+  bool closed = false, failed = false;
+
+  @override
+  Future<void> initialize() async {
+    final streams = player.stream;
+    for (final stream in <Stream<dynamic>>[
+      streams.duration,
+      streams.width,
+      streams.height,
+      streams.playing,
+      streams.position,
+      streams.buffer,
+      streams.buffering,
+      streams.completed,
+      streams.rate,
+    ]) {
+      subscriptions.add(stream.listen((_) => publish()));
+    }
+    subscriptions.add(
+      streams.error.listen((_) {
+        if (closed) return;
+        if (!ready.isCompleted) {
+          failed = true;
+          ready.complete();
+        } else {
+          value = value.copyWith(errorDescription: 'Source error');
+        }
+      }),
+    );
+    await attachOutput();
+    if (closed) return;
+    await player.open(Media(dataSource), play: false);
+    await ready.future;
+    if (failed) throw StateError('Source error');
+  }
+
+  Future<void> attachOutput() async {
+    await output.platform.future;
+  }
+
+  void publish() {
+    if (closed) return;
+    final s = player.state;
+    final size = Size((s.width ?? 0).toDouble(), (s.height ?? 0).toDouble());
+    if (!ready.isCompleted && !size.isEmpty && s.duration > Duration.zero) {
+      ready.complete();
+    }
+    if (!ready.isCompleted) return;
+    value = VideoPlayerValue(
+      duration: s.duration,
+      position: s.position,
+      isInitialized: true,
+      size: size,
+      isPlaying: s.playing,
+      isBuffering: s.buffering,
+      isCompleted: s.completed,
+      playbackSpeed: s.rate,
+      buffered: [DurationRange(Duration.zero, s.buffer)],
+    );
+  }
+
+  Widget view() => Video(controller: output, controls: NoVideoControls);
+  @override
+  Future<void> play() => player.play();
+  @override
+  Future<void> pause() => player.pause();
+  @override
+  Future<void> setPlaybackSpeed(double speed) => player.setRate(speed);
+  @override
+  Future<void> seekTo(Duration position) => player.seek(position);
+  @override
+  Future<void> dispose() async {
+    if (closed) return;
+    closed = true;
+    if (!ready.isCompleted) ready.complete();
+    for (final sub in subscriptions) {
+      await sub.cancel();
+    }
+    await player.dispose();
+    await super.dispose();
+  }
+}

@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 import 'auth_service.dart';
+import 'drive_player.dart';
 import 'player_panel.dart';
 import 'room.dart';
 
@@ -99,9 +100,11 @@ String playbackClock(num value) {
 
 class RoomVideo extends StatefulWidget {
   final AuthService? service;
+  final VideoPlayerController Function(Uri) driveFactory;
   const RoomVideo({
     super.key,
     this.service,
+    this.driveFactory = createDrivePlayer,
     required this.room,
     required this.back,
   });
@@ -165,6 +168,9 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   }
 
   bool nativeOutput = false;
+  bool driveSource = false;
+  bool systemEngine = false;
+  bool fallback = false;
   Future<void>? releasing;
 
   // A seek completion also updates position. Only allow clock corrections
@@ -197,6 +203,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     if (retried) {
       fail(video!.value.isBuffering ? '缓冲超时' : '播放无响应');
     } else {
+      if (video is DrivePlayer) fallback = true;
       setState(
         () => load(
           resume: room.playback['isLive'] == true ? null : lastPosition,
@@ -275,13 +282,19 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
         ? value!.position
         : null;
     setState(() {
-      nativeOutput = !nativeOutput;
+      if (driveSource) {
+        systemEngine = !(systemEngine || fallback);
+        fallback = false;
+      } else {
+        nativeOutput = !nativeOutput;
+      }
       load(resume: resume);
     });
   }
 
   void load({Duration? resume, bool retry = false}) {
     retried = retry;
+    if (!retry) fallback = false;
     failure = null;
     visible = true;
     hideTimer?.cancel();
@@ -296,6 +309,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   }
 
   Future<void> start(int ticket, Duration? resume, Object? revision) async {
+    bool openingDrive = false;
     try {
       await releasing;
       if (!mounted || ticket != epoch) return;
@@ -309,15 +323,32 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
         throw const FormatException();
       }
       offset = (result['delayMs'] as num?)?.round() ?? 0;
-      final controller = VideoPlayerController.networkUrl(
-        uri,
-        viewType: nativeOutput
-            ? VideoViewType.platformView
-            : VideoViewType.textureView,
-        httpHeaders: {
-          if (local) 'Authorization': 'Bearer ${auth.sessionToken}',
-        },
+      final source =
+          room.files
+              .where(
+                (f) =>
+                    result['resourceId'] != null &&
+                    f['id'] == result['resourceId'],
+              )
+              .firstOrNull ??
+          room.currentFile;
+      driveSource = useDriveEngine(
+        result['mode'],
+        provider: source?['provider'],
+        live: room.playback['isLive'] == true || source?['isLive'] == true,
       );
+      openingDrive = driveSource && !systemEngine && !fallback;
+      final controller = openingDrive
+          ? widget.driveFactory(uri)
+          : VideoPlayerController.networkUrl(
+              uri,
+              viewType: nativeOutput
+                  ? VideoViewType.platformView
+                  : VideoViewType.textureView,
+              httpHeaders: {
+                if (local) 'Authorization': 'Bearer ${auth.sessionToken}',
+              },
+            );
       setState(() => video = controller);
       await controller.initialize().timeout(const Duration(seconds: 25));
       if (!mounted || ticket != epoch) return;
@@ -332,6 +363,16 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
       if (mounted && ticket == epoch) save(room);
     } catch (error) {
       if (mounted && ticket == epoch) {
+        if (openingDrive) {
+          fallback = true;
+          setState(
+            () => load(
+              resume: revision == room.playback['revision'] ? resume : null,
+              retry: true,
+            ),
+          );
+          return;
+        }
         fail(
           video == null
               ? '片源解析失败'
@@ -662,8 +703,17 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
         if (Theme.of(context).platform == TargetPlatform.android &&
             (failed || c?.value.isInitialized == true))
           IconButton(
-            tooltip: nativeOutput ? '切回默认画面' : '黑屏？切换兼容显示',
-            icon: Icon(nativeOutput ? Icons.tv : Icons.tv_outlined, size: 21),
+            tooltip: driveSource
+                ? (systemEngine || fallback ? '切回网盘播放器' : '切换系统播放器')
+                : nativeOutput
+                ? '切回默认画面'
+                : '黑屏？切换兼容显示',
+            icon: Icon(
+              (driveSource ? systemEngine || fallback : nativeOutput)
+                  ? Icons.tv
+                  : Icons.tv_outlined,
+              size: 21,
+            ),
             onPressed: switchOutput,
           ),
         if (!wide && !live) speed,
@@ -709,13 +759,15 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
             : c != null && c.value.isInitialized
             ? AspectRatio(
                 aspectRatio: c.value.aspectRatio,
-                child: VideoPlayer(c),
+                child: c is DrivePlayer ? c.view() : VideoPlayer(c),
               )
             : Text(
                 auth.recovering.value
                     ? '正在重连'
                     : (p['fileId'] ?? '') == ''
                     ? '请从片库选择影片'
+                    : fallback
+                    ? '正在切换系统播放器'
                     : retried
                     ? '播放无响应，正在重试'
                     : c == null

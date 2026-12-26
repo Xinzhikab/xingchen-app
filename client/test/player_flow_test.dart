@@ -43,6 +43,7 @@ class _RoomService extends Fake implements AuthService {
   @override
   String cacheScope(Room expected) => 'scope';
   bool owner = true;
+  String? mode;
   final requests = <(String, Map<String, dynamic>)>[];
   @override
   bool canControl(Room r) => owner;
@@ -50,6 +51,7 @@ class _RoomService extends Fake implements AuthService {
   Uri get adminPage => Uri.https('fixture.invalid');
   @override
   Future<Map<String, dynamic>> streamFor(Room r) async => {
+    'mode': mode,
     'url': 'https://fixture.invalid/video.mp4',
   };
   @override
@@ -301,6 +303,42 @@ void main() {
     await t.pump(const Duration(seconds: 40));
     expect(find.text('正在缓冲'), findsNothing);
     expect(video.created, 1);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+  });
+  testWidgets('网盘内核不可用自动切换系统播放器且不循环', (t) async {
+    final old = VideoPlayerPlatform.instance,
+        video = _Video(),
+        auth = _RoomService()..mode = 'provider-direct';
+    var attempts = 0;
+    VideoPlayerPlatform.instance = video;
+    addTearDown(() => VideoPlayerPlatform.instance = old);
+    SharedPreferences.setMockInitialValues({});
+    await playFile(
+      auth.room.value!,
+      auth.room.value!.files.first,
+      service: auth,
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomVideo(
+            driveFactory: (uri) {
+              attempts++;
+              throw StateError('unavailable');
+            },
+            room: auth.room.value!,
+            back: () {},
+            service: auth,
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(video.playing, isTrue);
+    expect(attempts, 1);
+    expect(video.created, 1);
+    expect(find.byTooltip('切回网盘播放器'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
     await t.pumpAndSettle();
   });
