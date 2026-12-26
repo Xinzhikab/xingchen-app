@@ -116,128 +116,214 @@ class _WorkDetailsState extends State<WorkDetails> {
     final slot = slots is List && slots.contains('backdrop')
         ? 'backdrop'
         : 'poster';
+    final theme = Theme.of(context);
+    final backdrop = item.poster(true);
     return Scaffold(
-      appBar: AppBar(title: Text(series ? '剧集详情' : '电影详情')),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            if (item.work != null && slots is List && slots.contains(slot))
-              SizedBox(
-                height: 160,
-                child: Artwork(
-                  room: widget.room,
-                  work: item.work!,
-                  slot: slot,
-                  fallback: const Icon(Icons.movie_outlined),
-                ),
-              )
-            else if (poster != null)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: Image.network(
-                  poster,
-                  height: 156,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                ),
-              ),
-            Text(item.title, style: Theme.of(context).textTheme.headlineSmall),
-            Text(item.caption),
-            if (widget.correct != null)
-              TextButton(
-                onPressed: busy
-                    ? null
-                    : () {
-                        Navigator.pop(context);
-                        widget.correct!();
-                      },
-                child: const Text('纠正本机匹配'),
-              ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: busy || widget.favorite == null
-                    ? null
-                    : () {
-                        Navigator.pop(context);
-                        widget.favorite!();
-                      },
-                icon: const Icon(Icons.favorite_border),
-                label: Text(widget.label),
+      backgroundColor: const Color(0xff081225),
+      body: CustomScrollView(
+        slivers: [
+          SliverAppBar(
+            pinned: true,
+            expandedHeight: 300,
+            backgroundColor: const Color(0xff081225),
+            foregroundColor: Colors.white,
+            title: Text(series ? '剧集详情' : '电影详情'),
+            flexibleSpace: FlexibleSpaceBar(
+              background: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (item.work != null &&
+                      slots is List &&
+                      slots.contains(slot))
+                    Artwork(
+                      room: widget.room,
+                      work: item.work!,
+                      slot: slot,
+                      fallback: const SizedBox.shrink(),
+                    )
+                  else if (backdrop != null)
+                    Image.network(
+                      backdrop,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    ),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Color(0x22000000), Color(0xf2081225)],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 20,
+                    right: 20,
+                    bottom: 20,
+                    child: Text(
+                      item.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.headlineMedium?.copyWith(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-            if (item.meta['overview'] is String) Text(item.meta['overview']),
-            if (series) ...[
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final s in seasons)
-                    ChoiceChip(
-                      label: Text('第 $s 季'),
-                      selected: s == season(file),
-                      onSelected: busy
-                          ? null
-                          : (_) => setState(() {
-                              final list = files.where((f) => season(f) == s);
-                              file = preferred(
-                                list.where(
-                                  (f) => episode(f) == episode(list.first),
-                                ),
-                              );
-                            }),
+          ),
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+            sliver: SliverList.list(
+              children: [
+                if (item.work != null && slots is List && slots.contains(slot))
+                  SizedBox(
+                    height: 160,
+                    child: Artwork(
+                      room: widget.room,
+                      work: item.work!,
+                      slot: slot,
+                      fallback: const Icon(Icons.movie_outlined),
                     ),
-                ],
-              ),
-              Wrap(
-                spacing: 8,
-                children: [
-                  for (final e in episodes)
-                    ChoiceChip(
-                      label: Text('第 $e 集'),
-                      selected: e == episode(file),
-                      onSelected: busy
-                          ? null
-                          : (_) => setState(
-                              () => file = preferred(
-                                group.where((f) => episode(f) == e),
-                              ),
-                            ),
+                  )
+                else if (poster != null)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: Image.network(
+                      poster,
+                      height: 156,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
                     ),
-                ],
-              ),
-            ],
-            for (final (i, f) in versions.indexed)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                selected: file == f,
-                trailing: f["priority"] == 100 ? const Text("首选") : null,
-                leading: Icon(
-                  file == f
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_off,
+                  ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    _InfoChip(label: item.caption),
+                    _InfoChip(label: series ? '剧集' : '电影'),
+                  ],
                 ),
-                title: Text('版本 ${i + 1} · ${LibraryEntry.fileName(f)}'),
-                subtitle: f['versionTags'] == null
-                    ? null
-                    : Text(f['versionTags'].toString()),
-                onTap: busy ? null : () => setState(() => file = f),
-              ),
-            if (notice != null) Text(notice!),
-            if (auth.canControl(widget.room)) ...[
-              FilledButton(
-                onPressed: busy ? null : () => submit(false),
-                child: const Text('立即播放'),
-              ),
-              OutlinedButton(
-                onPressed: busy ? null : () => submit(true),
-                child: const Text('加入待播'),
-              ),
-            ] else
-              const Text('由房主选片，成员可在房间跟随播放'),
-          ],
-        ),
+                if (widget.correct != null)
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () {
+                            Navigator.pop(context);
+                            widget.correct!();
+                          },
+                    child: const Text('纠正本机匹配'),
+                  ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: busy || widget.favorite == null
+                        ? null
+                        : () {
+                            Navigator.pop(context);
+                            widget.favorite!();
+                          },
+                    icon: const Icon(Icons.favorite_border),
+                    label: Text(widget.label),
+                  ),
+                ),
+                if (item.meta['overview'] is String)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: Text(
+                      item.meta['overview'],
+                      style: const TextStyle(
+                        color: Color(0xffb7c5df),
+                        height: 1.5,
+                      ),
+                    ),
+                  ),
+                if (series) ...[
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final s in seasons)
+                        ChoiceChip(
+                          label: Text('第 $s 季'),
+                          selected: s == season(file),
+                          onSelected: busy
+                              ? null
+                              : (_) => setState(() {
+                                  final list = files.where(
+                                    (f) => season(f) == s,
+                                  );
+                                  file = preferred(
+                                    list.where(
+                                      (f) => episode(f) == episode(list.first),
+                                    ),
+                                  );
+                                }),
+                        ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      for (final e in episodes)
+                        ChoiceChip(
+                          label: Text('第 $e 集'),
+                          selected: e == episode(file),
+                          onSelected: busy
+                              ? null
+                              : (_) => setState(
+                                  () => file = preferred(
+                                    group.where((f) => episode(f) == e),
+                                  ),
+                                ),
+                        ),
+                    ],
+                  ),
+                ],
+                for (final (i, f) in versions.indexed)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    selected: file == f,
+                    trailing: f["priority"] == 100 ? const Text("首选") : null,
+                    leading: Icon(
+                      file == f
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                    ),
+                    title: Text('版本 ${i + 1} · ${LibraryEntry.fileName(f)}'),
+                    subtitle: f['versionTags'] == null
+                        ? null
+                        : Text(f['versionTags'].toString()),
+                    onTap: busy ? null : () => setState(() => file = f),
+                  ),
+                if (notice != null) Text(notice!),
+                if (auth.canControl(widget.room)) ...[
+                  FilledButton(
+                    onPressed: busy ? null : () => submit(false),
+                    child: const Text('立即播放'),
+                  ),
+                  OutlinedButton(
+                    onPressed: busy ? null : () => submit(true),
+                    child: const Text('加入待播'),
+                  ),
+                ] else
+                  const Text('由房主选片，成员可在房间跟随播放'),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
+}
+
+class _InfoChip extends StatelessWidget {
+  const _InfoChip({required this.label});
+  final String label;
+  @override
+  Widget build(BuildContext context) => Chip(
+    label: Text(label),
+    backgroundColor: const Color(0xff162a4e),
+    labelStyle: const TextStyle(color: Color(0xffc7d7f5)),
+  );
 }
