@@ -1,5 +1,12 @@
-# Kazumi 详情运行接入（进行中）
-负责人 Codex。Neon 发现旧页面叠加，本阶段目标为删除 client 旧详情及占位页签，保留播放和选集。示例房间、新页面及发布不在范围内。交付和验收证据为 cfc3947 删除 details.dart 和 WorkSummary，片库点击打开 PlaybackSheet。静态检查通过，104 项通过、3 项跳过，追加底表断言后收藏测试 2 项通过。暂无法查看详情资料，未真机验证。下一步接入 Kazumi InfoPage 并独立验收。
+# Kazumi 详情运行接入（待真机验收）
+
+- 负责人 Codex。Neon 对旧版的审查发现详情叠加、页签缺少内容。目标是让真实片库只走 Kazumi 详情入口，点开始观看再选集换源。
+- 范围为 client 真实片库、收藏和观看历史入口。示例房间、服务端和 Bangumi 账号同步不在范围内。
+- cfc3947 移除 WorkDetails。82f7ddc 将 SourceTab.openEntry 接入移动端适配的 InfoPage、BangumiInfoCardV 和 InfoTabView，保留原版模糊背景和五页切换，使用星辰播放底表。移除 lib 下与 third_party/kazumi 逐字节一致的未使用副本，原始源码和许可保留。运行代码已纳入分析。
+- 验收证据为 client 下 flutter analyze --no-pub 通过，flutter test --no-pub -r expanded 106 通过、3 跳过。覆盖入口、单标题和评分、五页数据、320 宽双倍字号折叠、收藏及观看换源。折叠收藏按钮消失已修复。
+- 本地验收包 ~/Downloads/xingchen-v1.0.47-rc.1.apk。执行 flutter build apk --release --no-pub --build-name=1.0.47-rc.1 --build-number=55，aapt 核对 top.syncwe.xingchen、55、INTERNET 和三 ABI，apksigner 验签与 1.0.46 一致，cmp 校验副本通过。SHA-256 为 d11efd39c6f427fc48405de15654d74794fa8e74c59fa81a3cad458be2dc51c2。
+- 风险为吐槽和关联依赖实际输入，现有豆瓣资料通常没有这两项。测试截图字体缺失，不能判定真机视觉一致。ADB 未连接设备，待验证实体机、真实网络登录及房间联播，再上传并校验。线上仍为 v1.0.46。
+
 # Kazumi 详情运行接入（v1.0.45 已发布，外部验收待设备）
 
 - Kazumi 原始 GPLv3 详情模块已复制到 `client/lib/kazumi/`。`WorkDetails` 运行页面已接入 Kazumi 风格资料卡，显示海报、标题、放送时间、评分、收藏和类型标签。
