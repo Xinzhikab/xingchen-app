@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -39,6 +40,7 @@ List<String> playbackSources(
 }) => <String>{
   ...artworkSources(entry, file, 'backdrop', cache: cache, scope: scope),
   ?LibraryEntry.artworkUrl(file['thumbnail'], true),
+  ?LibraryEntry.artworkUrl(entry.meta['thumbnail'], true),
   ...artworkSources(entry, file, 'poster', cache: cache, scope: scope),
 }.toList();
 
@@ -108,6 +110,21 @@ class Artwork extends StatelessWidget {
     final sources = playback
         ? playbackSources(entry, selected, cache: pool, scope: scope)
         : artworkSources(entry, selected, slot, cache: pool, scope: scope);
+    if (slot == 'poster') {
+      // Keep the portrait first. Some works only provide a backdrop or still.
+      final alternatives = <String>{
+        ...artworkSources(
+          entry,
+          selected,
+          'backdrop',
+          cache: pool,
+          scope: scope,
+        ),
+        ?LibraryEntry.artworkUrl(selected['thumbnail'], true),
+        ?LibraryEntry.artworkUrl(entry.meta['thumbnail'], true),
+      }..removeAll(sources);
+      sources.addAll(alternatives);
+    }
     final requests = [
       for (final source in sources)
         ArtworkRequest(room, scope, entry.work, source),
@@ -131,6 +148,9 @@ class Artwork extends StatelessWidget {
     return _ImageView(
       key: ValueKey(identity),
       coverId: playback ? identity : null,
+      advertised: entry.meta['artwork'] is List
+          ? (entry.meta['artwork'] as List).whereType<String>().toSet()
+          : const {},
       requests: requests,
       cache: pool,
       shade: shade,
@@ -144,12 +164,14 @@ class _ImageView extends StatefulWidget {
     super.key,
     required this.requests,
     required this.coverId,
+    required this.advertised,
     required this.cache,
     required this.shade,
     required this.fallback,
   });
   final List<ArtworkRequest> requests;
   final String? coverId;
+  final Set<String> advertised;
   final ArtworkCache cache;
   final bool shade;
   final Widget fallback;
@@ -163,10 +185,38 @@ class _ImageViewState extends State<_ImageView> {
   ArtworkData? image;
   ArtworkRequest? chosen;
   bool loading = false;
+  bool retryRequested = false;
+  bool retried = false;
+  Timer? retry;
+  final recovery = AuthService.instance.recovering;
+
+  void _connectionChanged() {
+    if (!recovery.value && image == null) _restart();
+  }
+
+  void _restart() {
+    retry?.cancel();
+    if (image != null || recovery.value) return;
+    if (loading) {
+      retryRequested = true;
+      return;
+    }
+    attempted.clear();
+    retried = true;
+    _load();
+  }
+
+  @override
+  void dispose() {
+    retry?.cancel();
+    recovery.removeListener(_connectionChanged);
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
+    recovery.addListener(_connectionChanged);
     final id = widget.coverId;
     final last = id == null ? null : widget.cache.cover(id);
     final request =
@@ -185,7 +235,16 @@ class _ImageViewState extends State<_ImageView> {
   @override
   void didUpdateWidget(_ImageView old) {
     super.didUpdateWidget(old);
-    _load();
+    if (image != null) return;
+    final previous = old.requests.first.room;
+    final current = widget.requests.first.room;
+    final supplied = widget.advertised.difference(old.advertised);
+    if (current.data['generation'] != previous.data['generation'] ||
+        widget.requests.any((r) => supplied.contains(r.source))) {
+      _restart();
+    } else {
+      _load();
+    }
   }
 
   ArtworkRequest? get _next => widget.requests
@@ -193,8 +252,7 @@ class _ImageViewState extends State<_ImageView> {
         (r) =>
             r.allowed &&
             !attempted.contains(r.key) &&
-            (widget.requests.length == 1 ||
-                !widget.cache.recentlyFailed(r.key)),
+            (retried || !widget.cache.recentlyFailed(r.key)),
       )
       .firstOrNull;
 
@@ -210,6 +268,7 @@ class _ImageViewState extends State<_ImageView> {
           final data = await widget.cache.load(request);
           if (!mounted) return;
           if (data == null || !request.allowed) continue;
+          retry?.cancel();
           final id = widget.coverId;
           if (id != null) widget.cache.rememberCover(id, request.key);
           setState(() {
@@ -218,11 +277,19 @@ class _ImageViewState extends State<_ImageView> {
           });
           return;
         } catch (_) {
-          /* Only try the next source after this one failed. */
+          // Exhaust alternatives before scheduling a single retry.
         }
       }
     } finally {
       loading = false;
+      if (mounted && image == null && !recovery.value) {
+        if (retryRequested) {
+          retryRequested = false;
+          _restart();
+        } else if (!retried && widget.requests.any((r) => r.allowed)) {
+          retry ??= Timer(const Duration(seconds: 2), _restart);
+        }
+      }
     }
   }
 

@@ -163,16 +163,22 @@ class ArtworkCache {
     if (!request.allowed) return null;
     final manager = DefaultCacheManager();
     final key = request.key;
-    final cached = await manager.getFileFromCache(key);
     final now = DateTime.now();
-    if (cached != null && cached.validTill.isAfter(now)) {
-      try {
-        final bytes = await cached.file.readAsBytes();
-        if (bytes.isNotEmpty) return (bytes: bytes, expires: cached.validTill);
-      } catch (_) {
-        /* Missing cache file. */
+    try {
+      final cached = await manager.getFileFromCache(key);
+      if (cached != null && cached.validTill.isAfter(now)) {
+        try {
+          final bytes = await cached.file.readAsBytes();
+          if (bytes.isNotEmpty) {
+            return (bytes: bytes, expires: cached.validTill);
+          }
+        } catch (_) {
+          /* Missing cache file. */
+        }
+        await manager.removeFile(key);
       }
-      await manager.removeFile(key);
+    } catch (_) {
+      // A disk read failure must not block a fresh room image request.
     }
     if (request.public) {
       final fresh = await manager.downloadFile(request.source);

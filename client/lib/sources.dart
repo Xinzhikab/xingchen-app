@@ -1069,7 +1069,10 @@ class _SourceTabState extends State<SourceTab> {
               room: widget.room!,
               entry: f,
               slot: 'poster',
-              fallback: fallback,
+              fallback: Stack(
+                fit: StackFit.expand,
+                children: [fallback, _posterTitle(f)],
+              ),
             ),
           const DecoratedBox(
             decoration: BoxDecoration(
@@ -1162,6 +1165,27 @@ class _SourceTabState extends State<SourceTab> {
     ),
     child: Text(text, style: const TextStyle(fontSize: 11)),
   );
+  Widget _posterTitle(LibraryEntry f) => Positioned(
+    left: 5,
+    right: 5,
+    bottom: 12,
+    child: FittedBox(
+      fit: BoxFit.scaleDown,
+      child: ExcludeSemantics(
+        child: RichText(
+          text: TextSpan(
+            text: f.title,
+            style: DefaultTextStyle.of(context).style.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.bold,
+              fontSize: 18,
+              letterSpacing: 1,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
   Widget posters(List<LibraryEntry> films) => LayoutBuilder(
     builder: (c, size) {
       final cols = (size.maxWidth / 112).round().clamp(2, 6);
@@ -1190,30 +1214,7 @@ class _SourceTabState extends State<SourceTab> {
                                 top: 6,
                                 child: pill(f.badge),
                               ),
-                            if (demo || f.poster(false) == null)
-                              Positioned(
-                                left: 5,
-                                right: 5,
-                                bottom: 12,
-                                child: FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: ExcludeSemantics(
-                                    child: RichText(
-                                      text: TextSpan(
-                                        text: f.title,
-                                        style: DefaultTextStyle.of(context)
-                                            .style
-                                            .copyWith(
-                                              color: Colors.white,
-                                              fontWeight: FontWeight.bold,
-                                              fontSize: 18,
-                                              letterSpacing: 1,
-                                            ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
+                            if (demo) _posterTitle(f),
                           ],
                         ),
                       ),

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/artwork.dart';
 import 'package:xingchen/artwork_cache.dart';
 import 'package:xingchen/library_entry.dart';
@@ -234,5 +235,107 @@ void main() {
     final small = ArtworkCache(maxBytes: 1, read: (_) async => pixel());
     expect(await small.load(request('poster')), isNotNull);
     expect(small.peek(request('poster').key), isNull);
+  });
+
+  testWidgets('海报和继续看同时失败后自动恢复并合并重试', (t) async {
+    var calls = 0;
+    final cache = ArtworkCache(
+      read: (_) async {
+        if (++calls == 1) throw StateError('offline');
+        return pixel();
+      },
+    );
+    final item = entry('1', poster: '/show.jpg');
+    await t.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            for (final slot in ['poster', 'playback'])
+              Artwork(
+                room: room,
+                entry: item,
+                slot: slot,
+                cache: cache,
+                fallback: const Text('等待'),
+              ),
+          ],
+        ),
+      ),
+    );
+    await t.pump();
+    expect(calls, 1);
+    expect(find.text('等待'), findsNWidgets(2));
+    await t.pump(const Duration(seconds: 2));
+    await t.pump();
+    expect(calls, 2);
+    expect(find.byType(Image), findsNWidgets(2));
+  });
+  testWidgets('网络恢复时不等失败缓存过期，已出图的卡片不重载', (t) async {
+    final recovery = AuthService.instance.recovering;
+    addTearDown(() => recovery.value = false);
+    recovery.value = true;
+    var calls = 0;
+    final cache = ArtworkCache(
+      read: (_) async {
+        calls++;
+        return recovery.value ? null : pixel();
+      },
+    );
+    await t.pumpWidget(view(cache, entry('1', poster: '/a.jpg'), 'poster'));
+    await t.pump();
+    expect(calls, 1);
+    recovery.value = false;
+    await t.pump();
+    await t.pump();
+    expect(find.byType(Image), findsOneWidget);
+    expect(calls, 2);
+    recovery.value = true;
+    recovery.value = false;
+    await t.pump(const Duration(seconds: 3));
+    expect(calls, 2);
+  });
+  testWidgets('确实缺图只补试一次，切走后取消等待', (t) async {
+    var calls = 0;
+    final cache = ArtworkCache(
+      read: (_) async {
+        calls++;
+        return null;
+      },
+    );
+    await t.pumpWidget(view(cache, entry('1', poster: '/a.jpg'), 'poster'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 2));
+    await t.pump(const Duration(minutes: 1));
+    expect(calls, 2);
+    await t.pumpWidget(view(cache, entry('2', poster: '/b.jpg'), 'poster'));
+    await t.pump();
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 5));
+    expect(calls, 3);
+  });
+  testWidgets('只有横图时竖卡复用横图，主海报成功时不多请求', (t) async {
+    final calls = <String>[];
+    final cache = ArtworkCache(
+      read: (r) async {
+        calls.add(r.source);
+        return pixel();
+      },
+    );
+    await t.pumpWidget(
+      view(cache, entry('1', backdrop: '/wide.jpg'), 'poster'),
+    );
+    await t.pump();
+    expect(find.byType(Image), findsOneWidget);
+    expect(calls.single, endsWith('wide.jpg'));
+    await t.pumpWidget(
+      view(
+        cache,
+        entry('2', poster: '/p.jpg', backdrop: '/other.jpg'),
+        'poster',
+      ),
+    );
+    await t.pump();
+    expect(calls, hasLength(2));
+    expect(calls.last, endsWith('p.jpg'));
   });
 }
