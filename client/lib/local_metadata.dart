@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart';
 import 'cupo_matching.dart';
 import 'douban.dart';
 import 'library_entry.dart';
+import 'artwork_log.dart';
+import 'auth_service.dart';
 
 class LocalMetadata {
   LocalMetadata({
@@ -154,6 +156,9 @@ class LocalMetadata {
     final old = await _read(scope, e);
     if (!current()) return null;
     final fallback = _data(old);
+    if (fallback != null && !force) {
+      ArtworkLog.instance.add('本地影视资料命中 · ${e.work}');
+    }
     if (!force && !automatic) return fallback;
     if (!force &&
         old != null &&
@@ -185,6 +190,12 @@ class LocalMetadata {
         id: e.meta['doubanId'] as String?,
       );
       if (!current()) return null;
+      ArtworkLog.instance.add(
+        fresh == null ? '影视资料无匹配 · ${e.work}' : '影视资料更新完成 · ${e.work}',
+        level: fresh == null
+            ? NetworkLogLevel.warning
+            : NetworkLogLevel.success,
+      );
       final now = clock();
       final data = fresh == null
           ? fallback

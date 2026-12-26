@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 
 import 'artwork_cache.dart';
+import 'artwork_log.dart';
 import 'auth_service.dart';
 import 'library_entry.dart';
 import 'room.dart';
@@ -248,7 +249,10 @@ class _ImageViewState extends State<_ImageView> {
     // Keep the bytes only when the current room still authorizes the same key.
     if (image != null) {
       final previousChoice = chosen;
-      if (previousChoice?.public == true) return;
+      // Playback cards keep their selected public frame stable while room
+      // metadata arrives. Library and detail artwork must replace an old
+      // public poster when local matching supplies a new URL.
+      if (widget.coverId != null && previousChoice?.public == true) return;
       chosen = widget.requests
           .where((r) => r.key == previousChoice?.key && r.allowed)
           .firstOrNull;
@@ -301,6 +305,10 @@ class _ImageViewState extends State<_ImageView> {
             image = data;
             chosen = request;
           });
+          ArtworkLog.instance.add(
+            '海报显示成功 · ${ArtworkLog.source(request.source)}',
+            level: NetworkLogLevel.success,
+          );
           return;
         } catch (_) {
           // Exhaust alternatives before scheduling a single retry.
@@ -322,6 +330,10 @@ class _ImageViewState extends State<_ImageView> {
   Future<void> _repair(ArtworkRequest request, ArtworkData failed) async {
     if (!mounted || !identical(image?.bytes, failed.bytes)) return;
     setState(() => image = null);
+    ArtworkLog.instance.add(
+      '海报解码失败，清除坏缓存 · ${ArtworkLog.source(request.source)}',
+      level: NetworkLogLevel.warning,
+    );
     await widget.cache.discard(request.key, failed);
     if (!mounted) return;
     if (repaired.add(request.key)) {

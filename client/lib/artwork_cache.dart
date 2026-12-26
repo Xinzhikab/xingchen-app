@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'auth_service.dart';
 import 'room.dart';
 import 'douban.dart';
+import 'artwork_log.dart';
 
 /// Public TMDB and Douban files keep their URL keys. Room artwork is scoped to the
 /// authenticated server, account, room and owner, independently of episode.
@@ -115,7 +116,13 @@ class ArtworkCache {
     if (!request.allowed) return Future.value();
     final key = request.key;
     final hit = peek(key);
-    if (hit != null) return Future.value(hit);
+    if (hit != null) {
+      ArtworkLog.instance.add(
+        '海报命中内存缓存 · ${ArtworkLog.source(request.source)}',
+      );
+      return Future.value(hit);
+    }
+    ArtworkLog.instance.add('海报开始请求 · ${ArtworkLog.source(request.source)}');
     final pendingKey = (
       key,
       request.public ? null : request.room.data['generation'],
@@ -136,14 +143,26 @@ class ArtworkCache {
     try {
       data = await read(request);
     } catch (_) {
+      ArtworkLog.instance.add(
+        '海报请求失败 · ${ArtworkLog.source(request.source)}',
+        level: NetworkLogLevel.warning,
+      );
       if (request.allowed) _miss(request.key);
       rethrow;
     }
     if (!request.allowed) return null;
     if (data == null || data.bytes.isEmpty) {
+      ArtworkLog.instance.add(
+        '海报返回空内容 · ${ArtworkLog.source(request.source)}',
+        level: NetworkLogLevel.warning,
+      );
       _miss(request.key);
       return null;
     }
+    ArtworkLog.instance.add(
+      '海报加载成功 · ${ArtworkLog.source(request.source)} · ${data.bytes.length}B',
+      level: NetworkLogLevel.success,
+    );
     _misses.remove(request.key);
     if (data.bytes.length <= maxBytes) {
       _recent[request.key] = data;
@@ -189,7 +208,8 @@ class ArtworkCache {
           final bytes = await cached.file.readAsBytes();
           if (bytes.isNotEmpty) {
             if (cached.validTill.isAfter(now)) {
-              return (bytes: bytes, expires: cached.validTill); }
+              return (bytes: bytes, expires: cached.validTill);
+            }
             stale = (
               bytes: bytes,
               expires: now.add(const Duration(minutes: 10)),

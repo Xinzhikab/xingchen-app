@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import 'auth_service.dart';
 import 'video_log.dart';
+import 'artwork_log.dart';
 
 class DiagnosticsOverlay extends StatefulWidget {
   const DiagnosticsOverlay({super.key});
@@ -11,10 +12,12 @@ class DiagnosticsOverlay extends StatefulWidget {
 }
 
 class _DiagnosticsState extends State<DiagnosticsOverlay> {
-  bool expanded = false, video = false, copied = false;
+  bool expanded = false, copied = false;
+  int tabIndex = 0;
   Offset? anchor;
   final network = NetworkLogController.instance;
   final playback = VideoLog.instance;
+  final artwork = ArtworkLog.instance;
   String line(NetworkLogEntry entry) => entry.time.toString().substring(11, 19);
   Color color(NetworkLogLevel level) => switch (level) {
     NetworkLogLevel.success => const Color(0xff70e4ac),
@@ -42,7 +45,12 @@ class _DiagnosticsState extends State<DiagnosticsOverlay> {
                 return const SizedBox.shrink();
               }
               return ListenableBuilder(
-                listenable: Listenable.merge([network, playback, recovering]),
+                listenable: Listenable.merge([
+                  network,
+                  playback,
+                  artwork,
+                  recovering,
+                ]),
                 builder: (_, _) {
                   final logs = network.entries;
                   final error = logs.any(
@@ -64,7 +72,11 @@ class _DiagnosticsState extends State<DiagnosticsOverlay> {
                               ? NetworkLogLevel.error
                               : NetworkLogLevel.warning,
                         );
-                  final entries = video ? playback.entries : logs;
+                  final entries = tabIndex == 1
+                      ? playback.entries
+                      : tabIndex == 2
+                      ? artwork.entries
+                      : logs;
                   final open =
                       expanded && size.height >= 120 && size.width >= 235;
                   final width = open
@@ -95,7 +107,7 @@ class _DiagnosticsState extends State<DiagnosticsOverlay> {
                           clipBehavior: Clip.antiAlias,
                           borderRadius: BorderRadius.circular(open ? 16 : 22),
                           child: open
-                              ? panel(entries, status, dot, move)
+                              ? panel(entries, status, dot, move, artwork)
                               : chip(logs, status, dot, move),
                         ),
                       ),
@@ -154,19 +166,20 @@ class _DiagnosticsState extends State<DiagnosticsOverlay> {
     String status,
     Color dot,
     GestureDragUpdateCallback move,
+    ArtworkLog artwork,
   ) {
-    Widget tab(String title, bool isVideo) => Expanded(
+    Widget tab(String title, int index) => Expanded(
       child: TextButton(
         onPressed: () => setState(() {
-          video = isVideo;
+          tabIndex = index;
           copied = false;
         }),
         style: TextButton.styleFrom(
           padding: EdgeInsets.zero,
-          foregroundColor: video == isVideo
+          foregroundColor: tabIndex == index
               ? Colors.white
               : const Color(0xffafbed8),
-          backgroundColor: video == isVideo ? const Color(0xff374e78) : null,
+          backgroundColor: tabIndex == index ? const Color(0xff374e78) : null,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(10),
           ),
@@ -201,7 +214,7 @@ class _DiagnosticsState extends State<DiagnosticsOverlay> {
                   style: const TextStyle(color: Colors.white, fontSize: 12),
                 ),
               ),
-              if (video)
+              if (tabIndex != 0)
                 action(
                   copied ? '已复制' : '复制视频日志',
                   copied ? Icons.check : Icons.copy_rounded,
@@ -220,8 +233,10 @@ class _DiagnosticsState extends State<DiagnosticsOverlay> {
                   },
                 ),
               action('清空日志', Icons.delete_outline, () {
-                if (video) {
+                if (tabIndex == 1) {
                   playback.clear();
+                } else if (tabIndex == 2) {
+                  artwork.clear();
                 } else {
                   network.clear();
                 }
@@ -237,18 +252,22 @@ class _DiagnosticsState extends State<DiagnosticsOverlay> {
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10),
-          child: Row(children: [tab('网络日志', false), tab('视频加载', true)]),
+          child: Row(children: [tab('网络日志', 0), tab('视频加载', 1), tab('海报', 2)]),
         ),
         Expanded(
           child: entries.isEmpty
               ? Center(
                   child: Text(
-                    video ? '播放视频后显示加载过程' : '暂无网络日志',
+                    tabIndex == 1
+                        ? '播放视频后显示加载过程'
+                        : tabIndex == 2
+                        ? '打开片库或详情页后显示海报过程'
+                        : '暂无网络日志',
                     style: const TextStyle(color: Colors.white70, fontSize: 12),
                   ),
                 )
               : ListView.builder(
-                  key: ValueKey(video),
+                  key: ValueKey(tabIndex),
                   primary: false,
                   padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
                   itemCount: entries.length,
