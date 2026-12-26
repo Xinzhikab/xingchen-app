@@ -33,7 +33,7 @@
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.45+53`（已发布）
+- 版本：`1.0.46+54`（已发布）
 - 软件门禁已完成。签名材料、实体设备、网络登录和房间联播属于外部验收
 - 当前开发分支：`feature/source-picker`
 - 最新 GitHub Release：[星辰客户端 v1.0.45](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.45)
@@ -51,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] [v1.0.46 客户端正式包](docs/releases/v1.0.46-20261226.md) 已构建、上传并回下载校验。
 - [x] [v1.0.45 Kazumi 详情重复布局修复](docs/releases/v1.0.45-20261226.md) 已发布并校验下载。
 - [x] [v1.0.44 Kazumi 详情运行接入](docs/releases/v1.0.44-20261226.md) 已发布并校验下载。
 - [x] [v1.0.43 Kazumi GPLv3 详情页](docs/releases/v1.0.43-20261226.md) 已发布并校验下载。
