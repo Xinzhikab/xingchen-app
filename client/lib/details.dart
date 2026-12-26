@@ -154,6 +154,7 @@ class _WorkDetailsState extends State<WorkDetails> {
         '★ ${rating.toStringAsFixed(1)}',
       item.caption,
     ].join('   ·   ');
+    final posterUrl = item.poster(false);
     final introduction = LayoutBuilder(
       builder: (context, constraints) {
         final titleStyle = theme.textTheme.headlineMedium!.copyWith(
@@ -178,12 +179,6 @@ class _WorkDetailsState extends State<WorkDetails> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              item.title,
-              maxLines: expanded ? null : 2,
-              overflow: expanded ? null : TextOverflow.ellipsis,
-              style: titleStyle,
-            ),
             if (summary.isNotEmpty) ...[
               const SizedBox(height: 8),
               Text(
@@ -338,6 +333,43 @@ class _WorkDetailsState extends State<WorkDetails> {
                                       }),
                               ),
                           ],
+                        ),
+                        Align(
+                          alignment: Alignment.bottomCenter,
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(inset, 0, inset, 18),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                if (posterUrl != null)
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: Image.network(
+                                      posterUrl,
+                                      width: 94,
+                                      height: 138,
+                                      fit: BoxFit.cover,
+                                      errorBuilder: (_, _, _) =>
+                                          const SizedBox.shrink(),
+                                    ),
+                                  ),
+                                if (posterUrl != null)
+                                  const SizedBox(width: 14),
+                                Expanded(
+                                  child: Text(
+                                    item.title,
+                                    maxLines: 3,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: theme.textTheme.headlineSmall
+                                        ?.copyWith(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
                         Wrap(
                           spacing: 8,
