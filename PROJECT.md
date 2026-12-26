@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[后台恢复图片 · 待真机验收](docs/handoff/current.md)
+[本机收藏 · 待真机验收](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -24,6 +24,7 @@
 - 决策记录索引：[docs/decisions/README.md](docs/decisions/README.md)
 
 ## 当前任务进展
+- 本机收藏 c5c1eac 已提交，按服务器、账号、房间和房主隔离，尚未打包。
 - v1.0.31 已发布，包含回前台图片原位重试修复，待真机验证。
 - v1.0.30 已发布，包含文件夹导入与自动匹配、标题栏精简、缺图恢复和片库年份分类稳定性修复。真机和授权网盘待验。
 
@@ -48,6 +49,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] 片库和详情页共用本机收藏，保留本机旧记录，取消服务器收藏读写。
 - [x] v1.0.31 从 2056985 发布，后台恢复补图，GitHub 回下载与本地 APK 逐字节一致。
 - [x] v1.0.30 从 b1d1b79 发布，GitHub 回下载与本地 APK 逐字节一致。
 - [x] 绑定网盘按作品编号和季集合并版本，普通挂载按视频文件及季集识别导入。
