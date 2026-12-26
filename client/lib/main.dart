@@ -118,6 +118,7 @@ class MainPage extends StatefulWidget {
 }
 
 class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
+  final libraryCache = LibraryMetadataCache();
   final preview = sourcePreviewBuild ? PreviewRooms() : null;
   String? activity;
   int index = 0;
@@ -147,7 +148,10 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     if (_roomSignature(_room) == _roomSignature(next)) return;
     setState(() {
       _room = next;
-      if (_room == null) _inRoom = false;
+      if (_room == null) {
+        _inRoom = false;
+        libraryCache.clear();
+      }
     });
   }
 
@@ -155,6 +159,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     if (value == null) return '';
     return jsonEncode([
       value.id,
+      value.data['ownerUsername'],
+      value.data['capabilities']?['libraryActivity'],
       value.data['generation'],
       value.playback,
       value.files.map((file) => file['id']).toList(),
@@ -170,6 +176,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       });
     } else {
       setState(() {
+        libraryCache.clear();
         _authenticated = false;
         _inRoom = false;
         _room = null;
@@ -316,6 +323,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                   ))
           : index == 1 || index == 2
           ? SourceTab(
+              libraryCache: libraryCache,
               activity: activity,
               library: index == 1,
               preview: preview,

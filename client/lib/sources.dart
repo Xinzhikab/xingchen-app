@@ -92,8 +92,33 @@ Future<void> showLive(
   ]);
 }
 
+/// Preserve the last rendered catalog across tabs, scoped to one membership.
+class LibraryMetadataCache {
+  String? _scope;
+  final metadata = <String, Map>{};
+  final corrections = <String, Map>{};
+  final resolved = <String>{};
+
+  void clear() {
+    _scope = null;
+    metadata.clear();
+    corrections.clear();
+    resolved.clear();
+  }
+
+  void bind(String? scope, Set<String> works) {
+    if (scope == null || scope != _scope) clear();
+    _scope = scope;
+    metadata.removeWhere((id, _) => !works.contains(id));
+    corrections.removeWhere((id, _) => !works.contains(id));
+    resolved.retainAll(works);
+  }
+}
+
 class SourceTab extends StatefulWidget {
   SourceTab({
+    this.libraryCache,
+    this.service,
     this.openPlayer,
     this.activity,
     required this.library,
@@ -105,11 +130,15 @@ class SourceTab extends StatefulWidget {
   }) : super(
          key: ValueKey((
            activity,
-           AuthService.instance.accountScope,
+           (service ?? AuthService.instance).accountScope,
+           room?.data['ownerUsername'],
+           room?.data['capabilities']?['libraryActivity'],
            library,
            room?.id,
          )),
        );
+  final LibraryMetadataCache? libraryCache;
+  final AuthService? service;
   final VoidCallback? openPlayer;
   final String? activity;
   final bool library;
@@ -135,7 +164,7 @@ class _SourceTabState extends State<SourceTab> {
   List<Map> results = [];
   Timer? debounce;
   int request = 0;
-  final auth = AuthService.instance;
+  late final auth = widget.service ?? AuthService.instance;
   bool get demo => sourcePreviewBuild && widget.room == null;
   bool get network => demo
       ? owner && room.rules.isNotEmpty
@@ -147,8 +176,22 @@ class _SourceTabState extends State<SourceTab> {
     {'title': '葬送的芙莉莲', 'year': '2023'},
     {'title': '夏目友人帐', 'year': '2008'},
   ];
-  final corrections = <String, Map>{};
-  final metadata = <String, Map>{};
+  late final catalog = widget.libraryCache ?? LibraryMetadataCache();
+  Map<String, Map> get corrections => catalog.corrections;
+  Map<String, Map> get metadata => catalog.metadata;
+  bool loadingMetadata = false;
+  int libraryRead = 0;
+
+  bool awaitingDetails(LibraryEntry item) =>
+      loadingMetadata &&
+      item.work != null &&
+      item.meta.isEmpty &&
+      !catalog.resolved.contains(item.work);
+
+  // Keep the line height without presenting a guessed category as final.
+  String caption(LibraryEntry item) =>
+      awaitingDetails(item) ? ' ' : item.caption;
+
   final saved = <String>{};
   List<Map> history = [];
   bool favoritesReady = false;
@@ -171,18 +214,48 @@ class _SourceTabState extends State<SourceTab> {
     }
   }
 
+  @override
+  void didUpdateWidget(SourceTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.library || widget.room == null) return;
+    if (widget.room!.data['generation'] != oldWidget.room?.data['generation'] ||
+        widget.room!.files.any(
+          (file) => file['work'] is String && !_works.contains(file['work']),
+        )) {
+      readLibrary();
+    }
+  }
+
+  Set<String> _works = {};
   Future<void> readLibrary() async {
+    if (!mounted) return;
     final current = widget.room!;
+    final scope = auth.cacheScope(current);
+    final works = current.files
+        .map((f) => f['work'])
+        .whereType<String>()
+        .toSet();
+    _works = works;
+    final readId = ++libraryRead;
+    bool valid() =>
+        mounted && libraryRead == readId && auth.cacheScope(current) == scope;
+    catalog.bind(scope, works);
+    if (!hasCatalog) {
+      metadata.clear();
+      catalog.resolved.clear();
+    }
+    loadingMetadata = scope != null && works.isNotEmpty && hasCatalog;
     final key = localKey;
     if (key != null) {
       try {
         final prefs = await SharedPreferences.getInstance();
-        if (!mounted) return;
-        for (final f in current.files) {
-          final w = f['work'];
-          if (w is String) {
-            final raw = prefs.getString('match.${auth.cacheScope(current)}.$w');
-            if (raw != null) corrections[w] = jsonDecode(raw);
+        if (!valid()) return;
+        for (final w in works) {
+          final raw = prefs.getString('match.$scope.$w');
+          if (raw == null) {
+            corrections.remove(w);
+          } else {
+            corrections[w] = jsonDecode(raw);
           }
         }
         setState(() => saved.addAll(prefs.getStringList(key) ?? []));
@@ -190,13 +263,10 @@ class _SourceTabState extends State<SourceTab> {
         /* Catalog access does not depend on local storage. */
       }
     }
-    if (!hasCatalog ||
-        !mounted ||
-        !_files(current).any((f) => f['work'] is String)) {
-      return;
-    }
+    if (!valid() || !loadingMetadata) return;
     Future<void> read(String op) async {
       final cursors = <String>{};
+      final seen = <String>{};
       String? after;
       try {
         do {
@@ -205,12 +275,16 @@ class _SourceTabState extends State<SourceTab> {
             if (op == 'history') 'scope': 'personal',
             'after': ?after,
           });
-          if (!mounted) return;
+          if (!valid()) return;
           final items = (result['items'] as List).whereType<Map>();
           setState(() {
             if (op == 'search') {
               for (final m in items) {
-                if (m['uid'] is String) metadata[m['uid']] = m;
+                final id = m['uid'];
+                if (id is String && works.contains(id)) {
+                  metadata[id] = m;
+                  seen.add(id);
+                }
               }
             } else if (op == 'favorites') {
               saved.addAll(items.map((m) => m['work']).whereType<String>());
@@ -220,9 +294,19 @@ class _SourceTabState extends State<SourceTab> {
           });
           after = result['next'] as String?;
         } while (op != 'history' && after != null && cursors.add(after));
-        if (op == 'favorites' && mounted) setState(() => favoritesReady = true);
+        if (op == 'search' && after == null && valid()) {
+          metadata.removeWhere((id, _) => !seen.contains(id));
+        }
+        if (op == 'favorites' && valid()) setState(() => favoritesReady = true);
       } catch (_) {
         // The room snapshot remains available when enrichment is offline.
+      } finally {
+        if (op == 'search' && valid()) {
+          setState(() {
+            loadingMetadata = false;
+            catalog.resolved.addAll(works);
+          });
+        }
       }
     }
 
@@ -1050,7 +1134,7 @@ class _SourceTabState extends State<SourceTab> {
                               : '电影 · 剩余 48 分钟')
                         : seconds > 0
                         ? '已观看 ${seconds ~/ 60} 分 ${seconds.toInt() % 60} 秒'
-                        : f.caption,
+                        : caption(f),
                   ),
                   const SizedBox(height: 10),
                   if (demo || duration > 0)
@@ -1100,7 +1184,12 @@ class _SourceTabState extends State<SourceTab> {
                         f,
                         Stack(
                           children: [
-                            Positioned(right: 6, top: 6, child: pill(f.badge)),
+                            if (f.files.length != 1 || !awaitingDetails(f))
+                              Positioned(
+                                right: 6,
+                                top: 6,
+                                child: pill(f.badge),
+                              ),
                             if (demo || f.poster(false) == null)
                               Positioned(
                                 left: 5,
@@ -1137,7 +1226,9 @@ class _SourceTabState extends State<SourceTab> {
                       style: const TextStyle(fontWeight: FontWeight.w600),
                     ),
                     Text(
-                      f.caption,
+                      caption(f),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(color: muted, fontSize: 12),
                     ),
                   ],
