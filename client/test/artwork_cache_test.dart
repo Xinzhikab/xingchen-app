@@ -1,0 +1,238 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:xingchen/artwork.dart';
+import 'package:xingchen/artwork_cache.dart';
+import 'package:xingchen/library_entry.dart';
+import 'package:xingchen/room.dart';
+
+final room = Room.parse({'id': 'A'})!;
+ArtworkData pixel() => (
+  bytes: base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  ),
+  expires: DateTime.now().add(const Duration(hours: 1)),
+);
+ArtworkRequest request(
+  String slot, {
+  String scope = 'account-A/room-A',
+  String work = 'show',
+}) => ArtworkRequest(room, scope, work, slot);
+LibraryEntry entry(
+  String id, {
+  String? poster,
+  String? backdrop,
+  String? thumb,
+}) => LibraryEntry(
+  [
+    {'id': id, 'work': 'show', 'thumbnail': ?thumb},
+  ],
+  {'poster': ?poster, 'backdrop': ?backdrop},
+);
+Widget view(ArtworkCache cache, LibraryEntry item, String slot) => MaterialApp(
+  home: Artwork(
+    room: room,
+    entry: item,
+    slot: slot,
+    cache: cache,
+    fallback: const Text('等待'),
+  ),
+);
+void main() {
+  test('同一作品跨集复用，演员、房间、账号与作品分开', () async {
+    var reads = 0;
+    final cache = ArtworkCache(
+      read: (_) async {
+        reads++;
+        return pixel();
+      },
+    );
+    for (final n in ['1', '2']) {
+      final item = entry(n);
+      final source = playbackSources(item, item.files.first).first;
+      await cache.load(request(source));
+    }
+    expect(reads, 1);
+    for (final r in [
+      request('poster'),
+      request('cast0'),
+      request('cast1'),
+      request('backdrop', scope: 'account-B/room-A'),
+      request('backdrop', scope: 'account-A/room-B'),
+      request('backdrop', work: 'other'),
+    ]) {
+      expect(cache.peek(r.key), isNull);
+      await cache.load(r);
+    }
+    expect(reads, 7);
+    expect(request('poster').allowed, isFalse);
+  });
+  test('首页缺元数据时使用同房间片库直链，缩略图按文件保留', () {
+    final cache = ArtworkCache();
+    final series = entry(
+      '1',
+      backdrop: '/wide.jpg',
+      poster: '/vertical.jpg',
+      thumb: '/one.jpg',
+    );
+    final home = entry('2', thumb: '/two.jpg');
+    List<String> sources(LibraryEntry e, String scope) =>
+        playbackSources(e, e.files.first, cache: cache, scope: scope);
+    final all = sources(series, 'A');
+    expect(all.first, endsWith('/w780/wide.jpg'));
+    final later = sources(home, 'A');
+    expect(later.first, all.first);
+    expect(later.join(), contains('/two.jpg'));
+    expect(later.join(), isNot(contains('/one.jpg')));
+    expect(sources(home, 'B').first, 'backdrop');
+    expect(
+      artworkSources(series, series.files.first, 'poster').first,
+      endsWith('/w342/vertical.jpg'),
+    );
+  });
+  test('并发只读一次，失败不占用队列，过期与容量淘汰', () async {
+    final wait = Completer<ArtworkData?>();
+    var reads = 0;
+    final cache = ArtworkCache(
+      maxEntries: 2,
+      read: (r) async {
+        reads++;
+        if (reads == 1) return wait.future;
+        if (r.source == 'bad') throw StateError('offline');
+        if (r.source == 'old') {
+          return (bytes: pixel().bytes, expires: DateTime(2000));
+        }
+        return pixel();
+      },
+    );
+    final a = request('poster');
+    final first = cache.load(a);
+    final second = cache.load(a);
+    expect(reads, 1);
+    wait.complete(pixel());
+    expect((await first)!.bytes, same((await second)!.bytes));
+    await cache.load(request('cast0'));
+    cache.peek(a.key);
+    await cache.load(request('cast1'));
+    expect(cache.peek(request('cast0').key), isNull);
+    expect(cache.peek(a.key), isNotNull);
+    await cache.load(request('old'));
+    expect(cache.peek(request('old').key), isNull);
+    for (var i = 0; i < 2; i++) {
+      await expectLater(cache.load(request('bad')), throwsStateError);
+    }
+    expect(reads, 6);
+  });
+  test('损坏缓存删除完才重读，旧失败不会清除新内容', () async {
+    final deleted = Completer<void>();
+    int reads = 0, removes = 0;
+    final cache = ArtworkCache(
+      read: (_) async {
+        reads++;
+        return pixel();
+      },
+      remove: (_) async {
+        removes++;
+        await deleted.future;
+      },
+    );
+    final r = request('poster');
+    final data = (await cache.load(r))!;
+    final clearing = cache.discard(r.key, data);
+    final load = cache.load(r);
+    expect(reads, 1);
+    deleted.complete();
+    await clearing;
+    final next = await load;
+    expect(reads, 2);
+    await cache.discard(r.key, data);
+    expect(removes, 1);
+    expect(cache.peek(r.key)!.bytes, same(next!.bytes));
+  });
+  testWidgets('片库转详情首帧直接显示，修正图片后丢弃旧响应', (t) async {
+    final delayed = Completer<ArtworkData?>();
+    var reads = 0;
+    final cache = ArtworkCache(
+      read: (r) async {
+        reads++;
+        if (r.source.endsWith('old.jpg')) return delayed.future;
+        return pixel();
+      },
+    );
+    final item = entry('1', poster: '/new.jpg');
+    await t.pumpWidget(view(cache, entry('1', poster: '/old.jpg'), 'poster'));
+    await t.pumpWidget(view(cache, item, 'poster'));
+    await t.pump();
+    expect(find.byType(Image), findsOneWidget);
+    delayed.complete(pixel());
+    await t.pump();
+    final first = t.widget<Image>(find.byType(Image)).image;
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(view(cache, item, 'poster'));
+    expect(find.text('等待'), findsNothing);
+    expect(t.widget<Image>(find.byType(Image)).image, first);
+    expect(reads, 2);
+  });
+  testWidgets('主图无结果才取缩略图，返回播放卡不再重复请求', (t) async {
+    final delayed = Completer<ArtworkData?>();
+    final requests = <String>[];
+    final cache = ArtworkCache(
+      read: (r) async {
+        requests.add(r.source);
+        if (r.source.endsWith('wide.jpg')) return delayed.future;
+        return pixel();
+      },
+    );
+    final item = entry(
+      '1',
+      backdrop: '/wide.jpg',
+      thumb: '/frame.jpg',
+      poster: '/poster.jpg',
+    );
+    await t.pumpWidget(view(cache, item, 'playback'));
+    expect(requests, hasLength(1));
+    delayed.complete(null);
+    await t.pump();
+    expect(requests, hasLength(2));
+    expect(requests.last, endsWith('frame.jpg'));
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(view(cache, item, 'playback'));
+    expect(find.byType(Image), findsOneWidget);
+    expect(requests, hasLength(2));
+  });
+  testWidgets('同一文件晚到的海报不替换缩略图，换集后独立选图', (t) async {
+    final calls = <String>[];
+    final cache = ArtworkCache(
+      read: (r) async {
+        calls.add(r.source);
+        return pixel();
+      },
+    );
+    final later = entry('1', backdrop: '/late.jpg', thumb: '/one.jpg');
+    await t.pumpWidget(view(cache, entry('1', thumb: '/one.jpg'), 'playback'));
+    await t.pump();
+    await t.pumpWidget(view(cache, later, 'playback'));
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(view(cache, later, 'playback'));
+    expect(calls, hasLength(1));
+    expect(calls.first, endsWith('/one.jpg'));
+    await t.pumpWidget(view(cache, entry('2', thumb: '/two.jpg'), 'playback'));
+    await t.pump();
+    expect(calls.last, endsWith('/two.jpg'));
+  });
+  test('内存预算限制且过大图片不常驻', () async {
+    final cache = ArtworkCache(
+      maxBytes: pixel().bytes.length,
+      read: (_) async => pixel(),
+    );
+    await cache.load(request('poster'));
+    await cache.load(request('backdrop'));
+    expect(cache.peek(request('poster').key), isNull);
+    expect(cache.peek(request('backdrop').key), isNotNull);
+    final small = ArtworkCache(maxBytes: 1, read: (_) async => pixel());
+    expect(await small.load(request('poster')), isNotNull);
+    expect(small.peek(request('poster').key), isNull);
+  });
+}

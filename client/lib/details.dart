@@ -493,34 +493,8 @@ class _WorkDetailsState extends State<WorkDetails> {
           .toString(),
   };
   String tags(Map row) => workNames(row['versionTags']).join(' · ');
-  Widget art(String slot, Widget fallback) {
-    final slots = item.meta['artwork'];
-    if (item.work != null && slots is List && slots.contains(slot)) {
-      fallback = Artwork(
-        key: ValueKey((item.work, slot)),
-        room: room,
-        work: item.work!,
-        slot: slot,
-        fallback: fallback,
-      );
-    }
-    final url = slot == 'poster'
-        ? item.poster(false)
-        : slot == 'backdrop'
-        ? LibraryEntry.artworkUrl(
-            item.meta['backdrop'] ?? item.files.first['backdrop'],
-            true,
-          )
-        : null;
-    return url == null
-        ? fallback
-        : CachedArtwork(
-            key: ValueKey(url),
-            url: url,
-            cacheWidth: slot == 'poster' ? 342 : 780,
-            fallback: fallback,
-          );
-  }
+  Widget art(String slot, Widget fallback) =>
+      Artwork(room: room, entry: item, slot: slot, fallback: fallback);
 
   ColorScheme get colors => Theme.of(context).colorScheme;
   TextStyle t(double size, {FontWeight? w, Color? color}) =>

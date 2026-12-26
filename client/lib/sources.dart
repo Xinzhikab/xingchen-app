@@ -955,11 +955,6 @@ class _SourceTabState extends State<SourceTab> {
     double radius = 15,
     bool wide = false,
   }) {
-    final url = f.poster(wide);
-    final slots = f.meta['artwork'];
-    final slot = wide && slots is List && slots.contains('backdrop')
-        ? 'backdrop'
-        : 'poster';
     // Use the bundled scenic artwork when the server has no cover.
     const scenes = [0, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13];
     final seed = f.title.runes.fold<int>(
@@ -985,25 +980,13 @@ class _SourceTabState extends State<SourceTab> {
               entry: f,
               fallback: const ColoredBox(color: Color(0xff172D68)),
             )
-          // Prefer the resolved poster URL. The metadata image endpoint is
-          // only a fallback for works that have no direct artwork URL.
-          else if (url != null)
-            CachedArtwork(
-              key: ValueKey(url),
-              url: url,
-              fallback: fallback,
-              cacheWidth: wide ? 780 : 342,
-            )
-          else if (f.work != null)
-            Artwork(
-              key: ValueKey((f.work, slot)),
-              room: widget.room!,
-              work: f.work!,
-              slot: slot,
-              fallback: fallback,
-            )
           else
-            fallback,
+            Artwork(
+              room: widget.room!,
+              entry: f,
+              slot: 'poster',
+              fallback: fallback,
+            ),
           const DecoratedBox(
             decoration: BoxDecoration(
               gradient: LinearGradient(

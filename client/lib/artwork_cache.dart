@@ -1,0 +1,198 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+
+import 'auth_service.dart';
+import 'room.dart';
+
+/// Public TMDB files keep their URL keys. Room artwork is scoped to the
+/// authenticated server, account, room and owner, independently of episode.
+class ArtworkRequest {
+  ArtworkRequest(this.room, this.scope, this.work, this.source);
+  final Room room;
+  final String? scope, work;
+  final String source;
+  bool get public => source.startsWith('https://');
+  late final String key = public
+      ? source
+      : jsonEncode(['artwork.v2', scope, work, source]);
+  bool get allowed =>
+      public ||
+      (work != null &&
+          scope != null &&
+          AuthService.instance.cacheScope(room) == scope);
+}
+
+typedef ArtworkData = ({Uint8List bytes, DateTime expires});
+
+/// One bounded pool of encoded bytes. Flutter's ImageCache shares decoded
+/// images when widgets use the same bytes and decode width.
+class ArtworkCache {
+  ArtworkCache({
+    this.maxBytes = 16 * 1024 * 1024,
+    this.maxEntries = 128,
+    this.read = _read,
+    this.remove = _remove,
+  });
+  static final shared = ArtworkCache();
+  final int maxBytes, maxEntries;
+  final Future<ArtworkData?> Function(ArtworkRequest) read;
+  final Future<void> Function(String) remove;
+  // A room snapshot on the home tab can omit the metadata URL known to
+  // the library. Retain only work-level mappings, never episode thumbnails.
+  final _urls = <String, String>{};
+  String? resolve(String? scope, String? work, String slot, String? url) {
+    if (scope == null || work == null) return url;
+    final key = jsonEncode([scope, work, slot]);
+    if (url == null) return _urls[key];
+    _urls.remove(key);
+    _urls[key] = url;
+    if (_urls.length > maxEntries) _urls.remove(_urls.keys.first);
+    return url;
+  }
+
+  // A short retry window avoids repeatedly fetching a missing backdrop
+  // while still allowing newly supplied metadata to take effect.
+  final _misses = <String, DateTime>{};
+  bool recentlyFailed(String key) {
+    final until = _misses[key];
+    if (until == null) return false;
+    if (DateTime.now().isBefore(until)) return true;
+    _misses.remove(key);
+    return false;
+  }
+
+  void _miss(String key) {
+    _misses[key] = DateTime.now().add(const Duration(seconds: 30));
+    if (_misses.length > maxEntries) _misses.remove(_misses.keys.first);
+  }
+
+  // Store keys only. Evicting image bytes also releases the chosen cover.
+  final _covers = <String, String>{};
+  void rememberCover(String id, String key) {
+    _covers.remove(id);
+    _covers[id] = key;
+    if (_covers.length > maxEntries) _covers.remove(_covers.keys.first);
+  }
+
+  String? cover(String id) {
+    final key = _covers[id];
+    if (key != null && peek(key) == null) {
+      _covers.remove(id);
+      return null;
+    }
+    return key;
+  }
+
+  final _recent = <String, ArtworkData>{};
+  final _removing = <String, Future<void>>{};
+  final _pending = <String, Future<ArtworkData?>>{};
+  int _size = 0;
+
+  ArtworkData? peek(String key) {
+    final data = _recent.remove(key);
+    if (data == null) return null;
+    if (!data.expires.isAfter(DateTime.now())) {
+      _size -= data.bytes.length;
+      return null;
+    }
+    _recent[key] = data;
+    return data;
+  }
+
+  Future<ArtworkData?> load(ArtworkRequest request) {
+    final key = request.key;
+    final hit = peek(key);
+    if (hit != null) return Future.value(hit);
+    return _pending.putIfAbsent(
+      key,
+      () => _fetch(request).whenComplete(() {
+        _pending.remove(key);
+      }),
+    );
+  }
+
+  Future<ArtworkData?> _fetch(ArtworkRequest request) async {
+    final removing = _removing[request.key];
+    if (removing != null) await removing;
+    final ArtworkData? data;
+    try {
+      data = await read(request);
+    } catch (_) {
+      _miss(request.key);
+      rethrow;
+    }
+    if (data == null || data.bytes.isEmpty) {
+      _miss(request.key);
+      return null;
+    }
+    _misses.remove(request.key);
+    if (data.bytes.length <= maxBytes) {
+      _recent[request.key] = data;
+      _size += data.bytes.length;
+      while (_size > maxBytes || _recent.length > maxEntries) {
+        _size -= _recent.remove(_recent.keys.first)!.bytes.length;
+      }
+    }
+    return data;
+  }
+
+  Future<void> discard(String key, ArtworkData failed) async {
+    if (_pending.containsKey(key)) return;
+    final current = _recent[key];
+    if (current != null && !identical(current.bytes, failed.bytes)) return;
+    if (current != null) {
+      _recent.remove(key);
+      _size -= current.bytes.length;
+    }
+    final removing = _removing.putIfAbsent(
+      key,
+      () => remove(key).catchError((Object _) {}),
+    );
+    try {
+      await removing;
+    } finally {
+      _removing.remove(key);
+    }
+  }
+
+  static Future<void> _remove(String key) =>
+      DefaultCacheManager().removeFile(key);
+  static Future<ArtworkData?> _read(ArtworkRequest request) async {
+    if (!request.allowed) return null;
+    final manager = DefaultCacheManager();
+    final key = request.key;
+    final cached = await manager.getFileFromCache(key);
+    final now = DateTime.now();
+    if (cached != null && cached.validTill.isAfter(now)) {
+      try {
+        final bytes = await cached.file.readAsBytes();
+        if (bytes.isNotEmpty) return (bytes: bytes, expires: cached.validTill);
+      } catch (_) {
+        /* Missing cache file. */
+      }
+      await manager.removeFile(key);
+    }
+    if (request.public) {
+      final fresh = await manager.downloadFile(request.source);
+      return (bytes: await fresh.file.readAsBytes(), expires: fresh.validTill);
+    }
+    if (!request.allowed) return null;
+    final result = await AuthService.instance.provider(
+      request.room,
+      'metadata',
+      {'op': 'image', 'work': request.work, 'slot': request.source},
+    );
+    final raw = result['data'];
+    if (!request.allowed || raw is! String || raw.isEmpty) return null;
+    final bytes = base64Decode(raw);
+    const age = Duration(days: 30);
+    try {
+      await manager.putFile(key, bytes, fileExtension: 'jpg', maxAge: age);
+    } catch (_) {
+      /* A full disk should not prevent displaying the response. */
+    }
+    return (bytes: bytes, expires: now.add(age));
+  }
+}
