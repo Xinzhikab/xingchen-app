@@ -77,7 +77,7 @@ class DrivePlayer extends VideoPlayerController {
           .then((_) {
             if (!closed && !failed) {
               VideoLog.instance.add(
-                'MPV 首帧回调 · ${elapsed.elapsedMilliseconds} ms',
+                'MPV 输出尺寸就绪 · ${elapsed.elapsedMilliseconds} ms',
                 level: NetworkLogLevel.success,
               );
             }

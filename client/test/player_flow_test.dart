@@ -46,16 +46,18 @@ class _RoomService extends Fake implements AuthService {
   String cacheScope(Room expected) => 'scope';
   bool owner = true;
   String? mode;
+  Completer<void>? resolving;
   final requests = <(String, Map<String, dynamic>)>[];
   @override
   bool canControl(Room r) => owner;
   @override
   Uri get adminPage => Uri.https('fixture.invalid');
   @override
-  Future<Map<String, dynamic>> streamFor(Room r) async => {
-    'mode': mode,
-    'url': 'https://fixture.invalid/video.mp4',
-  };
+  Future<Map<String, dynamic>> streamFor(Room r) async {
+    await resolving?.future;
+    return {'mode': mode, 'url': 'https://fixture.invalid/video.mp4'};
+  }
+
   @override
   Future<Map<String, dynamic>> playerRequest(
     Room r,
@@ -308,6 +310,79 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pumpAndSettle();
   });
+  for (final count in [1, 2]) {
+    testWidgets('Android 网盘原生输出，加载期间房间前进12秒，人数 $count', (t) async {
+      final old = VideoPlayerPlatform.instance,
+          video = _Video(),
+          auth = _RoomService()
+            ..mode = 'provider-direct'
+            ..resolving = Completer<void>();
+      VideoPlayerPlatform.instance = video;
+      addTearDown(() => VideoPlayerPlatform.instance = old);
+      SharedPreferences.setMockInitialValues({});
+      auth.room.value = Room.parse({
+        ...auth.room.value!.data,
+        'users': List.generate(count, (i) => {'username': 'u$i'}),
+      });
+      await playFile(
+        auth.room.value!,
+        auth.room.value!.files.first,
+        service: auth,
+      );
+      if (count == 1) expect(auth.room.value!.playback['playbackRate'], 1.0);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder(
+              valueListenable: auth.room,
+              builder: (_, r, _) =>
+                  RoomVideo(room: r!, back: () {}, service: auth),
+            ),
+          ),
+        ),
+      );
+      final r = auth.room.value!;
+      auth.room.value = r.apply('playback-sync', {
+        ...r.playback,
+        'currentTime': 12,
+        'serverTime': 12000,
+      }, envelope: false);
+      await t.pump();
+      auth.resolving!.complete();
+      await t.pumpAndSettle();
+      expect(video.outputs, [VideoViewType.platformView]);
+      expect(video.position.inSeconds, count == 1 ? 0 : 12);
+      expect(video.playing, isTrue);
+      expect(
+        auth.requests.where((e) => e.$2['action'] == 'seek').length,
+        count == 1 ? 1 : 0,
+      );
+      await command(auth, auth.room.value!, 'seek', seconds: 24);
+      await t.pumpAndSettle();
+      expect(video.position.inSeconds, 24);
+      await t.pumpWidget(const SizedBox());
+      await t.pumpAndSettle();
+    });
+  }
+  testWidgets('单人重新选同一部影片恢复正常速度，多人保留房间倍速', (t) async {
+    for (final count in [1, 2]) {
+      final auth = _RoomService();
+      final r = Room.parse({
+        ...auth.room.value!.data,
+        'users': List.generate(count, (i) => {'username': 'u$i'}),
+        'playback': {
+          'fileId': 'film',
+          'revision': 3,
+          'playbackRate': 2.0,
+          'currentTime': 42,
+        },
+      })!;
+      auth.room.value = r;
+      await playFile(r, r.files.first, service: auth);
+      expect(auth.room.value!.playback['playbackRate'], count == 1 ? 1.0 : 2.0);
+      expect(auth.room.value!.playback['currentTime'], 42);
+    }
+  });
   testWidgets('网盘内核不可用自动切换系统播放器且不循环', (t) async {
     final old = VideoPlayerPlatform.instance,
         video = _Video(),
@@ -338,8 +413,13 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(video.playing, isTrue);
+    expect(video.outputs, [VideoViewType.platformView]);
+    await t.tap(find.byTooltip('切回网盘播放器'));
+    await t.pumpAndSettle();
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
     expect(attempts, 1);
-    expect(video.created, 1);
+    expect(video.created, 2);
     expect(find.byTooltip('切回网盘播放器'), findsOneWidget);
     await t.pumpWidget(const SizedBox());
     await t.pumpAndSettle();
