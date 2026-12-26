@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
 import 'room.dart';
+import 'folder_import.dart';
 import 'playback.dart';
 
 List<Map> availableProviders(List providers, String action) => providers
@@ -66,6 +67,86 @@ Future<void> chooseStream(
   }
 }
 
+/// Mount imports keep the server-provided entry id. Only derive display
+/// fields for explicit SxxExx filenames, never fabricate a room work id.
+RowData mountFile(Map entry) {
+  final title = entry['title'];
+  final episode = title is String
+      ? RegExp(
+          r'S([0-9]{1,2})E([0-9]{1,4})(?![0-9])',
+          caseSensitive: false,
+        ).firstMatch(title)
+      : null;
+  return {
+    'ref': entry['id'],
+    'name': title,
+    'directory': entry['directory'],
+    if (episode != null && entry['directory'] == false) ...{
+      'season': int.parse(episode[1]!),
+      'episode': int.parse(episode[2]!),
+    },
+  };
+}
+
+Future<bool?> importMountFolder(
+  BuildContext context,
+  AuthService auth,
+  Room room,
+  Map folder,
+) {
+  final scope = auth.cacheScope(room);
+  bool valid() =>
+      context.mounted &&
+      scope != null &&
+      auth.cacheScope(room) == scope &&
+      auth.canControl(room);
+  if (!valid() || folder['id'] is! String || folder['directory'] != true) {
+    return Future.value(false);
+  }
+  return Navigator.push<bool>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => FolderImportPage(
+        managed: false,
+        root: folder['id'],
+        title: folder['title'],
+        valid: valid,
+        read: (parent, page) async {
+          final response = await auth.provider(room, 'browse', {
+            'entryId': parent,
+            'page': page,
+            'perPage': 50,
+          });
+          final items = (response['entries'] as List)
+              .cast<Map>()
+              .map(mountFile)
+              .toList();
+          return (items: items, more: page * 50 < (response['total'] ?? 0));
+        },
+        add: (file) async {
+          final result = await auth.provider(room, 'import', {
+            'entryIds': [file['ref']],
+          });
+          final entry = (result['entries'] as List).whereType<Map>().firstWhere(
+            (v) => v['id'] == file['ref'] && v['directory'] != true,
+          );
+          if (!valid()) throw const SourceFailure('STALE_REQUEST');
+          auth.mergeEntries(room, [
+            {
+              ...entry,
+              if (file['episode'] != null && entry['episode'] == null) ...{
+                'season': file['season'],
+                'episode': file['episode'],
+              },
+            },
+          ]);
+          return 1;
+        },
+      ),
+    ),
+  );
+}
+
 Future<void> browseMount(
   BuildContext context,
   Room room,
@@ -76,10 +157,9 @@ Future<void> browseMount(
   int page = 1;
   try {
     final services = await auth.provider(room, 'providers', {});
-    if (!availableProviders(
-      services['providers'],
-      'browse',
-    ).any((p) => p['id'] == 'openlist' && p['ownerActions'].contains('import'))) {
+    if (!availableProviders(services['providers'], 'browse').any(
+      (p) => p['id'] == 'openlist' && p['ownerActions'].contains('import'),
+    )) {
       throw StateError('未授权');
     }
     while (context.mounted) {
@@ -105,6 +185,13 @@ Future<void> browseMount(
                         icon: const Icon(Icons.arrow_back),
                       ),
               ),
+              if (folders.isNotEmpty)
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.drive_folder_upload_outlined),
+                  label: const Text('导入当前文件夹'),
+                  onPressed: () =>
+                      Navigator.pop(c, {'importFolder': folders.last}),
+                ),
               if ((response['entries'] as List).isEmpty)
                 const ListTile(title: Text('没有可用文件')),
               for (final entry in response['entries'])
@@ -114,7 +201,11 @@ Future<void> browseMount(
                     entry['directory'] == true ? Icons.folder : Icons.movie,
                   ),
                   trailing: entry['directory'] == true
-                      ? null
+                      ? TextButton(
+                          onPressed: () =>
+                              Navigator.pop(c, {'importFolder': entry}),
+                          child: const Text('导入'),
+                        )
                       : const Text('导入'),
                   onTap: () => Navigator.pop(c, entry),
                 ),
@@ -133,7 +224,19 @@ Future<void> browseMount(
         ),
       );
       if (choice == null || !context.mounted) return;
-      if (choice['back'] == true) {
+      if (choice['importFolder'] is Map) {
+        final open = await importMountFolder(
+          context,
+          auth,
+          room,
+          choice['importFolder'],
+        );
+        if (!context.mounted) return;
+        if (open == true) {
+          library();
+          return;
+        }
+      } else if (choice['back'] == true) {
         folders.removeLast();
         page = 1;
       } else if (choice['page'] != null) {

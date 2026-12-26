@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'auth_service.dart';
 import 'source_list.dart';
 import 'drive_cache.dart';
+import 'folder_import.dart';
 
 typedef DriveData = Map<String, dynamic>;
 typedef DriveRequest = Future<DriveData> Function(DriveData fields);
@@ -20,6 +21,8 @@ class RoomDrive extends StatefulWidget {
     required this.owner,
     required this.roomId,
     this.cacheScope,
+    this.enrich,
+    this.isCurrent,
     this.otherSources = const [],
     this.mounts,
     this.network = false,
@@ -27,6 +30,8 @@ class RoomDrive extends StatefulWidget {
     required this.openLibrary,
   });
   final DriveRequest request;
+  final bool Function()? isCurrent;
+  final Future<void> Function(String work)? enrich;
   final bool owner;
   final String roomId;
   final String? cacheScope;
@@ -96,7 +101,10 @@ class _RoomDriveState extends State<RoomDrive> {
     super.dispose();
   }
 
-  Future<void> run(DriveData fields, void Function(DriveData) apply) async {
+  Future<void> run(
+    DriveData fields,
+    FutureOr<void> Function(DriveData) apply,
+  ) async {
     if (busy) return;
     setState(() {
       busy = true;
@@ -111,7 +119,7 @@ class _RoomDriveState extends State<RoomDrive> {
         }
         return;
       }
-      apply(response);
+      await apply(response);
     } catch (e) {
       if (!mounted) return;
       error = switch (e is SourceFailure ? e.code : null) {
@@ -238,24 +246,119 @@ class _RoomDriveState extends State<RoomDrive> {
     );
   }
 
+  int checkImport(DriveData r) {
+    if (r['changed'] != true ||
+        r['work'] is! String ||
+        r['resourceId'] is! String ||
+        r['versions'] is! int ||
+        r['versions'] < 1) {
+      throw const FormatException();
+    }
+    return r['versions'];
+  }
+
+  Future<void> enrich(String work) async {
+    try {
+      await widget.enrich?.call(work);
+    } catch (_) {
+      /* Import already succeeded. */
+    }
+  }
+
   void importFile() => run(
     {
       'action': 'driveAdd',
       'drive': drive!['drive'],
       'resourceId': selected!['ref'],
     },
-    (r) {
-      if (r['changed'] != true ||
-          r['work'] is! String ||
-          r['resourceId'] is! String ||
-          r['versions'] is! int ||
-          r['versions'] < 1) {
-        throw const FormatException();
-      }
-      versions = r['versions'];
-      step = _Step.done;
+    (r) async {
+      versions = checkImport(r);
+      await enrich(r['work']);
+      if (mounted) step = _Step.done;
     },
   );
+
+  Future<void> importFolder(DriveData? target) async {
+    if (busy || drive?['canBrowse'] != true) return;
+    final id = drive!['drive'];
+    final scope = widget.cacheScope, roomId = widget.roomId;
+    final request = widget.request;
+    final enriched = <String>{};
+    bool imported = false;
+    bool valid() =>
+        mounted &&
+        (widget.isCurrent?.call() ?? true) &&
+        scope == widget.cacheScope &&
+        roomId == widget.roomId &&
+        drive?['drive'] == id;
+    final open = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => FolderImportPage(
+          title: target?['name'] ?? '星辰影库',
+          root: target?['ref'],
+          managed: true,
+          valid: valid,
+          read: (folder, page) async {
+            final response = await request({
+              'action': 'driveBrowse',
+              'drive': id,
+              'folder': ?folder,
+              'page': page,
+            });
+            return (
+              items: (response['items'] as List).cast<DriveData>(),
+              more: response['more'] == true,
+            );
+          },
+          lookup: (group) async {
+            final parts = group.split(':');
+            if (parts.length != 2 || !['movie', 'tv'].contains(parts.first)) {
+              return null;
+            }
+            final result = await request({
+              'action': 'workSearch',
+              'name': parts.first,
+              'query': parts.last,
+            });
+            String? find(DriveData r) =>
+                (r['items'] as List)
+                        .whereType<Map>()
+                        .where((m) => m['external'] == group)
+                        .firstOrNull?['title']
+                    as String?;
+            final known = find(result);
+            if (known != null || !valid() || !widget.owner) return known;
+            return find(
+              await request({
+                'op': 'lookup',
+                'type': parts.first,
+                'id': parts.last,
+              }),
+            );
+          },
+          add: (file) async {
+            final r = await request({
+              'action': 'driveAdd',
+              'drive': id,
+              'resourceId': file['ref'],
+            });
+            final count = checkImport(r);
+            imported = true;
+            if (valid() && enriched.add(r['work'])) await enrich(r['work']);
+            return count;
+          },
+        ),
+      ),
+    );
+    if (!valid()) return;
+    if (open == true) {
+      widget.openLibrary();
+    } else if (imported) {
+      browse(drive!, [...path]);
+    }
+  }
+
   void back() {
     if (busy) return;
     if (step == _Step.review) {
@@ -535,6 +638,11 @@ class _RoomDriveState extends State<RoomDrive> {
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
           ),
+          OutlinedButton.icon(
+            onPressed: busy ? null : () => importFolder(path.lastOrNull),
+            icon: const Icon(Icons.drive_folder_upload_outlined),
+            label: const Text('导入当前文件夹'),
+          ),
           box([
             if (entries.isEmpty)
               const Padding(
@@ -545,11 +653,15 @@ class _RoomDriveState extends State<RoomDrive> {
               ),
             for (final f in entries)
               if (f['directory'] == true)
-                tile(
-                  Icons.folder_outlined,
-                  f['name'],
-                  '打开目录',
-                  () => browse(drive!, [...path, f]),
+                ListTile(
+                  leading: const Icon(Icons.folder_outlined),
+                  title: Text(f['name']),
+                  subtitle: const Text('打开目录'),
+                  trailing: TextButton(
+                    onPressed: busy ? null : () => importFolder(f),
+                    child: const Text('导入'),
+                  ),
+                  onTap: () => browse(drive!, [...path, f]),
                 )
               else
                 tile(

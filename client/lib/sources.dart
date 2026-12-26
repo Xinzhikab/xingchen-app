@@ -1438,23 +1438,19 @@ class _SourceTabState extends State<SourceTab> {
             cacheScope: auth.cacheScope(current),
             roomId: current.id,
             owner: auth.isDriveOwner,
-            request: (fields) async {
-              final response = await auth.driveRequest(current, fields);
-              if (fields['action'] == 'driveAdd' &&
-                  auth.isDriveOwner &&
-                  response['work'] != null &&
-                  current.data['capabilities']?['libraryMetadata'] == true) {
-                try {
-                  await auth.provider(current, 'metadata', {
-                    'op': 'enrich',
-                    'work': response['work'],
-                  });
-                } catch (_) {
-                  /* imported files remain available */
-                }
-              }
-              return response;
-            },
+            isCurrent: () =>
+                auth.cacheScope(current) != null && auth.canManageDrive,
+            request: (fields) => auth.driveRequest(current, fields),
+            enrich:
+                auth.isDriveOwner &&
+                    current.data['capabilities']?['libraryMetadata'] == true
+                ? (work) async {
+                    await auth.provider(current, 'metadata', {
+                      'op': 'enrich',
+                      'work': work,
+                    });
+                  }
+                : null,
             otherSources: rows,
             openLibrary: widget.openLibrary,
             network: network,
