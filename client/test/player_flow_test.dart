@@ -91,6 +91,7 @@ class _Video extends VideoPlayerPlatform {
   final outputs = <VideoViewType>[];
   int created = 0, released = 0;
   bool playing = false;
+  Duration duration = const Duration(seconds: 90);
   int seeks = 0;
   Duration position = Duration.zero;
   @override
@@ -110,7 +111,7 @@ class _Video extends VideoPlayerPlatform {
       VideoEvent(
         eventType: VideoEventType.initialized,
         size: const Size(640, 360),
-        duration: const Duration(seconds: 90),
+        duration: duration,
       ),
     );
     return controller.stream;
@@ -297,6 +298,64 @@ void main() {
     await command(auth, auth.room.value!, 'pause');
     await t.pumpAndSettle();
     expect(video.playing, isFalse);
+    await t.pump(const Duration(seconds: 40));
+    expect(find.text('正在缓冲'), findsNothing);
+    expect(video.created, 1);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+  });
+  testWidgets('持续有缓存但没有播放进度也必须恢复', (t) async {
+    final old = VideoPlayerPlatform.instance,
+        video = _Video(),
+        auth = _RoomService();
+    VideoPlayerPlatform.instance = video;
+    addTearDown(() => VideoPlayerPlatform.instance = old);
+    SharedPreferences.setMockInitialValues({});
+    await playFile(
+      auth.room.value!,
+      auth.room.value!.files.first,
+      service: auth,
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomVideo(room: auth.room.value!, back: () {}, service: auth),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(video.playing, isTrue);
+    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    await t.pumpAndSettle();
+    for (final seconds in [2, 4]) {
+      video.events[1]!.add(
+        VideoEvent(
+          eventType: VideoEventType.bufferingUpdate,
+          buffered: [DurationRange(Duration.zero, Duration(seconds: seconds))],
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 12));
+      expect(find.text('正在缓冲'), findsOneWidget);
+    }
+    expect(video.created, 1);
+    video.events[1]!.add(
+      VideoEvent(
+        eventType: VideoEventType.bufferingUpdate,
+        buffered: [DurationRange(Duration.zero, const Duration(seconds: 8))],
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 13));
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
+    expect(video.created, 2);
+    video.events[2]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 13));
+    await t.pumpAndSettle();
+    expect(find.text('缓冲超时，点击重试'), findsOneWidget);
+    expect(video.created, 2);
     await t.pumpWidget(const SizedBox());
     await t.pumpAndSettle();
   });
@@ -447,7 +506,8 @@ void main() {
   testWidgets('直播无进度条，成员只能跟随但可以投票', (t) async {
     final old = VideoPlayerPlatform.instance;
     final auth = _RoomService()..owner = false;
-    VideoPlayerPlatform.instance = _Video();
+    final video = _Video()..duration = Duration.zero;
+    VideoPlayerPlatform.instance = video;
     addTearDown(() => VideoPlayerPlatform.instance = old);
     SharedPreferences.setMockInitialValues({});
     auth.room.value = Room.parse({
@@ -497,6 +557,15 @@ void main() {
     expect(auth.requests.single.$1, 'selection-vote-cast');
     expect(auth.requests.single.$2, {'voteId': 'v1', 'choice': 'agree'});
     expect(find.text('同意'), findsNothing);
+    await t.pump(const Duration(seconds: 40));
+    expect(video.created, 1);
+    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 13));
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
+    expect(video.created, 2);
+    expect(video.position, Duration.zero);
     await t.pumpWidget(const SizedBox());
     await t.pumpAndSettle();
   });

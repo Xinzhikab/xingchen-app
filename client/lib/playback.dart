@@ -172,7 +172,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   bool advanced = false;
   bool seeking = false;
   Duration baseline = Duration.zero;
-  Timer? stallTimer;
+  Timer? stallTimer, bufferLimit;
   Duration? lastPosition;
   bool retried = false;
   String? failure;
@@ -190,6 +190,22 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     monitorProgress();
   }
 
+  void recoverStall() {
+    if (!mounted || !room.isPlaying || video == null || dragging != null) {
+      return;
+    }
+    if (retried) {
+      fail(video!.value.isBuffering ? '缓冲超时' : '播放无响应');
+    } else {
+      setState(
+        () => load(
+          resume: room.playback['isLive'] == true ? null : lastPosition,
+          retry: true,
+        ),
+      );
+    }
+  }
+
   void monitorProgress() {
     final v = video?.value;
     final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -197,11 +213,23 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
         v == null ||
         !v.isInitialized ||
         !room.isPlaying ||
-        v.isCompleted ||
-        (room.playback['isLive'] == true && v.duration == Duration.zero)) {
+        (v.isCompleted && v.duration > Duration.zero) ||
+        dragging != null ||
+        (room.playback['isLive'] == true &&
+            v.duration == Duration.zero &&
+            !v.isBuffering)) {
+      bufferLimit?.cancel();
+      bufferLimit = null;
       stallTimer?.cancel();
       lastPosition = null;
       return;
+    }
+    // Downloaded ranges can grow without the decoder producing any frames.
+    if (v.isBuffering) {
+      bufferLimit ??= Timer(const Duration(seconds: 36), recoverStall);
+    } else {
+      bufferLimit?.cancel();
+      bufferLimit = null;
     }
     if (lastPosition == v.position && stallTimer?.isActive == true) return;
     lastPosition = v.position;
@@ -218,20 +246,13 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
         monitorProgress();
         return;
       }
-      if (retried) {
-        fail('播放无响应');
-      } else {
-        setState(
-          () => load(
-            resume: room.playback['isLive'] == true ? null : lastPosition,
-            retry: true,
-          ),
-        );
-      }
+      recoverStall();
     });
   }
 
   void releaseVideo() {
+    bufferLimit?.cancel();
+    bufferLimit = null;
     stallTimer?.cancel();
     lastPosition = null;
     advanced = seeking = false;
@@ -357,6 +378,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     }
     monitorProgress();
     if (v.isCompleted &&
+        v.duration > Duration.zero &&
         !ended &&
         control &&
         !v.isBuffering &&
@@ -525,6 +547,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     landscape = wide;
     visible = true;
     dragging = null;
+    monitorProgress();
     unawaited(setFullscreen(wide));
     scheduleHide();
   }
@@ -755,6 +778,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
             ? (ms) {
                 hideTimer?.cancel();
                 setState(() => dragging = ms);
+                monitorProgress();
               }
             : null,
         onChangeEnd: (ms) {
@@ -852,7 +876,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
                 child: ValueListenableBuilder(
                   valueListenable: c,
                   builder: (_, value, _) {
-                    final message = value.isBuffering
+                    final message = value.isBuffering && room.isPlaying
                         ? '正在缓冲'
                         : value.size.isEmpty
                         ? '未检测到视频画面'
