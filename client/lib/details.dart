@@ -610,38 +610,84 @@ class _WorkDetailsState extends State<WorkDetails> {
         (slots is List && slots.contains('backdrop')) ||
         (scope != null && item.work != null && slots == null);
     final height = hasBackdrop
-        ? (size.width * .72).clamp(
-            300.0,
-            (size.height * .70 + 40).clamp(360.0, 560.0),
-          )
-        : 210.0;
+        ? (size.height * .78).clamp(520.0, 760.0)
+        : 250.0;
+    Widget capsule(
+      Widget child, {
+      EdgeInsets padding = const EdgeInsets.all(8),
+    }) => DecoratedBox(
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: .58),
+        borderRadius: BorderRadius.circular(22),
+      ),
+      child: Padding(padding: padding, child: child),
+    );
     return SliverAppBar(
       pinned: true,
       expandedHeight: height,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       surfaceTintColor: Colors.transparent,
       foregroundColor: colors.onSurface,
-      leading: IconButton(
-        tooltip: '返回',
-        icon: const BackButtonIcon(),
-        onPressed: () => Navigator.maybePop(context),
+      leading: Padding(
+        padding: const EdgeInsets.only(left: 12, top: 8),
+        child: capsule(
+          IconButton(
+            tooltip: '返回',
+            icon: const BackButtonIcon(),
+            color: Colors.white,
+            onPressed: () => Navigator.maybePop(context),
+          ),
+          padding: EdgeInsets.zero,
+        ),
       ),
       actions: [
-        if (item.work != null)
-          IconButton(
-            tooltip: '分享片名',
-            onPressed: () => shareWorkTitle(context, item.title),
-            icon: const Icon(Icons.share_outlined),
-          ),
-        IconButton(
-          tooltip: saved ? '取消收藏' : '收藏片目',
-          onPressed: saving || widget.favorite == null ? null : _favorite,
-          icon: Icon(
-            saved ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-            color: saved ? const Color(0xffdc446b) : null,
+        Padding(
+          padding: const EdgeInsets.only(right: 12, top: 8),
+          child: capsule(
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  tooltip: '片源',
+                  color: Colors.white,
+                  onPressed: _pickSource,
+                  icon: const Icon(Icons.download_rounded),
+                ),
+                IconButton(
+                  tooltip: '选集',
+                  color: Colors.white,
+                  onPressed: episodes.isEmpty
+                      ? null
+                      : () => Scrollable.ensureVisible(
+                          context,
+                          duration: const Duration(milliseconds: 250),
+                        ),
+                  icon: const Icon(Icons.video_library_rounded),
+                ),
+                IconButton(
+                  tooltip: saved ? '取消收藏' : '收藏片目',
+                  onPressed: saving || widget.favorite == null
+                      ? null
+                      : _favorite,
+                  icon: Icon(
+                    saved
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    color: saved ? const Color(0xffdc446b) : Colors.white,
+                  ),
+                ),
+                if (item.work != null)
+                  IconButton(
+                    tooltip: '分享片名',
+                    color: Colors.white,
+                    onPressed: () => shareWorkTitle(context, item.title),
+                    icon: const Icon(Icons.share_outlined),
+                  ),
+              ],
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
           ),
         ),
-        const SizedBox(width: 6),
       ],
       flexibleSpace: LayoutBuilder(
         builder: (context, box) {
@@ -1335,7 +1381,7 @@ class _WorkDetailsState extends State<WorkDetails> {
     final canVote = ready && deadline == null && canPropose && selected != null;
     return Scaffold(
       key: const Key('room-work-detail'),
-      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      backgroundColor: const Color(0xff15161b),
       bottomNavigationBar:
           episodes.length > 1 && (voting || auth.canControl(room))
           ? _voteBar(canVote)
@@ -1354,10 +1400,13 @@ class _WorkDetailsState extends State<WorkDetails> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        _identity(
-                          info,
-                          data,
-                          showTitle: item.poster(true) == null,
+                        DefaultTextStyle.merge(
+                          style: const TextStyle(color: Colors.white),
+                          child: _identity(
+                            info,
+                            data,
+                            showTitle: item.poster(true) == null,
+                          ),
                         ),
                         const SizedBox(height: 18),
                         _actions(canVote),
@@ -1369,7 +1418,9 @@ class _WorkDetailsState extends State<WorkDetails> {
                         if (item.meta['doubanId'] != null)
                           Text(
                             '资料来源 · 豆瓣',
-                            style: Theme.of(context).textTheme.bodySmall,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: .7),
+                            ),
                           ),
                         WorkSummary(
                           info: info,
