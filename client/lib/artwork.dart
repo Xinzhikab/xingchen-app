@@ -92,6 +92,7 @@ class Artwork extends StatelessWidget {
     this.file,
     this.shade = false,
     this.cache,
+    this.service,
   });
   final Room room;
   final LibraryEntry entry;
@@ -100,11 +101,12 @@ class Artwork extends StatelessWidget {
   final Map? file;
   final bool shade;
   final ArtworkCache? cache;
+  final AuthService? service;
 
   @override
   Widget build(BuildContext context) {
     final selected = file ?? entry.files.first;
-    final scope = AuthService.instance.cacheScope(room);
+    final scope = (service ?? AuthService.instance).cacheScope(room);
     final playback = slot == 'playback';
     final pool = cache ?? ArtworkCache.shared;
     final sources = playback
@@ -127,7 +129,7 @@ class Artwork extends StatelessWidget {
     }
     final requests = [
       for (final source in sources)
-        ArtworkRequest(room, scope, entry.work, source),
+        ArtworkRequest(room, scope, entry.work, source, service: service),
     ]..removeWhere((r) => !r.allowed);
     if (requests.isEmpty) return fallback;
     // Keep a playing file's chosen frame stable when metadata arrives late.
@@ -184,6 +186,7 @@ class _ImageViewState extends State<_ImageView> {
   final repaired = <String>{};
   ArtworkData? image;
   ArtworkRequest? chosen;
+  int loadEpoch = 0;
   bool loading = false;
   bool retryRequested = false;
   bool retried = false;
@@ -241,12 +244,28 @@ class _ImageViewState extends State<_ImageView> {
   @override
   void didUpdateWidget(_ImageView old) {
     super.didUpdateWidget(old);
-    if (image != null) return;
+    // A reconnect replaces the membership generation, not the cached artwork.
+    // Keep the bytes only when the current room still authorizes the same key.
+    if (image != null) {
+      final previousChoice = chosen;
+      if (previousChoice?.public == true) return;
+      chosen = widget.requests
+          .where((r) => r.key == previousChoice?.key && r.allowed)
+          .firstOrNull;
+      if (chosen != null) return;
+      image = null;
+      attempted.clear();
+    }
     final previous = old.requests.first.room;
     final current = widget.requests.first.room;
     final supplied = widget.advertised.difference(old.advertised);
-    if (current.data['generation'] != previous.data['generation'] ||
-        widget.requests.any((r) => supplied.contains(r.source))) {
+    if (current.data['generation'] != previous.data['generation']) {
+      // Detach from the old request without waiting for its network timeout.
+      loadEpoch++;
+      loading = false;
+      retryRequested = false;
+      _restart();
+    } else if (widget.requests.any((r) => supplied.contains(r.source))) {
       _restart();
     } else {
       _load();
@@ -265,14 +284,15 @@ class _ImageViewState extends State<_ImageView> {
   Future<void> _load() async {
     if (loading || image != null) return;
     loading = true;
+    final run = loadEpoch;
     try {
-      while (mounted) {
+      while (mounted && run == loadEpoch) {
         final request = _next;
         if (request == null) return;
         attempted.add(request.key);
         try {
           final data = await widget.cache.load(request);
-          if (!mounted) return;
+          if (!mounted || run != loadEpoch) return;
           if (data == null || !request.allowed) continue;
           retry?.cancel();
           final id = widget.coverId;
@@ -287,8 +307,8 @@ class _ImageViewState extends State<_ImageView> {
         }
       }
     } finally {
-      loading = false;
-      if (mounted && image == null && !recovery.value) {
+      if (run == loadEpoch) loading = false;
+      if (mounted && run == loadEpoch && image == null && !recovery.value) {
         if (retryRequested) {
           retryRequested = false;
           _restart();

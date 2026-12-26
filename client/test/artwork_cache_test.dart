@@ -16,11 +16,19 @@ ArtworkData pixel() => (
   ),
   expires: DateTime.now().add(const Duration(hours: 1)),
 );
+
+class _FixedScope extends Fake implements AuthService {
+  _FixedScope(this.scope);
+  final String scope;
+  @override
+  String cacheScope(Room expected) => scope;
+}
+
 ArtworkRequest request(
   String slot, {
   String scope = 'account-A/room-A',
   String work = 'show',
-}) => ArtworkRequest(room, scope, work, slot);
+}) => ArtworkRequest(room, scope, work, slot, service: _FixedScope(scope));
 LibraryEntry entry(
   String id, {
   String? poster,
@@ -41,7 +49,142 @@ Widget view(ArtworkCache cache, LibraryEntry item, String slot) => MaterialApp(
     fallback: const Text('等待'),
   ),
 );
+
+class _Membership extends Fake implements AuthService {
+  int generation = 1;
+  String account = 'a';
+  @override
+  String? cacheScope(Room r) => r.data['generation'] == generation
+      ? '$account/${r.id}/${r.data['ownerUsername']}'
+      : null;
+}
+
+Widget _gallery(
+  _Membership service,
+  ArtworkCache cache, {
+  String id = 'A',
+  String owner = 'owner',
+}) {
+  final snapshot = Room.parse({
+    'id': id,
+    'ownerUsername': owner,
+    'generation': service.generation,
+  })!;
+  return MaterialApp(
+    home: Column(
+      children: [
+        for (final slot in ['poster', 'playback'])
+          Artwork(
+            room: snapshot,
+            service: service,
+            entry: entry('1'),
+            slot: slot,
+            cache: cache,
+            fallback: const Text('等待'),
+          ),
+      ],
+    ),
+  );
+}
+
 void main() {
+  testWidgets('同房间连续重连，已显示的海报和继续观看不退回占位图', (t) async {
+    final service = _Membership();
+    var reads = 0;
+    final cache = ArtworkCache(
+      read: (_) async {
+        reads++;
+        return pixel();
+      },
+      maxBytes: 1,
+    );
+    await t.pumpWidget(_gallery(service, cache));
+    await t.pump();
+    expect(find.byType(Image), findsNWidgets(2));
+    final before = t
+        .widgetList<Image>(find.byType(Image))
+        .map((v) => v.image)
+        .toList();
+    for (var i = 0; i < 3; i++) {
+      service.generation++;
+      await t.pumpWidget(_gallery(service, cache));
+      expect(find.text('等待'), findsNothing);
+      expect(
+        t.widgetList<Image>(find.byType(Image)).map((v) => v.image),
+        before,
+      );
+    }
+    expect(reads, 2);
+  });
+  testWidgets('切换房间、房主或账号不沿用之前的图片', (t) async {
+    final service = _Membership();
+    var reads = 0;
+    final cache = ArtworkCache(
+      read: (_) async {
+        reads++;
+        return pixel();
+      },
+    );
+    Future<void> show(String id, String owner) async {
+      await t.pumpWidget(_gallery(service, cache, id: id, owner: owner));
+      expect(find.text('等待'), findsNWidgets(2));
+      await t.pump();
+      expect(find.byType(Image), findsNWidgets(2));
+    }
+
+    await show('A', 'one');
+    await show('B', 'one');
+    await show('B', 'two');
+    service.account = 'b';
+    await show('B', 'two');
+    expect(reads, 8);
+  });
+  testWidgets('旧连接仍在取图时，新连接可以直接完成补图', (t) async {
+    final service = _Membership();
+    final wait = Completer<ArtworkData?>();
+    final cache = ArtworkCache(
+      read: (r) async => r.room.data['generation'] == 1 ? wait.future : pixel(),
+    );
+    await t.pumpWidget(_gallery(service, cache));
+    expect(find.text('等待'), findsNWidgets(2));
+    service.generation++;
+    await t.pumpWidget(_gallery(service, cache));
+    await t.pump();
+    expect(find.byType(Image), findsNWidgets(2));
+    wait.complete(null);
+    await t.pump();
+    expect(find.text('等待'), findsNothing);
+  });
+  test('新连接不等待旧请求，旧响应不覆盖新图或污染失败冷却', () async {
+    final service = _Membership();
+    ArtworkRequest current() {
+      final r = Room.parse({'id': 'A', 'generation': service.generation})!;
+      return ArtworkRequest(
+        r,
+        service.cacheScope(r),
+        'show',
+        'poster',
+        service: service,
+      );
+    }
+
+    final wait = Completer<ArtworkData?>();
+    final fresh = pixel();
+    final cache = ArtworkCache(
+      read: (r) async => r.room.data['generation'] == 1 ? wait.future : fresh,
+    );
+    final old = current();
+    final first = cache.load(old);
+    service.generation++;
+    final next = current();
+    expect(old.key, next.key);
+    expect((await cache.load(next))!.bytes, same(fresh.bytes));
+    wait.complete(pixel());
+    expect(await first, isNull);
+    expect(await cache.load(old), isNull);
+    expect(cache.peek(next.key)!.bytes, same(fresh.bytes));
+    expect(cache.recentlyFailed(next.key), isFalse);
+  });
   test('同一作品跨集复用，演员、房间、账号与作品分开', () async {
     var reads = 0;
     final cache = ArtworkCache(
@@ -68,7 +211,7 @@ void main() {
       await cache.load(r);
     }
     expect(reads, 7);
-    expect(request('poster').allowed, isFalse);
+    expect(ArtworkRequest(room, null, 'show', 'poster').allowed, isFalse);
   });
   test('首页缺元数据时使用同房间片库直链，缩略图按文件保留', () {
     final cache = ArtworkCache();

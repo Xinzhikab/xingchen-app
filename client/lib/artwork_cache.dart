@@ -9,7 +9,8 @@ import 'room.dart';
 /// Public TMDB files keep their URL keys. Room artwork is scoped to the
 /// authenticated server, account, room and owner, independently of episode.
 class ArtworkRequest {
-  ArtworkRequest(this.room, this.scope, this.work, this.source);
+  ArtworkRequest(this.room, this.scope, this.work, this.source, {this.service});
+  final AuthService? service;
   final Room room;
   final String? scope, work;
   final String source;
@@ -21,7 +22,7 @@ class ArtworkRequest {
       public ||
       (work != null &&
           scope != null &&
-          AuthService.instance.cacheScope(room) == scope);
+          (service ?? AuthService.instance).cacheScope(room) == scope);
 }
 
 typedef ArtworkData = ({Uint8List bytes, DateTime expires});
@@ -93,7 +94,9 @@ class ArtworkCache {
 
   final _recent = <String, ArtworkData>{};
   final _removing = <String, Future<void>>{};
-  final _pending = <String, Future<ArtworkData?>>{};
+  // An in-flight authenticated request belongs to just one connection.
+  // Persisted bytes are reusable across reconnects within the same scope.
+  final _pending = <(String, Object?), Future<ArtworkData?>>{};
   int _size = 0;
 
   ArtworkData? peek(String key) {
@@ -108,13 +111,18 @@ class ArtworkCache {
   }
 
   Future<ArtworkData?> load(ArtworkRequest request) {
+    if (!request.allowed) return Future.value();
     final key = request.key;
     final hit = peek(key);
     if (hit != null) return Future.value(hit);
-    return _pending.putIfAbsent(
+    final pendingKey = (
       key,
+      request.public ? null : request.room.data['generation'],
+    );
+    return _pending.putIfAbsent(
+      pendingKey,
       () => _fetch(request).whenComplete(() {
-        _pending.remove(key);
+        _pending.remove(pendingKey);
       }),
     );
   }
@@ -123,12 +131,14 @@ class ArtworkCache {
     final removing = _removing[request.key];
     if (removing != null) await removing;
     final ArtworkData? data;
+    if (!request.allowed) return null;
     try {
       data = await read(request);
     } catch (_) {
-      _miss(request.key);
+      if (request.allowed) _miss(request.key);
       rethrow;
     }
+    if (!request.allowed) return null;
     if (data == null || data.bytes.isEmpty) {
       _miss(request.key);
       return null;
@@ -145,7 +155,7 @@ class ArtworkCache {
   }
 
   Future<void> discard(String key, ArtworkData failed) async {
-    if (_pending.containsKey(key)) return;
+    if (_pending.keys.any((pending) => pending.$1 == key)) return;
     final current = _recent[key];
     if (current != null && !identical(current.bytes, failed.bytes)) return;
     if (current != null) {
@@ -191,7 +201,7 @@ class ArtworkCache {
       return (bytes: await fresh.file.readAsBytes(), expires: fresh.validTill);
     }
     if (!request.allowed) return null;
-    final result = await AuthService.instance.provider(
+    final result = await (request.service ?? AuthService.instance).provider(
       request.room,
       'metadata',
       {'op': 'image', 'work': request.work, 'slot': request.source},
