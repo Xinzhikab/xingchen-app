@@ -155,6 +155,13 @@ class _WorkDetailsState extends State<WorkDetails> {
       item.caption,
     ].join('   ·   ');
     final posterUrl = item.poster(false);
+    final aliases = item.meta['aliases'];
+    final directors = item.meta['directors'] ?? item.meta['director'];
+    final cast = item.meta['cast'] ?? item.meta['actors'];
+    Widget names(Object? value) => Text(
+      value is List ? value.join('、') : value.toString(),
+      style: theme.textTheme.bodyMedium,
+    );
     final introduction = LayoutBuilder(
       builder: (context, constraints) {
         final titleStyle = theme.textTheme.headlineMedium!.copyWith(
@@ -195,6 +202,45 @@ class _WorkDetailsState extends State<WorkDetails> {
                 onPressed: () => setState(() => expanded = !expanded),
                 child: Text(expanded ? '收起' : '展开全文'),
               ),
+            TextButton.icon(
+              onPressed: () => showModalBottomSheet<void>(
+                context: context,
+                showDragHandle: true,
+                isScrollControlled: true,
+                builder: (context) => SafeArea(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                    children: [
+                      Text('作品资料', style: theme.textTheme.titleLarge),
+                      const SizedBox(height: 16),
+                      if (summary.isNotEmpty) ...[
+                        Text('剧情简介', style: theme.textTheme.titleSmall),
+                        const SizedBox(height: 6),
+                        Text(summary),
+                      ],
+                      if (aliases != null) ...[
+                        const SizedBox(height: 16),
+                        Text('别名', style: theme.textTheme.titleSmall),
+                        names(aliases),
+                      ],
+                      if (directors != null) ...[
+                        const SizedBox(height: 16),
+                        Text('导演', style: theme.textTheme.titleSmall),
+                        names(directors),
+                      ],
+                      if (cast != null) ...[
+                        const SizedBox(height: 16),
+                        Text('主演', style: theme.textTheme.titleSmall),
+                        names(cast),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              icon: const Icon(Icons.info_outline),
+              label: const Text('查看作品资料'),
+            ),
           ],
         );
       },
@@ -310,6 +356,10 @@ class _WorkDetailsState extends State<WorkDetails> {
                         ),
                       const Divider(height: 32),
                       if (series) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8, bottom: 8),
+                          child: Text('选集', style: theme.textTheme.titleMedium),
+                        ),
                         Wrap(
                           spacing: 8,
                           children: [
@@ -371,22 +421,52 @@ class _WorkDetailsState extends State<WorkDetails> {
                             ),
                           ),
                         ),
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            for (final e in episodes)
-                              ChoiceChip(
-                                label: Text('第 $e 集'),
-                                selected: e == episode(file),
-                                onSelected: busy
-                                    ? null
-                                    : (_) => setState(
-                                        () => file = preferred(
-                                          group.where((f) => episode(f) == e),
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final columns = (constraints.maxWidth / 72)
+                                .floor()
+                                .clamp(3, 6);
+                            final width =
+                                (constraints.maxWidth - (columns - 1) * 8) /
+                                columns;
+                            return Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final e in episodes)
+                                  SizedBox(
+                                    width: width,
+                                    height: 44,
+                                    child: OutlinedButton(
+                                      style: OutlinedButton.styleFrom(
+                                        backgroundColor: e == episode(file)
+                                            ? starBlue
+                                            : null,
+                                        foregroundColor: e == episode(file)
+                                            ? Colors.white
+                                            : null,
+                                        side: BorderSide(
+                                          color: e == episode(file)
+                                              ? starBlue
+                                              : theme.colorScheme.outline,
                                         ),
+                                        padding: EdgeInsets.zero,
                                       ),
-                              ),
-                          ],
+                                      onPressed: busy
+                                          ? null
+                                          : () => setState(
+                                              () => file = preferred(
+                                                group.where(
+                                                  (f) => episode(f) == e,
+                                                ),
+                                              ),
+                                            ),
+                                      child: Text('第 $e 集'),
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
                         ),
                       ],
                       Padding(
@@ -396,6 +476,54 @@ class _WorkDetailsState extends State<WorkDetails> {
                         ),
                         child: Text('播放版本', style: theme.textTheme.titleMedium),
                       ),
+                      if (versions.length > 1)
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.swap_horiz),
+                          label: const Text('切换片源版本'),
+                          onPressed: busy
+                              ? null
+                              : () => showModalBottomSheet<void>(
+                                  context: context,
+                                  showDragHandle: true,
+                                  builder: (context) => SafeArea(
+                                    child: ListView(
+                                      shrinkWrap: true,
+                                      padding: const EdgeInsets.only(
+                                        bottom: 16,
+                                      ),
+                                      children: [
+                                        for (final (i, candidate)
+                                            in versions.indexed)
+                                          ListTile(
+                                            leading: Icon(
+                                              candidate == file
+                                                  ? Icons.check_circle
+                                                  : Icons.circle_outlined,
+                                            ),
+                                            title: Text(
+                                              '版本 ${i + 1} · ${LibraryEntry.fileName(candidate)}',
+                                            ),
+                                            subtitle: Text(
+                                              [
+                                                if (candidate['versionTags'] !=
+                                                    null)
+                                                  candidate['versionTags']
+                                                      .toString(),
+                                                if (candidate['priority'] !=
+                                                    null)
+                                                  '优先级 ${candidate['priority']}',
+                                              ].join(' · '),
+                                            ),
+                                            onTap: () {
+                                              setState(() => file = candidate);
+                                              Navigator.pop(context);
+                                            },
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                        ),
                       for (final (i, f) in versions.indexed)
                         ListTile(
                           contentPadding: EdgeInsets.zero,
