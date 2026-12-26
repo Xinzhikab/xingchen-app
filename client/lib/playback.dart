@@ -1,3 +1,5 @@
+import 'video_log.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -168,6 +170,11 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   }
 
   bool nativeOutput = false;
+  final log = VideoLog.instance;
+  final loading = Stopwatch();
+  bool buffering = false, progressed = false;
+  String progressInfo(VideoPlayerValue v) =>
+      '进度 ${playbackClock(v.position.inSeconds)}，已缓冲 ${(bufferedAhead(v).inMilliseconds / 1000).toStringAsFixed(1)} 秒';
   bool driveSource = false;
   bool systemEngine = false;
   bool fallback = false;
@@ -203,6 +210,10 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     if (retried) {
       fail(video!.value.isBuffering ? '缓冲超时' : '播放无响应');
     } else {
+      log.add(
+        '播放停滞，重新获取片源 · ${progressInfo(video!.value)}',
+        level: NetworkLogLevel.warning,
+      );
       if (video is DrivePlayer) fallback = true;
       setState(
         () => load(
@@ -246,6 +257,9 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
       if (!mounted || !room.isPlaying) return;
       final now = video?.value;
       if (now == null) return;
+      if (now.isBuffering) {
+        log.add('仍在缓冲 · ${progressInfo(now)}', level: NetworkLogLevel.warning);
+      }
       if (dragging != null ||
           (now.isBuffering &&
               bufferedAhead(now) - ahead >=
@@ -276,6 +290,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   }
 
   void switchOutput() {
+    log.add('手动切换播放输出');
     final value = video?.value;
     final resume =
         room.playback['isLive'] != true && value?.isInitialized == true
@@ -313,6 +328,11 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     try {
       await releasing;
       if (!mounted || ticket != epoch) return;
+      buffering = progressed = false;
+      loading
+        ..reset()
+        ..start();
+      log.add('开始解析片源 · ${room.playback['isLive'] == true ? '直播' : '点播'}');
       final result = await auth.streamFor(room);
       if (!mounted || ticket != epoch) return;
       final uri = auth.adminPage!.resolve(result['url']);
@@ -338,6 +358,20 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
         live: room.playback['isLive'] == true || source?['isLive'] == true,
       );
       openingDrive = driveSource && !systemEngine && !fallback;
+      final kind = driveSource
+          ? '网盘直链'
+          : local
+          ? '同源视频'
+          : '网络直链';
+      log.add(
+        '$kind 解析成功 · ${loading.elapsedMilliseconds} ms',
+        level: NetworkLogLevel.success,
+      );
+      log.add(
+        openingDrive
+            ? '初始化 MPV · 64 MiB 缓冲'
+            : '初始化系统播放器 · ${nativeOutput ? "原生显示" : "纹理显示"}',
+      );
       final controller = openingDrive
           ? widget.driveFactory(uri)
           : VideoPlayerController.networkUrl(
@@ -352,7 +386,13 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
       setState(() => video = controller);
       await controller.initialize().timeout(const Duration(seconds: 25));
       if (!mounted || ticket != epoch) return;
+      final size = controller.value.size;
+      log.add(
+        '播放器就绪 · ${size.width.round()}×${size.height.round()} · 总耗时 ${loading.elapsedMilliseconds} ms',
+        level: NetworkLogLevel.success,
+      );
       controller.addListener(changed);
+      trackBuffer(controller.value);
       monitorProgress();
       setState(() {});
       scheduleHide();
@@ -363,7 +403,12 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
       if (mounted && ticket == epoch) save(room);
     } catch (error) {
       if (mounted && ticket == epoch) {
+        log.add(
+          '加载异常 · ${VideoLog.issue(error)}',
+          level: NetworkLogLevel.error,
+        );
         if (openingDrive) {
+          log.add('MPV 未就绪，切换系统播放器', level: NetworkLogLevel.warning);
           fallback = true;
           setState(
             () => load(
@@ -399,6 +444,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   }
 
   void fail([String reason = '播放控制失败']) {
+    log.add(reason, level: NetworkLogLevel.error);
     epoch++;
     releaseVideo();
     dragging = null;
@@ -407,14 +453,32 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     setState(() => failure = reason);
   }
 
+  void trackBuffer(VideoPlayerValue v) {
+    if (buffering == v.isBuffering) return;
+    buffering = v.isBuffering;
+    log.add(
+      '${buffering ? '开始缓冲' : '缓冲结束'} · ${progressInfo(v)}',
+      level: buffering ? NetworkLogLevel.warning : NetworkLogLevel.info,
+    );
+  }
+
   void changed() {
     final v = video?.value;
     if (!mounted || v == null) return;
     if (v.hasError) {
+      log.add(VideoLog.issue(v.errorDescription), level: NetworkLogLevel.error);
       fail(mediaFailure(v.errorDescription));
       return;
     }
+    trackBuffer(v);
     if (!seeking && !v.isBuffering && v.isPlaying && v.position > baseline) {
+      if (!progressed) {
+        progressed = true;
+        log.add(
+          '进度开始推进 · ${loading.elapsedMilliseconds} ms · ${progressInfo(v)}',
+          level: NetworkLogLevel.success,
+        );
+      }
       advanced = true;
     }
     monitorProgress();
@@ -536,8 +600,10 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
       }
       if (!valid()) return;
       if (room.isPlaying && !c.value.isPlaying) {
+        log.add('执行播放');
         await c.play();
       } else if (!room.isPlaying && c.value.isPlaying) {
+        log.add('执行暂停');
         await c.pause();
       }
     } catch (_) {

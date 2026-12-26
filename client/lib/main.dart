@@ -1,3 +1,4 @@
+import 'diagnostics.dart';
 import 'artwork.dart';
 import 'artwork_cache.dart';
 import 'library_entry.dart';
@@ -91,6 +92,10 @@ class SwApp extends StatelessWidget {
           height: 68,
           labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
         ),
+      ),
+      builder: (_, child) => Stack(
+        fit: StackFit.expand,
+        children: [child!, const DiagnosticsOverlay()],
       ),
       home: MainPage(loginAction: loginAction, accountAction: accountAction),
     );
@@ -349,231 +354,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                   ),
           ),
         ),
-        if (!_inRoom) const _NetworkLogOverlay(),
       ],
-    );
-  }
-}
-
-class _NetworkLogOverlay extends StatefulWidget {
-  const _NetworkLogOverlay();
-
-  @override
-  State<_NetworkLogOverlay> createState() => _NetworkLogOverlayState();
-}
-
-class _NetworkLogOverlayState extends State<_NetworkLogOverlay> {
-  bool _expanded = false;
-  Offset _offset = Offset.zero;
-
-  String _time(DateTime value) {
-    final h = value.hour.toString().padLeft(2, '0');
-    final m = value.minute.toString().padLeft(2, '0');
-    final s = value.second.toString().padLeft(2, '0');
-    return '$h:$m:$s';
-  }
-
-  Color _color(NetworkLogLevel level) => switch (level) {
-    NetworkLogLevel.success => const Color(0xFF4ADE80),
-    NetworkLogLevel.warning => const Color(0xFFFBBF24),
-    NetworkLogLevel.error => const Color(0xFFF87171),
-    NetworkLogLevel.info => const Color(0xFF93C5FD),
-  };
-
-  @override
-  Widget build(BuildContext context) {
-    final logs = NetworkLogController.instance;
-    return IgnorePointer(
-      ignoring: false,
-      child: AnimatedBuilder(
-        animation: logs,
-        builder: (context, _) {
-          final entries = logs.entries;
-          final hasError = entries.any(
-            (entry) => entry.level == NetworkLogLevel.error,
-          );
-          final status = AuthService.instance.recovering.value
-              ? '正在重连'
-              : logs.connected
-              ? '已连接'
-              : hasError
-              ? '连接异常'
-              : entries.isEmpty
-              ? '待连接'
-              : '未连接';
-          final statusColor = AuthService.instance.recovering.value
-              ? const Color(0xFF9CA3AF)
-              : logs.connected
-              ? const Color(0xFF4ADE80)
-              : hasError
-              ? const Color(0xFFF87171)
-              : const Color(0xFFFBBF24);
-          final width = MediaQuery.sizeOf(context).width < 360
-              ? MediaQuery.sizeOf(context).width - 24
-              : 320.0;
-          return Align(
-            alignment: Alignment.bottomRight,
-            child: Padding(
-              // Keep the top-most overlay above the navigation bar without
-              // covering its hit targets.
-              padding: const EdgeInsets.only(right: 12, bottom: 80),
-              child: Transform.translate(
-                offset: _offset,
-                child: _expanded
-                    ? _buildPanel(context, width, entries, status, statusColor)
-                    : _buildChip(status, statusColor, entries.length),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _buildChip(String status, Color statusColor, int count) {
-    return GestureDetector(
-      onTap: () => setState(() => _expanded = true),
-      onPanUpdate: (details) => setState(() => _offset += details.delta),
-      child: Material(
-        color: const Color(0xF2182342),
-        elevation: 8,
-        borderRadius: BorderRadius.circular(24),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.wifi_tethering, size: 17, color: statusColor),
-              const SizedBox(width: 7),
-              Text(
-                '网络 $status',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              if (count > 0) ...[
-                const SizedBox(width: 6),
-                Text(
-                  '$count',
-                  style: TextStyle(color: statusColor, fontSize: 12),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPanel(
-    BuildContext context,
-    double width,
-    List<NetworkLogEntry> entries,
-    String status,
-    Color statusColor,
-  ) {
-    return Material(
-      color: const Color(0xF2182342),
-      elevation: 12,
-      borderRadius: BorderRadius.circular(20),
-      clipBehavior: Clip.antiAlias,
-      child: SizedBox(
-        width: width,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            GestureDetector(
-              onPanUpdate: (details) =>
-                  setState(() => _offset += details.delta),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 13, 8, 10),
-                child: Row(
-                  children: [
-                    Icon(Icons.wifi_tethering, size: 17, color: statusColor),
-                    const SizedBox(width: 7),
-                    Text(
-                      '网络日志 · $status',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const Spacer(),
-                    IconButton(
-                      tooltip: '清空日志',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: NetworkLogController.instance.clear,
-                      icon: const Icon(
-                        Icons.delete_outline,
-                        size: 19,
-                        color: Color(0xFFB9C6E5),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '收起',
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => setState(() => _expanded = false),
-                      icon: const Icon(
-                        Icons.keyboard_arrow_down,
-                        size: 21,
-                        color: Color(0xFFB9C6E5),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const Divider(height: 1, color: Color(0x334E6596)),
-            SizedBox(
-              height: 240,
-              child: entries.isEmpty
-                  ? const Center(
-                      child: Text(
-                        '暂无网络日志\n点击登录后会显示连接过程',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: Color(0xFFB9C6E5), height: 1.5),
-                      ),
-                    )
-                  : ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
-                      itemCount: entries.length,
-                      itemBuilder: (context, index) {
-                        final entry = entries[index];
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                _time(entry.time),
-                                style: const TextStyle(
-                                  color: Color(0xFF8294BB),
-                                  fontSize: 10,
-                                  fontFeatures: [FontFeature.tabularFigures()],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  entry.message,
-                                  style: TextStyle(
-                                    color: _color(entry.level),
-                                    fontSize: 11,
-                                    height: 1.25,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }
@@ -1167,25 +948,32 @@ class _QuickActionCard extends StatelessWidget {
                 ),
                 child: Icon(item.icon, color: item.iconColor),
               ),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item.title,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        item.title,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        item.subtitle,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: Color(0xFF48546B),
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    item.subtitle,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      color: Color(0xFF48546B),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ],
           ),

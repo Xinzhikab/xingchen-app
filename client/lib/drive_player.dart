@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'video_log.dart';
+import 'auth_service.dart' show NetworkLogLevel;
+
 import 'package:flutter/widgets.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
@@ -45,10 +48,13 @@ class DrivePlayer extends VideoPlayerController {
       subscriptions.add(stream.listen((_) => publish()));
     }
     subscriptions.add(
-      streams.error.listen((_) {
+      streams.error.listen((error) {
         if (closed) return;
+        if (failed) return;
+        failed = true;
+        final detail = VideoLog.issue(error);
+        VideoLog.instance.add('MPV · $detail', level: NetworkLogLevel.error);
         if (!ready.isCompleted) {
-          failed = true;
           ready.complete();
         } else {
           value = value.copyWith(errorDescription: 'Source error');
@@ -64,6 +70,22 @@ class DrivePlayer extends VideoPlayerController {
 
   Future<void> attachOutput() async {
     await output.platform.future;
+    if (closed) return;
+    final elapsed = Stopwatch()..start();
+    unawaited(
+      output.waitUntilFirstFrameRendered
+          .then((_) {
+            if (!closed && !failed) {
+              VideoLog.instance.add(
+                'MPV 首帧回调 · ${elapsed.elapsedMilliseconds} ms',
+                level: NetworkLogLevel.success,
+              );
+            }
+          })
+          .catchError((Object _) {
+            /* Optional rendering telemetry. */
+          }),
+    );
   }
 
   void publish() {

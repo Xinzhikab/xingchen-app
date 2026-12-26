@@ -1,3 +1,5 @@
+import 'package:xingchen/video_log.dart';
+
 import 'dart:async';
 
 import 'package:flutter/services.dart';
@@ -441,6 +443,13 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('视频数据读取失败，点击重试'), findsOneWidget);
     expect(find.textContaining('fixture.invalid'), findsNothing);
+    final report = VideoLog.instance.entries
+        .map((entry) => entry.message)
+        .join(' ');
+    expect(report, contains('初始化系统播放器'));
+    expect(report, contains('开始缓冲'));
+    expect(report, contains('视频数据读取失败'));
+    expect(report, isNot(contains('fixture.invalid')));
     await t.pumpWidget(const SizedBox());
     await t.pumpAndSettle();
   });

@@ -383,5 +383,8 @@ void main() {
     await tester.tap(find.text('已加入房间'));
     await tester.pumpAndSettle();
     expect(find.byType(RoomPlayerPage), findsOneWidget);
+    await tester.tap(find.byKey(const Key('network-float')));
+    await tester.pumpAndSettle();
+    expect(find.text('视频加载'), findsOneWidget);
   });
 }

@@ -1,0 +1,71 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:xingchen/main.dart';
+import 'package:xingchen/video_log.dart';
+import 'package:xingchen/auth_service.dart';
+
+void main() {
+  testWidgets('悬浮窗覆盖新路由和对话框，横屏拖动后仍可查看视频', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 600);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(const SwApp());
+    await t.pumpAndSettle();
+    final chip = find.byKey(const Key('network-float'));
+    final nav = t.state<NavigatorState>(find.byType(Navigator).first);
+    nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => const Scaffold(body: Text('新页面')),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.drag(chip, const Offset(-600, -900));
+    await t.pumpAndSettle();
+    showDialog<void>(
+      context: t.element(find.text('新页面')),
+      builder: (_) => const AlertDialog(title: Text('测试弹窗')),
+    );
+    await t.pumpAndSettle();
+    await t.tap(chip);
+    await t.pumpAndSettle();
+    await t.tap(find.text('视频加载'));
+    await t.pumpAndSettle();
+    String? clipboard;
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = call.arguments['text'];
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    NetworkLogController.instance.add('网络测试事件');
+    VideoLog.instance.add('开始缓冲');
+    await t.pump();
+    expect(find.text('开始缓冲'), findsOneWidget);
+    await t.tap(find.byIcon(Icons.copy_rounded));
+    await t.pumpAndSettle();
+    expect(clipboard, contains('开始缓冲'));
+    expect(clipboard, isNot(contains('网络测试事件')));
+    t.view.physicalSize = const Size(600, 280);
+    await t.pumpAndSettle();
+    await t.tap(find.byIcon(Icons.delete_outline).last);
+    await t.pumpAndSettle();
+    expect(VideoLog.instance.entries, isEmpty);
+    expect(NetworkLogController.instance.entries.last.message, '网络测试事件');
+    NetworkLogController.instance.clear();
+    await t.tap(find.byIcon(Icons.keyboard_arrow_down).last);
+    await t.pumpAndSettle();
+    expect(chip.hitTestable(), findsOneWidget);
+  });
+  test('仅输出可识别的安全错误类别', () {
+    expect(
+      VideoLog.issue('HTTP error 403 Forbidden https://example.invalid?a=b'),
+      'HTTP 403',
+    );
+    expect(VideoLog.issue(const SourceFailure('private')), '服务端未返回可用片源');
+  });
+}
