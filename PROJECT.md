@@ -25,15 +25,15 @@
 
 ## 当前任务进展
 - 已将旧版房间影片详情迁入新客户端。页面使用新客户端的缓存、权限与播放接口，验收记录见当前任务卡。
-- 本轮迁移尚未发布，已发布的 v1.0.27 不含这次改动。
+- 本轮迁移随 v1.0.28 发布，GitHub 回下载校验通过。
 
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.27+35`（已发布）
+- 版本：`1.0.28+36`（已发布）
 - 真机与网络登录回归待验证
 - 当前开发分支：`feature/source-picker`
-- 最新 GitHub Release：[星辰客户端 v1.0.27](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.27)
+- 最新 GitHub Release：[星辰客户端 v1.0.28](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.28)
 
 ## 已验证成果
 - 登录、注册、找回密码使用真实 Socket.IO 接口
@@ -48,6 +48,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] v1.0.28 已发布并核对下载，构建提交 2f94b6a。
 - [x] 从 main 的 ae52449 移植影片详情、作品资料、片源查找和版本设置。真机与真实房间验收待办。
 - [x] v1.0.27 正式版基线为 343e243。
 - [x] [RC7](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-rc-20261226-v1.0.23-rc.7) 首页和片库共用播放海报，已回下载验证。

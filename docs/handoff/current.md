@@ -4,7 +4,8 @@
 - 验收覆盖电影、剧集、切季分页、换源、资料和房间权限。从 main 的 ae52449 读取旧版 library_room_detail、library_work_info、library_settings 和 source_discovery，在 68c04d2 上提交 bfb4273。
 - 电影和剧集共用头部，支持分享、收藏、演员和简介、每页 24 集、缺集与特别篇、房间及个人进度、换源和版本设置。保留新客户端待播与本机纠正。网络候选沿用旧版查看模式，实际播放使用现有片库搜索。切换版本仅在当前详情页记忆。
 - 静态检查通过，playback_test 的 7 项测试通过，默认配置 56 通过、2 跳过，预览配置 57 通过、1 跳过。Android 的 :app:compileReleaseKotlin 离线编译通过。
-- 风险与下一步为 ADB 无设备，需真机对照旧版、验证登录、图片权限、分享面板、多人投票和管理操作。未生成新版 APK，v1.0.27 不含本轮迁移。
+- 风险与下一步为 ADB 无设备，需真机对照旧版、验证登录、图片权限、分享面板、多人投票和管理操作。用户要求直接打包上传，真机和联网登录未验。
+- 2026-12-26 从 client/ 的 2f94b6a 构建 [v1.0.28+36 正式版](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261226-v1.0.28/xingchen-v1.0.28.apk)，未开启预览。包名 top.syncwe.xingchen，INTERNET 与三种 ABI 已核对，与 v1.0.27 同签名。GitHub Latest 已确认，回下载与 ~/Downloads/xingchen-v1.0.28.apk 逐字节相同，57994744 字节，SHA-256 431322b714ce7539ae80f9e4f14629e7c2de7b09bd5b43bd9ab3f7f27d4bfa92。
 
 ## 2026-12-26 RC7 播放海报测试包
 
