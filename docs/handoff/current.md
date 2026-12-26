@@ -71,7 +71,7 @@
 
 ## 横竖屏播放页与网盘播放基线
 
-- rc.4 进行中，负责人 Codex。目标为先删除旧播放页再接入 Kazumi 组件。范围为 client 播放界面及手势，保留星辰联播和内核，不改服务端。交付验收 APK，检查旋转、选集、手势、权限和原 4K 片源。89d659d 已删除旧界面，下一步回归测试。风险为模拟平台无法证明真机出画。
+- rc.4 待真机验收，负责人 Codex。目标为先删除旧播放页再接入 Kazumi 组件。范围为 client 播放界面及手势，保留星辰联播和内核，不改服务端。交付验收 APK，检查旋转、选集、手势、权限和原 4K 片源。89d659d 已删除旧界面，63d91c7 接入 Kazumi 布局、控制栏、侧栏、手势和进度条。静态检查通过，完整回归 112 通过、3 跳过。已核对 top.syncwe.xingchen、构建号 58、INTERNET、三 ABI 和签名。[rc.4 验收包](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.47-rc.4) 回下载 cmp 一致，SHA-256 acfe672b8c6df2b45d12a565d61d6e1f0d01aad0347df32e9da6e0b31fcc6284。无 ADB 设备，模拟平台无法证明真机出画，下一步验证网络登录、原 4K 片源画面、起点、倍速和多人联播。
 
 - rc.3 待真机验收。负责人 Codex。用户反馈 4K 黑屏、加载后跳到 12 秒及疑似倍速。5010b26 仅调整 client 播放器与测试，服务端不变。Android 网盘默认系统原生显示，初始化失败或停滞切换一次，保留手动切换。MPV Android 回调只表示输出尺寸已设置。单人可控网盘点播保留加载前位置，单人手动选片按 1×，记录房间及内核速度，多人仍同步。
 - 静态检查通过，111 项通过、3 项跳过，覆盖加载期间时钟前进 12 秒、单人和多人、拖动、倍速和回退。[rc.3+57](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.47-rc.3) 已核对 Manifest、三 ABI、签名和回下载字节，SHA-256 为 0634f6fd67ad41f381f3f6e43fa3bd246a519e52490edf87ece5f3e322b1c83c。无 ADB 设备，下一步真机登录并在原 4K 片源复核画面、起点、倍速和多人联播。
