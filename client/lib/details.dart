@@ -112,7 +112,7 @@ class WorkDetails extends StatefulWidget {
     required this.item,
     required this.room,
     required this.favorite,
-    required this.label,
+    this.initiallySaved = false,
     required this.onPlay,
     this.episode,
   });
@@ -120,7 +120,7 @@ class WorkDetails extends StatefulWidget {
   final Map? personal;
   final LibraryEntry item;
   final Room room;
-  final String label;
+  final bool initiallySaved;
   final Object? episode;
   final Future<bool> Function()? favorite;
   final VoidCallback onPlay;
@@ -162,7 +162,7 @@ class _WorkDetailsState extends State<WorkDetails> {
   bool get canPropose => auth.canControl(room) && !auth.recovering.value;
   bool get voting => room.data['capabilities']?['selectionVote'] == true;
   bool saving = false;
-  late bool saved = widget.label == '取消收藏';
+  late bool saved = widget.initiallySaved;
   Future<void> _favorite() async {
     if (!allowed || saving) return;
     setState(() => saving = true);

@@ -98,12 +98,14 @@ class LibraryMetadataCache {
   final metadata = <String, Map>{};
   final corrections = <String, Map>{};
   final resolved = <String>{};
+  Set<String>? favorites;
 
   void clear() {
     _scope = null;
     metadata.clear();
     corrections.clear();
     resolved.clear();
+    favorites = null;
   }
 
   void bind(String? scope, Set<String> works) {
@@ -192,17 +194,36 @@ class _SourceTabState extends State<SourceTab> {
   String caption(LibraryEntry item) =>
       awaitingDetails(item) ? ' ' : item.caption;
 
-  final saved = <String>{};
+  Set<String> get saved => catalog.favorites ?? const <String>{};
   List<Map> history = [];
-  bool favoritesReady = false;
+  Future<void>? loadingFavorites;
+  bool savingFavorite = false;
+  bool favoriteReadFailed = false;
   bool get hasCatalog {
     final caps = widget.room?.data['capabilities'];
     return caps is Map && caps['libraryActivity'] == true;
   }
 
-  String? get localKey {
-    final scope = auth.cacheScope(widget.room!);
-    return scope == null ? null : 'library.local.$scope';
+  // Keep the original device-local key, including server, account, room and owner.
+  Future<void> loadFavorites(String scope) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted ||
+          auth.cacheScope(widget.room!) != scope ||
+          catalog._scope != scope) {
+        return;
+      }
+      final keys =
+          prefs.getStringList('library.local.$scope') ?? const <String>[];
+      setState(() {
+        catalog.favorites = keys.toSet();
+        favoriteReadFailed = false;
+      });
+    } catch (_) {
+      if (mounted && catalog._scope == scope) {
+        setState(() => favoriteReadFailed = true);
+      }
+    }
   }
 
   @override
@@ -245,8 +266,8 @@ class _SourceTabState extends State<SourceTab> {
       catalog.resolved.clear();
     }
     loadingMetadata = scope != null && works.isNotEmpty && hasCatalog;
-    final key = localKey;
-    if (key != null) {
+    if (scope != null) {
+      if (catalog.favorites == null) loadingFavorites = loadFavorites(scope);
       try {
         final prefs = await SharedPreferences.getInstance();
         if (!valid()) return;
@@ -258,7 +279,7 @@ class _SourceTabState extends State<SourceTab> {
             corrections[w] = jsonDecode(raw);
           }
         }
-        setState(() => saved.addAll(prefs.getStringList(key) ?? []));
+        setState(() {});
       } catch (_) {
         /* Catalog access does not depend on local storage. */
       }
@@ -286,8 +307,6 @@ class _SourceTabState extends State<SourceTab> {
                   seen.add(id);
                 }
               }
-            } else if (op == 'favorites') {
-              saved.addAll(items.map((m) => m['work']).whereType<String>());
             } else {
               history = items.toList();
             }
@@ -297,7 +316,6 @@ class _SourceTabState extends State<SourceTab> {
         if (op == 'search' && after == null && valid()) {
           metadata.removeWhere((id, _) => !seen.contains(id));
         }
-        if (op == 'favorites' && valid()) setState(() => favoritesReady = true);
       } catch (_) {
         // The room snapshot remains available when enrichment is offline.
       } finally {
@@ -310,50 +328,47 @@ class _SourceTabState extends State<SourceTab> {
       }
     }
 
-    await Future.wait([read('search'), read('favorites'), read('history')]);
+    await Future.wait([read('search'), read('history')]);
   }
 
-  Future<bool> toggleSaved(LibraryEntry item) async {
-    final enabled = !saved.contains(item.key);
+  Future<bool> toggleSaved(LibraryEntry item, String scope) async {
+    final previous = saved.contains(item.key);
+    bool current() =>
+        mounted &&
+        catalog._scope == scope &&
+        auth.cacheScope(widget.room!) == scope;
+    if (!current() || savingFavorite) return previous;
+    savingFavorite = true;
     try {
-      if (hasCatalog && item.work != null) {
-        final response = await auth.libraryRequest(widget.room!, {
-          'op': 'favorite',
-          'work': item.work,
-          'enabled': enabled,
-        });
-        if (response['favorite'] != enabled) throw const FormatException();
+      final prefs = await SharedPreferences.getInstance();
+      if (!current()) return previous;
+      final key = 'library.local.$scope';
+      final keys = (prefs.getStringList(key) ?? const <String>[]).toSet();
+      if (previous) {
+        keys.remove(item.key);
       } else {
-        final key = localKey;
-        if (key != null) {
-          final prefs = await SharedPreferences.getInstance();
-          final keys = (prefs.getStringList(key) ?? []).toSet();
-          if (enabled) {
-            keys.add(item.key);
-          } else {
-            keys.remove(item.key);
-          }
-          if (!await prefs.setStringList(key, keys.toList())) {
-            throw StateError('保存失败');
-          }
+        keys.add(item.key);
+      }
+      try {
+        if (!await prefs.setStringList(key, keys.toList())) {
+          throw StateError('保存失败');
         }
+      } catch (_) {
+        // SharedPreferences updates its memory copy before the disk write.
+        await prefs.reload();
+        rethrow;
       }
-      if (mounted) {
-        setState(() {
-          if (enabled) {
-            saved.add(item.key);
-          } else {
-            saved.remove(item.key);
-          }
-        });
-      }
+      if (current()) setState(() => catalog.favorites = keys);
+      return !previous;
     } catch (_) {
-      if (mounted) {
+      if (mounted && current()) {
         ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('收藏未更新，请稍后重试')));
+            .showSnackBar(const SnackBar(content: Text('本机收藏未保存，请重试')));
       }
+      return previous;
+    } finally {
+      savingFavorite = false;
     }
-    return saved.contains(item.key);
   }
 
   Future<void> correct(LibraryEntry item) async {
@@ -423,13 +438,21 @@ class _SourceTabState extends State<SourceTab> {
     }
   }
 
-  void openEntry(LibraryEntry item) {
+  Future<void> openEntry(LibraryEntry item) async {
     if (item.sample != null) {
       detail(item.sample!);
       return;
     }
+    final scope = auth.cacheScope(widget.room!);
+    if (scope != null && catalog.favorites == null) {
+      await (favoriteReadFailed ? loadFavorites(scope) : loadingFavorites);
+      if (!mounted ||
+          auth.cacheScope(widget.room!) != scope ||
+          ModalRoute.of(context)?.isCurrent == false) {
+        return;
+      }
+    }
     final starred = saved.contains(item.key);
-    final synced = hasCatalog && item.work != null;
     Navigator.push(
       context,
       MaterialPageRoute(
@@ -443,14 +466,10 @@ class _SourceTabState extends State<SourceTab> {
               ? null
               : history.where((h) => h['work'] == item.work).firstOrNull,
           refresh: readLibrary,
-          favorite: synced && !favoritesReady ? null : () => toggleSaved(item),
-          label: synced && !favoritesReady
-              ? '收藏暂不可用'
-              : starred
-              ? '取消收藏'
-              : synced
-              ? '收藏'
-              : '本机收藏',
+          favorite: scope == null || catalog.favorites == null
+              ? null
+              : () => toggleSaved(item, scope),
+          initiallySaved: starred,
           onPlay: widget.openPlayer ?? widget.openRoom,
         ),
       ),
@@ -493,7 +512,7 @@ class _SourceTabState extends State<SourceTab> {
       query = value.trim();
       results = [];
       error = '';
-      busy = query.isNotEmpty && network;
+      busy = query.isNotEmpty && !favoritesOnly && network;
     });
     if (!busy) return;
     debounce = Timer(const Duration(milliseconds: 450), () async {
@@ -877,7 +896,11 @@ class _SourceTabState extends State<SourceTab> {
           decoration: InputDecoration(
             counterText: '',
             prefixIcon: const Icon(Icons.search),
-            hintText: network ? '搜索片库和网络片源' : '搜索片库',
+            hintText: favoritesOnly
+                ? '搜索我的收藏'
+                : network
+                ? '搜索片库和网络片源'
+                : '搜索片库',
           ),
         ),
         Expanded(
@@ -914,7 +937,23 @@ class _SourceTabState extends State<SourceTab> {
                   ),
                 ],
               ),
-              if (films.isEmpty)
+              if (favoritesOnly && !demo && catalog.favorites == null)
+                if (favoriteReadFailed || auth.cacheScope(widget.room!) == null)
+                  const ListTile(title: Text('暂时无法读取本机收藏'))
+                else
+                  const SizedBox.shrink()
+              else if (favoritesOnly && !demo && films.isEmpty)
+                box([
+                  ListTile(
+                    title: Text(
+                      query.isNotEmpty || category != 0
+                          ? '没有匹配的收藏'
+                          : '当前房间还没有可显示的收藏',
+                    ),
+                    subtitle: const Text('在影片详情页点击爱心，收藏仅保存在本机。'),
+                  ),
+                ])
+              else if (films.isEmpty)
                 box([
                   ListTile(
                     title: Text(

@@ -62,6 +62,7 @@ class ProfilePage extends StatelessWidget {
                     icon,
                     title,
                     room == null ? join : () => activity(title),
+                    title == '我的收藏' ? '仅保存在本机，按房间分别显示' : null,
                   ),
                 link(
                   Icons.settings_outlined,

@@ -10,6 +10,19 @@ import 'package:xingchen/room.dart';
 import 'package:xingchen/room_drive.dart';
 import 'package:xingchen/sources.dart';
 
+class _LocalAccount extends Fake implements AuthService {
+  @override
+  String get accountScope => 'viewer';
+  @override
+  String cacheScope(Room expected) => 'viewer/${expected.id}';
+  @override
+  bool get canSearchAnime => false;
+  @override
+  bool get canManageDrive => false;
+  @override
+  bool get isDriveOwner => false;
+}
+
 void main() {
   test('网盘入口同时要求房间能力和管理权限', () {
     final room = Room.parse({
@@ -377,6 +390,7 @@ void main() {
     expect(find.text('夸克网盘'), findsOneWidget);
   });
   testWidgets('真实片库分类、观看记录、多集归并和收藏', (t) async {
+    SharedPreferences.setMockInitialValues({});
     t.view.physicalSize = const Size(360, 760);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -413,6 +427,7 @@ void main() {
       MaterialApp(
         home: Scaffold(
           body: SourceTab(
+            service: _LocalAccount(),
             library: true,
             preview: null,
             room: room,
