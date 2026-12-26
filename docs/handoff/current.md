@@ -1,3 +1,8 @@
+# 后台恢复图片（待验收）
+
+- 主会话在 feature/source-picker 修复 1c37a13，App 回到前台时通知图片缓存立即重试，保留已显示海报和背景图。静态检查通过，默认 80 通过、2 跳过，专项 15 项通过。ADB 无设备，真机后台恢复和登录仍待验。
+- 已从 client/ 的 2056985 发布 [v1.0.31+39 正式版](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261226-v1.0.31/xingchen-v1.0.31.apk)，包名 top.syncwe.xingchen，签名与上一版一致，三 ABI、INTERNET、GitHub Latest 和回下载逐字节一致已核实，58175044 字节，SHA-256 73b1e36f33946de0ffd5c7810b6740a003197b6690698710098fcac5e037ec55。
+
 # 文件夹导入与自动匹配（待验收）
 
 - 主会话沿用 feature/source-picker。目标是从片源浏览页按文件夹导入，复用已有授权、目录分页、作品匹配与单文件导入接口。不改服务器、定时扫描或授权。交付客户端及测试。

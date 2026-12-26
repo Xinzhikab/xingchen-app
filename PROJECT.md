@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[文件夹导入与自动匹配 · 待真机验收](docs/handoff/current.md)
+[后台恢复图片 · 待真机验收](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -24,15 +24,16 @@
 - 决策记录索引：[docs/decisions/README.md](docs/decisions/README.md)
 
 ## 当前任务进展
+- v1.0.31 已发布，包含回前台图片原位重试修复，待真机验证。
 - v1.0.30 已发布，包含文件夹导入与自动匹配、标题栏精简、缺图恢复和片库年份分类稳定性修复。真机和授权网盘待验。
 
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.30+38`（已发布）
+- 版本：`1.0.31+39`（已发布）
 - 真机与网络登录回归待验证
 - 当前开发分支：`feature/source-picker`
-- 最新 GitHub Release：[星辰客户端 v1.0.30](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.30)
+- 最新 GitHub Release：[星辰客户端 v1.0.31](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.31)
 
 ## 已验证成果
 - 登录、注册、找回密码使用真实 Socket.IO 接口
@@ -47,6 +48,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] v1.0.31 从 2056985 发布，后台恢复补图，GitHub 回下载与本地 APK 逐字节一致。
 - [x] v1.0.30 从 b1d1b79 发布，GitHub 回下载与本地 APK 逐字节一致。
 - [x] 绑定网盘按作品编号和季集合并版本，普通挂载按视频文件及季集识别导入。
 - [x] 两页标题栏已调整，窄屏及管理菜单交互测试通过。
