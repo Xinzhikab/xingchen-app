@@ -6,6 +6,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 
 import 'auth_service.dart';
 import 'room.dart';
+import 'library_entry.dart';
 
 class Artwork extends StatefulWidget {
   const Artwork({
@@ -99,4 +100,133 @@ class _ArtworkState extends State<Artwork> {
       }
     },
   );
+}
+
+/// Both playback cards keep the first usable cover until the work changes.
+class PlaybackArtwork extends StatelessWidget {
+  const PlaybackArtwork({
+    super.key,
+    required this.room,
+    required this.entry,
+    required this.fallback,
+    this.shade = false,
+  });
+  final Room room;
+  final LibraryEntry entry;
+  final Widget fallback;
+  final bool shade;
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = jsonEncode([
+      AuthService.instance.accountScope,
+      room.id,
+      room.data['ownerUsername'],
+      entry.work,
+      entry.key,
+    ]);
+    return _Cover(key: ValueKey(scope), card: this, scope: scope);
+  }
+}
+
+class _Cover extends StatefulWidget {
+  const _Cover({super.key, required this.card, required this.scope});
+  final PlaybackArtwork card;
+  final String scope;
+  @override
+  State<_Cover> createState() => _CoverState();
+}
+
+class _CoverState extends State<_Cover> {
+  static final _recent = <String, File>{};
+  static final _pending = <String, Future<File?>>{};
+  final attempted = <String>{};
+  File? file;
+  bool loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    file = _recent[widget.scope];
+    load();
+  }
+
+  @override
+  void didUpdateWidget(_Cover old) {
+    super.didUpdateWidget(old);
+    load();
+  }
+
+  Future<File?> fetch(String source, String key) async {
+    final cache = DefaultCacheManager();
+    if (source.startsWith('https://')) return cache.getSingleFile(source);
+    final cached = await cache.getFileFromCache(key);
+    if (cached != null && cached.validTill.isAfter(DateTime.now())) {
+      return cached.file;
+}
+    if (!mounted) return null;
+    final result = await AuthService.instance.provider(
+      widget.card.room,
+      'metadata',
+      {'op': 'image', 'work': widget.card.entry.work, 'slot': source},
+    );
+    final raw = result['data'];
+    if (raw is! String || raw.isEmpty) return null;
+    return cache.putFile(key, base64Decode(raw), fileExtension: 'jpg');
+  }
+
+  Future<void> load() async {
+    if (loading || file != null) return;
+    loading = true;
+    while (mounted && file == null) {
+      final entry = widget.card.entry;
+      final sources = <String>{
+        ?entry.poster(false),
+        ?entry.poster(true),
+        if (entry.work != null) ...['poster', 'backdrop'],
+      };
+      final source = sources.where((s) => !attempted.contains(s)).firstOrNull;
+      if (source == null) break;
+      attempted.add(source);
+      final key = "playback-${widget.scope}-$source";
+      try {
+        final value = await _pending.putIfAbsent(
+          key,
+          () => fetch(source, key).whenComplete(() {
+            _pending.remove(key);
+          }),
+        );
+        if (!mounted || value == null) continue;
+        _recent[widget.scope] = value;
+        if (_recent.length > 48) _recent.remove(_recent.keys.first);
+        setState(() => file = value);
+      } catch (_) {
+        // Try the remaining sources, including metadata received while waiting.
+      }
+    }
+    loading = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final card = widget.card;
+    if (file == null) return card.fallback;
+    return Image.file(
+      file!,
+      fit: BoxFit.cover,
+      cacheWidth: 780,
+      color: card.shade ? const Color(0x80081430) : null,
+      colorBlendMode: BlendMode.srcOver,
+      errorBuilder: (_, _, _) {
+        final failed = file;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || file != failed) return;
+          _recent.remove(widget.scope);
+          setState(() => file = null);
+          load();
+        });
+        return card.fallback;
+      },
+    );
+  }
 }

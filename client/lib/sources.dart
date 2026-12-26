@@ -754,6 +754,9 @@ class _SourceTabState extends State<SourceTab> {
         )
         .toList();
     final playback = widget.room?.playback;
+    final active = widget.room == null
+        ? null
+        : all.where((f) => f.files.any(widget.room!.isCurrent)).firstOrNull;
     final last = history
         .where(
           (h) =>
@@ -764,16 +767,16 @@ class _SourceTabState extends State<SourceTab> {
         .firstOrNull;
     final resume = demo
         ? all.where((f) => f.sample!.id == room.resume).firstOrNull
-        : all
-              .where(
-                (f) => last != null
-                    ? f.work == last['work']
-                    : playback?['fileId'] != null &&
-                          f.files.any((v) => v['id'] == playback?['fileId']),
-              )
-              .firstOrNull;
-    final seconds = last?['seconds'] ?? playback?['currentTime'];
-    final duration = playback?['duration'];
+        : active ??
+              all
+                  .where((f) => last != null && f.work == last['work'])
+                  .firstOrNull;
+    final seconds = active != null
+        ? (playback == null ? null : playback['currentTime'])
+        : (last == null ? null : last['seconds']);
+    final duration = active != null && playback != null
+        ? playback['duration']
+        : null;
     if (byYear) films.sort((a, b) => b.year.compareTo(a.year));
     return Column(
       children: [
@@ -800,7 +803,7 @@ class _SourceTabState extends State<SourceTab> {
                 hero(
                   resume,
                   seconds is num ? seconds : 0,
-                  last == null && duration is num ? duration : 0,
+                  active != null && duration is num ? duration : 0,
                 ),
               Row(
                 children: [
@@ -968,10 +971,17 @@ class _SourceTabState extends State<SourceTab> {
         children: [
           if (f.sample != null)
             Image.asset(f.sample!.image, fit: BoxFit.cover)
+          else if (wide)
+            PlaybackArtwork(
+              room: widget.room!,
+              entry: f,
+              fallback: const ColoredBox(color: Color(0xff172D68)),
+            )
           // Prefer the resolved poster URL. The metadata image endpoint is
           // only a fallback for works that have no direct artwork URL.
           else if (url != null)
             CachedArtwork(
+              key: ValueKey(url),
               url: url,
               fallback: fallback,
               cacheWidth: wide ? 780 : 342,

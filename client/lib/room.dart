@@ -42,8 +42,12 @@ class Room {
   List<Map> get files => data['files'] is List
       ? (data['files'] as List).whereType<Map>().toList()
       : [];
-  Map? get currentFile =>
-      files.where((f) => f['id'] == playback['fileId']).firstOrNull;
+  bool isCurrent(Map file) {
+    final id = playback['fileId']?.toString();
+    return id != null && id.isNotEmpty && file['id']?.toString() == id;
+  }
+
+  Map? get currentFile => files.where(isCurrent).firstOrNull;
   String get title {
     final remote = playback['remote'];
     final files = data['files'] ?? data['media'] ?? data['fileList'];
@@ -52,7 +56,7 @@ class Room {
     }
     if (files is List && playback['fileId'] != null) {
       for (final file in files.whereType<Map>()) {
-        if (file['id'] == playback['fileId']) {
+        if (isCurrent(file)) {
           return (file['title'] ??
                   file['name'] ??
                   file['originalName'] ??

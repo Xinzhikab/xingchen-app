@@ -1,3 +1,5 @@
+import 'artwork.dart';
+import 'library_entry.dart';
 import 'playback.dart';
 import 'profile_page.dart';
 
@@ -845,6 +847,8 @@ class _NowPlayingCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final remote = room?.playback['remote'];
+    final file = remote is Map ? remote : room?.currentFile;
     return Material(
       color: Colors.transparent,
       borderRadius: BorderRadius.circular(24),
@@ -901,6 +905,15 @@ class _NowPlayingCard extends StatelessWidget {
                   ),
                 ),
               ),
+              if (file != null)
+                Positioned.fill(
+                  child: PlaybackArtwork(
+                    room: room!,
+                    entry: LibraryEntry([file], const {}),
+                    fallback: const SizedBox.shrink(),
+                    shade: true,
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.all(18),
                 child: Column(
