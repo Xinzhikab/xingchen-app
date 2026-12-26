@@ -111,7 +111,6 @@ class _WorkDetailsState extends State<WorkDetails> {
     final group = files.where((f) => season(f) == season(file));
     final episodes = group.map(episode).toSet().toList()..sort();
     final versions = group.where((f) => episode(file) == episode(f)).toList();
-    final poster = item.poster(true);
     final slots = item.meta['artwork'];
     final slot = slots is List && slots.contains('backdrop')
         ? 'backdrop'
@@ -127,7 +126,7 @@ class _WorkDetailsState extends State<WorkDetails> {
             expandedHeight: 300,
             backgroundColor: const Color(0xff081225),
             foregroundColor: Colors.white,
-            title: Text(series ? '剧集详情' : '电影详情'),
+            title: null,
             flexibleSpace: FlexibleSpaceBar(
               background: Stack(
                 fit: StackFit.expand,
@@ -178,26 +177,7 @@ class _WorkDetailsState extends State<WorkDetails> {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
             sliver: SliverList.list(
               children: [
-                if (item.work != null && slots is List && slots.contains(slot))
-                  SizedBox(
-                    height: 160,
-                    child: Artwork(
-                      room: widget.room,
-                      work: item.work!,
-                      slot: slot,
-                      fallback: const Icon(Icons.movie_outlined),
-                    ),
-                  )
-                else if (poster != null)
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(16),
-                    child: Image.network(
-                      poster,
-                      height: 156,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                    ),
-                  ),
+                const SizedBox(height: 4),
                 Wrap(
                   spacing: 8,
                   children: [
