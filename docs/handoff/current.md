@@ -1,3 +1,11 @@
+# Kazumi GPLv3 详情页（v1.0.43 已发布，待真机验收）
+
+- 用户明确要求直接复制 Kazumi 详情页。已保留 `lib/pages/info`、资料卡、角色/制作人员组件、Bangumi 模型、LICENSE 和 NOTICE 于 `client/third_party/kazumi/`。
+- 星辰详情入口加入概览、吐槽、角色、关联和制作人员页签，星辰适配层继续负责房间播放、片源、收藏和本地资料。
+- 核心接入提交 `5397b46`，发布提交 `1307f0d`。`flutter analyze --no-pub` 通过，完整回归 104 通过、3 跳过。
+- [v1.0.43+51 发布记录](../releases/v1.0.43-20261226.md) 已完成签名、Manifest、GitHub Release 和回下载校验。APK SHA-256 为 `6749ae7864433460ca6e52a26bb547db57e9c8df80228b9d94b018b981c312db`。
+- ADB 无实体设备，需真机确认 Kazumi 页签视觉、资料加载和房间联播。
+
 # Fladder GPLv3 详情页（v1.0.42 已发布，待真机验收）
 
 - 用户明确要求直接复制 Fladder 详情页代码并接受 GPLv3。已保留 Fladder 核心详情源码、LICENSE 和 NOTICE 于 `client/third_party/fladder/`。
