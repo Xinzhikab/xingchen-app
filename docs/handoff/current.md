@@ -5,7 +5,7 @@
 - cfc3947 移除 WorkDetails。82f7ddc 将 SourceTab.openEntry 接入移动端适配的 InfoPage、BangumiInfoCardV 和 InfoTabView，保留原版模糊背景和五页切换，使用星辰播放底表。移除 lib 下与 third_party/kazumi 逐字节一致的未使用副本，原始源码和许可保留。运行代码已纳入分析。
 - 验收证据为 client 下 flutter analyze --no-pub 通过，flutter test --no-pub -r expanded 106 通过、3 跳过。覆盖入口、单标题和评分、五页数据、320 宽双倍字号折叠、收藏及观看换源。折叠收藏按钮消失已修复。
 - 本地验收包 ~/Downloads/xingchen-v1.0.47-rc.1.apk。执行 flutter build apk --release --no-pub --build-name=1.0.47-rc.1 --build-number=55，aapt 核对 top.syncwe.xingchen、55、INTERNET 和三 ABI，apksigner 验签与 1.0.46 一致，cmp 校验副本通过。SHA-256 为 d11efd39c6f427fc48405de15654d74794fa8e74c59fa81a3cad458be2dc51c2。
-- 风险为吐槽和关联依赖实际输入，现有豆瓣资料通常没有这两项。测试截图字体缺失，不能判定真机视觉一致。ADB 未连接设备，待验证实体机、真实网络登录及房间联播，再上传并校验。线上仍为 v1.0.46。
+- 风险为吐槽和关联依赖实际输入，现有豆瓣资料通常没有这两项。测试截图字体缺失，不能判定真机视觉一致。ADB 未连接设备，待验证实体机、真实网络登录及房间联播。已按用户要求上传 [v1.0.47-rc.1 验收包](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.47-rc.1)，gh release download 回下载逐字节比对和 SHA-256 一致。正式版仍为 v1.0.46。
 
 # Kazumi 详情运行接入（v1.0.45 已发布，外部验收待设备）
 

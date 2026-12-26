@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[Kazumi InfoPage 已接入，待真机验收](docs/handoff/current.md)
+[Kazumi InfoPage 验收包 v1.0.47-rc.1 已上传，待真机验收](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -51,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] v1.0.47-rc.1 已预发布，回下载校验通过。
 - [x] 82f7ddc 真实片库通过 Kazumi InfoPage 打开详情，开始观看调用播放底表。
 - [x] [v1.0.46 客户端正式包](docs/releases/v1.0.46-20261226.md) 已构建、上传并回下载校验。
 - [x] [v1.0.45 Kazumi 详情重复布局修复](docs/releases/v1.0.45-20261226.md) 已发布并校验下载。
