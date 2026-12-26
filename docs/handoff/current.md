@@ -1,5 +1,7 @@
-# Kazumi 详情运行接入（待真机验收）
+# Kazumi 详情运行接入（rc.2 待真机验收）
 
+- 图片修复 3c24f99。客户端 publicBytes 读取公开样本 p480747492.jpg，img3、img9、img2 原先分别返回 403、418、403，使用星辰图片请求标识后三者均返回 JPEG。保留合法演员图，旧槽位只读磁盘，拒绝响应与磁盘未命中不再两秒补试。旧资料缺失的地址需重新匹配或刷新获取。
+- 静态检查通过，专项 25 项通过，完整 108 项通过、3 跳过。[rc.2 验收包](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.47-rc.2) 构建号 56，包名、网络权限、三 ABI 与签名核验通过，回下载 cmp 一致。SHA-256 为 95f36c2595e41a5fa610cbc755e0f0eaa9e58a8cbeed5036b32971c5407e94bf。无 ADB 设备，下一步真机验证登录、片库海报、角色头像和联播。
 - 负责人 Codex。Neon 对旧版的审查发现详情叠加、页签缺少内容。目标是让真实片库只走 Kazumi 详情入口，点开始观看再选集换源。
 - 范围为 client 真实片库、收藏和观看历史入口。示例房间、服务端和 Bangumi 账号同步不在范围内。
 - cfc3947 移除 WorkDetails。82f7ddc 将 SourceTab.openEntry 接入移动端适配的 InfoPage、BangumiInfoCardV 和 InfoTabView，保留原版模糊背景和五页切换，使用星辰播放底表。移除 lib 下与 third_party/kazumi 逐字节一致的未使用副本，原始源码和许可保留。运行代码已纳入分析。
