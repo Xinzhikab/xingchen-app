@@ -1,4 +1,7 @@
 import 'package:xingchen/video_log.dart';
+import 'package:xingchen/kazumi/pages/player/player_progress_bar.dart';
+import 'package:xingchen/kazumi/pages/player/player_transport_bar.dart';
+import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
 
 import 'dart:async';
 
@@ -147,8 +150,12 @@ class _Video extends VideoPlayerPlatform {
 
   @override
   Future<Duration> getPosition(int playerId) async => position;
+  double level = 1;
   @override
-  Future<void> setVolume(int playerId, double volume) async {}
+  Future<void> setVolume(int playerId, double volume) async {
+    level = volume;
+  }
+
   @override
   Future<void> setLooping(int playerId, bool looping) async {}
   @override
@@ -164,6 +171,73 @@ class _Video extends VideoPlayerPlatform {
 }
 
 void main() {
+  testWidgets('Kazumi 双击、横滑、音量、窗口亮度恢复和成员权限', (t) async {
+    final old = VideoPlayerPlatform.instance,
+        video = _Video(),
+        auth = _RoomService();
+    VideoPlayerPlatform.instance = video;
+    addTearDown(() {
+      VideoPlayerPlatform.instance = old;
+    });
+    final files = auth.room.value!.files;
+    SharedPreferences.setMockInitialValues({
+      for (final file in files) positionKey('scope', file): 12.0,
+    });
+    await playFile(auth.room.value!, files.first, service: auth);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 568);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: auth.room,
+            builder: (_, r, _) =>
+                RoomVideo(room: r!, back: () {}, service: auth),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(video.playing, true);
+    const channel = MethodChannel('xingchen/room');
+    final calls = <dynamic>[];
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'playerBrightness') {
+        calls.add(call.arguments);
+        return .4;
+      }
+      return false;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final surface = find.byKey(const Key('player-surface'));
+    final center = t.getCenter(surface);
+    await t.tapAt(center);
+    await t.pump(const Duration(milliseconds: 80));
+    await t.tapAt(center);
+    await t.pumpAndSettle();
+    expect(video.playing, false);
+    await t.dragFrom(center, const Offset(100, 0));
+    await t.pumpAndSettle();
+    expect(video.position.inSeconds, greaterThan(12));
+    await t.dragFrom(center + const Offset(80, 0), const Offset(0, 40));
+    await t.pumpAndSettle();
+    expect(video.level, lessThan(1));
+    await t.dragFrom(center - const Offset(80, 0), const Offset(0, 40));
+    await t.pumpAndSettle();
+    expect(calls.last, lessThan(0));
+    auth.owner = false;
+    t.view.physicalSize = const Size(568, 320);
+    await t.pumpAndSettle();
+    final before = auth.requests.length;
+    await t.drag(surface, const Offset(100, 0));
+    await t.pumpAndSettle();
+    expect(auth.requests.length, before);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+    expect(calls.last, isNull);
+  });
   testWidgets('模拟播放平台：续播、暂停、拖动、旋转、切集、关闭续播、释放', (t) async {
     final old = VideoPlayerPlatform.instance,
         video = _Video(),
@@ -209,13 +283,16 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byIcon(Icons.pause), findsNothing);
     await t.tap(surface);
+    await t.pump(const Duration(milliseconds: 350));
     await t.pumpAndSettle();
     await t.tap(find.byIcon(Icons.pause));
     await t.pumpAndSettle();
     expect(video.playing, false);
     await t.pump(const Duration(seconds: 15));
     expect(video.created, 1);
-    await t.tap(find.byType(Slider));
+    expect(find.byType(VideoPageLayout), findsOneWidget);
+    expect(find.byType(PlayerTransportBar), findsOneWidget);
+    await t.tap(find.byType(PlayerProgressBar));
     await t.pumpAndSettle();
     expect(video.position.inSeconds, greaterThan(35));
     t.view.physicalSize = const Size(568, 320);
@@ -663,7 +740,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('频道'), findsOneWidget);
     expect(find.textContaining('跟随播放'), findsOneWidget);
-    expect(find.byType(Slider), findsNothing);
+    expect(find.byType(PlayerProgressBar), findsNothing);
     expect(find.byTooltip('播放速度'), findsNothing);
     expect(
       t

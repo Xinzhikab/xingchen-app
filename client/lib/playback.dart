@@ -15,6 +15,15 @@ import 'player_panel.dart';
 import 'room.dart';
 
 import 'settings_page.dart';
+import 'kazumi/pages/video/video_page_layout.dart';
+import 'kazumi/pages/video/video_side_panel.dart';
+import 'kazumi/pages/player/player_gesture_detector.dart';
+import 'kazumi/pages/player/player_transport_bar.dart';
+import 'kazumi/pages/player/player_progress_bar.dart';
+import 'kazumi/pages/player/player_adjustment_hud.dart';
+import 'kazumi/utils/format.dart';
+
+part 'kazumi/pages/video/video_page.dart';
 
 String positionKey(String scope, Map f) =>
     'watch.v1.${jsonEncode([scope, f['work'], f['episodeId'] ?? f['id']])}';
@@ -132,7 +141,7 @@ class RoomVideo extends StatefulWidget {
 
 class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   late final auth = widget.service ?? AuthService.instance;
-  final stageKey = GlobalKey();
+  final sidePanelKey = GlobalKey<VideoSidePanelState>();
   VideoPlayerController? video;
   double? dragging;
   int epoch = 0, offset = 0;
@@ -353,7 +362,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     hideTimer?.cancel();
     final ticket = ++epoch;
     releaseVideo();
-    dragging = null;
+    resetGestures();
 
     ended = false;
     if (!auth.recovering.value && (room.playback['fileId'] ?? '') != '') {
@@ -455,6 +464,8 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
           );
         }
       }
+      if (volume != 1) await controller.setVolume(volume);
+      if (!mounted || ticket != epoch) return;
       initializing = false;
       controller.addListener(changed);
       trackBuffer(controller.value);
@@ -512,7 +523,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     log.add(reason, level: NetworkLogLevel.error);
     epoch++;
     releaseVideo();
-    dragging = null;
+    resetGestures();
     hideTimer?.cancel();
     visible = true;
     setState(() => failure = reason);
@@ -700,6 +711,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   @override
   void dispose() {
     hideTimer?.cancel();
+    if (brightnessChanged) unawaited(changeBrightness(null));
     if (landscape) {
       landscape = false;
       unawaited(setFullscreen(false));
@@ -714,6 +726,9 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   }
 
   Timer? hideTimer;
+  bool brightnessChanged = false, cancelPending = false, scrubbing = false;
+  double volume = 1, brightness = .5;
+  PlayerAdjustmentHudType? adjustment;
   bool visible = true, landscape = false, panelOpen = false;
   @override
   void didChangeDependencies() {
@@ -723,10 +738,17 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     panelOpen = false;
     landscape = wide;
     visible = true;
-    dragging = null;
+    resetGestures();
     monitorProgress();
     unawaited(setFullscreen(wide));
     scheduleHide();
+  }
+
+  void resetGestures() {
+    dragging = null;
+    scrubbing = false;
+    cancelPending = false;
+    adjustment = null;
   }
 
   void scheduleHide() {
@@ -755,7 +777,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
 
   void back() {
     if (panelOpen) {
-      setState(() => panelOpen = false);
+      sidePanelKey.currentState?.close();
       scheduleHide();
       return;
     }
@@ -768,7 +790,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
 
   void select(Map file) {
     if (!control || room.isCurrent(file)) return;
-    setState(() => panelOpen = false);
+    sidePanelKey.currentState?.close();
     run(() => playFile(room, file, service: auth));
   }
 
@@ -801,5 +823,8 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   }
 
   @override
-  Widget build(BuildContext context) => const SizedBox.shrink();
+  Widget build(BuildContext context) => VideoPage._(this);
+  void updatePanel(VoidCallback change) {
+    if (mounted) setState(change);
+  }
 }

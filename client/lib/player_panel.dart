@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'kazumi/pages/video/player_content_tabs.dart';
 import 'library_entry.dart';
 import 'room.dart';
 
@@ -26,19 +27,26 @@ class PlayerPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final members = room.members;
+    final episodes = GlobalObjectKey<_EpisodesState>(context);
     return Material(
       color: Theme.of(context).colorScheme.surface,
       child: DefaultTabController(
         length: 2,
         child: Column(
           children: [
+            Builder(
+              builder: (context) => PlayerContentTabs(
+                controller: DefaultTabController.of(context),
+                live: live,
+                onClose: close,
+                onEpisodesSelected: () =>
+                    episodes.currentState?.locateCurrent(),
+              ),
+            ),
             Expanded(
               child: TabBarView(
                 children: [
-                  _Episodes(
-                    key: ValueKey((room.id, room.currentFile?['work'], live)),
-                    panel: this,
-                  ),
+                  _Episodes(key: episodes, panel: this),
                   ListView(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     children: [

@@ -26,7 +26,12 @@ DrivePlayer createDrivePlayer(Uri uri) {
 class DrivePlayer extends VideoPlayerController {
   DrivePlayer(super.uri) : super.networkUrl();
   final Player player = Player(configuration: driveConfig);
-  late final output = VideoController(player);
+  late final output = VideoController(
+    player,
+    configuration: const VideoControllerConfiguration(
+      androidAttachSurfaceAfterVideoParameters: false,
+    ),
+  );
   final ready = Completer<void>();
   final subscriptions = <StreamSubscription<dynamic>>[];
   bool closed = false, failed = false;
@@ -110,6 +115,9 @@ class DrivePlayer extends VideoPlayerController {
   }
 
   Widget view() => Video(controller: output, controls: NoVideoControls);
+  @override
+  Future<void> setVolume(double volume) =>
+      player.setVolume(volume.clamp(0, 1) * 100);
   @override
   Future<void> play() => player.play();
   @override

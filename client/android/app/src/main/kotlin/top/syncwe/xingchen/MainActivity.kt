@@ -15,6 +15,21 @@ class MainActivity : FlutterActivity() {
         SessionVault.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xingchen/room")
             .setMethodCallHandler { call, result ->
+                if (call.method == "playerBrightness") {
+                    val params = window.attributes
+                    val delta = call.arguments as? Number
+                    if (delta == null) {
+                        params.screenBrightness = -1f
+                    } else {
+                        val current = if (params.screenBrightness >= 0) params.screenBrightness else
+                            android.provider.Settings.System.getInt(contentResolver,
+                                android.provider.Settings.System.SCREEN_BRIGHTNESS, 128) / 255f
+                        params.screenBrightness = (current + delta.toFloat()).coerceIn(0.03f, 1f)
+                    }
+                    window.attributes = params
+                    result.success(params.screenBrightness.toDouble())
+                    return@setMethodCallHandler
+                }
                 if (call.method == "setPlayerFullscreen") {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
                         result.success(false)
