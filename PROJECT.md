@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[v1.0.34 仍黑屏 · 缓冲同步修复待真机验收](docs/handoff/current.md)
+[v1.0.35 已发布 · 黑屏待真机验收](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -51,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] [v1.0.35 缓冲同步修复](docs/releases/v1.0.35-20261226.md) 已发布并校验下载。
 - [x] 33b820f 缓冲期间的房间同步和慢速加载保护通过客户端回归。
 - [x] [v1.0.34 播放修复](docs/releases/v1.0.34-20261226.md) 已发布并通过回下载校验。
 - [x] c99f1fc 播放无进度恢复通过模拟回归，原片源真机验收待完成。

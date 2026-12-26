@@ -48,6 +48,10 @@ commit=$(git rev-parse HEAD)
 [[ $(git rev-parse HEAD) == "$commit" && -z $(git status --porcelain) ]]
 git push origin "$commit:refs/heads/$branch"
 "$ROOT_DIR/scripts/upload_client_apk.sh"
+if [[ "${SPLIT_PER_ABI:-0}" != 1 ]]; then
+  echo "通用包: $PWD/build/app/outputs/flutter-apk/app-release.apk"
+  exit 0
+fi
 "$FLUTTER_BIN" build apk --release --split-per-abi --no-pub
 
 echo "发布包:"
