@@ -102,6 +102,25 @@ class _ArtworkState extends State<Artwork> {
   );
 }
 
+String playbackScope(Room room, Map file) => jsonEncode([
+  AuthService.instance.accountScope,
+  room.id,
+  room.data['ownerUsername'],
+  file['work'],
+  file['id']?.toString() ?? file['episodeId'] ?? LibraryEntry.fileName(file),
+]);
+
+// poster(true) implicitly falls back to portrait before trying saved frames.
+List<String> playbackSources(LibraryEntry entry, Map file) => <String>{
+  ?LibraryEntry.artworkUrl(entry.meta['backdrop'], true),
+  ?LibraryEntry.artworkUrl(file['backdrop'], true),
+  if (entry.work != null) 'backdrop',
+  ?LibraryEntry.artworkUrl(file['thumbnail'], true),
+  ?LibraryEntry.artworkUrl(entry.meta['poster'], false),
+  ?LibraryEntry.artworkUrl(file['poster'], false),
+  if (entry.work != null) 'poster',
+}.toList();
+
 /// Both playback cards keep the first usable cover until the work changes.
 class PlaybackArtwork extends StatelessWidget {
   const PlaybackArtwork({
@@ -110,21 +129,27 @@ class PlaybackArtwork extends StatelessWidget {
     required this.entry,
     required this.fallback,
     this.shade = false,
+    this.resourceId,
   });
   final Room room;
   final LibraryEntry entry;
   final Widget fallback;
   final bool shade;
+  final Object? resourceId;
+  Map get selectedFile =>
+      entry.files.where(room.isCurrent).firstOrNull ??
+      entry.files
+          .where(
+            (f) =>
+                resourceId != null &&
+                f['id']?.toString() == resourceId.toString(),
+          )
+          .firstOrNull ??
+      entry.files.first;
 
   @override
   Widget build(BuildContext context) {
-    final scope = jsonEncode([
-      AuthService.instance.accountScope,
-      room.id,
-      room.data['ownerUsername'],
-      entry.work,
-      entry.key,
-    ]);
+    final scope = playbackScope(room, selectedFile);
     return _Cover(key: ValueKey(scope), card: this, scope: scope);
   }
 }
@@ -163,8 +188,8 @@ class _CoverState extends State<_Cover> {
     final cached = await cache.getFileFromCache(key);
     if (cached != null && cached.validTill.isAfter(DateTime.now())) {
       return cached.file;
-}
-    if (!mounted) return null;
+    }
+    if (source == 'frame' || !mounted) return null;
     final result = await AuthService.instance.provider(
       widget.card.room,
       'metadata',
@@ -180,11 +205,7 @@ class _CoverState extends State<_Cover> {
     loading = true;
     while (mounted && file == null) {
       final entry = widget.card.entry;
-      final sources = <String>{
-        ?entry.poster(false),
-        ?entry.poster(true),
-        if (entry.work != null) ...['poster', 'backdrop'],
-      };
+      final sources = playbackSources(entry, widget.card.selectedFile);
       final source = sources.where((s) => !attempted.contains(s)).firstOrNull;
       if (source == null) break;
       attempted.add(source);

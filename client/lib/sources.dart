@@ -804,6 +804,7 @@ class _SourceTabState extends State<SourceTab> {
                   resume,
                   seconds is num ? seconds : 0,
                   active != null && duration is num ? duration : 0,
+                  last?['resourceId'] ?? last?['fileId'],
                 ),
               Row(
                 children: [
@@ -945,6 +946,7 @@ class _SourceTabState extends State<SourceTab> {
   Widget art(
     LibraryEntry f,
     Widget child, {
+    Object? resourceId,
     double radius = 15,
     bool wide = false,
   }) {
@@ -973,6 +975,7 @@ class _SourceTabState extends State<SourceTab> {
             Image.asset(f.sample!.image, fit: BoxFit.cover)
           else if (wide)
             PlaybackArtwork(
+              resourceId: resourceId,
               room: widget.room!,
               entry: f,
               fallback: const ColoredBox(color: Color(0xff172D68)),
@@ -1019,62 +1022,66 @@ class _SourceTabState extends State<SourceTab> {
     );
   }
 
-  Widget hero(LibraryEntry f, num seconds, num duration) => GestureDetector(
-    onTap: () => openEntry(f),
-    child: SizedBox(
-      height: 166,
-      child: art(
-        f,
-        Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              pill(demo || seconds > 0 ? '继续观看' : '房间当前影片'),
-              const Spacer(),
-              Row(
+  Widget hero(LibraryEntry f, num seconds, num duration, Object? resourceId) =>
+      GestureDetector(
+        onTap: () => openEntry(f),
+        child: SizedBox(
+          height: 166,
+          child: art(
+            f,
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(
-                    child: Text(
-                      f.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
+                  pill(demo || seconds > 0 ? '继续观看' : '房间当前影片'),
+                  const Spacer(),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          f.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                       ),
+                      const CircleAvatar(
+                        backgroundColor: Colors.white,
+                        child: Icon(Icons.play_arrow, color: blue),
+                      ),
+                    ],
+                  ),
+                  Text(
+                    demo
+                        ? (f.sample!.id == 0
+                              ? '第 3 集 · 剩余 26 分钟'
+                              : '电影 · 剩余 48 分钟')
+                        : seconds > 0
+                        ? '已观看 ${seconds ~/ 60} 分 ${seconds.toInt() % 60} 秒'
+                        : f.caption,
+                  ),
+                  const SizedBox(height: 10),
+                  if (demo || duration > 0)
+                    LinearProgressIndicator(
+                      value: demo
+                          ? room.progress
+                          : (seconds / duration).clamp(0.0, 1.0),
+                      backgroundColor: Colors.white30,
+                      color: const Color(0xff8dc3ff),
                     ),
-                  ),
-                  const CircleAvatar(
-                    backgroundColor: Colors.white,
-                    child: Icon(Icons.play_arrow, color: blue),
-                  ),
                 ],
               ),
-              Text(
-                demo
-                    ? (f.sample!.id == 0 ? '第 3 集 · 剩余 26 分钟' : '电影 · 剩余 48 分钟')
-                    : seconds > 0
-                    ? '已观看 ${seconds ~/ 60} 分 ${seconds.toInt() % 60} 秒'
-                    : f.caption,
-              ),
-              const SizedBox(height: 10),
-              if (demo || duration > 0)
-                LinearProgressIndicator(
-                  value: demo
-                      ? room.progress
-                      : (seconds / duration).clamp(0.0, 1.0),
-                  backgroundColor: Colors.white30,
-                  color: const Color(0xff8dc3ff),
-                ),
-            ],
+            ),
+            radius: 22,
+            wide: true,
+            resourceId: resourceId,
           ),
         ),
-        radius: 22,
-        wide: true,
-      ),
-    ),
-  );
+      );
   Widget pill(String text) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
     decoration: BoxDecoration(

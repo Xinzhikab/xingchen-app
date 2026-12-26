@@ -61,6 +61,10 @@ class LibraryEntry {
         (wide ? meta['backdrop'] ?? files.first['backdrop'] : null) ??
         meta['poster'] ??
         files.first['poster'];
+    return artworkUrl(raw, wide);
+  }
+
+  static String? artworkUrl(dynamic raw, bool wide) {
     if (raw is! String) return null;
     if (RegExp(r'^/[a-zA-Z0-9_-]+[.](jpg|png|webp)$').hasMatch(raw)) {
       return 'https://image.tmdb.org/t/p/${wide ? "w780" : "w342"}$raw';
