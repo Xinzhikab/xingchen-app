@@ -4,6 +4,7 @@ import 'playback.dart';
 import 'profile_page.dart';
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, MethodChannel;
@@ -142,10 +143,23 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   }
 
   void _syncRoom() {
+    final next = auth.room.value;
+    if (_roomSignature(_room) == _roomSignature(next)) return;
     setState(() {
-      _room = auth.room.value;
+      _room = next;
       if (_room == null) _inRoom = false;
     });
+  }
+
+  String _roomSignature(Room? value) {
+    if (value == null) return '';
+    return jsonEncode([
+      value.id,
+      value.data['generation'],
+      value.playback,
+      value.files.map((file) => file['id']).toList(),
+      value.members.map((member) => member['username']).toList(),
+    ]);
   }
 
   void _syncLogin() {
@@ -1313,11 +1327,7 @@ class RoomPlayerPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => RoomVideo(
-    key: ValueKey((
-      room.id,
-      room.data['generation'],
-      AuthService.instance.accountScope,
-    )),
+    key: ValueKey((room.id, AuthService.instance.accountScope)),
     room: room,
     back: onBack,
   );

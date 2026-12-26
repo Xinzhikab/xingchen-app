@@ -104,7 +104,6 @@ class SourceTab extends StatefulWidget {
            AuthService.instance.accountScope,
            library,
            room?.id,
-           room?.data["generation"],
          )),
        );
   final VoidCallback? openPlayer;
