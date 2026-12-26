@@ -1,3 +1,11 @@
+# Fladder GPLv3 详情页（v1.0.42 已发布，待真机验收）
+
+- 用户明确要求直接复制 Fladder 详情页代码并接受 GPLv3。已保留 Fladder 核心详情源码、LICENSE 和 NOTICE 于 `client/third_party/fladder/`。
+- 星辰 `details.dart` 已改为深色 Fladder 风格，含大横图、底部渐变、悬浮胶囊操作栏、海报资料叠层和固定标题栏。星辰数据模型与播放协议仍由适配层负责。
+- 核心适配提交 `6ceab03`，发布提交 `b9d97cb`。`flutter analyze --no-pub` 通过，完整回归 104 通过、3 跳过。
+- [v1.0.42+50 发布记录](../releases/v1.0.42-20261226.md) 已完成签名、Manifest、GitHub Release 和回下载校验。APK SHA-256 为 `c60291469ac5f34d9b2573b305e4a5d21d087bd749890fdc421792b6043a50b6`。
+- ADB 无实体设备，需真机确认视觉、横图裁切、资料滚动、操作栏和房间联播。
+
 # Fladder 风格详情页（v1.0.40 已发布，待真机验收）
 
 - 参考 DonutWare/Fladder 的移动详情页结构独立重写，未复制 GPLv3 源码或资源。核心改动 `477e237`，发布提交 `a683d23`。
