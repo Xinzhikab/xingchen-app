@@ -1,0 +1,20 @@
+--- a/src/source-v2/provider-direct.js
++++ b/src/source-v2/provider-direct.js
+@@ -30,1 +30,9 @@
+-  if (!origins.includes(url.origin)) throw unverified('ORIGIN_NOT_ALLOWED');
++  // OpenList may select a different Quark download node for each file.
++  // Enable this family only for deployments already trusting the Quark endpoint.
++  const rotatingNode = origins.includes('https://dl-c-zb-u.drive.quark.cn') &&
++    url.protocol === 'https:' && !url.port && !url.username && !url.password &&
++    url.hostname.split('.')[0].length <= 63 &&
++    /^dl-[a-z0-9]+(?:-[a-z0-9]+)*[.]drive[.]quark[.]cn$/.test(url.hostname);
++  if (!origins.includes(url.origin) && !rotatingNode) {
++    throw unverified('ORIGIN_NOT_ALLOWED');
++  }
+@@ -37,1 +45,6 @@
++  // Only fixed categories. Never log the address or any part of the grant.
++  if (rotatingNode) {
++    console.info(JSON.stringify({event:'quark_direct_validated',
++      route:origins.includes(url.origin) ? 'configured' : 'rotating'}));
++  }
+   return {mode:'provider-direct',url:url.href,refreshAt:now+90000,expiresAt:null,revocable:false};
