@@ -1,3 +1,5 @@
+# Kazumi 详情运行接入（进行中）
+负责人 Codex。Neon 发现旧页面叠加，本阶段目标为删除 client 旧详情及占位页签，保留播放和选集。示例房间、新页面及发布不在范围内。交付和验收证据为 cfc3947 删除 details.dart 和 WorkSummary，片库点击打开 PlaybackSheet。静态检查通过，104 项通过、3 项跳过，追加底表断言后收藏测试 2 项通过。暂无法查看详情资料，未真机验证。下一步接入 Kazumi InfoPage 并独立验收。
 # Kazumi 详情运行接入（v1.0.45 已发布，外部验收待设备）
 
 - Kazumi 原始 GPLv3 详情模块已复制到 `client/lib/kazumi/`。`WorkDetails` 运行页面已接入 Kazumi 风格资料卡，显示海报、标题、放送时间、评分、收藏和类型标签。

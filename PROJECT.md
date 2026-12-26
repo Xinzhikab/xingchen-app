@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[v1.0.45 Kazumi 详情运行接入已发布 · 外部验收待设备](docs/handoff/current.md)
+[旧详情页已删除，待接入 Kazumi InfoPage](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -51,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] 移除旧详情页，片库暂时直接打开播放底表。
 - [x] [v1.0.46 客户端正式包](docs/releases/v1.0.46-20261226.md) 已构建、上传并回下载校验。
 - [x] [v1.0.45 Kazumi 详情重复布局修复](docs/releases/v1.0.45-20261226.md) 已发布并校验下载。
 - [x] [v1.0.44 Kazumi 详情运行接入](docs/releases/v1.0.44-20261226.md) 已发布并校验下载。
