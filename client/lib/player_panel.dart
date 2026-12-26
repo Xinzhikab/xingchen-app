@@ -32,24 +32,6 @@ class PlayerPanel extends StatelessWidget {
         length: 2,
         child: Column(
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: TabBar(
-                    tabs: [
-                      Tab(text: live ? '频道' : '选集'),
-                      const Tab(text: '房间'),
-                    ],
-                  ),
-                ),
-                if (close != null)
-                  IconButton(
-                    tooltip: '关闭面板',
-                    onPressed: close,
-                    icon: const Icon(Icons.close_rounded),
-                  ),
-              ],
-            ),
             Expanded(
               child: TabBarView(
                 children: [
