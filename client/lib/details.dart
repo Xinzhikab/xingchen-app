@@ -1,4 +1,6 @@
-import 'colors.dart';
+import 'source_discovery.dart';
+import 'library_work_info.dart';
+import 'library_settings.dart';
 import 'artwork.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -8,10 +10,105 @@ import 'library_entry.dart';
 import 'playback.dart';
 import 'room.dart';
 
+class _MissingEpisodeBorder extends CustomPainter {
+  const _MissingEpisodeBorder(this.color);
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..addRRect(
+        RRect.fromRectAndRadius(
+          (Offset.zero & size).deflate(1),
+          const Radius.circular(10),
+        ),
+      );
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..color = color;
+    for (final edge in path.computeMetrics()) {
+      for (double n = 0; n < edge.length; n += 7) {
+        canvas.drawPath(edge.extractPath(n, n + 4), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_MissingEpisodeBorder old) => color != old.color;
+}
+
+class _TitlePoster extends StatelessWidget {
+  const _TitlePoster(this.title);
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    const shades = [
+      Color(0xff416792),
+      Color(0xff6d528a),
+      Color(0xff326e70),
+      Color(0xff985660),
+    ];
+    return ExcludeSemantics(
+      child: DecoratedBox(
+        key: const Key('title-poster'),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              shades[title.hashCode % shades.length],
+              const Color(0xff161d37),
+            ],
+          ),
+        ),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: RichText(
+              textScaler: MediaQuery.textScalerOf(context)
+                  .clamp(maxScaleFactor: 1.25),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              text: TextSpan(
+                text: title,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 15,
+                  height: 1.35,
+                  letterSpacing: .6,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+typedef _EpisodeKey = ({String season, int? number, String? id});
+String _seasonTitle(String season) => switch (int.tryParse(season)) {
+  0 => '特别篇',
+  final int n => '第 $n 季',
+  _ => season.isEmpty ? '未分季' : season,
+};
+
+String playbackClock(num value) {
+  final seconds = value.isFinite ? value.clamp(0, 2592000).floor() : 0;
+  final minutes = (seconds % 3600) ~/ 60;
+  final tail = (seconds % 60).toString().padLeft(2, '0');
+  if (seconds < 3600) return '$minutes:$tail';
+  return '${seconds ~/ 3600}:${minutes.toString().padLeft(2, '0')}:$tail';
+}
+
 class WorkDetails extends StatefulWidget {
   const WorkDetails({
     super.key,
     this.correct,
+    this.personal,
+    this.refresh,
     required this.item,
     required this.room,
     required this.favorite,
@@ -19,12 +116,13 @@ class WorkDetails extends StatefulWidget {
     required this.onPlay,
     this.episode,
   });
-  final VoidCallback? correct;
+  final VoidCallback? correct, refresh;
+  final Map? personal;
   final LibraryEntry item;
   final Room room;
   final String label;
   final Object? episode;
-  final VoidCallback? favorite;
+  final Future<bool> Function()? favorite;
   final VoidCallback onPlay;
   @override
   State<WorkDetails> createState() => _WorkDetailsState();
@@ -33,591 +131,1089 @@ class WorkDetails extends StatefulWidget {
 class _WorkDetailsState extends State<WorkDetails> {
   final auth = AuthService.instance;
   late final scope = auth.cacheScope(widget.room);
-  late Map file;
-  bool busy = false;
-  String? notice;
-  int season(Map f) => int.tryParse('${f['season']}') ?? 1;
-  int episode(Map f) => int.tryParse('${f['episode']}') ?? 1;
-  Map preferred(Iterable<Map> files) => List<Map>.of(files)
-      .reduce((a, b) => (a['priority'] ?? 0) >= (b['priority'] ?? 0) ? a : b);
+
+  LibraryEntry get item => widget.item;
+  Room get room => scope == null ? widget.room : auth.room.value ?? widget.room;
+  bool invalidated = false;
+  bool get allowed => mounted && !invalidated && inScope;
+  bool get inScope =>
+      (scope == null ||
+      (auth.cacheScope(widget.room) == scope &&
+          item.files.any(
+            (f) => room.files.any(
+              (r) => r['id'] == f['id'] && r['work'] == f['work'],
+            ),
+          )));
+  bool valid(Map row) =>
+      allowed &&
+      (scope == null ||
+          room.files.any(
+            (r) =>
+                r['unavailable'] != true &&
+                r['id'] == row['id'] &&
+                r['work'] == row['work'],
+          ));
+  bool get canTune => item.work != null && auth.canManageDrive;
+  bool get canEnrich =>
+      item.work != null &&
+      auth.isDriveOwner &&
+      room.data['capabilities']?['libraryMetadata'] == true;
+  bool get canDiscover => auth.canManageDrive;
+  bool get canPropose => auth.canControl(room) && !auth.recovering.value;
+  bool get voting => room.data['capabilities']?['selectionVote'] == true;
+  bool saving = false;
+  late bool saved = widget.label == '取消收藏';
+  Future<void> _favorite() async {
+    if (!allowed || saving) return;
+    setState(() => saving = true);
+    try {
+      final result = await widget.favorite!();
+      if (mounted) setState(() => saved = result);
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  _EpisodeKey keyFor(Map row) => (
+    season: row['season']?.toString() ?? '',
+    number: int.tryParse('${row['episode']}'),
+    id: row['episodeId']?.toString(),
+  );
+  int _priority(Map row) => int.tryParse('${row['priority']}') ?? 0;
+  Map<_EpisodeKey, List<Map>> _editions() {
+    final rows =
+        item.files
+            .where(
+              (r) =>
+                  r['unavailable'] != true &&
+                  (item.work == null
+                      ? identical(r, item.files.first) ||
+                            (r['work'] == null &&
+                                r['episodeId'] != null &&
+                                r['episodeId'] == item.files.first['episodeId'])
+                      : r['work'] == item.work),
+            )
+            .toList()
+          ..sort((a, b) {
+            int season(String? value) => switch (int.tryParse(value ?? '')) {
+              0 => 10000,
+              null => 10001,
+              final int n => n,
+            };
+            final bySeason = season(keyFor(a).season)
+                .compareTo(season(keyFor(b).season));
+            if (bySeason != 0) return bySeason;
+            final byNumber = (keyFor(a).number ?? 0).compareTo(
+              keyFor(b).number ?? 0,
+            );
+            if (byNumber != 0) return byNumber;
+            if ((a['provider'] == 'openlist') !=
+                (b['provider'] == 'openlist')) {
+              return a['provider'] == 'openlist' ? -1 : 1;
+            }
+            final byPriority = _priority(b).compareTo(_priority(a));
+            return byPriority != 0
+                ? byPriority
+                : '${a['id']}'.compareTo('${b['id']}');
+          });
+    final groups = <_EpisodeKey, List<Map>>{};
+    for (final row in rows) {
+      final key = keyFor(row);
+      (groups[key] ??= []).add(row);
+    }
+    return groups;
+  }
+
+  late final groups = _editions();
+  late final episodes = _numberedEpisodes();
+  List<_EpisodeKey> _numberedEpisodes() {
+    final list = <_EpisodeKey>[];
+    for (final key in groups.keys.where((e) => e.number != null)) {
+      // Only fill internal gaps in a numbered season, never infer a missing finale.
+      if (list.isNotEmpty &&
+          key.season == list.last.season &&
+          key.number! - list.last.number! <= 500) {
+        for (var i = list.last.number! + 1; i < key.number!; i++) {
+          list.add((season: key.season, number: i, id: null));
+        }
+      }
+      list.add(key);
+    }
+    return list;
+  }
+
+  Map? get playing => room.files.where(room.isCurrent).firstOrNull;
+  bool get current =>
+      playing != null && item.files.any((f) => room.isCurrent(f));
+  Map? personal, shared;
+  _EpisodeKey? initial;
+  int? get deadline {
+    final vote = room.data['activeVote'];
+    if (vote is! Map ||
+        vote['status'] != 'pending' ||
+        vote['roomId'] != room.id ||
+        vote['selectionVersion'] != room.selection ||
+        vote['deadline'] is! int) {
+      return null;
+    }
+    return vote['deadline'];
+  }
+
+  void _enter() {
+    if (!allowed) return;
+    Navigator.pop(context);
+    widget.onPlay();
+  }
+
+  void _locate() {
+    final id = shared?['episodeId'] ?? personal?['episodeId'] ?? widget.episode;
+    initial = current
+        ? groups.keys.where((k) => groups[k]!.any(room.isCurrent)).firstOrNull
+        : null;
+    initial ??=
+        groups.keys
+            .where((k) => id != null && k.id == id.toString())
+            .firstOrNull ??
+        groups.keys.firstOrNull;
+    if (initial?.number == null) return;
+    season = initial!.season;
+    page =
+        episodes.where((e) => e.season == season).toList().indexOf(initial!) ~/
+        pageSize;
+  }
+
+  Future<void> _state() async {
+    if (scope == null ||
+        item.work == null ||
+        room.data['capabilities']?['libraryActivity'] != true) {
+      return;
+    }
+    try {
+      final data = await auth.libraryRequest(room, {
+        'op': 'state',
+        'work': item.work,
+      });
+      if (!allowed) return;
+      setState(() {
+        if (data['personal'] case final Map row) {
+          personal = {
+            ...row,
+            if (row['episodeId'] == personal?['episodeId'] &&
+                row['duration'] == null)
+              'duration': personal?['duration'],
+          };
+        }
+        if (data['room'] is Map) shared = data['room'];
+        if (!touched) _locate();
+      });
+      await _readNotice();
+    } catch (_) {
+      /* The room snapshot still supports playback. */
+    }
+  }
+
+  // Acknowledge only this work, after the room returned its activity state.
+  Future<void> _readNotice() async {
+    final cursors = <String>{};
+    String? after;
+    do {
+      final page = await auth.libraryRequest(room, {
+        'op': 'updates',
+        'after': ?after,
+      });
+      if (!allowed || page['items'] is! List) return;
+      final notice = (page['items'] as List)
+          .whereType<Map>()
+          .where((row) => row['work'] == item.work)
+          .firstOrNull?['notice'];
+      if (notice is String) {
+        await auth.libraryRequest(room, {'op': 'ack', 'notice': notice});
+        return;
+      }
+      after = page['next'] as String?;
+    } while (after != null && cursors.add(after));
+  }
+
+  void _changed() {
+    if (mounted) {
+      setState(() {
+        invalidated |= !inScope;
+        if (allowed && !touched) _locate();
+      });
+    }
+  }
+
   @override
   void initState() {
     super.initState();
-    final files = widget.item.files;
-    if (files.isEmpty) return;
-    final first =
-        files
-            .where(
-              (f) => widget.episode != null && f['episodeId'] == widget.episode,
-            )
-            .firstOrNull ??
-        files.first;
-    file = preferred(
-      files.where(
-        (f) => season(f) == season(first) && episode(f) == episode(first),
-      ),
-    );
-    if (scope != null) auth.room.addListener(validate);
-  }
-
-  void validate() {
-    if (auth.cacheScope(widget.room) != scope && mounted) {
-      Navigator.of(context).removeRoute(ModalRoute.of(context)!);
-    }
+    personal = widget.personal;
+    _locate();
+    auth.room.addListener(_changed);
+    auth.recovering.addListener(_changed);
+    _state();
+    _modes();
   }
 
   @override
   void dispose() {
-    auth.room.removeListener(validate);
+    auth.room.removeListener(_changed);
+    auth.recovering.removeListener(_changed);
     super.dispose();
   }
 
+  bool touched = false;
+  late final seasons = episodes.map((e) => e.season).toSet().toList();
+  late String season = seasons.first;
+  int page = 0;
+  static const pageSize = 24;
+  _EpisodeKey? preview;
+  _EpisodeKey? get target => preview ?? initial;
+  final choices = <_EpisodeKey, Map>{};
+  Map? get selected =>
+      groups[target]
+          ?.where(valid)
+          .where((r) => identical(choices[target], r))
+          .firstOrNull ??
+      groups[target]?.where(valid).firstOrNull;
+  bool updating = false;
+  String feedback = '';
+
+  Future<void> _propose() => submit(false);
   Future<void> submit(bool queue) async {
+    final file = selected;
+    if (file == null ||
+        !canPropose ||
+        updating ||
+        !valid(file) ||
+        (!queue && deadline != null)) {
+      return;
+    }
     setState(() {
-      busy = true;
-      notice = queue ? '正在加入待播…' : '等待房间确认…';
+      updating = true;
+      feedback = queue ? '正在加入待播…' : '等待房间确认…';
     });
     try {
-      final r = auth.room.value!;
-      if (auth.cacheScope(r) != scope ||
-          !r.files.any((f) => f['id'] == file['id'])) {
-        throw StateError('片源变化');
-      }
       if (queue) {
-        await auth.playerRequest(r, 'queue-action', {
+        await auth.playerRequest(room, 'queue-action', {
           'action': 'batch-add',
           'fileIds': [file['id']],
         });
-        notice = '已加入待播';
+        feedback = '已加入待播';
       } else {
-        await playFile(r, file);
-        if (mounted) {
-          Navigator.pop(context);
-          widget.onPlay();
+        await playFile(room, file);
+        if (mounted && allowed && ModalRoute.of(context)?.isCurrent == true) {
+          _enter();
         }
       }
     } catch (_) {
-      notice = '未能完成操作，请检查房间权限或重新选择版本';
+      feedback = '未能完成操作，请检查房间权限或重新选择版本';
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) setState(() => updating = false);
     }
   }
 
-  static const night = Color(0xff081225);
-  bool expanded = false;
+  void _refresh() {
+    if (!allowed) return;
+    Navigator.pop(context);
+    widget.refresh?.call();
+  }
 
-  @override
-  Widget build(BuildContext context) => Theme(
-    data: ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: starBlue,
-        brightness: Brightness.dark,
-        surface: night,
+  Future<void> _enrich() async {
+    if (!canEnrich || !allowed) return;
+    setState(() => updating = true);
+    try {
+      await auth.provider(room, 'metadata', {
+        'op': 'enrich',
+        'work': item.work,
+      });
+      if (allowed) _refresh();
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          updating = false;
+          feedback = '补充失败，请检查元数据服务设置';
+        });
+      }
+    }
+  }
+
+  late final lookup = NetworkLookup(auth, widget.room);
+  void _discover() {
+    if (!allowed || !canDiscover) return;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _guard(
+        DiscoverySheet(resource: item, allowed: () => allowed, lookup: lookup),
       ),
-      scaffoldBackgroundColor: night,
-    ),
-    child: Builder(builder: buildPage),
-  );
+    );
+  }
 
-  Widget buildPage(BuildContext context) {
-    final item = widget.item, files = item.files;
-    if (files.isEmpty) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('影片详情')),
-        body: const Center(child: Text('暂无可播放版本')),
+  List<Map> providers = const [];
+  Future<void> _modes() async {
+    if (scope == null ||
+        !auth.canControl(room) ||
+        room.data['capabilities']?['sourceV2'] != true) {
+      return;
+    }
+    try {
+      final data = await auth.provider(room, 'providers', {});
+      if (allowed && data['providers'] is List) {
+        setState(
+          () =>
+              providers = (data['providers'] as List).whereType<Map>().toList(),
+        );
+      }
+    } catch (_) {
+      /* Registry access is optional. */
+    }
+  }
+
+  bool direct(Map row) {
+    if (row['playbackMode'] == 'provider-direct') return true;
+    final id = row['provider'];
+    if (id == null) return false;
+    final exact = providers.where((p) => p['id'] == id);
+    final matches = exact.isEmpty
+        ? providers.where((p) => p['kind'] == id)
+        : exact;
+    return matches.isNotEmpty &&
+        matches.every(
+          (p) => p['features']?['playbackMode'] == 'provider-direct',
+        );
+  }
+
+  String sourceLabel(Map row) => switch (row['provider']) {
+    'openlist' => '网盘',
+    'kazumi' => 'Kazumi',
+    'tvbox' => 'TVBox',
+    _ =>
+      (row['sourceLabel'] ?? row['provider'] ?? LibraryEntry.fileName(row))
+          .toString(),
+  };
+  String tags(Map row) => workNames(row['versionTags']).join(' · ');
+  Widget art(String slot, Widget fallback) {
+    final slots = item.meta['artwork'];
+    if (item.work != null && slots is List && slots.contains(slot)) {
+      fallback = Artwork(
+        key: ValueKey((item.work, slot)),
+        room: room,
+        work: item.work!,
+        slot: slot,
+        fallback: fallback,
       );
     }
-    final series =
-        files.any((f) => f['episode'] != null || f['season'] != null) ||
-        item.genre == 2;
-    final seasons = files.map(season).toSet().toList()..sort();
-    final group = files.where((f) => season(f) == season(file));
-    final episodes = group.map(episode).toSet().toList()..sort();
-    final versions = group.where((f) => episode(file) == episode(f)).toList();
-    final poster = item.poster(true);
-    final slots = item.meta['artwork'];
-    final slot = slots is List && slots.contains('backdrop')
-        ? 'backdrop'
-        : 'poster';
-    final theme = Theme.of(context);
-    final overview = item.meta['overview'];
-    final summary = overview is String ? overview.trim() : '';
-    final rating = num.tryParse(
-      (item.meta['rating'] ?? item.meta['vote_average']).toString(),
-    );
-    final hasArt =
-        poster != null ||
-        (item.work != null && slots is List && slots.contains(slot));
-    final control = auth.canControl(widget.room);
-    final caption = [
-      if (rating != null && rating > 0 && rating <= 10)
-        '★ ${rating.toStringAsFixed(1)}',
-      item.caption,
-    ].join('   ·   ');
-    final posterUrl = item.poster(false);
-    final aliases = item.meta['aliases'];
-    final directors = item.meta['directors'] ?? item.meta['director'];
-    final cast = item.meta['cast'] ?? item.meta['actors'];
-    Widget names(Object? value) => Text(
-      value is List ? value.join('、') : value.toString(),
-      style: theme.textTheme.bodyMedium,
-    );
-    final introduction = LayoutBuilder(
-      builder: (context, constraints) {
-        final titleStyle = theme.textTheme.headlineMedium!.copyWith(
-          fontWeight: FontWeight.w800,
-        );
-        final bodyStyle = theme.textTheme.bodyMedium!.copyWith(
-          color: theme.colorScheme.onSurfaceVariant,
-          height: 1.5,
-        );
-        bool truncated(String value, TextStyle style, int lines) {
-          final painter = TextPainter(
-            text: TextSpan(text: value, style: style),
-            maxLines: lines,
-            textDirection: Directionality.of(context),
-            textScaler: MediaQuery.textScalerOf(context),
-          )..layout(maxWidth: constraints.maxWidth);
-          final result = painter.didExceedMaxLines;
-          painter.dispose();
-          return result;
-        }
+    final url = slot == 'poster'
+        ? item.poster(false)
+        : slot == 'backdrop'
+        ? LibraryEntry.artworkUrl(
+            item.meta['backdrop'] ?? item.files.first['backdrop'],
+            true,
+          )
+        : null;
+    return url == null
+        ? fallback
+        : CachedArtwork(
+            key: ValueKey(url),
+            url: url,
+            cacheWidth: slot == 'poster' ? 342 : 780,
+            fallback: fallback,
+          );
+  }
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (summary.isNotEmpty) ...[
-              const SizedBox(height: 8),
+  ColorScheme get colors => Theme.of(context).colorScheme;
+  TextStyle t(double size, {FontWeight? w, Color? color}) =>
+      TextStyle(fontSize: size, fontWeight: w, color: color);
+  Widget _guard(Widget child) => ListenableBuilder(
+    listenable: auth.room,
+    builder: (_, _) => allowed
+        ? child
+        : const SafeArea(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Text('片目已失效，请重新选择'),
+            ),
+          ),
+  );
+
+  Future<void> _tune(Map row) async {
+    bool canEdit() => canTune && valid(row);
+    if (!canEdit()) return;
+    final changed = await showDialog<bool>(
+      context: context,
+      builder: (_) => _guard(
+        LibrarySettings(
+          resource: row,
+          call: (args) async =>
+              canEdit() ? auth.driveRequest(room, args) : {'success': false},
+        ),
+      ),
+    );
+    if (changed != true || !mounted || !allowed) return;
+    _refresh();
+  }
+
+  Future<void> _pickSource() async {
+    final key = target;
+    if (key == null || !allowed || updating) return;
+    touched = true;
+    final versions = groups[key]!.where(valid);
+    final result = await showModalBottomSheet<({Map row, bool edit})>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * .58,
+      ),
+      builder: (sheet) => _guard(
+        SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            children: [
               Text(
-                summary,
-                maxLines: expanded ? null : 3,
-                overflow: expanded ? null : TextOverflow.ellipsis,
-                style: bodyStyle,
+                key.number == null ? '切换片源' : '切换片源 · 第 ${key.number} 集',
+                style: Theme.of(context).textTheme.titleMedium,
               ),
-            ],
-            if (expanded ||
-                truncated(item.title, titleStyle, 2) ||
-                truncated(summary, bodyStyle, 3))
-              TextButton(
-                onPressed: () => setState(() => expanded = !expanded),
-                child: Text(expanded ? '收起' : '展开全文'),
-              ),
-            TextButton.icon(
-              onPressed: () => showModalBottomSheet<void>(
-                context: context,
-                showDragHandle: true,
-                isScrollControlled: true,
-                builder: (context) => SafeArea(
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-                    children: [
-                      Text('作品资料', style: theme.textTheme.titleLarge),
-                      const SizedBox(height: 16),
-                      if (summary.isNotEmpty) ...[
-                        Text('剧情简介', style: theme.textTheme.titleSmall),
-                        const SizedBox(height: 6),
-                        Text(summary),
-                      ],
-                      if (aliases != null) ...[
-                        const SizedBox(height: 16),
-                        Text('别名', style: theme.textTheme.titleSmall),
-                        names(aliases),
-                      ],
-                      if (directors != null) ...[
-                        const SizedBox(height: 16),
-                        Text('导演', style: theme.textTheme.titleSmall),
-                        names(directors),
-                      ],
-                      if (cast != null) ...[
-                        const SizedBox(height: 16),
-                        Text('主演', style: theme.textTheme.titleSmall),
-                        names(cast),
-                      ],
-                    ],
+              for (final row in versions)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  selected: identical(row, selected),
+                  leading: Icon(
+                    identical(row, selected)
+                        ? Icons.check_circle_rounded
+                        : Icons.circle_outlined,
                   ),
+                  title: Text(LibraryEntry.fileName(row)),
+                  subtitle: Text(
+                    [
+                      if (identical(row, versions.first)) '首选',
+                      sourceLabel(row),
+                      if (direct(row)) '原始直链',
+                      if (tags(row).isNotEmpty) tags(row),
+                      '优先级 ${_priority(row)}',
+                      '偏移 ${row['delayMs'] ?? 0} ms',
+                    ].join(' · '),
+                  ),
+                  trailing: canTune
+                      ? IconButton(
+                          tooltip: '版本与片库设置',
+                          icon: const Icon(Icons.tune_rounded),
+                          onPressed: () =>
+                              Navigator.pop(sheet, (row: row, edit: true)),
+                        )
+                      : null,
+                  onTap: () => Navigator.pop(sheet, (row: row, edit: false)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (result == null || !mounted || !allowed || !valid(result.row)) {
+      return;
+    }
+    if (result.edit) return _tune(result.row);
+    setState(() {
+      choices[key] = result.row;
+      feedback = '';
+    });
+  }
+
+  bool get movie =>
+      item.meta['external'].toString().startsWith('movie:') ||
+      (episodes.isEmpty && item.genre != 2);
+  Widget _header(WorkInfo info, Map<String, dynamic>? data) {
+    final meta = [
+      if (info.year.isNotEmpty) info.year,
+      if (movie) '电影',
+      ...workNames(data?['genres']).take(2),
+      if (info.summary.isNotEmpty) info.summary,
+    ].join(' · ');
+    Widget circle(
+      IconData icon,
+      String hint,
+      VoidCallback? onTap, {
+      Color? color,
+    }) => IconButton.filled(
+      tooltip: hint,
+      onPressed: onTap,
+      icon: Icon(icon, color: color),
+      style: IconButton.styleFrom(
+        backgroundColor: Colors.black45,
+        foregroundColor: Colors.white,
+      ),
+    );
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: art(
+            'backdrop',
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    Color(0xff374a76),
+                    Color(0xff493955),
+                    Color(0xff12172e),
+                  ],
                 ),
               ),
-              icon: const Icon(Icons.info_outline),
-              label: const Text('查看作品资料'),
             ),
-          ],
+          ),
+        ),
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.black26,
+                  Colors.transparent,
+                  Theme.of(context).scaffoldBackgroundColor
+                      .withValues(alpha: .93),
+                  Theme.of(context).scaffoldBackgroundColor,
+                ],
+                stops: const [0, .25, .70, 1],
+              ),
+            ),
+          ),
+        ),
+        SafeArea(
+          bottom: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    circle(
+                      Icons.arrow_back_ios_new_rounded,
+                      '返回',
+                      () => Navigator.maybePop(context),
+                    ),
+                    const Spacer(),
+                    if (item.work != null)
+                      circle(
+                        Icons.share_outlined,
+                        '分享片名',
+                        () => shareWorkTitle(context, item.title),
+                      ),
+                    circle(
+                      saved
+                          ? Icons.favorite_rounded
+                          : Icons.favorite_border_rounded,
+                      saved ? '取消收藏' : '收藏片目',
+                      saving || widget.favorite == null
+                          ? null
+                          : () {
+                              if (allowed) _favorite();
+                            },
+                      color: saved ? const Color(0xffff849b) : null,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 48),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Container(
+                      width: 94,
+                      height: 138,
+                      clipBehavior: Clip.antiAlias,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        boxShadow: kElevationToShadow[2],
+                      ),
+                      child: art('poster', _TitlePoster(item.title)),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            item.title,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: t(
+                              21,
+                              w: FontWeight.w700,
+                              color: colors.onSurface,
+                            ),
+                          ),
+                          if (meta.isNotEmpty)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 7),
+                              child: Text(
+                                meta,
+                                style: t(13, color: colors.onSurfaceVariant),
+                              ),
+                            ),
+                          if (info.rating case final double score)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Text(
+                                '★ ${score.toStringAsFixed(1)}',
+                                style: t(
+                                  15,
+                                  w: FontWeight.w700,
+                                  color: colors.onSurface,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  String _progressLabel(Map row) {
+    final e = groups.keys
+        .where((k) => k.id != null && k.id == row['episodeId'])
+        .firstOrNull;
+    final n = (row['seconds'] as num?)?.toInt() ?? 0;
+    return [
+      if (e?.number != null) '第 ${e!.number} 集',
+      playbackClock(n),
+    ].join(' · ');
+  }
+
+  Widget _label(String label) {
+    final end = deadline;
+    if (end == null) return Text(label);
+    return StreamBuilder<int>(
+      stream: Stream.periodic(const Duration(seconds: 1), (i) => i),
+      builder: (_, _) {
+        final seconds = ((end - DateTime.now().millisecondsSinceEpoch) / 1000)
+            .ceil()
+            .clamp(0, 30);
+        return Text(
+          seconds > 0 ? '等待投票 $seconds 秒' : '等待结果',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         );
       },
     );
-    return Scaffold(
-      body: SafeArea(
-        top: false,
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final inset = ((box.maxWidth - 728) / 2).clamp(
-              16.0,
-              double.infinity,
-            );
-            return CustomScrollView(
-              slivers: [
-                SliverAppBar(
-                  pinned: true,
-                  backgroundColor: night,
-                  title: Text(series ? '剧集详情' : '电影详情'),
-                  expandedHeight: !hasArt
-                      ? 96
-                      : box.maxHeight < 480
-                      ? 128
-                      : (box.maxWidth * .6).clamp(180.0, 320.0),
-                  flexibleSpace: FlexibleSpaceBar(
-                    background: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        const DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: [starBlue, night],
-                            ),
-                          ),
-                        ),
-                        if (item.work != null &&
-                            slots is List &&
-                            slots.contains(slot))
-                          Artwork(
-                            room: widget.room,
-                            work: item.work!,
-                            slot: slot,
-                            fallback: const SizedBox.shrink(),
-                          )
-                        else if (poster != null)
-                          Image.network(
-                            poster,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                          ),
-                        const DecoratedBox(
-                          decoration: BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                Colors.black87,
-                                Colors.black54,
-                                Colors.transparent,
-                                night,
-                              ],
-                              stops: [0, .32, .6, 1],
-                            ),
-                          ),
-                        ),
-                      ],
+  }
+
+  void showToast(BuildContext context, String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  Widget _actions(bool canVote) {
+    final version = selected;
+    final large = MediaQuery.textScalerOf(context).scale(1) > 1.3;
+    final ready = !updating;
+    final snapshot = current ? room.playback : null;
+    final roomRow = snapshot?['currentTime'] is num
+        ? <String, dynamic>{
+            'episodeId': playing?['episodeId'],
+            'seconds': snapshot!['currentTime'],
+            'duration': snapshot['duration'],
+          }
+        : shared;
+    final runtime = item.meta['runtime'];
+    num knownDuration(Map? row) {
+      for (final candidate in [roomRow, personal]) {
+        final value = candidate?['duration'];
+        if (candidate?['episodeId'] == row?['episodeId'] &&
+            value is num &&
+            value.isFinite &&
+            value > 0) {
+          return value;
+        }
+      }
+      return 0;
+    }
+
+    bool visible(Map? row) {
+      final n = row?['seconds'];
+      final length = knownDuration(row);
+      return n is num && n.isFinite && n > 0 && (length == 0 || n <= length);
+    }
+
+    final roomProgress = visible(roomRow) ? roomRow : null;
+    final personalProgress = visible(personal) ? personal : null;
+    final progress = roomProgress ?? personalProgress;
+    final measured = knownDuration(progress);
+    final duration = measured > 0
+        ? measured
+        : runtime is num && movie
+        ? runtime * 60
+        : 0;
+    final seconds = progress?['seconds'];
+    final enter = current && preview == null && !choices.containsKey(target);
+    final start = FilledButton(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(0, 48),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+      onPressed: updating
+          ? null
+          : enter
+          ? _enter
+          : canVote && preview == null
+          ? _propose
+          : null,
+      child: enter
+          ? const Text('进入房间')
+          : _label(version == null ? '暂无片源' : '一起看'),
+    );
+    final choose = OutlinedButton(
+      onPressed: version == null || !ready ? null : _pickSource,
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(0, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+      child: const Text('换源'),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              flex: large ? 2 : 3,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  start,
+                  if (seconds is num && duration > 0 && seconds <= duration)
+                    LinearProgressIndicator(
+                      value: (seconds / duration).clamp(0.0, 1.0),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(child: choose),
+          ],
+        ),
+        const SizedBox(height: 10),
+        if (roomProgress != null)
+          Text(
+            '房间 · ${_progressLabel(roomProgress)}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        if (personalProgress != null)
+          Text(
+            '个人 · ${_progressLabel(personalProgress)}',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        if (!current && playing != null)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.play_circle_outline),
+            title: Text(
+              LibraryEntry.fileName(playing!),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: const Text('进入房间'),
+            onTap: _enter,
+          ),
+        if (version != null)
+          Text(
+            [
+              if (target?.number != null)
+                '${_seasonTitle(target!.season)} · 第 ${target!.number} 集',
+              sourceLabel(version),
+              if (tags(version).isNotEmpty) tags(version),
+            ].join(' · '),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        if (version != null && (feedback.isNotEmpty || !canPropose))
+          Text(
+            feedback.isNotEmpty ? feedback : '由房主选片，成员可在房间跟随播放',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+      ],
+    );
+  }
+
+  Widget _grid(bool canSelect) {
+    final all = episodes.where((key) => key.season == season).toList();
+    final current = all.skip(page * pageSize).take(pageSize);
+    final large = MediaQuery.textScalerOf(context).scale(1) > 1.3;
+    final pages = (all.length / pageSize).ceil();
+    String pageLabel(int index) {
+      final rows = all.skip(index * pageSize).take(pageSize);
+      if (rows.length == 1) return '第 ${rows.first.number} 集';
+      return '${rows.first.number}–${rows.last.number}';
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text('选集', style: Theme.of(context).textTheme.titleMedium),
+            ),
+            if (seasons.length > 1)
+              DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: season,
+                  borderRadius: BorderRadius.circular(16),
+                  items: [
+                    for (final s in seasons)
+                      DropdownMenuItem(value: s, child: Text(_seasonTitle(s))),
+                  ],
+                  onChanged: !canSelect
+                      ? null
+                      : (value) {
+                          if (value != null && allowed) {
+                            setState(() {
+                              touched = true;
+                              season = value;
+                              page = 0;
+                            });
+                          }
+                        },
+                ),
+              ),
+          ],
+        ),
+        if (pages > 1)
+          SingleChildScrollView(
+            key: ValueKey(season),
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (var i = 0; i < pages; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(pageLabel(i)),
+                      selected: i == page,
+                      showCheckmark: false,
+                      onSelected: !canSelect
+                          ? null
+                          : (_) => setState(() {
+                              touched = true;
+                              page = i;
+                            }),
                     ),
                   ),
-                ),
-                SliverPadding(
-                  padding: EdgeInsets.fromLTRB(inset, 0, inset, 28),
-                  sliver: SliverList.list(
-                    children: [
-                      introduction,
-                      const SizedBox(height: 8),
-                      Text(
-                        caption,
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: theme.colorScheme.primary,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      WorkActions(
-                        label: widget.label,
-                        busy: busy,
-                        play: control ? () => submit(false) : null,
-                        queue: control ? () => submit(true) : null,
-                        favorite: widget.favorite == null
-                            ? null
-                            : () {
-                                Navigator.pop(context);
-                                widget.favorite!();
-                              },
-                      ),
-                      if (!control) const Text('由房主选片，成员可在房间跟随播放'),
-                      if (busy) const LinearProgressIndicator(),
-                      if (notice != null)
-                        Semantics(liveRegion: true, child: Text(notice!)),
-                      if (widget.correct != null)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton(
-                            onPressed: busy
-                                ? null
-                                : () {
-                                    Navigator.pop(context);
-                                    widget.correct!();
-                                  },
-                            child: const Text('纠正本机匹配'),
-                          ),
-                        ),
-                      const Divider(height: 32),
-                      if (series) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8, bottom: 8),
-                          child: Text('选集', style: theme.textTheme.titleMedium),
-                        ),
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            for (final s in seasons)
-                              ChoiceChip(
-                                label: Text('第 $s 季'),
-                                selected: s == season(file),
-                                onSelected: busy
-                                    ? null
-                                    : (_) => setState(() {
-                                        final list = files.where(
-                                          (f) => season(f) == s,
-                                        );
-                                        file = preferred(
-                                          list.where(
-                                            (f) =>
-                                                episode(f) ==
-                                                episode(list.first),
-                                          ),
-                                        );
-                                      }),
+              ],
+            ),
+          ),
+        const SizedBox(height: 8),
+        LayoutBuilder(
+          builder: (_, box) {
+            final columns = large ? 3 : (box.maxWidth / 48).floor().clamp(3, 8);
+            final width = (box.maxWidth - (columns - 1) * 6) / columns;
+            return Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final key in current)
+                  SizedBox(
+                    width: width,
+                    height: large ? 60 : 44,
+                    child: CustomPaint(
+                      foregroundPainter: groups.containsKey(key)
+                          ? null
+                          : _MissingEpisodeBorder(colors.outline),
+                      child: Material(
+                        color: target == key
+                            ? colors.primary
+                            : colors.surfaceContainerHigh,
+                        borderRadius: BorderRadius.circular(11),
+                        child: InkWell(
+                          key: ValueKey('episode-${key.season}-${key.number}'),
+                          borderRadius: BorderRadius.circular(11),
+                          onTap: !groups.containsKey(key)
+                              ? () => showToast(
+                                  context,
+                                  '第 ${key.number} 集暂无可用片源',
+                                )
+                              : canSelect
+                              ? () => setState(() {
+                                  touched = true;
+                                  preview = key == initial ? null : key;
+                                  feedback = '';
+                                })
+                              : null,
+                          child: Center(
+                            child: Text(
+                              '${key.number}',
+                              style: t(
+                                14,
+                                w: FontWeight.w600,
+                                color: !groups.containsKey(key)
+                                    ? colors.outline
+                                    : target == key
+                                    ? colors.onPrimary
+                                    : colors.onSurface,
                               ),
-                          ],
-                        ),
-                        Align(
-                          alignment: Alignment.bottomCenter,
-                          child: Padding(
-                            padding: EdgeInsets.fromLTRB(inset, 0, inset, 18),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.end,
-                              children: [
-                                if (posterUrl != null)
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(14),
-                                    child: Image.network(
-                                      posterUrl,
-                                      width: 94,
-                                      height: 138,
-                                      fit: BoxFit.cover,
-                                      errorBuilder: (_, _, _) =>
-                                          const SizedBox.shrink(),
-                                    ),
-                                  ),
-                                if (posterUrl != null)
-                                  const SizedBox(width: 14),
-                                Expanded(
-                                  child: Text(
-                                    item.title,
-                                    maxLines: 3,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.headlineSmall
-                                        ?.copyWith(
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.w800,
-                                        ),
-                                  ),
-                                ),
-                              ],
                             ),
                           ),
                         ),
-                        LayoutBuilder(
-                          builder: (context, constraints) {
-                            final columns = (constraints.maxWidth / 72)
-                                .floor()
-                                .clamp(3, 6);
-                            final width =
-                                (constraints.maxWidth - (columns - 1) * 8) /
-                                columns;
-                            return Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: [
-                                for (final e in episodes)
-                                  SizedBox(
-                                    width: width,
-                                    height: 44,
-                                    child: OutlinedButton(
-                                      style: OutlinedButton.styleFrom(
-                                        backgroundColor: e == episode(file)
-                                            ? starBlue
-                                            : null,
-                                        foregroundColor: e == episode(file)
-                                            ? Colors.white
-                                            : null,
-                                        side: BorderSide(
-                                          color: e == episode(file)
-                                              ? starBlue
-                                              : theme.colorScheme.outline,
-                                        ),
-                                        padding: EdgeInsets.zero,
-                                      ),
-                                      onPressed: busy
-                                          ? null
-                                          : () => setState(
-                                              () => file = preferred(
-                                                group.where(
-                                                  (f) => episode(f) == e,
-                                                ),
-                                              ),
-                                            ),
-                                      child: Text('第 $e 集'),
-                                    ),
-                                  ),
-                              ],
-                            );
-                          },
-                        ),
-                      ],
-                      Padding(
-                        padding: EdgeInsets.only(
-                          top: series ? 16 : 0,
-                          bottom: 8,
-                        ),
-                        child: Text('播放版本', style: theme.textTheme.titleMedium),
                       ),
-                      if (versions.length > 1)
-                        OutlinedButton.icon(
-                          icon: const Icon(Icons.swap_horiz),
-                          label: const Text('切换片源版本'),
-                          onPressed: busy
-                              ? null
-                              : () => showModalBottomSheet<void>(
-                                  context: context,
-                                  showDragHandle: true,
-                                  builder: (context) => SafeArea(
-                                    child: ListView(
-                                      shrinkWrap: true,
-                                      padding: const EdgeInsets.only(
-                                        bottom: 16,
-                                      ),
-                                      children: [
-                                        for (final (i, candidate)
-                                            in versions.indexed)
-                                          ListTile(
-                                            leading: Icon(
-                                              candidate == file
-                                                  ? Icons.check_circle
-                                                  : Icons.circle_outlined,
-                                            ),
-                                            title: Text(
-                                              '版本 ${i + 1} · ${LibraryEntry.fileName(candidate)}',
-                                            ),
-                                            subtitle: Text(
-                                              [
-                                                if (candidate['versionTags'] !=
-                                                    null)
-                                                  candidate['versionTags']
-                                                      .toString(),
-                                                if (candidate['priority'] !=
-                                                    null)
-                                                  '优先级 ${candidate['priority']}',
-                                              ].join(' · '),
-                                            ),
-                                            onTap: () {
-                                              setState(() => file = candidate);
-                                              Navigator.pop(context);
-                                            },
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                        ),
-                      for (final (i, f) in versions.indexed)
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          enabled: !busy,
-                          selected: file == f,
-                          trailing: f["priority"] == 100
-                              ? const Text("首选")
-                              : null,
-                          leading: Icon(
-                            file == f
-                                ? Icons.radio_button_checked
-                                : Icons.radio_button_off,
-                          ),
-                          title: Text(
-                            '版本 ${i + 1} · ${LibraryEntry.fileName(f)}',
-                          ),
-                          subtitle: f['versionTags'] == null
-                              ? null
-                              : Text(f['versionTags'].toString()),
-                          onTap: busy ? null : () => setState(() => file = f),
-                        ),
-                    ],
+                    ),
                   ),
-                ),
               ],
             );
           },
         ),
+      ],
+    );
+  }
+
+  Widget _voteBar(bool canVote) {
+    final key = preview;
+    return SafeArea(
+      top: false,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                key == null
+                    ? '选择想看的集数'
+                    : '${_seasonTitle(key.season)} · 第 ${key.number} 集',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: t(13, color: colors.onSurface),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              onPressed: key == null || !canVote ? null : _propose,
+              child: _label(voting ? '发起投票' : '一起看'),
+            ),
+          ],
+        ),
       ),
     );
   }
-}
 
-class WorkActions extends StatelessWidget {
-  const WorkActions({
-    super.key,
-    required this.label,
-    required this.busy,
-    required this.play,
-    required this.queue,
-    required this.favorite,
-  });
-  final String label;
-  final bool busy;
-  final VoidCallback? play, queue, favorite;
   @override
   Widget build(BuildContext context) {
-    final actions = <Widget>[
-      if (play != null)
-        FilledButton(
-          style: FilledButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            backgroundColor: starBlue,
-            foregroundColor: Colors.white,
+    if (!allowed) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text('片目已失效，请重新选择'),
           ),
-          onPressed: busy ? null : play,
-          child: const Text('立即播放'),
         ),
-      OutlinedButton(
-        style: OutlinedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-        ),
-        onPressed: busy ? null : favorite,
-        child: Text(label, textAlign: TextAlign.center),
-      ),
-      if (queue != null)
-        OutlinedButton(
-          style: OutlinedButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-          ),
-          onPressed: busy ? null : queue,
-          child: const Text('加入待播'),
-        ),
-    ];
-    return LayoutBuilder(
-      builder: (context, box) {
-        final stacked =
-            box.maxWidth <
-            3 * (MediaQuery.textScalerOf(context).scale(14) * 5 + 16);
-        return Wrap(
-          spacing: 8,
-          runSpacing: 8,
+      );
+    }
+    if (item.files.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: Text('暂无可播放版本')),
+      );
+    }
+    final data = <String, dynamic>{
+      if (item.year > 0) 'year': item.year,
+      ...Map<String, dynamic>.from(item.meta),
+    };
+    final info = WorkInfo.fromRoom(
+      data,
+      movie: movie,
+      episodes: episodes.length,
+    );
+    final ready = !updating;
+    final canVote = ready && deadline == null && canPropose && selected != null;
+    return Scaffold(
+      key: const Key('room-work-detail'),
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      bottomNavigationBar: episodes.length > 1 ? _voteBar(canVote) : null,
+      body: SingleChildScrollView(
+        child: Column(
           children: [
-            for (final action in actions)
-              SizedBox(
-                width: stacked
-                    ? box.maxWidth
-                    : (box.maxWidth - 8 * (actions.length - 1)) /
-                          actions.length,
-                child: action,
+            _header(info, data),
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _actions(canVote),
+                    WorkSummary(
+                      info: info,
+                      showMetadata: false,
+                      avatar: (i, fallback) => item.work == null
+                          ? fallback
+                          : art('cast$i', fallback),
+                      listen: auth.room,
+                      allowed: () => allowed,
+                    ),
+                    if (episodes.isNotEmpty) _grid(ready),
+                    Wrap(
+                      children: [
+                        if (auth.canControl(room))
+                          TextButton.icon(
+                            onPressed: ready && selected != null
+                                ? () => submit(true)
+                                : null,
+                            icon: const Icon(Icons.playlist_add),
+                            label: const Text('加入待播'),
+                          ),
+                        if (widget.correct != null)
+                          TextButton(
+                            onPressed: ready
+                                ? () {
+                                    Navigator.pop(context);
+                                    widget.correct!();
+                                  }
+                                : null,
+                            child: const Text('纠正本机匹配'),
+                          ),
+                      ],
+                    ),
+                    if (canDiscover || canEnrich)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: Wrap(
+                          children: [
+                            if (canDiscover)
+                              TextButton.icon(
+                                icon: const Icon(Icons.travel_explore),
+                                onPressed: ready ? _discover : null,
+                                label: const Text('查找片源'),
+                              ),
+                            if (canEnrich)
+                              TextButton.icon(
+                                icon: const Icon(Icons.auto_fix_high_outlined),
+                                onPressed: ready ? _enrich : null,
+                                label: Text(updating ? '正在补充…' : '补充资料'),
+                              ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
               ),
+            ),
           ],
-        );
-      },
+        ),
+      ),
     );
   }
 }

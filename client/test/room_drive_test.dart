@@ -248,7 +248,17 @@ void main() {
     );
     expect(find.text('电影'), findsWidgets);
     await tap(t, '2 个版本');
-    expect(find.text('首选'), findsOneWidget);
+    await tap(t, '换源');
+    expect(find.byType(ListTile), findsNWidgets(2));
+    final preferred = find.ancestor(
+      of: find.textContaining('首选'),
+      matching: find.byType(ListTile),
+    );
+    expect(t.widget<ListTile>(preferred).selected, isTrue);
+    expect(
+      find.descendant(of: preferred, matching: find.textContaining('优先级 100')),
+      findsOneWidget,
+    );
   });
   testWidgets('房主配置匹配服务，提交后清除输入且不展示服务端错误正文', (t) async {
     final operations = <String>[];
@@ -420,7 +430,11 @@ void main() {
     expect(find.text('城市旅行'), findsNothing);
     expect(find.text('湖边'), findsOneWidget);
     await tap(t, '湖边');
-    await tap(t, '本机收藏');
+    await t.tap(find.byTooltip('收藏片目'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('取消收藏'), findsOneWidget);
+    await t.tap(find.byTooltip('返回'));
+    await t.pumpAndSettle();
     await t.tap(find.byTooltip('我的收藏'));
     await t.pumpAndSettle();
     expect(find.text('湖边'), findsOneWidget);

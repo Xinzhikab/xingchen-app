@@ -27,9 +27,13 @@ List<Map> _files(Room? room) {
 List<List<Map>> _movies(List<Map> files) {
   final groups = <Object, List<Map>>{};
   for (final f in files) {
-    if (f['isLive'] == true) continue;
-    final id = f['work'] ?? f['episodeId'];
-    final key = id is String && id.isNotEmpty ? id : Object();
+    if (f['isLive'] == true || f['directory'] == true) continue;
+    final work = f['work'], episode = f['episodeId'];
+    final key = work is String && work.isNotEmpty
+        ? ('work', work)
+        : episode is String && episode.isNotEmpty
+        ? ('episode', episode)
+        : Object();
     (groups[key] ??= []).add(f);
   }
   return groups.values.toList();
@@ -225,7 +229,7 @@ class _SourceTabState extends State<SourceTab> {
     await Future.wait([read('search'), read('favorites'), read('history')]);
   }
 
-  Future<void> toggleSaved(LibraryEntry item) async {
+  Future<bool> toggleSaved(LibraryEntry item) async {
     final enabled = !saved.contains(item.key);
     try {
       if (hasCatalog && item.work != null) {
@@ -265,6 +269,7 @@ class _SourceTabState extends State<SourceTab> {
             .showSnackBar(const SnackBar(content: Text('收藏未更新，请稍后重试')));
       }
     }
+    return saved.contains(item.key);
   }
 
   Future<void> correct(LibraryEntry item) async {
@@ -350,9 +355,10 @@ class _SourceTabState extends State<SourceTab> {
               ? () => correct(item)
               : null,
           room: widget.room!,
-          episode: history
-              .where((h) => h['work'] == item.work)
-              .firstOrNull?['episodeId'],
+          personal: item.work == null
+              ? null
+              : history.where((h) => h['work'] == item.work).firstOrNull,
+          refresh: readLibrary,
           favorite: synced && !favoritesReady ? null : () => toggleSaved(item),
           label: synced && !favoritesReady
               ? '收藏暂不可用'
