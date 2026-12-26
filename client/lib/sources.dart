@@ -1482,7 +1482,6 @@ class _SourceTabState extends State<SourceTab> {
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 27),
                 ),
                 const Spacer(),
-                roomChip('房间 ${current.id}'),
                 if (!recovering &&
                     auth.canControl(current) &&
                     current.data['capabilities']?['sourceV2'] == true)
@@ -1656,10 +1655,11 @@ class _SourceTabState extends State<SourceTab> {
                       ),
                       if ((demo || widget.room != null) && !browsing) ...[
                         if (demo)
-                          roomChip('示例 ${room.id}', onTap: switchRoom)
-                        else
-                          roomChip('房间 ${widget.room!.id}'),
-                        const SizedBox(width: 6),
+                          IconButton(
+                            tooltip: '切换示例房间',
+                            onPressed: switchRoom,
+                            icon: const Icon(Icons.swap_horiz_rounded),
+                          ),
                         if (widget.library)
                           IconButton.filled(
                             tooltip: '我的收藏',
@@ -1681,8 +1681,7 @@ class _SourceTabState extends State<SourceTab> {
                           )
                         else if (owner)
                           addSourceButton(addSource),
-                      ] else if (widget.room != null)
-                        roomChip('房间 ${widget.room!.id}'),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 12),

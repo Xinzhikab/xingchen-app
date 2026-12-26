@@ -44,6 +44,13 @@ void main() {
     await t.pumpAndSettle();
   }
 
+  Future<void> openManagement(WidgetTester t) async {
+    expect(find.textContaining('房间 ABC'), findsNothing);
+    expect(find.text('房间 CX1219'), findsNothing);
+    await t.tap(find.byTooltip('片源管理'));
+    await t.pumpAndSettle();
+  }
+
   Future<void> chooseQuark(WidgetTester t) async {
     await t.tap(find.byTooltip('添加片源'));
     await t.pumpAndSettle();
@@ -59,7 +66,7 @@ void main() {
     'canBrowse': true,
     'scanEveryHours': 6,
   };
-  testWidgets('窄屏统一列表只显示真实片源，管理项放入房间菜单', (t) async {
+  testWidgets('窄屏统一列表只显示真实片源，隐藏房间号并保留片源管理', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 640);
     addTearDown(t.view.reset);
@@ -85,7 +92,7 @@ void main() {
       ),
     );
     await t.pumpAndSettle();
-    await tap(t, '房间 CX1219');
+    await openManagement(t);
     await tap(t, '刷新片源');
     expect(find.text('当前房间 · 2 个片源'), findsOneWidget);
     expect(find.byType(SwitchListTile), findsNothing);
@@ -96,7 +103,7 @@ void main() {
           .abs(),
       lessThan(3),
     );
-    await tap(t, '房间 CX1219');
+    await openManagement(t);
     expect(find.text('TMDB 作品匹配'), findsNothing);
     expect(find.text('每 6 小时自动扫描'), findsOneWidget);
     await t.binding.handlePopRoute();
@@ -181,7 +188,7 @@ void main() {
     expect(find.text('每 6 小时自动扫描'), findsNothing);
     expect(find.text('TMDB 作品匹配'), findsNothing);
     expect(find.text('当前房间 · 1 个片源'), findsOneWidget);
-    await tap(t, '房间 ABC');
+    await openManagement(t);
     await tap(t, '每 6 小时自动扫描');
     expect(calls.last, {
       'action': 'scanSchedule',
@@ -271,7 +278,7 @@ void main() {
       }),
     );
     await t.pumpAndSettle();
-    await tap(t, '房间 ABC');
+    await openManagement(t);
     await tap(t, 'TMDB 作品匹配');
     expect(t.widget<TextField>(find.byType(TextField)).obscureText, isTrue);
     await t.enterText(find.byType(TextField), 'test-only');
@@ -357,7 +364,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('夸克网盘'), findsOneWidget);
     expect(calls, ['list']);
-    await tap(t, '房间 ABC');
+    await openManagement(t);
     await tap(t, '刷新片源');
     expect(find.text('夸克网盘'), findsOneWidget);
     await tap(t, '夸克网盘');

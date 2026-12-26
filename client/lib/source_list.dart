@@ -92,34 +92,6 @@ Widget sourceList(List<Widget> rows, String role, {String? emptyHint}) =>
       ],
     );
 
-Widget roomChip(String text, {VoidCallback? onTap}) => Expanded(
-  child: Align(
-    alignment: Alignment.centerRight,
-    child: TextButton(
-      onPressed: onTap,
-      style: TextButton.styleFrom(
-        backgroundColor: Colors.white,
-        disabledForegroundColor: _muted,
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.circle, size: 8, color: Color(0xff188365)),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 12),
-            ),
-          ),
-          if (onTap != null) const Icon(Icons.keyboard_arrow_down, size: 16),
-        ],
-      ),
-    ),
-  ),
-);
 Widget addSourceButton(VoidCallback? onTap) => IconButton.filled(
   tooltip: '添加片源',
   onPressed: onTap,

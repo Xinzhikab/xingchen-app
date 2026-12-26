@@ -625,11 +625,10 @@ class _RoomDriveState extends State<RoomDrive> {
               ),
             ),
             if (step == _Step.list) ...[
-              roomChip(
-                '房间 ${widget.roomId}',
-                onTap: () {
-                  if (!busy) settings();
-                },
+              IconButton(
+                tooltip: '片源管理',
+                onPressed: busy ? null : () => settings(),
+                icon: const Icon(Icons.more_horiz_rounded),
               ),
               const SizedBox(width: 6),
               addSourceButton(() {

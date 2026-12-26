@@ -64,15 +64,21 @@ void main() {
     }
 
     await tap('片源');
-    await tap('示例 CX1219');
+    Future<void> switchDemo() async {
+      expect(find.textContaining(RegExp('^示例 ')), findsNothing);
+      await t.tap(find.byTooltip('切换示例房间'));
+      await t.pumpAndSettle();
+    }
+
+    await switchDemo();
     await tap('NEW520');
     expect(find.text('还没有片源'), findsOneWidget);
-    await tap('示例 NEW520');
+    await switchDemo();
     await tap('切换为成员视角');
     expect(find.byTooltip('添加片源'), findsNothing);
-    await tap('示例 NEW520');
+    await switchDemo();
     await tap('切换为房主视角');
-    await tap('示例 NEW520');
+    await switchDemo();
     await tap('CX1219');
     await tap('夸克网盘');
     await tap('电视剧');
@@ -222,6 +228,7 @@ void main() {
     }
 
     await show('ABC', false);
+    expect(find.text('房间 ABC'), findsNothing);
     expect(find.textContaining('2 部影片'), findsOneWidget);
     expect(find.text('Kazumi'), findsNothing);
     await t.tap(find.text('直播'));
@@ -231,6 +238,8 @@ void main() {
     Navigator.pop(t.element(find.text('频道')));
     await t.pumpAndSettle();
     await show('ABC', true);
+    expect(find.text('房间 ABC'), findsNothing);
+    expect(find.byTooltip('我的收藏'), findsOneWidget);
     expect(find.text('频道'), findsNothing);
     await t.enterText(find.byType(TextField), ' abc ');
     await t.pumpAndSettle();
