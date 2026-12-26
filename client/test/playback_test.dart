@@ -71,6 +71,12 @@ void main() {
     await tap(find.text('第 2 季').last);
     await tap(find.byKey(const Key('episode-2-2')));
     expect(find.textContaining('S2E2V2'), findsOneWidget);
+    await tap(find.byTooltip('列表选集'));
+    expect(
+      t.widget<ListTile>(find.byKey(const Key('episode-2-2'))).selected,
+      isTrue,
+    );
+    await tap(find.byTooltip('网格选集'));
     await tap(find.text('换源'));
     expect(find.text('切换片源 · 第 2 集'), findsOneWidget);
     expect(find.text('S2E1V1'), findsNothing);
@@ -123,6 +129,7 @@ void main() {
     expect(find.byKey(const Key('title-poster')), findsOneWidget);
     expect(find.text('2023 · 电影 · 1 小时 40 分钟'), findsOneWidget);
     expect(find.text('★ 8.6'), findsOneWidget);
+    expect(find.byKey(const Key('detail-cast')), findsOneWidget);
     expect(find.text('选集'), findsNothing);
     expect(find.byTooltip('分享片名'), findsOneWidget);
     expect(
@@ -136,6 +143,7 @@ void main() {
     expect(saved, isTrue);
     expect(find.byTooltip('取消收藏'), findsOneWidget);
     await t.ensureVisible(find.text('查看资料'));
+    await t.pumpAndSettle();
     await t.tap(find.text('查看资料'));
     await t.pumpAndSettle();
     expect(find.text('作品资料'), findsOneWidget);
@@ -143,7 +151,13 @@ void main() {
     await t.ensureVisible(find.byKey(const Key('cast-strip')));
     await t.pumpAndSettle();
     for (final name in ['演员甲', '导演甲', '别名甲']) {
-      expect(find.text(name), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text(name),
+        ),
+        findsOneWidget,
+      );
     }
   });
   testWidgets('房间与个人进度、分页、缺集和特别篇', (t) async {
@@ -179,16 +193,19 @@ void main() {
     expect(find.text('25'), findsOneWidget);
     expect(find.text('2'), findsNothing);
     await t.ensureVisible(find.text('1–24'));
+    await t.pumpAndSettle();
     await t.tap(find.text('1–24'));
     await t.pumpAndSettle();
     final gap = find.byKey(const Key('episode-1-2'));
     await t.ensureVisible(gap);
+    await t.pumpAndSettle();
     await t.tap(gap);
     await t.pump();
     expect(find.text('第 2 集暂无可用片源'), findsOneWidget);
     await t.pump(const Duration(seconds: 5));
     await t.pumpAndSettle();
     await t.ensureVisible(find.text('第 1 季'));
+    await t.pumpAndSettle();
     await t.tap(find.text('第 1 季'));
     await t.pumpAndSettle();
     await t.tap(find.text('特别篇').last);
@@ -196,6 +213,49 @@ void main() {
     expect(find.byKey(const Key('episode-0-1')), findsOneWidget);
   });
 
+  testWidgets('横屏切集不沿用上一集进度，收起头图后可返回', (t) async {
+    await t.binding.setSurfaceSize(const Size(680, 320));
+    addTearDown(() => t.binding.setSurfaceSize(null));
+    final files = [
+      for (final i in [1, 2])
+        {
+          'id': 'f$i',
+          'work': 'w',
+          'season': 1,
+          'episode': i,
+          'episodeId': 'e$i',
+          'title': '文件$i',
+        },
+    ];
+    await t.pumpWidget(
+      MaterialApp(
+        home: WorkDetails(
+          item: LibraryEntry(files, {'title': '新旅程', 'overview': '剧情。' * 100}),
+          room: Room.parse({
+            'id': 'A',
+            'files': files,
+            'playback': {'fileId': 'f1', 'currentTime': 30, 'duration': 120},
+          })!,
+          favorite: null,
+          onPlay: () {},
+        ),
+      ),
+    );
+    expect(
+      t
+          .widget<LinearProgressIndicator>(find.byType(LinearProgressIndicator))
+          .value,
+      .25,
+    );
+    final second = find.byKey(const Key('episode-1-2'));
+    await Scrollable.ensureVisible(t.element(second), alignment: .5);
+    await t.pumpAndSettle();
+    await t.tap(second);
+    await t.pumpAndSettle();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.byType(BackButton).hitTestable(), findsOneWidget);
+    expect(find.text('房间 · 第 1 集 · 0:30'), findsOneWidget);
+  });
   testWidgets('缺源收藏保留资料和取消入口', (t) async {
     await t.pumpWidget(
       MaterialApp(

@@ -130,6 +130,32 @@ class WorkSummary extends StatelessWidget {
     );
   }
 
+  Widget _castRow(BuildContext context, String id) => SizedBox(
+    height: 66 + MediaQuery.textScalerOf(context).scale(16) * 3.2,
+    child: ListView.builder(
+      key: ValueKey(id),
+      scrollDirection: Axis.horizontal,
+      scrollCacheExtent: const ScrollCacheExtent.pixels(0),
+      itemExtent: 88,
+      itemCount: info.cast.length,
+      itemBuilder: (_, index) {
+        final name = info.cast[index];
+        return Column(
+          children: [
+            _actor(index, name),
+            const SizedBox(height: 6),
+            Text(
+              name,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
   Widget _details(BuildContext context) {
     final theme = Theme.of(context);
     Widget label(String value) => Padding(
@@ -167,31 +193,7 @@ class WorkSummary extends StatelessWidget {
             ],
             if (info.cast.isNotEmpty) ...[
               label('主演'),
-              SizedBox(
-                height: 66 + MediaQuery.textScalerOf(context).scale(16) * 3.2,
-                child: ListView.builder(
-                  key: const Key('cast-strip'),
-                  scrollDirection: Axis.horizontal,
-                  scrollCacheExtent: const ScrollCacheExtent.pixels(0),
-                  itemExtent: 88,
-                  itemCount: info.cast.length,
-                  itemBuilder: (_, index) {
-                    final name = info.cast[index];
-                    return Column(
-                      children: [
-                        _actor(index, name),
-                        const SizedBox(height: 6),
-                        Text(
-                          name,
-                          textAlign: TextAlign.center,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
+              _castRow(context, 'cast-strip'),
             ],
           ],
         ),
@@ -207,42 +209,46 @@ class WorkSummary extends StatelessWidget {
       children: [
         if (showMetadata && metadata.isNotEmpty)
           Text(metadata, style: theme.textTheme.bodySmall),
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 6,
+          children: [
+            Text(
+              '剧情简介',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            TextButton(
+              onPressed: () => _open(context),
+              child: const Text('查看资料'),
+            ),
+          ],
+        ),
         InkWell(
           onTap: () => _open(context),
           borderRadius: BorderRadius.circular(12),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  story,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
-                ),
-                const SizedBox(height: 5),
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        '查看资料',
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: theme.colorScheme.primary,
-                        ),
-                      ),
-                    ),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 18,
-                      color: theme.colorScheme.primary,
-                    ),
-                  ],
-                ),
-              ],
+          child: Text(
+            story,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              height: 1.6,
+              color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
         ),
+        if (info.cast.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          Text(
+            '演员',
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 14),
+          _castRow(context, 'detail-cast'),
+        ],
       ],
     );
   }

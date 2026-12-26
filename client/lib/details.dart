@@ -72,7 +72,7 @@ class _TitlePoster extends StatelessWidget {
               textAlign: TextAlign.center,
               text: TextSpan(
                 text: title,
-                style: const TextStyle(
+                style: DefaultTextStyle.of(context).style.copyWith(
                   color: Colors.white,
                   fontSize: 15,
                   height: 1.35,
@@ -357,6 +357,7 @@ class _WorkDetailsState extends State<WorkDetails> {
   late final seasons = episodes.map((e) => e.season).toSet().toList();
   late String season = seasons.first;
   int page = 0;
+  bool episodeList = false;
   static const pageSize = 24;
   _EpisodeKey? preview;
   _EpisodeKey? get target => preview ?? initial;
@@ -591,157 +592,182 @@ class _WorkDetailsState extends State<WorkDetails> {
   bool get movie =>
       item.meta['external'].toString().startsWith('movie:') ||
       (episodes.isEmpty && item.genre != 2);
-  Widget _header(WorkInfo info, Map<String, dynamic>? data) {
-    final meta = [
-      if (info.year.isNotEmpty) info.year,
-      if (movie) '电影',
-      ...workNames(data?['genres']).take(2),
-      if (info.summary.isNotEmpty) info.summary,
-    ].join(' · ');
-    Widget circle(
-      IconData icon,
-      String hint,
-      VoidCallback? onTap, {
-      Color? color,
-    }) => IconButton.filled(
-      tooltip: hint,
-      onPressed: onTap,
-      icon: Icon(icon, color: color),
-      style: IconButton.styleFrom(
-        backgroundColor: Colors.black45,
-        foregroundColor: Colors.white,
-      ),
-    );
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: art(
-            'backdrop',
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Color(0xff374a76),
-                    Color(0xff493955),
-                    Color(0xff12172e),
-                  ],
-                ),
-              ),
-            ),
+  Widget _heroBar() {
+    final size = MediaQuery.sizeOf(context);
+    final slots = item.meta['artwork'];
+    final hasBackdrop =
+        item.poster(true) != null ||
+        (slots is List && slots.contains('backdrop')) ||
+        (scope != null && item.work != null && slots == null);
+    final height = hasBackdrop
+        ? (size.width * .59).clamp(
+            164.0,
+            (size.height * .44 + 56).clamp(164.0, 320.0),
+          )
+        : 96.0;
+    return SliverAppBar(
+      pinned: true,
+      expandedHeight: height,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+      surfaceTintColor: Colors.transparent,
+      foregroundColor: colors.onSurface,
+      leading: BackButton(onPressed: () => Navigator.maybePop(context)),
+      actions: [
+        if (item.work != null)
+          IconButton(
+            tooltip: '分享片名',
+            onPressed: () => shareWorkTitle(context, item.title),
+            icon: const Icon(Icons.share_outlined),
+          ),
+        IconButton(
+          tooltip: saved ? '取消收藏' : '收藏片目',
+          onPressed: saving || widget.favorite == null ? null : _favorite,
+          icon: Icon(
+            saved ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+            color: saved ? const Color(0xffdc446b) : null,
           ),
         ),
-        Positioned.fill(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Colors.black26,
-                  Colors.transparent,
-                  Theme.of(context).scaffoldBackgroundColor
-                      .withValues(alpha: .93),
-                  Theme.of(context).scaffoldBackgroundColor,
-                ],
-                stops: const [0, .25, .70, 1],
-              ),
-            ),
-          ),
-        ),
-        SafeArea(
-          bottom: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 2),
-            child: Column(
-              children: [
-                Row(
-                  children: [
-                    circle(
-                      Icons.arrow_back_ios_new_rounded,
-                      '返回',
-                      () => Navigator.maybePop(context),
-                    ),
-                    const Spacer(),
-                    if (item.work != null)
-                      circle(
-                        Icons.share_outlined,
-                        '分享片名',
-                        () => shareWorkTitle(context, item.title),
-                      ),
-                    circle(
-                      saved
-                          ? Icons.favorite_rounded
-                          : Icons.favorite_border_rounded,
-                      saved ? '取消收藏' : '收藏片目',
-                      saving || widget.favorite == null
-                          ? null
-                          : () {
-                              if (allowed) _favorite();
-                            },
-                      color: saved ? const Color(0xffff849b) : null,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 48),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Container(
-                      width: 94,
-                      height: 138,
-                      clipBehavior: Clip.antiAlias,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(14),
-                        boxShadow: kElevationToShadow[2],
-                      ),
-                      child: art('poster', _TitlePoster(item.title)),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            item.title,
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                            style: t(
-                              21,
-                              w: FontWeight.w700,
-                              color: colors.onSurface,
+        const SizedBox(width: 6),
+      ],
+      flexibleSpace: LayoutBuilder(
+        builder: (context, box) {
+          final top = MediaQuery.paddingOf(context).top + kToolbarHeight;
+          final collapsed =
+              (1 - (box.maxHeight - top) / (hasBackdrop ? 64 : 32)).clamp(
+                0.0,
+                1.0,
+              );
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              if (hasBackdrop)
+                art(
+                  'backdrop',
+                  item.poster(false) != null
+                      ? art(
+                          'poster',
+                          ColoredBox(color: colors.surfaceContainerHigh),
+                        )
+                      : DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [
+                                colors.primaryContainer,
+                                colors.surfaceContainerHigh,
+                                colors.secondaryContainer,
+                              ],
                             ),
                           ),
-                          if (meta.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 7),
-                              child: Text(
-                                meta,
-                                style: t(13, color: colors.onSurfaceVariant),
-                              ),
-                            ),
-                          if (info.rating case final double score)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 6),
-                              child: Text(
-                                '★ ${score.toStringAsFixed(1)}',
-                                style: t(
-                                  15,
-                                  w: FontWeight.w700,
-                                  color: colors.onSurface,
-                                ),
-                              ),
-                            ),
-                        ],
+                        ),
+                ),
+              if (hasBackdrop)
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        colors.surface.withValues(alpha: .93),
+                        colors.surface.withValues(alpha: .57),
+                        Colors.transparent,
+                        Theme.of(context).scaffoldBackgroundColor,
+                      ],
+                      stops: const [0, .19, .48, 1],
+                    ),
+                  ),
+                ),
+              if (collapsed > 0)
+                Opacity(
+                  opacity: collapsed,
+                  child: ColoredBox(
+                    color: colors.surface,
+                    child: SafeArea(
+                      bottom: false,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 58, right: 112),
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: t(17, w: FontWeight.w600),
+                          ),
+                        ),
                       ),
                     ),
-                  ],
+                  ),
                 ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _identity(WorkInfo info, Map data) {
+    final meta = [
+      if (info.year.isNotEmpty) info.year,
+      movie ? '电影' : '剧集',
+      if (info.summary.isNotEmpty) info.summary,
+    ].join(' · ');
+    final genres = workNames(data['genres']).take(3).join(' / ');
+    final title = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          item.title,
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.w800,
+            height: 1.2,
+            letterSpacing: -.4,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(meta, style: t(13, color: colors.onSurfaceVariant)),
+        if (info.rating != null || genres.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              children: [
+                if (info.rating case final double score)
+                  Text(
+                    '★ ${score.toStringAsFixed(1)}',
+                    style: t(
+                      14,
+                      w: FontWeight.bold,
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? Colors.amber.shade200
+                          : const Color(0xff966000),
+                    ),
+                  ),
+                if (genres.isNotEmpty)
+                  Text(genres, style: t(13, color: colors.onSurfaceVariant)),
               ],
             ),
           ),
-        ),
+      ],
+    );
+    final poster = Container(
+      width: 86,
+      height: 129,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        boxShadow: kElevationToShadow[3],
+      ),
+      child: art('poster', _TitlePoster(item.title)),
+    );
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        poster,
+        const SizedBox(width: 16),
+        Expanded(child: title),
       ],
     );
   }
@@ -779,7 +805,7 @@ class _WorkDetailsState extends State<WorkDetails> {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   Widget _actions(bool canVote) {
     final version = selected;
-    final large = MediaQuery.textScalerOf(context).scale(1) > 1.3;
+
     final ready = !updating;
     final snapshot = current ? room.playback : null;
     final roomRow = snapshot?['currentTime'] is num
@@ -811,7 +837,19 @@ class _WorkDetailsState extends State<WorkDetails> {
 
     final roomProgress = visible(roomRow) ? roomRow : null;
     final personalProgress = visible(personal) ? personal : null;
-    final progress = roomProgress ?? personalProgress;
+    bool matches(Map? row) =>
+        row != null &&
+        (movie ||
+            (row['episodeId'] != null && row['episodeId'] == target?.id) ||
+            (current &&
+                identical(row, roomProgress) &&
+                playing != null &&
+                keyFor(playing!) == target));
+    final progress = matches(roomProgress)
+        ? roomProgress
+        : matches(personalProgress)
+        ? personalProgress
+        : null;
     final measured = knownDuration(progress);
     final duration = measured > 0
         ? measured
@@ -820,9 +858,11 @@ class _WorkDetailsState extends State<WorkDetails> {
         : 0;
     final seconds = progress?['seconds'];
     final enter = current && preview == null && !choices.containsKey(target);
-    final start = FilledButton(
+    final start = FilledButton.icon(
+      icon: Icon(enter ? Icons.groups_rounded : Icons.play_arrow_rounded),
       style: FilledButton.styleFrom(
-        minimumSize: const Size(0, 48),
+        minimumSize: const Size(0, 50),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
       onPressed: updating
@@ -832,42 +872,42 @@ class _WorkDetailsState extends State<WorkDetails> {
           : canVote && preview == null
           ? _propose
           : null,
-      child: enter
+      label: enter
           ? const Text('进入房间')
           : _label(version == null ? '暂无片源' : '一起看'),
     );
-    final choose = OutlinedButton(
-      onPressed: version == null || !ready ? null : _pickSource,
-      style: OutlinedButton.styleFrom(
-        minimumSize: const Size(0, 48),
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      ),
-      child: const Text('换源'),
-    );
+    final count = groups[target]?.where(valid).length ?? 0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            Expanded(
-              flex: large ? 2 : 3,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  start,
-                  if (seconds is num && duration > 0 && seconds <= duration)
-                    LinearProgressIndicator(
-                      value: (seconds / duration).clamp(0.0, 1.0),
-                    ),
-                ],
+            Expanded(child: start),
+            if (auth.canControl(room)) ...[
+              const SizedBox(width: 10),
+              IconButton.filledTonal(
+                tooltip: '加入待播',
+                onPressed: ready && version != null ? () => submit(true) : null,
+                icon: const Icon(Icons.playlist_add_rounded),
+                style: IconButton.styleFrom(
+                  minimumSize: const Size.square(50),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(child: choose),
+            ],
           ],
         ),
-        const SizedBox(height: 10),
+        if (seconds is num && duration > 0 && seconds <= duration)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: LinearProgressIndicator(
+              borderRadius: BorderRadius.circular(3),
+              value: (seconds / duration).clamp(0.0, 1.0),
+            ),
+          ),
+        const SizedBox(height: 8),
         if (roomProgress != null)
           Text(
             '房间 · ${_progressLabel(roomProgress)}',
@@ -890,23 +930,79 @@ class _WorkDetailsState extends State<WorkDetails> {
             trailing: const Text('进入房间'),
             onTap: _enter,
           ),
+        if (roomProgress != null || personalProgress != null)
+          const SizedBox(height: 10),
         if (version != null)
-          Text(
-            [
-              if (target?.number != null)
-                '${_seasonTitle(target!.season)} · 第 ${target!.number} 集',
-              sourceLabel(version),
-              if (tags(version).isNotEmpty) tags(version),
-            ].join(' · '),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall,
+          Material(
+            color: colors.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+            child: InkWell(
+              onTap: ready ? _pickSource : null,
+              borderRadius: BorderRadius.circular(14),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 11,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      version['provider'] == 'openlist'
+                          ? Icons.cloud_outlined
+                          : Icons.video_file_outlined,
+                      size: 21,
+                      color: colors.primary,
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            [
+                              if (target?.number != null)
+                                '${_seasonTitle(target!.season)} · 第 ${target!.number} 集',
+                              sourceLabel(version),
+                            ].join(' · '),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: t(14, w: FontWeight.w600),
+                          ),
+                          if (count > 1 || tags(version).isNotEmpty)
+                            Text(
+                              [
+                                if (count > 1) '$count 个版本',
+                                if (tags(version).isNotEmpty) tags(version),
+                              ].join(' · '),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: t(12, color: colors.onSurfaceVariant),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '换源',
+                      style: t(13, color: colors.primary, w: FontWeight.w600),
+                    ),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: colors.primary,
+                      size: 18,
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-        if (version != null && (feedback.isNotEmpty || !canPropose))
+        if (version != null && (feedback.isNotEmpty || !canPropose)) ...[
+          const SizedBox(height: 8),
           Text(
             feedback.isNotEmpty ? feedback : '由房主选片，成员可在房间跟随播放',
             style: Theme.of(context).textTheme.bodySmall,
           ),
+        ],
       ],
     );
   }
@@ -916,6 +1012,61 @@ class _WorkDetailsState extends State<WorkDetails> {
     final current = all.skip(page * pageSize).take(pageSize);
     final large = MediaQuery.textScalerOf(context).scale(1) > 1.3;
     final pages = (all.length / pageSize).ceil();
+    VoidCallback? selectEpisode(_EpisodeKey key) => !groups.containsKey(key)
+        ? () => showToast(context, '第 ${key.number} 集暂无可用片源')
+        : canSelect
+        ? () => setState(() {
+            touched = true;
+            preview = key == initial ? null : key;
+            feedback = '';
+          })
+        : null;
+    Widget episodeTile(_EpisodeKey key) {
+      final versions = groups[key]?.where(valid).toList() ?? [];
+      final file =
+          versions.where((v) => identical(v, choices[key])).firstOrNull ??
+          versions.firstOrNull;
+      final selected = target == key;
+      return ListTile(
+        key: ValueKey('episode-${key.season}-${key.number}'),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+        selected: selected,
+        selectedTileColor: colors.primaryContainer,
+        selectedColor: colors.onPrimaryContainer,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        leading: Text(
+          '${key.number}',
+          style: t(
+            17,
+            w: FontWeight.bold,
+            color: file == null ? colors.outline : colors.primary,
+          ),
+        ),
+        title: Text(
+          file == null ? '第 ${key.number} 集暂无片源' : LibraryEntry.fileName(file),
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: file == null
+            ? null
+            : Text(
+                [
+                  if (file['provider'] != null) sourceLabel(file),
+                  if (tags(file).isNotEmpty) tags(file),
+                  '${versions.length} 个版本',
+                ].join(' · '),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+        trailing: selected
+            ? const Icon(Icons.check_circle_rounded)
+            : versions.any(room.isCurrent)
+            ? const Icon(Icons.equalizer_rounded)
+            : null,
+        onTap: selectEpisode(key),
+      );
+    }
+
     String pageLabel(int index) {
       final rows = all.skip(index * pageSize).take(pageSize);
       if (rows.length == 1) return '第 ${rows.first.number} 集';
@@ -929,6 +1080,15 @@ class _WorkDetailsState extends State<WorkDetails> {
           children: [
             Expanded(
               child: Text('选集', style: Theme.of(context).textTheme.titleMedium),
+            ),
+            IconButton(
+              tooltip: episodeList ? '网格选集' : '列表选集',
+              onPressed: () => setState(() => episodeList = !episodeList),
+              icon: Icon(
+                episodeList
+                    ? Icons.grid_view_rounded
+                    : Icons.view_list_outlined,
+              ),
             ),
             if (seasons.length > 1)
               DropdownButtonHideUnderline(
@@ -979,64 +1139,60 @@ class _WorkDetailsState extends State<WorkDetails> {
             ),
           ),
         const SizedBox(height: 8),
-        LayoutBuilder(
-          builder: (_, box) {
-            final columns = large ? 3 : (box.maxWidth / 48).floor().clamp(3, 8);
-            final width = (box.maxWidth - (columns - 1) * 6) / columns;
-            return Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final key in current)
-                  SizedBox(
-                    width: width,
-                    height: large ? 60 : 44,
-                    child: CustomPaint(
-                      foregroundPainter: groups.containsKey(key)
-                          ? null
-                          : _MissingEpisodeBorder(colors.outline),
-                      child: Material(
-                        color: target == key
-                            ? colors.primary
-                            : colors.surfaceContainerHigh,
-                        borderRadius: BorderRadius.circular(11),
-                        child: InkWell(
-                          key: ValueKey('episode-${key.season}-${key.number}'),
+        if (episodeList)
+          ...current.map(episodeTile)
+        else
+          LayoutBuilder(
+            builder: (_, box) {
+              final columns = large
+                  ? 3
+                  : (box.maxWidth / 48).floor().clamp(3, 8);
+              final width = (box.maxWidth - (columns - 1) * 6) / columns;
+              return Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final key in current)
+                    SizedBox(
+                      width: width,
+                      height: large ? 60 : 48,
+                      child: CustomPaint(
+                        foregroundPainter: groups.containsKey(key)
+                            ? null
+                            : _MissingEpisodeBorder(colors.outline),
+                        child: Material(
+                          color: target == key
+                              ? colors.primary
+                              : colors.surfaceContainerHigh,
                           borderRadius: BorderRadius.circular(11),
-                          onTap: !groups.containsKey(key)
-                              ? () => showToast(
-                                  context,
-                                  '第 ${key.number} 集暂无可用片源',
-                                )
-                              : canSelect
-                              ? () => setState(() {
-                                  touched = true;
-                                  preview = key == initial ? null : key;
-                                  feedback = '';
-                                })
-                              : null,
-                          child: Center(
-                            child: Text(
-                              '${key.number}',
-                              style: t(
-                                14,
-                                w: FontWeight.w600,
-                                color: !groups.containsKey(key)
-                                    ? colors.outline
-                                    : target == key
-                                    ? colors.onPrimary
-                                    : colors.onSurface,
+                          child: InkWell(
+                            key: ValueKey(
+                              'episode-${key.season}-${key.number}',
+                            ),
+                            borderRadius: BorderRadius.circular(11),
+                            onTap: selectEpisode(key),
+                            child: Center(
+                              child: Text(
+                                '${key.number}',
+                                style: t(
+                                  14,
+                                  w: FontWeight.w600,
+                                  color: !groups.containsKey(key)
+                                      ? colors.outline
+                                      : target == key
+                                      ? colors.onPrimary
+                                      : colors.onSurface,
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-              ],
-            );
-          },
-        ),
+                ],
+              );
+            },
+          ),
       ],
     );
   }
@@ -1108,77 +1264,85 @@ class _WorkDetailsState extends State<WorkDetails> {
     return Scaffold(
       key: const Key('room-work-detail'),
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      bottomNavigationBar: episodes.length > 1 ? _voteBar(canVote) : null,
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            _header(info, data),
-            SafeArea(
+      bottomNavigationBar:
+          episodes.length > 1 && (voting || auth.canControl(room))
+          ? _voteBar(canVote)
+          : null,
+      body: CustomScrollView(
+        slivers: [
+          _heroBar(),
+          SliverToBoxAdapter(
+            child: SafeArea(
               top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _actions(canVote),
-                    WorkSummary(
-                      info: info,
-                      showMetadata: false,
-                      avatar: (i, fallback) => item.work == null
-                          ? fallback
-                          : art('cast$i', fallback),
-                      listen: auth.room,
-                      allowed: () => allowed,
-                    ),
-                    if (episodes.isNotEmpty) _grid(ready),
-                    Wrap(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 100),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        if (auth.canControl(room))
-                          TextButton.icon(
-                            onPressed: ready && selected != null
-                                ? () => submit(true)
-                                : null,
-                            icon: const Icon(Icons.playlist_add),
-                            label: const Text('加入待播'),
-                          ),
-                        if (widget.correct != null)
-                          TextButton(
-                            onPressed: ready
-                                ? () {
-                                    Navigator.pop(context);
-                                    widget.correct!();
-                                  }
-                                : null,
-                            child: const Text('纠正本机匹配'),
-                          ),
-                      ],
-                    ),
-                    if (canDiscover || canEnrich)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 12),
-                        child: Wrap(
+                        _identity(info, data),
+                        const SizedBox(height: 18),
+                        _actions(canVote),
+                        if (episodes.isNotEmpty) ...[
+                          const SizedBox(height: 16),
+                          _grid(ready),
+                        ],
+                        const SizedBox(height: 18),
+                        WorkSummary(
+                          info: info,
+                          showMetadata: false,
+                          avatar: (i, fallback) => item.work == null
+                              ? fallback
+                              : art('cast$i', fallback),
+                          listen: auth.room,
+                          allowed: () => allowed,
+                        ),
+                        Wrap(
                           children: [
-                            if (canDiscover)
-                              TextButton.icon(
-                                icon: const Icon(Icons.travel_explore),
-                                onPressed: ready ? _discover : null,
-                                label: const Text('查找片源'),
-                              ),
-                            if (canEnrich)
-                              TextButton.icon(
-                                icon: const Icon(Icons.auto_fix_high_outlined),
-                                onPressed: ready ? _enrich : null,
-                                label: Text(updating ? '正在补充…' : '补充资料'),
+                            if (widget.correct != null)
+                              TextButton(
+                                onPressed: ready
+                                    ? () {
+                                        Navigator.pop(context);
+                                        widget.correct!();
+                                      }
+                                    : null,
+                                child: const Text('纠正本机匹配'),
                               ),
                           ],
                         ),
-                      ),
-                  ],
+                        if (canDiscover || canEnrich)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Wrap(
+                              children: [
+                                if (canDiscover)
+                                  TextButton.icon(
+                                    icon: const Icon(Icons.travel_explore),
+                                    onPressed: ready ? _discover : null,
+                                    label: const Text('查找片源'),
+                                  ),
+                                if (canEnrich)
+                                  TextButton.icon(
+                                    icon: const Icon(
+                                      Icons.auto_fix_high_outlined,
+                                    ),
+                                    onPressed: ready ? _enrich : null,
+                                    label: Text(updating ? '正在补充…' : '补充资料'),
+                                  ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
