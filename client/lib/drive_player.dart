@@ -32,6 +32,7 @@ class DrivePlayer extends VideoPlayerController {
       androidAttachSurfaceAfterVideoParameters: false,
     ),
   );
+  Duration? startPosition;
   final ready = Completer<void>();
   final subscriptions = <StreamSubscription<dynamic>>[];
   bool closed = false, failed = false;
@@ -68,7 +69,7 @@ class DrivePlayer extends VideoPlayerController {
     );
     await attachOutput();
     if (closed) return;
-    await player.open(Media(dataSource), play: false);
+    await player.open(Media(dataSource, start: startPosition), play: false);
     await ready.future;
     if (failed) throw StateError('Source error');
   }

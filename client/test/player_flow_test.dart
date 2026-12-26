@@ -1,3 +1,4 @@
+import 'package:video_player/video_player.dart' show VideoPlayerController;
 import 'package:xingchen/video_log.dart';
 import 'package:xingchen/kazumi/pages/player/player_progress_bar.dart';
 import 'package:xingchen/kazumi/pages/player/player_transport_bar.dart';
@@ -498,6 +499,85 @@ void main() {
     expect(attempts, 1);
     expect(video.created, 2);
     expect(find.byTooltip('切回网盘播放器'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+  });
+  testWidgets('网盘慢缓冲保留内核，切换后回到片头只纠正一次并保护续播', (t) async {
+    final old = VideoPlayerPlatform.instance,
+        video = _Video()..duration = const Duration(hours: 2),
+        auth = _RoomService()..mode = 'provider-direct';
+    VideoPlayerPlatform.instance = video;
+    addTearDown(() => VideoPlayerPlatform.instance = old);
+    const target = Duration(minutes: 27, seconds: 31);
+    final key = positionKey('scope', auth.room.value!.files.first);
+    SharedPreferences.setMockInitialValues({key: 1651.0});
+    auth.room.value = Room.parse({
+      ...auth.room.value!.data,
+      'users': [
+        {'username': 'u'},
+      ],
+      'playback': {
+        'fileId': 'film',
+        'isPlaying': true,
+        'currentTime': 1651,
+        'revision': 1,
+        'duration': 7200,
+      },
+    });
+    VideoLog.instance.clear();
+    await t.pumpWidget(
+      MaterialApp(
+        home: RoomVideo(
+          room: auth.room.value!,
+          back: () {},
+          service: auth,
+          driveFactory: (uri) => VideoPlayerController.networkUrl(uri),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(video.position, target);
+    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    await t.pumpAndSettle();
+    for (final ms in [200, 400, 600]) {
+      video.events[1]!.add(
+        VideoEvent(
+          eventType: VideoEventType.bufferingUpdate,
+          buffered: [
+            DurationRange(target, target + Duration(milliseconds: ms)),
+          ],
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 24));
+      expect(video.created, 1);
+    }
+    await t.pump(const Duration(seconds: 19));
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
+    expect(video.created, 2);
+    expect(video.position, target);
+    expect(
+      VideoLog.instance.entries.any((e) => e.message.contains('进度开始推进')),
+      false,
+    );
+    final seeks = video.seeks;
+    for (final seconds in [1, 2]) {
+      video.position = Duration(seconds: seconds);
+      await t.pump(const Duration(milliseconds: 300));
+      await t.pump(const Duration(seconds: 3));
+      if (seconds == 1) expect(video.position, target);
+      expect(video.seeks, seeks + 1);
+    }
+    await t.pump(const Duration(seconds: 11));
+    expect((await SharedPreferences.getInstance()).getDouble(key), 1651.0);
+    await t.pump(const Duration(seconds: 9));
+    await t.pumpAndSettle();
+    expect(find.text('播放无响应，点击重试'), findsOneWidget);
+    await t.tap(find.text('播放无响应，点击重试'));
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
+    expect(video.position, target);
     await t.pumpWidget(const SizedBox());
     await t.pumpAndSettle();
   });

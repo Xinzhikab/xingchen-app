@@ -173,6 +173,10 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
       save(old.room);
       load();
     } else if (old.room.playback != room.playback) {
+      if (old.room.playback['revision'] != room.playback['revision'] ||
+          soloPosition() == null) {
+        retryPosition = null;
+      }
       if (initializing &&
           (old.room.playback['revision'] != room.playback['revision'] ||
               old.room.isPlaying != room.isPlaying)) {
@@ -230,7 +234,55 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   bool advanced = false;
   bool seeking = false;
   Duration baseline = Duration.zero;
-  Timer? stallTimer, bufferLimit;
+  Timer? stallTimer, bufferLimit, correction;
+  Duration? driveTarget, retryPosition;
+  bool corrected = false;
+
+  bool behindTarget(Duration position) =>
+      driveTarget != null &&
+      position + const Duration(seconds: 2) < driveTarget!;
+
+  Duration stablePosition(Duration position) =>
+      behindTarget(position) ? driveTarget! : position;
+
+  void setDriveTarget(Duration? target) {
+    correction?.cancel();
+    corrected = false;
+    driveTarget = target;
+  }
+
+  // A seek command may complete before the backend publishes its new position.
+  // Ignore transient old samples and correct a persistent rollback only once.
+  void checkRollback(VideoPlayerValue v) {
+    if (!behindTarget(v.position) || !room.isPlaying || v.isCompleted) {
+      correction?.cancel();
+      return;
+    }
+    if (seeking || corrected || correction?.isActive == true) return;
+    correction = Timer(const Duration(seconds: 2), () async {
+      final c = video, target = driveTarget;
+      if (!mounted ||
+          c == null ||
+          target == null ||
+          !room.isPlaying ||
+          dragging != null ||
+          !behindTarget(c.value.position)) {
+        return;
+      }
+      corrected = true;
+      advanced = false;
+      log.add(
+        '续播位置回退 · 实际 ${playbackClock(c.value.position.inSeconds)}，重新定位 ${playbackClock(target.inSeconds)}',
+        level: NetworkLogLevel.warning,
+      );
+      try {
+        await c.seekTo(target);
+      } catch (_) {
+        if (mounted && c == video && driveTarget == target) recoverStall();
+      }
+    });
+  }
+
   Duration? lastPosition;
   bool retried = false;
   String? failure;
@@ -253,6 +305,9 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
       return;
     }
     if (retried) {
+      if (driveSource && soloPosition() != null) {
+        retryPosition = stablePosition(video!.value.position);
+      }
       fail(video!.value.isBuffering ? '缓冲超时' : '播放无响应');
     } else {
       log.add(
@@ -289,16 +344,20 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     }
     // Downloaded ranges can grow without the decoder producing any frames.
     if (v.isBuffering) {
-      bufferLimit ??= Timer(const Duration(seconds: 36), recoverStall);
+      bufferLimit ??= Timer(
+        Duration(seconds: driveSource ? 90 : 36),
+        recoverStall,
+      );
     } else {
       bufferLimit?.cancel();
       bufferLimit = null;
     }
-    if (lastPosition == v.position && stallTimer?.isActive == true) return;
-    lastPosition = v.position;
+    final position = stablePosition(v.position);
+    if (lastPosition == position && stallTimer?.isActive == true) return;
+    lastPosition = position;
     stallTimer?.cancel();
     final ahead = bufferedAhead(v);
-    stallTimer = Timer(const Duration(seconds: 12), () {
+    stallTimer = Timer(Duration(seconds: driveSource ? 24 : 12), () {
       if (!mounted || !room.isPlaying) return;
       final now = video?.value;
       if (now == null) return;
@@ -307,8 +366,10 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
       }
       if (dragging != null ||
           (now.isBuffering &&
-              bufferedAhead(now) - ahead >=
-                  const Duration(milliseconds: 750))) {
+              (driveSource
+                  ? bufferedAhead(now) > ahead
+                  : bufferedAhead(now) - ahead >=
+                        const Duration(milliseconds: 750)))) {
         monitorProgress();
         return;
       }
@@ -321,6 +382,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     bufferLimit = null;
     stallTimer?.cancel();
     lastPosition = null;
+    setDriveTarget(null);
     advanced = seeking = false;
     baseline = Duration.zero;
     final old = video;
@@ -339,7 +401,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     final value = video?.value;
     final resume =
         room.playback['isLive'] != true && value?.isInitialized == true
-        ? value!.position
+        ? stablePosition(value!.position)
         : null;
     setState(() {
       if (driveSource) {
@@ -353,6 +415,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   }
 
   void load({Duration? resume, bool retry = false}) {
+    retryPosition = null;
     if (!retry || resume != null) soloStart = soloPosition();
     initializing = true;
     retried = retry;
@@ -435,6 +498,17 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
                 if (local) 'Authorization': 'Bearer ${auth.sessionToken}',
               },
             );
+      if (controller is DrivePlayer) {
+        final start =
+            (revision == room.playback['revision'] ? resume : null) ??
+            (soloStart ??
+                    Duration(
+                      milliseconds: ((room.playback['currentTime'] ?? 0) * 1000)
+                          .round(),
+                    )) +
+                Duration(milliseconds: offset);
+        if (start > Duration.zero) controller.startPosition = start;
+      }
       setState(() => video = controller);
       await controller.initialize().timeout(const Duration(seconds: 25));
       if (!mounted || ticket != epoch) return;
@@ -546,8 +620,12 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
       fail(mediaFailure(v.errorDescription));
       return;
     }
+    checkRollback(v);
     trackBuffer(v);
-    if (!seeking && !v.isBuffering && v.isPlaying && v.position > baseline) {
+    if (!seeking &&
+        !v.isBuffering &&
+        v.isPlaying &&
+        v.position > baseline + const Duration(milliseconds: 200)) {
       if (!progressed) {
         progressed = true;
         log.add(
@@ -588,10 +666,13 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
 
   Future<void> save(Room r) async {
     final f = r.currentFile, scope = auth.cacheScope(r), v = video?.value;
-    if (scope == null ||
+    if (initializing ||
+        seeking ||
+        scope == null ||
         f == null ||
         v == null ||
         !v.isInitialized ||
+        behindTarget(v.position) ||
         f['isLive'] == true) {
       return;
     }
@@ -656,8 +737,12 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
           );
       if (p['isLive'] != true) {
         final target = pos.isNegative ? Duration.zero : pos;
+        if (driveSource && (initial || target != driveTarget)) {
+          setDriveTarget(target);
+          baseline = target;
+        }
         final tolerance = initial
-            ? 0
+            ? (c is DrivePlayer ? 250 : 0)
             : room.isPlaying
             ? 1200
             : 150;
@@ -666,13 +751,14 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
           seeking = true;
           await c.seekTo(target);
           if (valid()) {
-            baseline = c.value.position;
+            baseline = driveSource ? target : c.value.position;
             seeking = false;
           }
         }
         if (!valid()) return;
         final speed = (p['playbackRate'] as num?)?.toDouble() ?? 1.0;
         if (c.value.playbackSpeed != speed) await c.setPlaybackSpeed(speed);
+        if (valid() && driveSource) checkRollback(c.value);
         if (valid() && initial) {
           log.add(
             '起播目标 ${playbackClock(target.inSeconds)} · 房间 $speed× · 内核 ${c.value.playbackSpeed}×',

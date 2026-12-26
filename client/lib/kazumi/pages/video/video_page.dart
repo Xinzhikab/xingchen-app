@@ -142,7 +142,7 @@ extension _KazumiRoomPage on _RoomVideoState {
     if (failed) {
       return Center(
         child: TextButton(
-          onPressed: () => updatePanel(load),
+          onPressed: () => updatePanel(() => load(resume: retryPosition)),
           child: Text('$failure，点击重试'),
         ),
       );
