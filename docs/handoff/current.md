@@ -1,4 +1,10 @@
-# RC3 后续开发（RC6 待真机验收）
+# RC3 后续开发（RC7 待真机验收）
+
+## 2026-12-26 RC7 播放海报测试包
+
+- client/ 3dd1eed 接续 RC5 标签与 RC6 图片缓存。首页匹配当前播放，继续看保留同作品已加载的图片。静态检查通过，默认 51 通过 2 跳过，预览 52 通过 1 跳过。
+- [APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-rc-20261226-v1.0.23-rc.7/xingchen-v1.0.23-rc.7.apk) 1.0.23-rc.7+30，包名、网络权限、三种 ABI 及 RC6 同签名已核实。回下载逐字节一致，57109056 字节，SHA-256 354a905e1ada02aee61ce6c14223fd41edf8701fb25ae19e2e2466ad243cb9e3。Latest 保持 v1.0.22。
+- ADB 无设备，待手机覆盖安装、联网登录、切片与往返片库验证海报。
 
 ## 2026-12-25 RC4 测试包交付
 
