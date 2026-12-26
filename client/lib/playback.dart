@@ -117,7 +117,8 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   VideoPlayerController? video;
   double? dragging;
   int epoch = 0, offset = 0;
-  bool failed = false, ended = false, rotated = false;
+  bool get failed => failure != null;
+  bool ended = false, rotated = false;
   late final Timer timer;
   Room get room => widget.room;
   bool get control => auth.canControl(room) && !auth.recovering.value;
@@ -145,7 +146,16 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
       load();
     } else if (old.room.playback != room.playback) {
       monitorProgress();
-      sync();
+      final clockOnly =
+          old.room.playback['revision'] == room.playback['revision'] &&
+          old.room.isPlaying &&
+          room.isPlaying &&
+          old.room.playback['playbackRate'] == room.playback['playbackRate'];
+      // Regular server ticks advance even when the local decoder is waiting.
+      // A new seek on every tick can discard the first buffer indefinitely.
+      if (!clockOnly || (advanced && video?.value.isBuffering == false)) {
+        sync();
+      }
     }
     if (old.room.isPlaying != room.isPlaying ||
         old.room.data['activeVote'] != room.data['activeVote']) {
@@ -157,9 +167,23 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   bool nativeOutput = false;
   Future<void>? releasing;
 
+  // A seek completion also updates position. Only allow clock corrections
+  // after playback itself advances beyond the most recent seek.
+  bool advanced = false;
+  bool seeking = false;
+  Duration baseline = Duration.zero;
   Timer? stallTimer;
   Duration? lastPosition;
-  bool retried = false, stalled = false;
+  bool retried = false;
+  String? failure;
+  Duration bufferedAhead(VideoPlayerValue v) {
+    for (final range in v.buffered) {
+      if (range.start <= v.position && range.end > v.position) {
+        return range.end - v.position;
+      }
+    }
+    return Duration.zero;
+  }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -182,15 +206,20 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     if (lastPosition == v.position && stallTimer?.isActive == true) return;
     lastPosition = v.position;
     stallTimer?.cancel();
+    final ahead = bufferedAhead(v);
     stallTimer = Timer(const Duration(seconds: 12), () {
       if (!mounted || !room.isPlaying) return;
-      if (dragging != null) {
+      final now = video?.value;
+      if (now == null) return;
+      if (dragging != null ||
+          (now.isBuffering &&
+              bufferedAhead(now) - ahead >=
+                  const Duration(milliseconds: 750))) {
         monitorProgress();
         return;
       }
       if (retried) {
-        stalled = true;
-        fail();
+        fail('播放无响应');
       } else {
         setState(
           () => load(
@@ -205,6 +234,8 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   void releaseVideo() {
     stallTimer?.cancel();
     lastPosition = null;
+    advanced = seeking = false;
+    baseline = Duration.zero;
     final old = video;
     video = null;
     if (old == null) return;
@@ -230,13 +261,13 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
 
   void load({Duration? resume, bool retry = false}) {
     retried = retry;
-    stalled = false;
+    failure = null;
     visible = true;
     hideTimer?.cancel();
     final ticket = ++epoch;
     releaseVideo();
     dragging = null;
-    failed = false;
+
     ended = false;
     if (!auth.recovering.value && (room.playback['fileId'] ?? '') != '') {
       start(ticket, resume, room.playback['revision']);
@@ -266,7 +297,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
           if (local) 'Authorization': 'Bearer ${auth.sessionToken}',
         },
       );
-      video = controller;
+      setState(() => video = controller);
       await controller.initialize().timeout(const Duration(seconds: 25));
       if (!mounted || ticket != epoch) return;
       controller.addListener(changed);
@@ -278,26 +309,51 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
         resume: revision == room.playback['revision'] ? resume : null,
       );
       if (mounted && ticket == epoch) save(room);
-    } catch (_) {
-      if (mounted && ticket == epoch) fail();
+    } catch (error) {
+      if (mounted && ticket == epoch) {
+        fail(
+          video == null
+              ? '片源解析失败'
+              : error is TimeoutException
+              ? '视频加载超时'
+              : mediaFailure(error.toString()),
+        );
+      }
     }
   }
 
-  void fail() {
+  String mediaFailure(String? error) {
+    // Never display raw platform errors: they can contain temporary URLs.
+    final message = error?.toLowerCase() ?? '';
+    if (message.contains('decoder') ||
+        message.contains('videorenderer') ||
+        message.contains('mediacodec')) {
+      return '视频解码失败';
+    }
+    if (message.contains('source error') || message.contains('http')) {
+      return '视频数据读取失败';
+    }
+    return '播放器加载失败';
+  }
+
+  void fail([String reason = '播放控制失败']) {
     epoch++;
     releaseVideo();
     dragging = null;
     hideTimer?.cancel();
     visible = true;
-    setState(() => failed = true);
+    setState(() => failure = reason);
   }
 
   void changed() {
     final v = video?.value;
     if (!mounted || v == null) return;
     if (v.hasError) {
-      fail();
+      fail(mediaFailure(v.errorDescription));
       return;
+    }
+    if (!seeking && !v.isBuffering && v.isPlaying && v.position > baseline) {
+      advanced = true;
     }
     monitorProgress();
     if (v.isCompleted &&
@@ -383,6 +439,10 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   Future<void> sync({bool initial = false, Duration? resume}) async {
     final c = video, p = room.playback;
     if (c == null || !c.value.isInitialized) return;
+    if (seeking) {
+      baseline = c.value.position;
+      seeking = false;
+    }
     final seq = ++change;
     bool valid() => mounted && c == video && seq == change;
     try {
@@ -399,7 +459,13 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
             ? 1200
             : 150;
         if ((c.value.position - target).inMilliseconds.abs() > tolerance) {
+          advanced = false;
+          seeking = true;
           await c.seekTo(target);
+          if (valid()) {
+            baseline = c.value.position;
+            seeking = false;
+          }
         }
         if (!valid()) return;
         final speed = (p['playbackRate'] as num?)?.toDouble() ?? 1.0;
@@ -615,7 +681,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
         child: failed
             ? TextButton(
                 onPressed: () => setState(load),
-                child: Text(stalled ? '播放无响应，点击重试' : '播放失败，重新获取片源'),
+                child: Text('$failure，点击重试'),
               )
             : c != null && c.value.isInitialized
             ? AspectRatio(
@@ -629,7 +695,9 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
                     ? '请从片库选择影片'
                     : retried
                     ? '播放无响应，正在重试'
-                    : '正在准备播放',
+                    : c == null
+                    ? '正在解析片源'
+                    : '正在加载视频',
                 style: const TextStyle(color: Colors.white),
               ),
       ),

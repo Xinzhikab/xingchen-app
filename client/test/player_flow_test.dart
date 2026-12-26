@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -236,6 +238,114 @@ void main() {
     });
     await t.pump();
     expect(video.released, 2);
+  });
+  testWidgets('缓冲和起播时忽略时钟跳转，本机进度推进后恢复同步', (t) async {
+    final old = VideoPlayerPlatform.instance,
+        video = _Video(),
+        auth = _RoomService();
+    VideoPlayerPlatform.instance = video;
+    addTearDown(() => VideoPlayerPlatform.instance = old);
+    SharedPreferences.setMockInitialValues({});
+    await playFile(
+      auth.room.value!,
+      auth.room.value!.files.first,
+      service: auth,
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: auth.room,
+            builder: (_, r, _) =>
+                RoomVideo(room: r!, back: () {}, service: auth),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(video.playing, isTrue);
+    Future<void> tick(int time) async {
+      final r = auth.room.value!;
+      auth.room.value = r.apply('playback-sync', {
+        ...r.playback,
+        'currentTime': time,
+        'serverTime': time * 1000,
+      }, envelope: false);
+      await t.pumpAndSettle();
+    }
+
+    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    await t.pumpAndSettle();
+    await tick(3);
+    await tick(6);
+    expect(video.seeks, 0);
+    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingEnd));
+    await t.pumpAndSettle();
+    await tick(8);
+    expect(video.seeks, 0);
+    video.position = const Duration(seconds: 1);
+    await t.pump(const Duration(milliseconds: 300));
+    await tick(9);
+    expect(video.position.inSeconds, 9);
+    await tick(12);
+    expect(video.seeks, 1);
+    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    await t.pumpAndSettle();
+    await command(auth, auth.room.value!, 'seek', seconds: 24);
+    await t.pumpAndSettle();
+    expect(video.position.inSeconds, 24);
+    await command(auth, auth.room.value!, 'pause');
+    await t.pumpAndSettle();
+    expect(video.playing, isFalse);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+  });
+  testWidgets('缓冲增加时保留播放器，读取失败提示不包含地址', (t) async {
+    final old = VideoPlayerPlatform.instance,
+        video = _Video(),
+        auth = _RoomService();
+    VideoPlayerPlatform.instance = video;
+    addTearDown(() => VideoPlayerPlatform.instance = old);
+    SharedPreferences.setMockInitialValues({});
+    await playFile(
+      auth.room.value!,
+      auth.room.value!.files.first,
+      service: auth,
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomVideo(room: auth.room.value!, back: () {}, service: auth),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(video.playing, isTrue);
+    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    await t.pumpAndSettle();
+    for (final seconds in [2, 4]) {
+      video.events[1]!.add(
+        VideoEvent(
+          eventType: VideoEventType.bufferingUpdate,
+          buffered: [DurationRange(Duration.zero, Duration(seconds: seconds))],
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.pump(const Duration(seconds: 12));
+      expect(find.text('正在缓冲'), findsOneWidget);
+    }
+    expect(video.created, 1);
+    video.events[1]!.addError(
+      PlatformException(
+        code: 'VideoError',
+        message: 'Source error https://fixture.invalid/private',
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('视频数据读取失败，点击重试'), findsOneWidget);
+    expect(find.textContaining('fixture.invalid'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
   });
   testWidgets('房间播放中但本机无进度，限次重连并提供手动重试', (t) async {
     final old = VideoPlayerPlatform.instance,
