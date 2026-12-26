@@ -611,7 +611,11 @@ class _WorkDetailsState extends State<WorkDetails> {
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       surfaceTintColor: Colors.transparent,
       foregroundColor: colors.onSurface,
-      leading: BackButton(onPressed: () => Navigator.maybePop(context)),
+      leading: IconButton(
+        tooltip: '返回',
+        icon: const BackButtonIcon(),
+        onPressed: () => Navigator.maybePop(context),
+      ),
       actions: [
         if (item.work != null)
           IconButton(
