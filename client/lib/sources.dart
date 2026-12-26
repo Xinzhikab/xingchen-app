@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'artwork.dart';
 import 'local_metadata.dart';
 import 'providers.dart';
-import 'details.dart';
+import 'playback_sheet.dart';
 
 import 'dart:async';
 
@@ -559,10 +559,13 @@ class _SourceTabState extends State<SourceTab> {
       }
     }
     final starred = saved.contains(item.key);
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => WorkDetails(
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => FractionallySizedBox(
+        heightFactor: .85,
+        child: PlaybackSheet(
           item: item,
           localLookup: scope != null && item.work != null
               ? (force) => fetchLocal(item, force: force)

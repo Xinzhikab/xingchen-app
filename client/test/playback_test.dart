@@ -2,7 +2,7 @@ import 'package:xingchen/library_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/room.dart';
-import 'package:xingchen/details.dart';
+import 'package:xingchen/playback_sheet.dart';
 import 'package:xingchen/library_entry.dart';
 import 'package:xingchen/playback.dart';
 
@@ -34,7 +34,7 @@ void main() {
       positionKey('a', {'id': 'v2', 'episodeId': 'e'}),
     );
   });
-  testWidgets('320 宽详情切季切集及版本', (t) async {
+  testWidgets('320 宽播放面板切季切集及版本', (t) async {
     await t.binding.setSurfaceSize(const Size(320, 640));
     addTearDown(() => t.binding.setSurfaceSize(null));
     final files = [
@@ -51,7 +51,7 @@ void main() {
     ];
     await t.pumpWidget(
       MaterialApp(
-        home: WorkDetails(
+        home: PlaybackSheet(
           item: LibraryEntry(files, {'title': '旅途'}),
           room: Room.parse({'id': 'A'})!,
           favorite: null,
@@ -90,14 +90,14 @@ void main() {
     await tap(find.byKey(const Key('episode-2-2')));
     expect(find.textContaining('S2E2V1'), findsOneWidget);
   });
-  testWidgets('电影无图回退、长简介、对象演员、收藏和权限', (t) async {
+  testWidgets('播放面板保留收藏和权限，不展示旧详情', (t) async {
     await t.binding.setSurfaceSize(const Size(320, 640));
     addTearDown(() => t.binding.setSurfaceSize(null));
     var saved = false;
     final story = '很长的剧情简介。' * 80;
     await t.pumpWidget(
       MaterialApp(
-        home: WorkDetails(
+        home: PlaybackSheet(
           item: LibraryEntry(
             [
               {'work': 'w', 'title': '原盘'},
@@ -126,12 +126,10 @@ void main() {
       ),
     );
     expect(find.text('电影标题'), findsOneWidget);
-    expect(find.byKey(const Key('title-poster')), findsOneWidget);
-    expect(find.text('2023 · 电影 · 1 小时 40 分钟'), findsOneWidget);
-    expect(find.text('★ 8.6'), findsOneWidget);
-    expect(find.byKey(const Key('detail-cast')), findsOneWidget);
-    expect(find.text('选集'), findsNothing);
-    expect(find.byTooltip('分享片名'), findsOneWidget);
+    expect(find.byType(TabBar), findsNothing);
+    expect(find.byKey(const Key('title-poster')), findsNothing);
+    expect(find.text('★ 8.6'), findsNothing);
+    expect(find.text(story), findsNothing);
     expect(
       t
           .widget<FilledButton>(find.widgetWithText(FilledButton, '一起看'))
@@ -142,23 +140,6 @@ void main() {
     await t.pumpAndSettle();
     expect(saved, isTrue);
     expect(find.byTooltip('取消收藏'), findsOneWidget);
-    await t.ensureVisible(find.text('查看资料'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('查看资料'));
-    await t.pumpAndSettle();
-    expect(find.text('作品资料'), findsOneWidget);
-    expect(find.text(story), findsWidgets);
-    await t.ensureVisible(find.byKey(const Key('cast-strip')));
-    await t.pumpAndSettle();
-    for (final name in ['演员甲', '导演甲', '别名甲']) {
-      expect(
-        find.descendant(
-          of: find.byType(BottomSheet),
-          matching: find.text(name),
-        ),
-        findsOneWidget,
-      );
-    }
   });
   testWidgets('房间与个人进度、分页、缺集和特别篇', (t) async {
     final files = [
@@ -174,7 +155,7 @@ void main() {
     ];
     await t.pumpWidget(
       MaterialApp(
-        home: WorkDetails(
+        home: PlaybackSheet(
           item: LibraryEntry(files, {'title': '剧集'}),
           room: Room.parse({
             'id': 'A',
@@ -213,7 +194,7 @@ void main() {
     expect(find.byKey(const Key('episode-0-1')), findsOneWidget);
   });
 
-  testWidgets('横屏切集不沿用上一集进度，收起头图后可返回', (t) async {
+  testWidgets('横屏切集不沿用上一集进度，可关闭面板', (t) async {
     await t.binding.setSurfaceSize(const Size(680, 320));
     addTearDown(() => t.binding.setSurfaceSize(null));
     final files = [
@@ -229,7 +210,7 @@ void main() {
     ];
     await t.pumpWidget(
       MaterialApp(
-        home: WorkDetails(
+        home: PlaybackSheet(
           item: LibraryEntry(files, {'title': '新旅程', 'overview': '剧情。' * 100}),
           room: Room.parse({
             'id': 'A',
@@ -259,7 +240,7 @@ void main() {
   testWidgets('缺源收藏保留资料和取消入口', (t) async {
     await t.pumpWidget(
       MaterialApp(
-        home: WorkDetails(
+        home: PlaybackSheet(
           item: LibraryEntry(
             [
               {'work': 'w', 'unavailable': true},
@@ -339,7 +320,7 @@ void main() {
             size: Size(320, 680),
             textScaler: TextScaler.linear(2),
           ),
-          child: WorkDetails(
+          child: PlaybackSheet(
             item: LibraryEntry(
               [
                 for (final n in [1, 2])
