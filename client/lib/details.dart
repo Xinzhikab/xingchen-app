@@ -1,3 +1,4 @@
+import 'colors.dart';
 import 'artwork.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -43,6 +44,7 @@ class _WorkDetailsState extends State<WorkDetails> {
   void initState() {
     super.initState();
     final files = widget.item.files;
+    if (files.isEmpty) return;
     final first =
         files
             .where(
@@ -73,7 +75,7 @@ class _WorkDetailsState extends State<WorkDetails> {
   Future<void> submit(bool queue) async {
     setState(() {
       busy = true;
-      notice = queue ? null : '等待房间确认…';
+      notice = queue ? '正在加入待播…' : '等待房间确认…';
     });
     try {
       final r = auth.room.value!;
@@ -101,9 +103,30 @@ class _WorkDetailsState extends State<WorkDetails> {
     }
   }
 
+  static const night = Color(0xff081225);
+  bool expanded = false;
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Theme(
+    data: ThemeData(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: starBlue,
+        brightness: Brightness.dark,
+        surface: night,
+      ),
+      scaffoldBackgroundColor: night,
+    ),
+    child: Builder(builder: buildPage),
+  );
+
+  Widget buildPage(BuildContext context) {
     final item = widget.item, files = item.files;
+    if (files.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('影片详情')),
+        body: const Center(child: Text('暂无可播放版本')),
+      );
+    }
     final series =
         files.any((f) => f['episode'] != null || f['season'] != null) ||
         item.genre == 2;
@@ -111,225 +134,330 @@ class _WorkDetailsState extends State<WorkDetails> {
     final group = files.where((f) => season(f) == season(file));
     final episodes = group.map(episode).toSet().toList()..sort();
     final versions = group.where((f) => episode(file) == episode(f)).toList();
+    final poster = item.poster(true);
     final slots = item.meta['artwork'];
     final slot = slots is List && slots.contains('backdrop')
         ? 'backdrop'
         : 'poster';
     final theme = Theme.of(context);
-    final backdrop = item.poster(true);
-    return Scaffold(
-      backgroundColor: const Color(0xff081225),
-      body: CustomScrollView(
-        slivers: [
-          SliverAppBar(
-            pinned: true,
-            expandedHeight: 300,
-            backgroundColor: const Color(0xff081225),
-            foregroundColor: Colors.white,
-            title: null,
-            flexibleSpace: FlexibleSpaceBar(
-              background: Stack(
-                fit: StackFit.expand,
-                children: [
-                  if (item.work != null &&
-                      slots is List &&
-                      slots.contains(slot))
-                    Artwork(
-                      room: widget.room,
-                      work: item.work!,
-                      slot: slot,
-                      fallback: const SizedBox.shrink(),
-                    )
-                  else if (backdrop != null)
-                    Image.network(
-                      backdrop,
-                      fit: BoxFit.cover,
-                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                    ),
-                  const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [Color(0x22000000), Color(0xf2081225)],
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    left: 20,
-                    right: 20,
-                    bottom: 20,
-                    child: Text(
-                      item.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.headlineMedium?.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                  ),
-                ],
+    final overview = item.meta['overview'];
+    final summary = overview is String ? overview.trim() : '';
+    final rating = num.tryParse(
+      (item.meta['rating'] ?? item.meta['vote_average']).toString(),
+    );
+    final hasArt =
+        poster != null ||
+        (item.work != null && slots is List && slots.contains(slot));
+    final control = auth.canControl(widget.room);
+    final caption = [
+      if (rating != null && rating > 0 && rating <= 10)
+        '★ ${rating.toStringAsFixed(1)}',
+      item.caption,
+    ].join('   ·   ');
+    final introduction = LayoutBuilder(
+      builder: (context, constraints) {
+        final titleStyle = theme.textTheme.headlineMedium!.copyWith(
+          fontWeight: FontWeight.w800,
+        );
+        final bodyStyle = theme.textTheme.bodyMedium!.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+          height: 1.5,
+        );
+        bool truncated(String value, TextStyle style, int lines) {
+          final painter = TextPainter(
+            text: TextSpan(text: value, style: style),
+            maxLines: lines,
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+          )..layout(maxWidth: constraints.maxWidth);
+          final result = painter.didExceedMaxLines;
+          painter.dispose();
+          return result;
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              item.title,
+              maxLines: expanded ? null : 2,
+              overflow: expanded ? null : TextOverflow.ellipsis,
+              style: titleStyle,
+            ),
+            if (summary.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                summary,
+                maxLines: expanded ? null : 3,
+                overflow: expanded ? null : TextOverflow.ellipsis,
+                style: bodyStyle,
               ),
-            ),
-          ),
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
-            sliver: SliverList.list(
-              children: [
-                const SizedBox(height: 4),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    _InfoChip(label: item.caption),
-                    _InfoChip(label: series ? '剧集' : '电影'),
-                  ],
-                ),
-                if (widget.correct != null)
-                  TextButton(
-                    style: TextButton.styleFrom(
-                      foregroundColor: const Color(0xff9ec4ff),
-                      minimumSize: const Size(0, 40),
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
+            ],
+            if (expanded ||
+                truncated(item.title, titleStyle, 2) ||
+                truncated(summary, bodyStyle, 3))
+              TextButton(
+                onPressed: () => setState(() => expanded = !expanded),
+                child: Text(expanded ? '收起' : '展开全文'),
+              ),
+          ],
+        );
+      },
+    );
+    return Scaffold(
+      body: SafeArea(
+        top: false,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final inset = ((box.maxWidth - 728) / 2).clamp(
+              16.0,
+              double.infinity,
+            );
+            return CustomScrollView(
+              slivers: [
+                SliverAppBar(
+                  pinned: true,
+                  backgroundColor: night,
+                  title: Text(series ? '剧集详情' : '电影详情'),
+                  expandedHeight: !hasArt
+                      ? 96
+                      : box.maxHeight < 480
+                      ? 128
+                      : (box.maxWidth * .6).clamp(180.0, 320.0),
+                  flexibleSpace: FlexibleSpaceBar(
+                    background: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [starBlue, night],
+                            ),
+                          ),
+                        ),
+                        if (item.work != null &&
+                            slots is List &&
+                            slots.contains(slot))
+                          Artwork(
+                            room: widget.room,
+                            work: item.work!,
+                            slot: slot,
+                            fallback: const SizedBox.shrink(),
+                          )
+                        else if (poster != null)
+                          Image.network(
+                            poster,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                          ),
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Colors.black87,
+                                Colors.black54,
+                                Colors.transparent,
+                                night,
+                              ],
+                              stops: [0, .32, .6, 1],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    onPressed: busy
-                        ? null
-                        : () {
-                            Navigator.pop(context);
-                            widget.correct!();
-                          },
-                    child: const Text('纠正本机匹配'),
-                  ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    style: TextButton.styleFrom(
-                      foregroundColor: const Color(0xff9ec4ff),
-                      minimumSize: const Size(0, 44),
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                    ),
-                    onPressed: busy || widget.favorite == null
-                        ? null
-                        : () {
-                            Navigator.pop(context);
-                            widget.favorite!();
-                          },
-                    icon: const Icon(Icons.favorite_border),
-                    label: Text(widget.label),
                   ),
                 ),
-                if (item.meta['overview'] is String)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8, bottom: 8),
-                    child: Text(
-                      item.meta['overview'],
-                      style: const TextStyle(
-                        color: Color(0xffb7c5df),
-                        height: 1.5,
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(inset, 0, inset, 28),
+                  sliver: SliverList.list(
+                    children: [
+                      introduction,
+                      const SizedBox(height: 8),
+                      Text(
+                        caption,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: theme.colorScheme.primary,
+                        ),
                       ),
-                    ),
-                  ),
-                if (series) ...[
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      for (final s in seasons)
-                        ChoiceChip(
-                          label: Text('第 $s 季'),
-                          backgroundColor: const Color(0xff132747),
-                          selectedColor: const Color(0xff315da8),
-                          labelStyle: TextStyle(
-                            color: s == season(file)
-                                ? Colors.white
-                                : const Color(0xffc7d7f5),
+                      const SizedBox(height: 16),
+                      WorkActions(
+                        label: widget.label,
+                        busy: busy,
+                        play: control ? () => submit(false) : null,
+                        queue: control ? () => submit(true) : null,
+                        favorite: widget.favorite == null
+                            ? null
+                            : () {
+                                Navigator.pop(context);
+                                widget.favorite!();
+                              },
+                      ),
+                      if (!control) const Text('由房主选片，成员可在房间跟随播放'),
+                      if (busy) const LinearProgressIndicator(),
+                      if (notice != null)
+                        Semantics(liveRegion: true, child: Text(notice!)),
+                      if (widget.correct != null)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton(
+                            onPressed: busy
+                                ? null
+                                : () {
+                                    Navigator.pop(context);
+                                    widget.correct!();
+                                  },
+                            child: const Text('纠正本机匹配'),
                           ),
-                          selected: s == season(file),
-                          onSelected: busy
+                        ),
+                      const Divider(height: 32),
+                      if (series) ...[
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            for (final s in seasons)
+                              ChoiceChip(
+                                label: Text('第 $s 季'),
+                                selected: s == season(file),
+                                onSelected: busy
+                                    ? null
+                                    : (_) => setState(() {
+                                        final list = files.where(
+                                          (f) => season(f) == s,
+                                        );
+                                        file = preferred(
+                                          list.where(
+                                            (f) =>
+                                                episode(f) ==
+                                                episode(list.first),
+                                          ),
+                                        );
+                                      }),
+                              ),
+                          ],
+                        ),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            for (final e in episodes)
+                              ChoiceChip(
+                                label: Text('第 $e 集'),
+                                selected: e == episode(file),
+                                onSelected: busy
+                                    ? null
+                                    : (_) => setState(
+                                        () => file = preferred(
+                                          group.where((f) => episode(f) == e),
+                                        ),
+                                      ),
+                              ),
+                          ],
+                        ),
+                      ],
+                      Padding(
+                        padding: EdgeInsets.only(
+                          top: series ? 16 : 0,
+                          bottom: 8,
+                        ),
+                        child: Text('播放版本', style: theme.textTheme.titleMedium),
+                      ),
+                      for (final (i, f) in versions.indexed)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          enabled: !busy,
+                          selected: file == f,
+                          trailing: f["priority"] == 100
+                              ? const Text("首选")
+                              : null,
+                          leading: Icon(
+                            file == f
+                                ? Icons.radio_button_checked
+                                : Icons.radio_button_off,
+                          ),
+                          title: Text(
+                            '版本 ${i + 1} · ${LibraryEntry.fileName(f)}',
+                          ),
+                          subtitle: f['versionTags'] == null
                               ? null
-                              : (_) => setState(() {
-                                  final list = files.where(
-                                    (f) => season(f) == s,
-                                  );
-                                  file = preferred(
-                                    list.where(
-                                      (f) => episode(f) == episode(list.first),
-                                    ),
-                                  );
-                                }),
+                              : Text(f['versionTags'].toString()),
+                          onTap: busy ? null : () => setState(() => file = f),
                         ),
                     ],
                   ),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      for (final e in episodes)
-                        ChoiceChip(
-                          label: Text('第 $e 集'),
-                          backgroundColor: const Color(0xff132747),
-                          selectedColor: const Color(0xff315da8),
-                          labelStyle: TextStyle(
-                            color: e == episode(file)
-                                ? Colors.white
-                                : const Color(0xffc7d7f5),
-                          ),
-                          selected: e == episode(file),
-                          onSelected: busy
-                              ? null
-                              : (_) => setState(
-                                  () => file = preferred(
-                                    group.where((f) => episode(f) == e),
-                                  ),
-                                ),
-                        ),
-                    ],
-                  ),
-                ],
-                for (final (i, f) in versions.indexed)
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    selected: file == f,
-                    trailing: f["priority"] == 100 ? const Text("首选") : null,
-                    leading: Icon(
-                      file == f
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_off,
-                    ),
-                    title: Text('版本 ${i + 1} · ${LibraryEntry.fileName(f)}'),
-                    subtitle: f['versionTags'] == null
-                        ? null
-                        : Text(f['versionTags'].toString()),
-                    onTap: busy ? null : () => setState(() => file = f),
-                  ),
-                if (notice != null) Text(notice!),
-                if (auth.canControl(widget.room)) ...[
-                  FilledButton(
-                    onPressed: busy ? null : () => submit(false),
-                    child: const Text('立即播放'),
-                  ),
-                  OutlinedButton(
-                    onPressed: busy ? null : () => submit(true),
-                    child: const Text('加入待播'),
-                  ),
-                ] else
-                  const Text('由房主选片，成员可在房间跟随播放'),
+                ),
               ],
-            ),
-          ),
-        ],
+            );
+          },
+        ),
       ),
     );
   }
 }
 
-class _InfoChip extends StatelessWidget {
-  const _InfoChip({required this.label});
+class WorkActions extends StatelessWidget {
+  const WorkActions({
+    super.key,
+    required this.label,
+    required this.busy,
+    required this.play,
+    required this.queue,
+    required this.favorite,
+  });
   final String label;
+  final bool busy;
+  final VoidCallback? play, queue, favorite;
   @override
-  Widget build(BuildContext context) => Chip(
-    label: Text(label),
-    backgroundColor: const Color(0xff162a4e),
-    labelStyle: const TextStyle(color: Color(0xffc7d7f5)),
-  );
+  Widget build(BuildContext context) {
+    final actions = <Widget>[
+      if (play != null)
+        FilledButton(
+          style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            backgroundColor: starBlue,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: busy ? null : play,
+          child: const Text('立即播放'),
+        ),
+      OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+        ),
+        onPressed: busy ? null : favorite,
+        child: Text(label, textAlign: TextAlign.center),
+      ),
+      if (queue != null)
+        OutlinedButton(
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+          ),
+          onPressed: busy ? null : queue,
+          child: const Text('加入待播'),
+        ),
+    ];
+    return LayoutBuilder(
+      builder: (context, box) {
+        final stacked =
+            box.maxWidth <
+            3 * (MediaQuery.textScalerOf(context).scale(14) * 5 + 16);
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final action in actions)
+              SizedBox(
+                width: stacked
+                    ? box.maxWidth
+                    : (box.maxWidth - 8 * (actions.length - 1)) /
+                          actions.length,
+                child: action,
+              ),
+          ],
+        );
+      },
+    );
+  }
 }
