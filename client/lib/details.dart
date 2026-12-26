@@ -610,11 +610,11 @@ class _WorkDetailsState extends State<WorkDetails> {
         (slots is List && slots.contains('backdrop')) ||
         (scope != null && item.work != null && slots == null);
     final height = hasBackdrop
-        ? (size.width * .59).clamp(
-            164.0,
-            (size.height * .44 + 56).clamp(164.0, 320.0),
+        ? (size.width * .72).clamp(
+            300.0,
+            (size.height * .70 + 40).clamp(360.0, 560.0),
           )
-        : 96.0;
+        : 210.0;
     return SliverAppBar(
       pinned: true,
       expandedHeight: height,
@@ -692,6 +692,62 @@ class _WorkDetailsState extends State<WorkDetails> {
                     ),
                   ),
                 ),
+              if (hasBackdrop)
+                Positioned(
+                  left: 18,
+                  right: 18,
+                  bottom: 22,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      SizedBox(
+                        width: 104,
+                        height: 156,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(10),
+                          child: art('poster', _TitlePoster(item.title)),
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.title,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: t(
+                                  28,
+                                  w: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                [
+                                  if (item.year > 0) '${item.year}',
+                                  movie ? '电影' : '剧集',
+                                  if (item.meta['runtime'] != null)
+                                    '${item.meta['runtime']} 分钟',
+                                ].join('  ·  '),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: t(
+                                  13,
+                                  color: Colors.white.withValues(alpha: .86),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               if (collapsed > 0)
                 Opacity(
                   opacity: collapsed,
@@ -721,7 +777,7 @@ class _WorkDetailsState extends State<WorkDetails> {
     );
   }
 
-  Widget _identity(WorkInfo info, Map data) {
+  Widget _identity(WorkInfo info, Map data, {required bool showTitle}) {
     final meta = [
       if (info.year.isNotEmpty) info.year,
       movie ? '电影' : '剧集',
@@ -731,15 +787,17 @@ class _WorkDetailsState extends State<WorkDetails> {
     final title = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          item.title,
-          style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-            fontWeight: FontWeight.w800,
-            height: 1.2,
-            letterSpacing: -.4,
+        if (showTitle) ...[
+          Text(
+            item.title,
+            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.w800,
+              height: 1.2,
+              letterSpacing: -.4,
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
+          const SizedBox(height: 8),
+        ],
         Text(meta, style: t(13, color: colors.onSurfaceVariant)),
         if (info.rating != null || genres.isNotEmpty)
           Padding(
@@ -766,20 +824,20 @@ class _WorkDetailsState extends State<WorkDetails> {
           ),
       ],
     );
-    final poster = Container(
-      width: 86,
-      height: 129,
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(10),
-        boxShadow: kElevationToShadow[3],
-      ),
-      child: art('poster', _TitlePoster(item.title)),
-    );
+    if (!showTitle) return title;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        poster,
+        Container(
+          width: 86,
+          height: 129,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(10),
+            boxShadow: kElevationToShadow[3],
+          ),
+          child: art('poster', _TitlePoster(item.title)),
+        ),
         const SizedBox(width: 16),
         Expanded(child: title),
       ],
@@ -1296,7 +1354,11 @@ class _WorkDetailsState extends State<WorkDetails> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        _identity(info, data),
+                        _identity(
+                          info,
+                          data,
+                          showTitle: item.poster(true) == null,
+                        ),
                         const SizedBox(height: 18),
                         _actions(canVote),
                         if (episodes.isNotEmpty) ...[
