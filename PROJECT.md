@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[RC6 待真机验收 · 我的与设置、片库播放、同步和多片源](docs/handoff/current.md)
+[RC7 待真机验收 · 我的与设置、片库播放、同步和多片源](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -51,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] [RC7](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-rc-20261226-v1.0.23-rc.7) 首页和片库共用播放海报，已回下载验证。
 - [x] [RC4](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-rc-20261225-v1.0.23-rc.4) 与 RC3 同签名，预发布回下载一致，正式 Latest 仍为 v1.0.22。
 - [x] 已核对 RC3 基线 75a82ca 和接口。客户端阶段实现见唯一任务卡，提交 411b166、ab65388、b6b5cb3、64d17aa、5d5b411 待审。
 - [x] [v1.0.23-rc.1](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-rc-20261225-v1.0.23-rc.1) 正式签名候选包已回下载核验，待真机测试。正式 Latest 保持 v1.0.22。
