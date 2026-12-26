@@ -824,7 +824,8 @@ class _WorkDetailsState extends State<WorkDetails> {
                 ),
                 const SizedBox(height: 12),
                 const Text('评分', style: TextStyle(color: Colors.white70)),
-                Row(
+                Wrap(
+                  spacing: 6,
                   children: [
                     if (score != null)
                       Text(
@@ -839,7 +840,6 @@ class _WorkDetailsState extends State<WorkDetails> {
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    const SizedBox(width: 6),
                     const Icon(
                       Icons.star_rounded,
                       color: Colors.amber,
