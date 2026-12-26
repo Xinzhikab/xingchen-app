@@ -1,3 +1,12 @@
+# 客户端影视资料本地化（v1.0.39 已发布，待真机验收）
+
+- 主会话沿用 `feature/source-picker`。核心提交 `87cc2b6`，发布提交 `60fb77c`。影视资料匹配、缓存、迁移和图片地址处理均在 `client/`，服务器不保存客户端刮削资料。
+- `LocalMetadata` 使用 SQLite，按账号和房间隔离，迁移旧片库快照时仅保留展示资料，过滤播放直链、路径和会话字段。资料有效期 30 天，无匹配 3 天，失败退避 10 分钟，并发刮削上限 2。
+- 豆瓣公开接口限制域名、重定向、图片白名单和响应大小。自动补充可在设置关闭，手动匹配和清除当前房间资料可用。
+- 验证：`flutter analyze --no-pub` 通过，完整测试 104 通过、3 跳过。豆瓣冒烟测试《流浪地球》命中并返回海报、横图。
+- [v1.0.39+47 发布记录](../releases/v1.0.39-20261226.md) 已完成 Manifest、签名、GitHub Release 和回下载校验。通用 APK SHA-256 为 `cc05cb8dd07b4c3261d84027e2c46341bca67263b8489d57b00429a526852d16`。
+- 风险与下一步：ADB 无实体设备，需真机验证公开豆瓣请求、海报渲染、离线重开、登录和房间联播。豆瓣免 Key 接口存在限流和变更风险，客户端保留片源资料、TMDB 和文字占位回退。
+
 # 电影与剧集详情重构（已发布，待真机验收）
 
 - 主会话沿用 feature/source-picker。参考 [Findroid 手机详情](https://github.com/jarnedemeulemeester/findroid/tree/8bb21834948056e09228d1309c7463be1e73d3b5/app/phone/src/main/java/dev/jdtech/jellyfin/presentation/film) 的布局和交互，在 client/ 独立实现。复用星辰 Artwork、WorkSummary、选集与权限逻辑，不改服务端、播放内核或首页。
