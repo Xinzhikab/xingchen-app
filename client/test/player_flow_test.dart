@@ -86,14 +86,18 @@ class _RoomService extends Fake implements AuthService {
 }
 
 class _Video extends VideoPlayerPlatform {
+  final outputs = <VideoViewType>[];
   int created = 0, released = 0;
   bool playing = false;
   Duration position = Duration.zero;
   @override
   Future<void> init() async {}
   @override
-  Future<int> createWithOptions(VideoCreationOptions options) async =>
-      ++created;
+  Future<int> createWithOptions(VideoCreationOptions options) async {
+    outputs.add(options.viewType);
+    return ++created;
+  }
+
   final events = <int, StreamController<VideoEvent>>{};
   @override
   Stream<VideoEvent> videoEventsFor(int playerId) {
@@ -143,7 +147,8 @@ class _Video extends VideoPlayerPlatform {
     bool prevents,
   ) async {}
   @override
-  Widget buildView(int playerId) => const ColoredBox(color: Colors.black);
+  Widget buildView(int playerId) =>
+      ColoredBox(key: ValueKey('frame-$playerId'), color: Colors.green);
 }
 
 void main() {
@@ -177,6 +182,8 @@ void main() {
     await t.pumpAndSettle();
     expect(video.playing, true);
     expect(video.position.inSeconds, 12);
+    final frame = find.byKey(const ValueKey('frame-1'));
+    final originalFrame = t.element(frame);
     final surface = find.byKey(const Key('player-surface'));
     expect(t.getSize(surface), const Size(320, 180));
     expect(find.text('选集'), findsOneWidget);
@@ -201,6 +208,7 @@ void main() {
     await t.pumpAndSettle();
     expect(t.getSize(surface), const Size(568, 320));
     expect(video.created, 1);
+    expect(t.element(frame), same(originalFrame));
     expect(video.released, 0);
     expect(find.text('选集'), findsNothing);
     await t.tap(find.byTooltip('选集面板'));
@@ -212,6 +220,8 @@ void main() {
     await PlaybackPreferences('account').save(false);
     await t.tap(find.byTooltip('下一集'));
     await t.pumpAndSettle();
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
     expect(video.position.inSeconds, 0);
     expect(video.created, 2);
     await t.pumpWidget(const SizedBox());
@@ -222,6 +232,54 @@ void main() {
     await t.pump();
     expect(video.released, 2);
   });
+  testWidgets('黑屏时切换显示保留本机进度，缓冲结束清除提示', (t) async {
+    final old = VideoPlayerPlatform.instance,
+        video = _Video(),
+        auth = _RoomService();
+    VideoPlayerPlatform.instance = video;
+    addTearDown(() => VideoPlayerPlatform.instance = old);
+    SharedPreferences.setMockInitialValues({});
+    await playFile(
+      auth.room.value!,
+      auth.room.value!.files.first,
+      service: auth,
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomVideo(room: auth.room.value!, back: () {}, service: auth),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
+    await t.pumpAndSettle();
+    expect(find.text('正在缓冲'), findsOneWidget);
+    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingEnd));
+    video.position = const Duration(seconds: 18);
+    await t.pump(const Duration(seconds: 1));
+    await t.pumpAndSettle();
+    expect(find.text('正在缓冲'), findsNothing);
+    video.position = Duration.zero;
+    await t.tap(find.byTooltip('黑屏？切换兼容显示'));
+    await t.pumpAndSettle();
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
+    expect(video.outputs, [
+      VideoViewType.textureView,
+      VideoViewType.platformView,
+    ]);
+    expect(video.position.inSeconds, 18);
+    expect(video.playing, isTrue);
+    expect(video.released, 1);
+    await t.tap(find.byTooltip('切回默认画面'));
+    await t.pumpAndSettle();
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
+    expect(video.outputs.last, VideoViewType.textureView);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
+  });
   testWidgets('直播无进度条，成员只能跟随但可以投票', (t) async {
     final old = VideoPlayerPlatform.instance;
     final auth = _RoomService()..owner = false;
@@ -230,7 +288,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     auth.room.value = Room.parse({
       'id': 'A',
-      'playback': {'fileId': 'live', 'isLive': true, 'isPlaying': true},
+      'playback': {'fileId': 'live', 'isLive': true, 'playing': true},
       'files': [
         {'id': 'live', 'title': '频道一', 'isLive': true},
         {'id': 'other', 'title': '频道二', 'isLive': true},

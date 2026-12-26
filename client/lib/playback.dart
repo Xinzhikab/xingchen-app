@@ -66,7 +66,7 @@ Future<void> playFile(Room r, Map file, {AuthService? service}) async {
   try {
     check();
     final current = await ready.future.timeout(const Duration(seconds: 35));
-    if (current.playback['isPlaying'] == true) return;
+    if (current.isPlaying) return;
     double? seconds;
     if (file['isLive'] != true && (current.playback['currentTime'] ?? 0) == 0) {
       try {
@@ -113,6 +113,7 @@ class RoomVideo extends StatefulWidget {
 
 class _RoomVideoState extends State<RoomVideo> {
   late final auth = widget.service ?? AuthService.instance;
+  final stageKey = GlobalKey();
   VideoPlayerController? video;
   double? dragging;
   int epoch = 0, offset = 0;
@@ -144,29 +145,57 @@ class _RoomVideoState extends State<RoomVideo> {
     } else if (old.room.playback != room.playback) {
       sync();
     }
-    if (old.room.playback['isPlaying'] != room.playback['isPlaying'] ||
+    if (old.room.isPlaying != room.isPlaying ||
         old.room.data['activeVote'] != room.data['activeVote']) {
       visible = true;
       scheduleHide();
     }
   }
 
-  void load() {
+  bool nativeOutput = false;
+  Future<void>? releasing;
+
+  void releaseVideo() {
+    final old = video;
+    video = null;
+    if (old == null) return;
+    old.removeListener(changed);
+    // A failed platform create can leave the plugin waiting for its player ID.
+    releasing = old
+        .dispose()
+        .timeout(const Duration(seconds: 3))
+        .catchError((Object _) {});
+  }
+
+  void switchOutput() {
+    final value = video?.value;
+    final resume =
+        room.playback['isLive'] != true && value?.isInitialized == true
+        ? value!.position
+        : null;
+    setState(() {
+      nativeOutput = !nativeOutput;
+      load(resume: resume);
+    });
+  }
+
+  void load({Duration? resume}) {
     visible = true;
     hideTimer?.cancel();
     final ticket = ++epoch;
-    video?.dispose();
-    video = null;
+    releaseVideo();
     dragging = null;
     failed = false;
     ended = false;
     if (!auth.recovering.value && (room.playback['fileId'] ?? '') != '') {
-      start(ticket);
+      start(ticket, resume, room.playback['revision']);
     }
   }
 
-  Future<void> start(int ticket) async {
+  Future<void> start(int ticket, Duration? resume, Object? revision) async {
     try {
+      await releasing;
+      if (!mounted || ticket != epoch) return;
       final result = await auth.streamFor(room);
       if (!mounted || ticket != epoch) return;
       final uri = auth.adminPage!.resolve(result['url']);
@@ -179,6 +208,9 @@ class _RoomVideoState extends State<RoomVideo> {
       offset = (result['delayMs'] as num?)?.round() ?? 0;
       final controller = VideoPlayerController.networkUrl(
         uri,
+        viewType: nativeOutput
+            ? VideoViewType.platformView
+            : VideoViewType.textureView,
         httpHeaders: {
           if (local) 'Authorization': 'Bearer ${auth.sessionToken}',
         },
@@ -189,7 +221,10 @@ class _RoomVideoState extends State<RoomVideo> {
       controller.addListener(changed);
       setState(() {});
       scheduleHide();
-      await sync(force: true);
+      await sync(
+        initial: true,
+        resume: revision == room.playback['revision'] ? resume : null,
+      );
       if (mounted && ticket == epoch) save(room);
     } catch (_) {
       if (mounted && ticket == epoch) fail();
@@ -198,8 +233,7 @@ class _RoomVideoState extends State<RoomVideo> {
 
   void fail() {
     epoch++;
-    video?.dispose();
-    video = null;
+    releaseVideo();
     dragging = null;
     hideTimer?.cancel();
     visible = true;
@@ -293,19 +327,21 @@ class _RoomVideoState extends State<RoomVideo> {
   }
 
   int change = 0;
-  Future<void> sync({bool force = false}) async {
+  Future<void> sync({bool initial = false, Duration? resume}) async {
     final c = video, p = room.playback;
     if (c == null || !c.value.isInitialized) return;
     final seq = ++change;
     bool valid() => mounted && c == video && seq == change;
     try {
-      final pos = Duration(
-        milliseconds: ((p['currentTime'] ?? 0) * 1000).round() + offset,
-      );
+      final pos =
+          resume ??
+          Duration(
+            milliseconds: ((p['currentTime'] ?? 0) * 1000).round() + offset,
+          );
       if (p['isLive'] != true) {
-        if (force ||
+        if (initial ||
             (c.value.position - pos).inMilliseconds.abs() >
-                (p['isPlaying'] == true ? 1200 : 150)) {
+                (room.isPlaying ? 1200 : 150)) {
           await c.seekTo(pos);
         }
         if (!valid()) return;
@@ -313,9 +349,9 @@ class _RoomVideoState extends State<RoomVideo> {
         if (c.value.playbackSpeed != speed) await c.setPlaybackSpeed(speed);
       }
       if (!valid()) return;
-      if (p['isPlaying'] == true && !c.value.isPlaying) {
+      if (room.isPlaying && !c.value.isPlaying) {
         await c.play();
-      } else if (p['isPlaying'] != true && c.value.isPlaying) {
+      } else if (!room.isPlaying && c.value.isPlaying) {
         await c.pause();
       }
     } catch (_) {
@@ -349,7 +385,7 @@ class _RoomVideoState extends State<RoomVideo> {
     timer.cancel();
     auth.recovering.removeListener(connection);
     save(room);
-    video?.dispose();
+    releaseVideo();
     if (rotated) SystemChrome.setPreferredOrientations([]);
     super.dispose();
   }
@@ -375,7 +411,7 @@ class _RoomVideoState extends State<RoomVideo> {
         !visible ||
         dragging != null ||
         room.data['activeVote'] is Map ||
-        room.playback['isPlaying'] != true ||
+        !room.isPlaying ||
         video?.value.isInitialized != true) {
       return;
     }
@@ -476,6 +512,13 @@ class _RoomVideoState extends State<RoomVideo> {
         Expanded(
           child: Text(room.title, maxLines: 1, overflow: TextOverflow.ellipsis),
         ),
+        if (Theme.of(context).platform == TargetPlatform.android &&
+            (failed || c?.value.isInitialized == true))
+          IconButton(
+            tooltip: nativeOutput ? '切回默认画面' : '黑屏？切换兼容显示',
+            icon: Icon(nativeOutput ? Icons.tv : Icons.tv_outlined, size: 21),
+            onPressed: switchOutput,
+          ),
         if (!wide && !live) speed,
         if (wide)
           IconButton(
@@ -531,7 +574,7 @@ class _RoomVideoState extends State<RoomVideo> {
               ),
       ),
     );
-    final playing = p['isPlaying'] == true;
+    final playing = room.isPlaying;
     final play = IconButton(
       tooltip: playing ? '暂停' : '播放',
       onPressed: control && c?.value.isInitialized == true
@@ -659,6 +702,7 @@ class _RoomVideoState extends State<RoomVideo> {
       close: wide ? back : null,
     );
     final stage = Theme(
+      key: stageKey,
       data: ThemeData.dark(),
       child: Material(
         color: Colors.black,
@@ -674,6 +718,35 @@ class _RoomVideoState extends State<RoomVideo> {
               },
               child: screen,
             ),
+            if (c != null && c.value.isInitialized)
+              IgnorePointer(
+                child: ValueListenableBuilder(
+                  valueListenable: c,
+                  builder: (_, value, _) {
+                    final message = value.isBuffering
+                        ? '正在缓冲'
+                        : value.size.isEmpty
+                        ? '未检测到视频画面'
+                        : null;
+                    if (message == null) return const SizedBox.shrink();
+                    return Center(
+                      child: ColoredBox(
+                        color: Colors.black54,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          child: Text(
+                            message,
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
             if (visible || voteBar != null || failed) ...[
               const IgnorePointer(
                 child: DecoratedBox(

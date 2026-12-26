@@ -73,8 +73,9 @@ class Room {
         .toString();
   }
 
-  String get status =>
-      playback['playing'] == true || playback['isPlaying'] == true
+  bool get isPlaying => (playback['isPlaying'] ?? playback['playing']) == true;
+
+  String get status => isPlaying
       ? '房间正在播放'
       : playback['fileId'] != null || playback['remote'] != null
       ? '已暂停'
