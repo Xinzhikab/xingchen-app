@@ -89,11 +89,13 @@ class _Video extends VideoPlayerPlatform {
   final outputs = <VideoViewType>[];
   int created = 0, released = 0;
   bool playing = false;
+  int seeks = 0;
   Duration position = Duration.zero;
   @override
   Future<void> init() async {}
   @override
   Future<int> createWithOptions(VideoCreationOptions options) async {
+    position = Duration.zero;
     outputs.add(options.viewType);
     return ++created;
   }
@@ -130,6 +132,7 @@ class _Video extends VideoPlayerPlatform {
 
   @override
   Future<void> seekTo(int playerId, Duration value) async {
+    seeks++;
     position = value;
   }
 
@@ -201,6 +204,8 @@ void main() {
     await t.tap(find.byIcon(Icons.pause));
     await t.pumpAndSettle();
     expect(video.playing, false);
+    await t.pump(const Duration(seconds: 15));
+    expect(video.created, 1);
     await t.tap(find.byType(Slider));
     await t.pumpAndSettle();
     expect(video.position.inSeconds, greaterThan(35));
@@ -231,6 +236,55 @@ void main() {
     });
     await t.pump();
     expect(video.released, 2);
+  });
+  testWidgets('房间播放中但本机无进度，限次重连并提供手动重试', (t) async {
+    final old = VideoPlayerPlatform.instance,
+        video = _Video(),
+        auth = _RoomService();
+    VideoPlayerPlatform.instance = video;
+    addTearDown(() => VideoPlayerPlatform.instance = old);
+    SharedPreferences.setMockInitialValues({});
+    await playFile(
+      auth.room.value!,
+      auth.room.value!.files.first,
+      service: auth,
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomVideo(room: auth.room.value!, back: () {}, service: auth),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(video.playing, isTrue);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await t.pump(const Duration(seconds: 15));
+    expect(video.created, 1);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 13));
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
+    expect(video.created, 2);
+    await t.pump(const Duration(seconds: 13));
+    await t.pumpAndSettle();
+    expect(find.text('播放无响应，点击重试'), findsOneWidget);
+    await t.pump(const Duration(seconds: 30));
+    expect(video.created, 2);
+    await t.tap(find.text('播放无响应，点击重试'));
+    await t.runAsync(() => Future<void>.delayed(Duration.zero));
+    await t.pumpAndSettle();
+    expect(video.created, 3);
+    expect(video.seeks, 0);
+    for (var i = 1; i <= 3; i++) {
+      video.position = Duration(seconds: i * 6);
+      await t.pump(const Duration(seconds: 6));
+    }
+    expect(video.created, 3);
+    expect(video.playing, isTrue);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
   });
   testWidgets('黑屏时切换显示保留本机进度，缓冲结束清除提示', (t) async {
     final old = VideoPlayerPlatform.instance,

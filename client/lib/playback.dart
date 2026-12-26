@@ -111,7 +111,7 @@ class RoomVideo extends StatefulWidget {
   State<RoomVideo> createState() => _RoomVideoState();
 }
 
-class _RoomVideoState extends State<RoomVideo> {
+class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   late final auth = widget.service ?? AuthService.instance;
   final stageKey = GlobalKey();
   VideoPlayerController? video;
@@ -124,6 +124,7 @@ class _RoomVideoState extends State<RoomVideo> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     load();
     auth.recovering.addListener(connection);
     timer = Timer.periodic(const Duration(seconds: 10), (_) => save(room));
@@ -143,6 +144,7 @@ class _RoomVideoState extends State<RoomVideo> {
       save(old.room);
       load();
     } else if (old.room.playback != room.playback) {
+      monitorProgress();
       sync();
     }
     if (old.room.isPlaying != room.isPlaying ||
@@ -155,7 +157,54 @@ class _RoomVideoState extends State<RoomVideo> {
   bool nativeOutput = false;
   Future<void>? releasing;
 
+  Timer? stallTimer;
+  Duration? lastPosition;
+  bool retried = false, stalled = false;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    monitorProgress();
+  }
+
+  void monitorProgress() {
+    final v = video?.value;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if ((lifecycle != null && lifecycle != AppLifecycleState.resumed) ||
+        v == null ||
+        !v.isInitialized ||
+        !room.isPlaying ||
+        v.isCompleted ||
+        (room.playback['isLive'] == true && v.duration == Duration.zero)) {
+      stallTimer?.cancel();
+      lastPosition = null;
+      return;
+    }
+    if (lastPosition == v.position && stallTimer?.isActive == true) return;
+    lastPosition = v.position;
+    stallTimer?.cancel();
+    stallTimer = Timer(const Duration(seconds: 12), () {
+      if (!mounted || !room.isPlaying) return;
+      if (dragging != null) {
+        monitorProgress();
+        return;
+      }
+      if (retried) {
+        stalled = true;
+        fail();
+      } else {
+        setState(
+          () => load(
+            resume: room.playback['isLive'] == true ? null : lastPosition,
+            retry: true,
+          ),
+        );
+      }
+    });
+  }
+
   void releaseVideo() {
+    stallTimer?.cancel();
+    lastPosition = null;
     final old = video;
     video = null;
     if (old == null) return;
@@ -179,7 +228,9 @@ class _RoomVideoState extends State<RoomVideo> {
     });
   }
 
-  void load({Duration? resume}) {
+  void load({Duration? resume, bool retry = false}) {
+    retried = retry;
+    stalled = false;
     visible = true;
     hideTimer?.cancel();
     final ticket = ++epoch;
@@ -219,6 +270,7 @@ class _RoomVideoState extends State<RoomVideo> {
       await controller.initialize().timeout(const Duration(seconds: 25));
       if (!mounted || ticket != epoch) return;
       controller.addListener(changed);
+      monitorProgress();
       setState(() {});
       scheduleHide();
       await sync(
@@ -247,6 +299,7 @@ class _RoomVideoState extends State<RoomVideo> {
       fail();
       return;
     }
+    monitorProgress();
     if (v.isCompleted &&
         !ended &&
         control &&
@@ -339,10 +392,14 @@ class _RoomVideoState extends State<RoomVideo> {
             milliseconds: ((p['currentTime'] ?? 0) * 1000).round() + offset,
           );
       if (p['isLive'] != true) {
-        if (initial ||
-            (c.value.position - pos).inMilliseconds.abs() >
-                (room.isPlaying ? 1200 : 150)) {
-          await c.seekTo(pos);
+        final target = pos.isNegative ? Duration.zero : pos;
+        final tolerance = initial
+            ? 0
+            : room.isPlaying
+            ? 1200
+            : 150;
+        if ((c.value.position - target).inMilliseconds.abs() > tolerance) {
+          await c.seekTo(target);
         }
         if (!valid()) return;
         final speed = (p['playbackRate'] as num?)?.toDouble() ?? 1.0;
@@ -382,6 +439,7 @@ class _RoomVideoState extends State<RoomVideo> {
       landscape = false;
       unawaited(setFullscreen(false));
     }
+    WidgetsBinding.instance.removeObserver(this);
     timer.cancel();
     auth.recovering.removeListener(connection);
     save(room);
@@ -557,7 +615,7 @@ class _RoomVideoState extends State<RoomVideo> {
         child: failed
             ? TextButton(
                 onPressed: () => setState(load),
-                child: const Text('播放失败，重新获取片源'),
+                child: Text(stalled ? '播放无响应，点击重试' : '播放失败，重新获取片源'),
               )
             : c != null && c.value.isInitialized
             ? AspectRatio(
@@ -569,6 +627,8 @@ class _RoomVideoState extends State<RoomVideo> {
                     ? '正在重连'
                     : (p['fileId'] ?? '') == ''
                     ? '请从片库选择影片'
+                    : retried
+                    ? '播放无响应，正在重试'
                     : '正在准备播放',
                 style: const TextStyle(color: Colors.white),
               ),
@@ -631,6 +691,7 @@ class _RoomVideoState extends State<RoomVideo> {
             : null,
         onChangeEnd: (ms) {
           setState(() => dragging = null);
+          monitorProgress();
           scheduleHide();
           if (control) {
             run(
