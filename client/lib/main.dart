@@ -92,18 +92,7 @@ class SwApp extends StatelessWidget {
           labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
         ),
       ),
-      // Keep modal routes above the draggable diagnostics chip.
-      home: Stack(
-        children: [
-          Positioned.fill(
-            child: MainPage(
-              loginAction: loginAction,
-              accountAction: accountAction,
-            ),
-          ),
-          const _NetworkLogOverlay(),
-        ],
-      ),
+      home: MainPage(loginAction: loginAction, accountAction: accountAction),
     );
   }
 }
@@ -167,6 +156,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       value.data['capabilities']?['libraryActivity'],
       value.data['generation'],
       value.playback,
+      value.data['activeVote'],
       value.files.map((file) => file['id']).toList(),
       value.members.map((member) => member['username']).toList(),
     ]);
@@ -310,48 +300,57 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final page = pages[index];
-    return Scaffold(
-      // Dialog routes handle keyboard insets independently of the home grid.
-      resizeToAvoidBottomInset: index == 1 || index == 2,
-      backgroundColor: const Color(0xFFEBF2FC),
-      body: index == 0
-          ? (_inRoom
-                ? RoomPlayerPage(room: _room!, onBack: _back)
-                : RoomHomePage(
-                    previewLive: preview?.current.live ?? false,
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Scaffold(
+            // Dialog routes handle keyboard insets independently of the home grid.
+            resizeToAvoidBottomInset: index == 1 || index == 2,
+            backgroundColor: const Color(0xFFEBF2FC),
+            body: index == 0
+                ? (_inRoom
+                      ? RoomPlayerPage(room: _room!, onBack: _back)
+                      : RoomHomePage(
+                          previewLive: preview?.current.live ?? false,
+                          room: _room,
+                          isAuthenticated: _authenticated,
+                          onJoinRoom: _joinRoom,
+                          onCardTap: _openRoom,
+                          onLogin: () => _openLogin(targetIndex: 0),
+                        ))
+                : index == 1 || index == 2
+                ? SourceTab(
+                    libraryCache: libraryCache,
+                    activity: activity,
+                    library: index == 1,
+                    preview: preview,
                     room: _room,
-                    isAuthenticated: _authenticated,
-                    onJoinRoom: _joinRoom,
-                    onCardTap: _openRoom,
-                    onLogin: () => _openLogin(targetIndex: 0),
-                  ))
-          : index == 1 || index == 2
-          ? SourceTab(
-              libraryCache: libraryCache,
-              activity: activity,
-              library: index == 1,
-              preview: preview,
-              room: _room,
-              openLibrary: () => _selectTab(1),
-              openSources: () => _selectTab(2),
-              openPlayer: _openRoom,
-              openRoom: () => _selectTab(0),
-            )
-          : index == 3 && _authenticated
-          ? ProfilePage(
-              room: _room,
-              join: _joinRoom,
-              activity: (filter) => setState(() {
-                index = 1;
-                activity = filter;
-              }),
-            )
-          : _PlaceholderPage(page: page),
-      bottomNavigationBar: _FloatingNavigationBar(
-        selectedIndex: index,
-        onDestinationSelected: _selectTab,
-        pages: pages,
-      ),
+                    openLibrary: () => _selectTab(1),
+                    openSources: () => _selectTab(2),
+                    openPlayer: _openRoom,
+                    openRoom: () => _selectTab(0),
+                  )
+                : index == 3 && _authenticated
+                ? ProfilePage(
+                    room: _room,
+                    join: _joinRoom,
+                    activity: (filter) => setState(() {
+                      index = 1;
+                      activity = filter;
+                    }),
+                  )
+                : _PlaceholderPage(page: page),
+            bottomNavigationBar: _inRoom
+                ? null
+                : _FloatingNavigationBar(
+                    selectedIndex: index,
+                    onDestinationSelected: _selectTab,
+                    pages: pages,
+                  ),
+          ),
+        ),
+        if (!_inRoom) const _NetworkLogOverlay(),
+      ],
     );
   }
 }

@@ -2,6 +2,9 @@ package top.syncwe.xingchen
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -12,6 +15,29 @@ class MainActivity : FlutterActivity() {
         SessionVault.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xingchen/room")
             .setMethodCallHandler { call, result ->
+                if (call.method == "setPlayerFullscreen") {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        result.success(false)
+                    } else {
+                        val controller = window.insetsController
+                        if (controller != null) {
+                            if (call.arguments == true) {
+                                controller.systemBarsBehavior =
+                                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                                controller.hide(WindowInsets.Type.systemBars())
+                            } else {
+                                controller.show(WindowInsets.Type.systemBars())
+                                controller.systemBarsBehavior = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    WindowInsetsController.BEHAVIOR_DEFAULT
+                                } else {
+                                    WindowInsetsController.BEHAVIOR_SHOW_BARS_BY_SWIPE
+                                }
+                            }
+                        }
+                        result.success(controller != null)
+                    }
+                    return@setMethodCallHandler
+                }
                 if (call.method == "share") {
                     val send = Intent(Intent.ACTION_SEND).apply {
                         type = "text/plain"

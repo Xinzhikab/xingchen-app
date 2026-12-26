@@ -7,7 +7,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
 import 'auth_service.dart';
+import 'player_panel.dart';
 import 'room.dart';
+
 import 'settings_page.dart';
 
 String positionKey(String scope, Map f) =>
@@ -87,6 +89,14 @@ Future<void> playFile(Room r, Map file, {AuthService? service}) async {
   }
 }
 
+String playbackClock(num value) {
+  final seconds = value.isFinite ? value.clamp(0, 2592000).floor() : 0;
+  final minutes = (seconds % 3600) ~/ 60;
+  final tail = (seconds % 60).toString().padLeft(2, '0');
+  if (seconds < 3600) return '$minutes:$tail';
+  return '${seconds ~/ 3600}:${minutes.toString().padLeft(2, '0')}:$tail';
+}
+
 class RoomVideo extends StatefulWidget {
   final AuthService? service;
   const RoomVideo({
@@ -134,9 +144,16 @@ class _RoomVideoState extends State<RoomVideo> {
     } else if (old.room.playback != room.playback) {
       sync();
     }
+    if (old.room.playback['isPlaying'] != room.playback['isPlaying'] ||
+        old.room.data['activeVote'] != room.data['activeVote']) {
+      visible = true;
+      scheduleHide();
+    }
   }
 
   void load() {
+    visible = true;
+    hideTimer?.cancel();
     final ticket = ++epoch;
     video?.dispose();
     video = null;
@@ -171,6 +188,7 @@ class _RoomVideoState extends State<RoomVideo> {
       if (!mounted || ticket != epoch) return;
       controller.addListener(changed);
       setState(() {});
+      scheduleHide();
       await sync(force: true);
       if (mounted && ticket == epoch) save(room);
     } catch (_) {
@@ -183,6 +201,8 @@ class _RoomVideoState extends State<RoomVideo> {
     video?.dispose();
     video = null;
     dragging = null;
+    hideTimer?.cancel();
+    visible = true;
     setState(() => failed = true);
   }
 
@@ -303,8 +323,29 @@ class _RoomVideoState extends State<RoomVideo> {
     }
   }
 
+  Future<void> setFullscreen(bool enabled) async {
+    try {
+      const channel = MethodChannel('xingchen/room');
+      if (await channel.invokeMethod<bool>('setPlayerFullscreen', enabled) ==
+          true) {
+        return;
+      }
+    } on MissingPluginException {
+      // Android versions without the native handler use SystemChrome.
+    }
+    if (enabled != (mounted && landscape)) return;
+    await SystemChrome.setEnabledSystemUIMode(
+      enabled ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+    );
+  }
+
   @override
   void dispose() {
+    hideTimer?.cancel();
+    if (landscape) {
+      landscape = false;
+      unawaited(setFullscreen(false));
+    }
     timer.cancel();
     auth.recovering.removeListener(connection);
     save(room);
@@ -313,176 +354,398 @@ class _RoomVideoState extends State<RoomVideo> {
     super.dispose();
   }
 
+  Timer? hideTimer;
+  bool visible = true, landscape = false, panelOpen = false;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final wide = MediaQuery.orientationOf(context) == Orientation.landscape;
+    if (wide == landscape) return;
+    panelOpen = false;
+    landscape = wide;
+    visible = true;
+    dragging = null;
+    unawaited(setFullscreen(wide));
+    scheduleHide();
+  }
+
+  void scheduleHide() {
+    hideTimer?.cancel();
+    if (panelOpen ||
+        !visible ||
+        dragging != null ||
+        room.data['activeVote'] is Map ||
+        room.playback['isPlaying'] != true ||
+        video?.value.isInitialized != true) {
+      return;
+    }
+    hideTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => visible = false);
+    });
+  }
+
+  void rotate() {
+    rotated = true;
+    SystemChrome.setPreferredOrientations(
+      landscape
+          ? [DeviceOrientation.portraitUp]
+          : [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight],
+    );
+  }
+
+  void back() {
+    if (panelOpen) {
+      setState(() => panelOpen = false);
+      scheduleHide();
+      return;
+    }
+    if (landscape) {
+      rotate();
+    } else {
+      widget.back();
+    }
+  }
+
+  void select(Map file) {
+    if (!control || room.isCurrent(file)) return;
+    setState(() => panelOpen = false);
+    run(() => playFile(room, file, service: auth));
+  }
+
   @override
   Widget build(BuildContext context) {
-    final c = video, p = room.playback, vote = room.data['activeVote'];
-    final live = p['isLive'] == true;
+    final c = video,
+        p = room.playback,
+        vote = room.data['activeVote'],
+        current = room.currentFile;
+    final live = p['isLive'] == true || current?['isLive'] == true;
     final items = room.files
         .where(
-          (f) => live
-              ? f['isLive'] == true
-              : room.currentFile?['work'] != null &&
-                    f['work'] == room.currentFile?['work'] &&
-                    f['id'] != p['fileId'],
+          (f) =>
+              f['directory'] != true &&
+              f['unavailable'] != true &&
+              (live
+                  ? f['isLive'] == true
+                  : current?['work'] != null &&
+                        f['work'] == current?['work'] &&
+                        f['isLive'] != true),
         )
         .toList();
-    return SafeArea(
-      child: Column(
-        children: [
-          Row(
-            children: [
-              IconButton(
-                onPressed: widget.back,
-                icon: const Icon(Icons.arrow_back),
-              ),
-              Expanded(
-                child: Text(
-                  room.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              IconButton(
-                tooltip: '切换横竖屏',
-                onPressed: () {
-                  rotated = true;
-                  SystemChrome.setPreferredOrientations(
-                    MediaQuery.orientationOf(context) == Orientation.portrait
-                        ? [
-                            DeviceOrientation.landscapeLeft,
-                            DeviceOrientation.landscapeRight,
-                          ]
-                        : [DeviceOrientation.portraitUp],
-                  );
-                },
-                icon: const Icon(Icons.screen_rotation),
-              ),
-            ],
+    int number(Map f, String key) => int.tryParse('${f[key]}') ?? 0;
+    if (!live) {
+      items.sort((a, b) {
+        final bySeason = number(a, 'season').compareTo(number(b, 'season'));
+        if (bySeason != 0) return bySeason;
+        final byEpisode = number(a, 'episode').compareTo(number(b, 'episode'));
+        return byEpisode != 0
+            ? byEpisode
+            : number(b, 'priority').compareTo(number(a, 'priority'));
+      });
+    }
+    final wide = landscape;
+    final speed = PopupMenuButton<double>(
+      tooltip: '播放速度',
+      enabled: control,
+      onOpened: () => hideTimer?.cancel(),
+      onCanceled: scheduleHide,
+      onSelected: (rate) {
+        scheduleHide();
+        if (control) run(() => command(auth, room, 'rate', rate: rate));
+      },
+      itemBuilder: (_) => [
+        for (final speed in [0.75, 1.0, 1.25, 1.5, 2.0])
+          PopupMenuItem(value: speed, child: Text('$speed×')),
+      ],
+      child: SizedBox(
+        width: 56,
+        height: 48,
+        child: Center(
+          child: Text(
+            (p['playbackRate'] ?? 1) == 1 ? '倍速' : '${p['playbackRate']}×',
           ),
-          if (vote is Map)
+        ),
+      ),
+    );
+    final top = Row(
+      children: [
+        IconButton(
+          tooltip: wide ? '退出全屏' : '返回房间',
+          onPressed: back,
+          icon: const Icon(Icons.arrow_back_rounded),
+        ),
+        Expanded(
+          child: Text(room.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
+        if (!wide && !live) speed,
+        if (wide)
+          IconButton(
+            tooltip: '选集面板',
+            icon: const Icon(Icons.menu_open_rounded),
+            onPressed: () {
+              hideTimer?.cancel();
+              setState(() => panelOpen = true);
+            },
+          ),
+      ],
+    );
+    final voteBar = vote is Map
+        ? Row(
+            children: [
+              const Expanded(child: Text('等待确认换片')),
+              for (final agree in [true, false])
+                TextButton(
+                  onPressed: auth.recovering.value
+                      ? null
+                      : () => run(
+                          () =>
+                              auth.playerRequest(room, 'selection-vote-cast', {
+                                'voteId': vote['voteId'],
+                                'choice': agree ? 'agree' : 'reject',
+                              }),
+                        ),
+                  child: Text(agree ? '同意' : '拒绝'),
+                ),
+            ],
+          )
+        : null;
+    final screen = ColoredBox(
+      color: Colors.black,
+      child: Center(
+        child: failed
+            ? TextButton(
+                onPressed: () => setState(load),
+                child: const Text('播放失败，重新获取片源'),
+              )
+            : c != null && c.value.isInitialized
+            ? AspectRatio(
+                aspectRatio: c.value.aspectRatio,
+                child: VideoPlayer(c),
+              )
+            : Text(
+                auth.recovering.value
+                    ? '正在重连'
+                    : (p['fileId'] ?? '') == ''
+                    ? '请从片库选择影片'
+                    : '正在准备播放',
+                style: const TextStyle(color: Colors.white),
+              ),
+      ),
+    );
+    final playing = p['isPlaying'] == true;
+    final play = IconButton(
+      tooltip: playing ? '暂停' : '播放',
+      onPressed: control && c?.value.isInitialized == true
+          ? () => run(() => command(auth, room, playing ? 'pause' : 'play'))
+          : null,
+      icon: Icon(playing ? Icons.pause : Icons.play_arrow, size: 30),
+    );
+    final rotateButton = IconButton(
+      tooltip: '切换横竖屏',
+      onPressed: rotate,
+      icon: Icon(
+        wide ? Icons.fullscreen_exit_rounded : Icons.fullscreen_rounded,
+        size: 28,
+      ),
+    );
+    final position = items.indexWhere(room.isCurrent);
+    final next = live || position < 0 || current?['episode'] == null
+        ? null
+        : items
+              .skip(position + 1)
+              .where(
+                (f) =>
+                    f['episode'] != null &&
+                    (f['season'] != current?['season'] ||
+                        f['episode'] != current?['episode']),
+              )
+              .firstOrNull;
+    Widget timeline(VideoPlayerValue? value) {
+      final duration = value?.duration.inMilliseconds.toDouble() ?? 0.0;
+      final pos = (dragging ?? value?.position.inMilliseconds.toDouble() ?? 0.0)
+          .clamp(0.0, duration);
+      final stamp = Text(
+        live
+            ? '直播'
+            : '${playbackClock(pos / 1000)} / ${playbackClock(duration / 1000)}',
+        maxLines: 1,
+        style: const TextStyle(
+          color: Colors.white,
+          fontFeatures: [FontFeature.tabularFigures()],
+          fontSize: 12,
+        ),
+      );
+      final progress = Slider(
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        activeColor: const Color(0xff93b8ff),
+        inactiveColor: Colors.white38,
+        value: pos,
+        max: duration,
+        onChanged: control && duration > 0
+            ? (ms) {
+                hideTimer?.cancel();
+                setState(() => dragging = ms);
+              }
+            : null,
+        onChangeEnd: (ms) {
+          setState(() => dragging = null);
+          scheduleHide();
+          if (control) {
+            run(
+              () => command(
+                auth,
+                room,
+                'seek',
+                seconds: (ms - offset).clamp(0, duration) / 1000,
+              ),
+            );
+          }
+        },
+      );
+      if (!wide) {
+        return Row(
+          children: [
+            play,
+            Expanded(child: live ? const SizedBox() : progress),
+            stamp,
+            rotateButton,
+          ],
+        );
+      }
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!live) SizedBox(height: 36, child: progress),
             Row(
               children: [
-                const Expanded(child: Text('等待确认换片')),
-                for (final agree in [true, false])
-                  TextButton(
-                    onPressed: () => run(
-                      () => auth.playerRequest(room, 'selection-vote-cast', {
-                        'voteId': vote['voteId'],
-                        'choice': agree ? 'agree' : 'reject',
-                      }),
-                    ),
-                    child: Text(agree ? '同意' : '拒绝'),
+                play,
+                if (next != null)
+                  IconButton(
+                    tooltip: '下一集',
+                    onPressed: control ? () => select(next) : null,
+                    icon: const Icon(Icons.skip_next_rounded),
                   ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: FittedBox(fit: BoxFit.scaleDown, child: stamp),
+                  ),
+                ),
+                if (!live) speed,
+                rotateButton,
               ],
             ),
-          Expanded(
-            child: ColoredBox(
+          ],
+        ),
+      );
+    }
+
+    final bar = MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.15,
+      child: c == null
+          ? timeline(null)
+          : ValueListenableBuilder(
+              valueListenable: c,
+              builder: (_, v, _) => timeline(v),
+            ),
+    );
+    final panel = PlayerPanel(
+      room: room,
+      items: items,
+      live: live,
+      select: control ? select : null,
+      close: wide ? back : null,
+    );
+    final stage = Theme(
+      data: ThemeData.dark(),
+      child: Material(
+        color: Colors.black,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            GestureDetector(
+              key: const Key('player-surface'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                setState(() => visible = !visible);
+                scheduleHide();
+              },
+              child: screen,
+            ),
+            if (visible || voteBar != null || failed) ...[
+              const IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black87,
+                        Colors.transparent,
+                        Colors.transparent,
+                        Colors.black87,
+                      ],
+                      stops: [0, .32, .64, 1],
+                    ),
+                  ),
+                ),
+              ),
+              SafeArea(
+                child: Column(
+                  children: [
+                    top,
+                    if (wide && voteBar != null) voteBar,
+                    const Spacer(),
+                    bar,
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) back();
+      },
+      child: wide
+          ? Stack(
+              key: const Key('player-landscape'),
+              fit: StackFit.expand,
+              children: [
+                stage,
+                if (panelOpen) ...[
+                  GestureDetector(
+                    onTap: back,
+                    child: const ColoredBox(color: Colors.black38),
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: FractionallySizedBox(
+                      widthFactor: .56,
+                      child: SafeArea(child: panel),
+                    ),
+                  ),
+                ],
+              ],
+            )
+          : ColoredBox(
               color: Colors.black,
-              child: Center(
-                child: failed
-                    ? TextButton(
-                        onPressed: () => setState(load),
-                        child: const Text('播放失败，重新获取片源'),
-                      )
-                    : c != null && c.value.isInitialized
-                    ? AspectRatio(
-                        aspectRatio: c.value.aspectRatio,
-                        child: VideoPlayer(c),
-                      )
-                    : Text(
-                        auth.recovering.value
-                            ? '正在重连'
-                            : (p['fileId'] ?? '') == ''
-                            ? '请从片库选择影片'
-                            : '正在准备播放',
-                        style: const TextStyle(color: Colors.white),
-                      ),
+              child: SafeArea(
+                child: Column(
+                  key: const Key('player-portrait'),
+                  children: [
+                    AspectRatio(aspectRatio: 16 / 9, child: stage),
+                    if (voteBar != null) Material(child: voteBar),
+                    Expanded(child: panel),
+                  ],
+                ),
               ),
             ),
-          ),
-          Row(
-            children: [
-              IconButton(
-                onPressed: control && c != null
-                    ? () => run(
-                        () => command(
-                          auth,
-                          room,
-                          p['isPlaying'] == true ? 'pause' : 'play',
-                        ),
-                      )
-                    : null,
-                icon: Icon(
-                  p['isPlaying'] == true ? Icons.pause : Icons.play_arrow,
-                ),
-              ),
-              Expanded(
-                child: live
-                    ? const Text('直播')
-                    : c == null
-                    ? const SizedBox()
-                    : ValueListenableBuilder(
-                        valueListenable: c,
-                        builder: (_, v, _) => Slider(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          value:
-                              dragging ??
-                              v.position.inMilliseconds
-                                  .clamp(0, v.duration.inMilliseconds)
-                                  .toDouble(),
-                          max: v.duration.inMilliseconds.toDouble(),
-                          onChanged: control
-                              ? (value) => setState(() => dragging = value)
-                              : null,
-                          onChangeEnd: (ms) {
-                            setState(() => dragging = null);
-                            run(
-                              () => command(
-                                auth,
-                                room,
-                                'seek',
-                                seconds:
-                                    (ms - offset).clamp(
-                                      0,
-                                      v.duration.inMilliseconds,
-                                    ) /
-                                    1000,
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-              ),
-              if (!live)
-                PopupMenuButton<double>(
-                  enabled: control,
-                  onSelected: (rate) =>
-                      run(() => command(auth, room, 'rate', rate: rate)),
-                  itemBuilder: (_) => [
-                    for (final speed in [0.75, 1.0, 1.25, 1.5, 2.0])
-                      PopupMenuItem(value: speed, child: Text('$speed×')),
-                  ],
-                  child: Text('${p['playbackRate'] ?? 1}×'),
-                ),
-              if (mounted && control && items.isNotEmpty)
-                PopupMenuButton<Map>(
-                  tooltip: live ? '换台' : '切集与版本',
-                  onSelected: (file) => run(() => playFile(room, file)),
-                  itemBuilder: (_) => [
-                    for (final f in items)
-                      PopupMenuItem(
-                        value: f,
-                        child: Text(
-                          (f['originalName'] ?? f['name'] ?? f['title'])
-                              .toString(),
-                        ),
-                      ),
-                  ],
-                ),
-            ],
-          ),
-        ],
-      ),
     );
   }
 }

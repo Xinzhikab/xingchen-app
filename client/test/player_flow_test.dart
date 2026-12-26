@@ -18,8 +18,21 @@ class _RoomService extends Fake implements AuthService {
       'id': 'A',
       'playback': {'fileId': '', 'selectionVersion': 0, 'revision': 0},
       'files': [
-        {'id': 'film'},
-        {'id': 'episode'},
+        {
+          'id': 'film',
+          'title': '第一集',
+          'work': 'w',
+          'workTitle': '旅途',
+          'season': '01',
+          'episode': 1,
+        },
+        {
+          'id': 'episode',
+          'title': '第二集',
+          'work': 'w',
+          'season': '01',
+          'episode': 2,
+        },
       ],
     }),
   );
@@ -27,8 +40,10 @@ class _RoomService extends Fake implements AuthService {
   String get accountScope => 'account';
   @override
   String cacheScope(Room expected) => 'scope';
+  bool owner = true;
+  final requests = <(String, Map<String, dynamic>)>[];
   @override
-  bool canControl(Room r) => true;
+  bool canControl(Room r) => owner;
   @override
   Uri get adminPage => Uri.https('fixture.invalid');
   @override
@@ -41,6 +56,7 @@ class _RoomService extends Fake implements AuthService {
     String event,
     Map<String, dynamic> fields,
   ) async {
+    requests.add((event, fields));
     final p = r.playback;
     if (event == 'select-file') {
       room.value = r.apply('playback-state', {
@@ -59,6 +75,10 @@ class _RoomService extends Fake implements AuthService {
         'isPlaying':
             fields['action'] == 'play' ||
             fields['action'] != 'pause' && p['isPlaying'] == true,
+      }, envelope: false);
+    } else if (event == 'selection-vote-cast') {
+      room.value = r.apply('selection-vote', {
+        'type': 'vote-decided',
       }, envelope: false);
     }
     return {'success': true};
@@ -140,8 +160,9 @@ void main() {
       for (final file in files) positionKey('scope', file): 12.0,
     });
     await playFile(auth.room.value!, files.first, service: auth);
-    await t.binding.setSurfaceSize(const Size(320, 568));
-    addTearDown(() => t.binding.setSurfaceSize(null));
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 568);
+    addTearDown(t.view.reset);
     await t.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -156,16 +177,40 @@ void main() {
     await t.pumpAndSettle();
     expect(video.playing, true);
     expect(video.position.inSeconds, 12);
+    final surface = find.byKey(const Key('player-surface'));
+    expect(t.getSize(surface), const Size(320, 180));
+    expect(find.text('选集'), findsOneWidget);
+    await t.tap(find.byTooltip('切换为列表视图'));
+    await t.pumpAndSettle();
+    expect(find.text('第二集'), findsOneWidget);
+    await t.tap(find.byTooltip('切换为网格视图'));
+    await t.pumpAndSettle();
+    expect(find.text('2'), findsOneWidget);
+    await t.pump(const Duration(seconds: 5));
+    await t.pumpAndSettle();
+    expect(find.byIcon(Icons.pause), findsNothing);
+    await t.tap(surface);
+    await t.pumpAndSettle();
     await t.tap(find.byIcon(Icons.pause));
     await t.pumpAndSettle();
     expect(video.playing, false);
     await t.tap(find.byType(Slider));
     await t.pumpAndSettle();
     expect(video.position.inSeconds, greaterThan(35));
-    await t.binding.setSurfaceSize(const Size(568, 320));
+    t.view.physicalSize = const Size(568, 320);
     await t.pumpAndSettle();
+    expect(t.getSize(surface), const Size(568, 320));
+    expect(video.created, 1);
+    expect(video.released, 0);
+    expect(find.text('选集'), findsNothing);
+    await t.tap(find.byTooltip('选集面板'));
+    await t.pumpAndSettle();
+    expect(find.text('选集'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('选集'), findsNothing);
     await PlaybackPreferences('account').save(false);
-    await playFile(auth.room.value!, files.last, service: auth);
+    await t.tap(find.byTooltip('下一集'));
     await t.pumpAndSettle();
     expect(video.position.inSeconds, 0);
     expect(video.created, 2);
@@ -176,5 +221,61 @@ void main() {
     });
     await t.pump();
     expect(video.released, 2);
+  });
+  testWidgets('直播无进度条，成员只能跟随但可以投票', (t) async {
+    final old = VideoPlayerPlatform.instance;
+    final auth = _RoomService()..owner = false;
+    VideoPlayerPlatform.instance = _Video();
+    addTearDown(() => VideoPlayerPlatform.instance = old);
+    SharedPreferences.setMockInitialValues({});
+    auth.room.value = Room.parse({
+      'id': 'A',
+      'playback': {'fileId': 'live', 'isLive': true, 'isPlaying': true},
+      'files': [
+        {'id': 'live', 'title': '频道一', 'isLive': true},
+        {'id': 'other', 'title': '频道二', 'isLive': true},
+        {'id': 'film', 'title': '点播影片'},
+      ],
+    });
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 568);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: auth.room,
+            builder: (_, r, _) =>
+                RoomVideo(room: r!, back: () {}, service: auth),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('频道'), findsOneWidget);
+    expect(find.textContaining('跟随播放'), findsOneWidget);
+    expect(find.byType(Slider), findsNothing);
+    expect(find.byTooltip('播放速度'), findsNothing);
+    expect(
+      t
+          .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.pause))
+          .onPressed,
+      isNull,
+    );
+    await t.tap(find.text('频道二'));
+    expect(auth.requests, isEmpty);
+    t.view.physicalSize = const Size(568, 320);
+    await t.pumpAndSettle();
+    auth.room.value = auth.room.value!.apply('selection-vote', {
+      'voteId': 'v1',
+    }, envelope: false);
+    await t.pumpAndSettle();
+    await t.tap(find.text('同意'));
+    await t.pumpAndSettle();
+    expect(auth.requests.single.$1, 'selection-vote-cast');
+    expect(auth.requests.single.$2, {'voteId': 'v1', 'choice': 'agree'});
+    expect(find.text('同意'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    await t.pumpAndSettle();
   });
 }
