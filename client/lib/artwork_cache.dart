@@ -1,7 +1,7 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
+import 'package:flutter/foundation.dart';
 
 import 'auth_service.dart';
 import 'room.dart';
@@ -36,6 +36,12 @@ class ArtworkCache {
     this.remove = _remove,
   });
   static final shared = ArtworkCache();
+  final retryEpoch = ValueNotifier<int>(0);
+  void retryNow() {
+    _misses.clear();
+    retryEpoch.value++;
+  }
+
   final int maxBytes, maxEntries;
   final Future<ArtworkData?> Function(ArtworkRequest) read;
   final Future<void> Function(String) remove;

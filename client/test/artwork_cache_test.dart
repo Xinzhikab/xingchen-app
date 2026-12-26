@@ -236,6 +236,30 @@ void main() {
     expect(await small.load(request('poster')), isNotNull);
     expect(small.peek(request('poster').key), isNull);
   });
+  test('回前台清除失败冷却并通知图片重试', () {
+    final cache = ArtworkCache();
+    var count = 0;
+    cache.retryEpoch.addListener(() => count++);
+    cache.retryNow();
+    expect(count, 1);
+  });
+  testWidgets('回到前台后当前片库原位恢复缺失图片', (t) async {
+    var calls = 0;
+    final cache = ArtworkCache(
+      read: (_) async => ++calls == 1 ? null : pixel(),
+    );
+    await t.pumpWidget(
+      view(cache, entry('1', poster: '/resume.jpg'), 'poster'),
+    );
+    await t.pump();
+    expect(calls, 1);
+    expect(find.text('等待'), findsOneWidget);
+    ArtworkCache.shared.retryNow();
+    await t.pump();
+    await t.pump();
+    expect(find.byType(Image), findsOneWidget);
+    expect(calls, 2);
+  });
 
   testWidgets('海报和继续看同时失败后自动恢复并合并重试', (t) async {
     var calls = 0;

@@ -1,4 +1,5 @@
 import 'artwork.dart';
+import 'artwork_cache.dart';
 import 'library_entry.dart';
 import 'playback.dart';
 import 'profile_page.dart';
@@ -140,7 +141,10 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) auth.retryNow();
+    if (state == AppLifecycleState.resumed) {
+      auth.retryNow();
+      ArtworkCache.shared.retryNow();
+    }
   }
 
   void _syncRoom() {

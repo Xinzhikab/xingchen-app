@@ -189,6 +189,10 @@ class _ImageViewState extends State<_ImageView> {
   bool retried = false;
   Timer? retry;
   final recovery = AuthService.instance.recovering;
+  final epoch = ArtworkCache.shared.retryEpoch;
+  void _cacheChanged() {
+    if (mounted && image == null) _restart();
+  }
 
   void _connectionChanged() {
     if (!recovery.value && image == null) _restart();
@@ -210,6 +214,7 @@ class _ImageViewState extends State<_ImageView> {
   void dispose() {
     retry?.cancel();
     recovery.removeListener(_connectionChanged);
+    epoch.removeListener(_cacheChanged);
     super.dispose();
   }
 
@@ -217,6 +222,7 @@ class _ImageViewState extends State<_ImageView> {
   void initState() {
     super.initState();
     recovery.addListener(_connectionChanged);
+    epoch.addListener(_cacheChanged);
     final id = widget.coverId;
     final last = id == null ? null : widget.cache.cover(id);
     final request =
