@@ -187,6 +187,11 @@ class _WorkDetailsState extends State<WorkDetails> {
                 ),
                 if (widget.correct != null)
                   TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xff9ec4ff),
+                      minimumSize: const Size(0, 40),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
                     onPressed: busy
                         ? null
                         : () {
@@ -198,6 +203,11 @@ class _WorkDetailsState extends State<WorkDetails> {
                 Align(
                   alignment: Alignment.centerLeft,
                   child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xff9ec4ff),
+                      minimumSize: const Size(0, 44),
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                    ),
                     onPressed: busy || widget.favorite == null
                         ? null
                         : () {
@@ -210,7 +220,7 @@ class _WorkDetailsState extends State<WorkDetails> {
                 ),
                 if (item.meta['overview'] is String)
                   Padding(
-                    padding: const EdgeInsets.only(top: 14),
+                    padding: const EdgeInsets.only(top: 8, bottom: 8),
                     child: Text(
                       item.meta['overview'],
                       style: const TextStyle(
@@ -222,10 +232,18 @@ class _WorkDetailsState extends State<WorkDetails> {
                 if (series) ...[
                   Wrap(
                     spacing: 8,
+                    runSpacing: 4,
                     children: [
                       for (final s in seasons)
                         ChoiceChip(
                           label: Text('第 $s 季'),
+                          backgroundColor: const Color(0xff132747),
+                          selectedColor: const Color(0xff315da8),
+                          labelStyle: TextStyle(
+                            color: s == season(file)
+                                ? Colors.white
+                                : const Color(0xffc7d7f5),
+                          ),
                           selected: s == season(file),
                           onSelected: busy
                               ? null
@@ -244,10 +262,18 @@ class _WorkDetailsState extends State<WorkDetails> {
                   ),
                   Wrap(
                     spacing: 8,
+                    runSpacing: 4,
                     children: [
                       for (final e in episodes)
                         ChoiceChip(
                           label: Text('第 $e 集'),
+                          backgroundColor: const Color(0xff132747),
+                          selectedColor: const Color(0xff315da8),
+                          labelStyle: TextStyle(
+                            color: e == episode(file)
+                                ? Colors.white
+                                : const Color(0xffc7d7f5),
+                          ),
                           selected: e == episode(file),
                           onSelected: busy
                               ? null
