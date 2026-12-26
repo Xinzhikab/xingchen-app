@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[Kazumi 播放页验收包 v1.0.47-rc.4 已上传，待真机验收](docs/handoff/current.md)
+[网盘续播与慢缓冲验收包 v1.0.47-rc.5 已上传，待真机验收](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -51,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] v1.0.47-rc.5 网盘起点保护和慢缓冲修复已预发布并回下载校验。
 - [x] v1.0.47-rc.4 先移除旧播放页，再接入 Kazumi 组件，已预发布并回下载校验。
 - [x] v1.0.47-rc.3 网盘原生显示与单人起播修复已预发布，回下载一致。
 - [x] v1.0.47-rc.2 修复豆瓣图片请求与旧缓存重复读取，预发布回下载一致。
