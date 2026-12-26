@@ -268,6 +268,7 @@ void main() {
     );
     expect(find.text('电影'), findsWidgets);
     await tap(t, '2 个版本');
+    await tap(t, '开始观看');
     await tap(t, '换源');
     expect(find.byType(ListTile), findsNWidgets(2));
     final preferred = find.ancestor(

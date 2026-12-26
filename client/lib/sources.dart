@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'artwork.dart';
+import 'kazumi/info/info_page.dart';
 import 'local_metadata.dart';
 import 'providers.dart';
 import 'playback_sheet.dart';
@@ -559,30 +560,51 @@ class _SourceTabState extends State<SourceTab> {
       }
     }
     final starred = saved.contains(item.key);
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => FractionallySizedBox(
-        heightFactor: .85,
-        child: PlaybackSheet(
+    final roomAtOpen = widget.room!;
+    bool currentRoom() =>
+        mounted &&
+        widget.room != null &&
+        widget.room!.id == roomAtOpen.id &&
+        auth.cacheScope(widget.room!) == scope;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => InfoPage(
           item: item,
-          localLookup: scope != null && item.work != null
-              ? (force) => fetchLocal(item, force: force)
-              : null,
-          correct: scope != null && item.work != null
-              ? () => correct(item)
-              : null,
-          room: widget.room!,
-          personal: item.work == null
-              ? null
-              : history.where((h) => h['work'] == item.work).firstOrNull,
-          refresh: readLibrary,
+          room: roomAtOpen,
+          initiallySaved: starred,
           favorite: scope == null || catalog.favorites == null
               ? null
               : () => toggleSaved(item, scope),
-          initiallySaved: starred,
-          onPlay: widget.openPlayer ?? widget.openRoom,
+          lookup: scope != null && item.work != null
+              ? (force) async =>
+                    currentRoom() ? await fetchLocal(item, force: force) : null
+              : null,
+          correct: scope != null && item.work != null
+              ? () {
+                  if (currentRoom()) correct(item);
+                }
+              : null,
+          playback: (page, entry) => !currentRoom()
+              ? const Center(child: Text('房间已变更，请重新选择'))
+              : PlaybackSheet(
+                  item: entry,
+                  room: roomAtOpen,
+                  favorite: null,
+                  personal: item.work == null
+                      ? null
+                      : history
+                            .where((h) => h['work'] == item.work)
+                            .firstOrNull,
+                  refresh: () {
+                    Navigator.pop(page);
+                    if (mounted) readLibrary();
+                  },
+                  onPlay: () {
+                    Navigator.pop(page);
+                    if (currentRoom()) (widget.openPlayer ?? widget.openRoom)();
+                  },
+                ),
         ),
       ),
     );

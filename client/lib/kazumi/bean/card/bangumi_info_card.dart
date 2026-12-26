@@ -1,27 +1,21 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_rating_bar/flutter_rating_bar.dart';
-import 'package:kazumi/bean/widget/collect_button.dart';
-import 'package:kazumi/utils/constants.dart';
-import 'package:kazumi/modules/bangumi/bangumi_item.dart';
-import 'package:kazumi/bean/card/network_img_layer.dart';
-import 'package:kazumi/bean/card/bangumi_rating_chart.dart';
-import 'package:skeletonizer/skeletonizer.dart';
+// Adapted from Predidit/Kazumi under GPLv3.
+import 'package:material_ui/material_ui.dart';
 
-// 视频卡片 - 水平布局
+import '../../../library_entry.dart';
+import '../../../library_work_info.dart';
+
 class BangumiInfoCardV extends StatelessWidget {
   const BangumiInfoCardV({
     super.key,
-    required this.bangumiItem,
-    required this.isLoading,
-    required this.showRating,
-    this.personalRating,
+    required this.item,
+    required this.info,
+    required this.poster,
+    this.collect,
   });
-
-  final BangumiItem bangumiItem;
-  final bool isLoading;
-  final bool showRating;
-  final int? personalRating;
-
+  final LibraryEntry item;
+  final WorkInfo info;
+  final Widget poster;
+  final Widget? collect;
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -31,9 +25,7 @@ class BangumiInfoCardV extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            bangumiItem.nameCn == ''
-                ? bangumiItem.name
-                : (bangumiItem.nameCn),
+            item.title,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.headlineSmall,
@@ -46,148 +38,71 @@ class BangumiInfoCardV extends StatelessWidget {
                 Flexible(
                   child: AspectRatio(
                     aspectRatio: 0.65,
-                    child: LayoutBuilder(builder: (context, boxConstraints) {
-                      final double maxWidth = boxConstraints.maxWidth;
-                      final double maxHeight = boxConstraints.maxHeight;
-                      return Hero(
-                        transitionOnUserGestures: true,
-                        flightShuttleBuilder:
-                            NetworkImgLayer.heroFlightShuttleBuilder,
-                        tag: bangumiItem.id,
-                        child: NetworkImgLayer(
-                          src: bangumiItem.images['large'] ?? '',
-                          width: maxWidth,
-                          height: maxHeight,
-                          fadeInDuration: const Duration(milliseconds: 0),
-                          fadeOutDuration: const Duration(milliseconds: 0),
-                        ),
-                      );
-                    }),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: poster,
+                    ),
                   ),
                 ),
-                SizedBox(width: 16),
-                Flexible(
-                  child: Skeletonizer(
-                    enabled: isLoading,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Shrink under large system font so the collect button
-                        // stays inside the fixed-height card.
-                        Flexible(
-                          child: Container(
-                            width: double.infinity,
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              alignment: Alignment.topLeft,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '放送开始:',
-                                  ),
-                                  Text(
-                                    bangumiItem.airDate == ''
-                                        ? '2000-11-11' // Skeleton Loader 占位符
-                                        : bangumiItem.airDate,
-                                    style: TextStyle(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.bold,
-                                      color:
-                                          Theme.of(context).colorScheme.primary,
-                                    ),
-                                  ),
-                                  SizedBox(height: 8),
-                                  Text(
-                                    showRating
-                                        ? '${bangumiItem.votes} 人评分:'
-                                        : '*** 人评分:',
-                                  ),
-                                  if (isLoading)
-                                    // Skeleton Loader 占位符
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.topLeft,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.caption,
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              if (info.summary.isNotEmpty) Text(info.summary),
+                              const SizedBox(height: 12),
+                              if (info.rating case final rating?)
+                                Row(
+                                  children: [
                                     Text(
-                                      '10.0 ********',
-                                      style: TextStyle(
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.bold,
+                                      rating.toStringAsFixed(1),
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleMedium
+                                          ?.copyWith(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .primary,
+                                          ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    for (var i = 0; i < 5; i++)
+                                      Icon(
+                                        rating >= 2 * i + 1.5
+                                            ? Icons.star_rounded
+                                            : rating >= 2 * i + .5
+                                            ? Icons.star_half_rounded
+                                            : Icons.star_outline_rounded,
+                                        size: 19,
                                         color: Theme.of(context)
                                             .colorScheme
                                             .primary,
                                       ),
-                                    ),
-                                  if (!isLoading)
-                                    Row(
-                                      children: [
-                                        Text(
-                                          showRating
-                                              ? '${bangumiItem.ratingScore}'
-                                              : '***',
-                                          style: TextStyle(
-                                            fontSize: 16,
-                                            fontWeight: FontWeight.bold,
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .primary,
-                                          ),
-                                        ),
-                                        const SizedBox(width: 8),
-                                        RatingBarIndicator(
-                                          itemCount: 5,
-                                          rating: showRating
-                                              ? bangumiItem.ratingScore
-                                                      .toDouble() /
-                                                  2
-                                              : 0,
-                                          itemBuilder: (context, index) => Icon(
-                                            Icons.star_rounded,
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .primary,
-                                          ),
-                                          itemSize: 20.0,
-                                        ),
-                                      ],
-                                    ),
-                                  SizedBox(height: 8),
-                                  Text(
-                                    'Bangumi Ranked:',
-                                  ),
-                                  Text(
-                                    showRating
-                                        ? '#${bangumiItem.rank}'
-                                        : '***',
-                                    style: TextStyle(
-                                      fontSize: 20,
-                                      fontWeight: FontWeight.bold,
-                                      color:
-                                          Theme.of(context).colorScheme.primary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
+                                  ],
+                                )
+                              else
+                                const Text('暂无评分'),
+                              if (item.meta['doubanId'] != null)
+                                const Text('资料来源 · 豆瓣'),
+                            ],
                           ),
                         ),
-                        SizedBox(
-                          width: 120,
-                          height: 40,
-                          child: CollectButton.extend(
-                            bangumiItem: bangumiItem,
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                      ?collect,
+                    ],
                   ),
                 ),
-                if (showRating &&
-                    MediaQuery.sizeOf(context).width >=
-                        LayoutBreakpoint.compact['width']! &&
-                    !isLoading)
-                  Flexible(
-                    child: BangumiRatingChart(bangumiItem: bangumiItem, personalRating: personalRating),
-                  ),
               ],
             ),
           ),

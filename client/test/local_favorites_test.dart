@@ -1,3 +1,4 @@
+import 'package:xingchen/kazumi/info/info_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -88,13 +89,9 @@ void main() {
     await t.pumpWidget(page());
     await t.pumpAndSettle();
     await tap(t, find.text('旅程'));
-    expect(
-      find.descendant(
-        of: find.byType(BottomSheet),
-        matching: find.byType(PlaybackSheet),
-      ),
-      findsOneWidget,
-    );
+    expect(find.byType(InfoPage), findsOneWidget);
+    expect(find.byType(PlaybackSheet), findsNothing);
+    expect(find.byType(TabBarView), findsOneWidget);
     await tap(t, find.byTooltip('收藏片目'));
     expect(find.byTooltip('取消收藏'), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();
