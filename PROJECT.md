@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[v1.0.44 Kazumi 详情运行接入已发布 · 待真机验收](docs/handoff/current.md)
+[v1.0.45 Kazumi 详情运行接入已发布 · 外部验收待设备](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -34,9 +34,9 @@
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
 - 版本：`1.0.45+53`（已发布）
-- 真机与网络登录回归待验证
+- 软件门禁已完成。签名材料、实体设备、网络登录和房间联播属于外部验收
 - 当前开发分支：`feature/source-picker`
-- 最新 GitHub Release：[星辰客户端 v1.0.32](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.32)
+- 最新 GitHub Release：[星辰客户端 v1.0.45](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.45)
 
 ## 已验证成果
 - 登录、注册、找回密码使用真实 Socket.IO 接口
@@ -116,7 +116,7 @@
 - [x] v1.0.18 建房码、自定义房号、情侣房间及管理员删房入口，发布和下载核验
 - [x] v1.0.19 修复键盘挤压房间首页，发布及下载核验
 - [x] v1.0.20 自动登录和房间恢复通过模拟测试，签名 APK 已发布至 GitHub
-- [ ] 实体机回归测试
+- [ ] 实体机回归测试（外部验收，不阻塞软件工作流）
 - [ ] 生产服务地址和健康检查
 
 ## 当前风险和待决事项

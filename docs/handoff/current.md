@@ -1,10 +1,10 @@
-# Kazumi 详情运行接入（v1.0.45 已发布，待真机验收）
+# Kazumi 详情运行接入（v1.0.45 已发布，外部验收待设备）
 
 - Kazumi 原始 GPLv3 详情模块已复制到 `client/lib/kazumi/`。`WorkDetails` 运行页面已接入 Kazumi 风格资料卡，显示海报、标题、放送时间、评分、收藏和类型标签。
 - 头部高度已收紧，修复详情页撑高导致片源页测试操作区不可见的问题。
 - 核心接入提交 `fa84471`，高度修复 `f3de8bc`，发布提交 `a59ed3b`。`flutter analyze --no-pub` 通过，完整回归 104 通过、3 跳过。
-- [v1.0.44+52 发布记录](../releases/v1.0.44-20261226.md) 已完成签名、Manifest、GitHub Release 和回下载校验。APK SHA-256 为 `8e9f0f7dbd581ef2e0cd644b0f6ee1e29d4a64aecf0a1f7be60ab1180ef0b8cf`。
-- ADB 无实体设备，需真机确认 Kazumi 资料卡视觉、页签和房间联播。
+- [v1.0.45+53 发布记录](../releases/v1.0.45-20261226.md) 已完成 GitHub Release 回下载校验。APK SHA-256 为 `71fb80babe27da94e6a0da0014dc364c77bec51a800a8cb3303e44de3928557c`。本地重新签名构建因缺少仓库外签名材料暂不重复执行。
+- ADB 无实体设备，需真机确认 Kazumi 资料卡视觉、页签和房间联播。该项属于外部验收，不阻塞软件审查和测试完成。
 
 # Kazumi GPLv3 详情页（v1.0.43 已发布，待真机验收）
 
