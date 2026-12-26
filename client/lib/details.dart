@@ -610,8 +610,8 @@ class _WorkDetailsState extends State<WorkDetails> {
         (slots is List && slots.contains('backdrop')) ||
         (scope != null && item.work != null && slots == null);
     final height = hasBackdrop
-        ? (size.height * .78).clamp(520.0, 760.0)
-        : 250.0;
+        ? (size.height * .58).clamp(340.0, 520.0)
+        : 210.0;
     Widget capsule(
       Widget child, {
       EdgeInsets padding = const EdgeInsets.all(8),
