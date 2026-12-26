@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[v1.0.37 全局悬浮窗已发布 · 待真机验收](docs/handoff/current.md)
+[夸克直链校验已部署 · 待原片复测](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -51,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] 星辰小测服部署夸克下载节点兼容修复，隔离回归 219 项通过。
 - [x] [v1.0.37 视频加载日志](docs/releases/v1.0.37-20261226.md) 已发布并校验下载。
 - [x] f38b7c1 网络悬浮窗覆盖 App 内页面，视频加载日志与复制功能通过回归。
 - [x] [v1.0.36 网盘 MPV 播放](docs/releases/v1.0.36-20261226.md) 已发布并校验下载。
