@@ -2,7 +2,9 @@
 
 - 主会话沿用 feature/source-picker。目标是从片源浏览页按文件夹导入，复用已有授权、目录分页、作品匹配与单文件导入接口。不改服务器、定时扫描或授权。交付客户端及测试。
 - 验收包含子目录、分页、同集多版本、重复跳过、确认前无写入、失败和切房中止。实现 15e46d9。按目录递归读取授权引用，绑定网盘按 group、季、集归并同目录版本，复用 workSearch、房主 TMDB lookup 和 driveAdd，按作品补充资料。普通 OpenList 挂载筛选视频和 SxxExx，未生成虚构作品 ID。保留单文件导入。
-- 静态分析通过，模拟目录及网盘测试 16 项通过，默认配置 78 通过、2 跳过，预览配置 79 通过、1 跳过。ADB 无设备，未打包。待在授权网盘验证服务端命名过滤、TMDB 权限、长目录引用有效期和片库同步。
+- 静态分析通过，模拟目录及网盘测试 16 项通过，默认配置 78 通过、2 跳过，预览配置 79 通过、1 跳过。ADB 无设备，真机登录未验。待在授权网盘验证服务端命名过滤、TMDB 权限、长目录引用有效期和片库同步。
+
+- 2026-12-26 按用户要求从 client/ 的 b1d1b79 构建并上传 [v1.0.30+38 正式版](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261226-v1.0.30/xingchen-v1.0.30.apk)。含下列标题栏、取图恢复与副标题修复。包名 top.syncwe.xingchen，INTERNET、三种 ABI、与上版同签名均已核实。GitHub Latest 已确认，回下载与 ~/Downloads/xingchen-v1.0.30.apk 逐字节一致，58175044 字节，SHA-256 911eebb5a9ab02e7f27c4f9f320408841614466fce0b90ee700bbdf254a8bba9。
 
 # 片库和片源标题栏（待验收）
 
