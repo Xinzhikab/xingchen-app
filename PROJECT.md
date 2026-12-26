@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[v1.0.39 客户端影视资料本地化已发布 · 待真机验收](docs/handoff/current.md)
+[v1.0.40 Fladder 风格详情页已发布 · 待真机验收](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -33,7 +33,7 @@
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.39+47`（已发布）
+- 版本：`1.0.40+48`（已发布）
 - 真机与网络登录回归待验证
 - 当前开发分支：`feature/source-picker`
 - 最新 GitHub Release：[星辰客户端 v1.0.32](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.32)
@@ -51,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] [v1.0.40 Fladder 风格详情页](docs/releases/v1.0.40-20261226.md) 已发布并校验下载。
 - [x] [v1.0.39 客户端影视资料本地化](docs/releases/v1.0.39-20261226.md) 已发布并校验下载。
 - [x] [v1.0.38 电影与剧集详情](docs/releases/v1.0.38-20261226.md) 已发布并校验下载。
 - [x] 星辰小测服部署夸克下载节点兼容修复，隔离回归 219 项通过。
