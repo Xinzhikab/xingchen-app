@@ -906,6 +906,107 @@ class _WorkDetailsState extends State<WorkDetails> {
     );
   }
 
+  Widget _kazumiInfoCard(WorkInfo info, Map data) {
+    final score = info.rating;
+    final poster = SizedBox(
+      width: 148,
+      height: 228,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: art('poster', _TitlePoster(item.title)),
+      ),
+    );
+    final stats = Expanded(
+      child: SizedBox(
+        height: 228,
+        child: Padding(
+          padding: const EdgeInsets.only(left: 16, top: 4),
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  item.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const Text('放送开始', style: TextStyle(color: Colors.white70)),
+                Text(
+                  info.year.isEmpty ? '—' : info.year,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text('评分', style: TextStyle(color: Colors.white70)),
+                Row(
+                  children: [
+                    Text(
+                      score?.toStringAsFixed(1) ?? '—',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 19,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    const Icon(
+                      Icons.star_rounded,
+                      color: Colors.amber,
+                      size: 22,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.bottomLeft,
+                  child: FilledButton.tonalIcon(
+                    onPressed: saving || widget.favorite == null
+                        ? null
+                        : _favorite,
+                    icon: Icon(saved ? Icons.favorite : Icons.favorite_border),
+                    label: Text(saved ? '已收藏' : '收藏'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [poster, stats],
+        ),
+        const SizedBox(height: 16),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final tag in workNames(data['genres']).take(8))
+              Chip(
+                label: Text(tag),
+                backgroundColor: Colors.white.withValues(alpha: .12),
+                labelStyle: const TextStyle(color: Colors.white70),
+                side: BorderSide.none,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
   String _progressLabel(Map row) {
     final e = groups.keys
         .where((k) => k.id != null && k.id == row['episodeId'])
@@ -1418,13 +1519,11 @@ class _WorkDetailsState extends State<WorkDetails> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          _kazumiInfoCard(info, data),
+                          const SizedBox(height: 20),
                           DefaultTextStyle.merge(
                             style: const TextStyle(color: Colors.white),
-                            child: _identity(
-                              info,
-                              data,
-                              showTitle: item.poster(true) == null,
-                            ),
+                            child: _identity(info, data, showTitle: false),
                           ),
                           const SizedBox(height: 18),
                           _actions(canVote),
