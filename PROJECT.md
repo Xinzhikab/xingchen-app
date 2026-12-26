@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[横竖屏播放页 · 待真机验收](docs/handoff/current.md)
+[v1.0.33 横竖屏播放页已发布 · 待真机验收](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -51,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] [v1.0.33 正式包](docs/releases/v1.0.33-20261226.md) 已发布并通过下载校验。
 - [x] 横竖屏播放页实现通过客户端回归并生成调试 APK。
 - [x] v1.0.32 从 caa8eb6 发布，GitHub 回下载与本地 APK 逐字节一致。
 - [x] 重连时按当前权限复用同一张房间图片，隔离旧连接返回的图片和失败状态。

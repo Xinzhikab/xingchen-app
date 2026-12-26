@@ -4,7 +4,7 @@
 - 交付提交 14309ee。竖屏显示视频与选集、房间成员，横屏使用可隐藏的控制层和右侧选集面板。支持按季按段浏览、网格与列表切换、定位当前集、同集切版本和下一集。直播显示频道，成员沿用跟随播放和投票权限。Android 11 及以上通过窗口接口隐藏和恢复系统栏。
 - 验收覆盖旋转保留同一播放器、返回关闭横屏面板、续播、暂停、拖动、换集、直播和成员投票。flutter analyze --no-pub 无问题。flutter test --no-pub 默认 89 通过、2 跳过，带 --dart-define=XINGCHEN_SOURCE_PREVIEW=true 时 90 通过、1 跳过。
 - flutter build apk --debug --no-pub 成功，产物为 client/build/app/outputs/flutter-apk/app-debug.apk。包名 top.syncwe.xingchen，版本 1.0.32+40，含 INTERNET 权限和三种 ABI，173572877 字节。SHA-256 为 5e43f40c3737cc1059e614269077b2780b30cec6195f8416903c592495005a37。构建提示现有 package_info_plus 依赖需迁移 Kotlin 插件，未影响本次构建。
-- ADB 无设备。下一步验证实体机进出横屏、系统栏恢复和登录后实际点播及直播。调试 APK 未上传，正式版本仍为 v1.0.32。
+- ADB 无设备。下一步验证实体机进出横屏、系统栏恢复和登录后实际点播及直播。正式包已发布并通过回下载校验，见 [v1.0.33+41](../releases/v1.0.33-20261226.md)。
 
 # 重连成功后图片消失（待验收）
 
