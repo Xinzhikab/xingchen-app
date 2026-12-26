@@ -624,6 +624,22 @@ class _WorkDetailsState extends State<WorkDetails> {
     );
     return SliverAppBar(
       pinned: true,
+      bottom: const PreferredSize(
+        preferredSize: Size.fromHeight(42),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: TabBar(
+            isScrollable: true,
+            tabs: [
+              Tab(text: '概览'),
+              Tab(text: '吐槽'),
+              Tab(text: '角色'),
+              Tab(text: '关联'),
+              Tab(text: '制作人员'),
+            ],
+          ),
+        ),
+      ),
       expandedHeight: height,
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       surfaceTintColor: Colors.transparent,
@@ -1379,106 +1395,109 @@ class _WorkDetailsState extends State<WorkDetails> {
     );
     final ready = !updating;
     final canVote = ready && deadline == null && canPropose && selected != null;
-    return Scaffold(
-      key: const Key('room-work-detail'),
-      backgroundColor: const Color(0xff15161b),
-      bottomNavigationBar:
-          episodes.length > 1 && (voting || auth.canControl(room))
-          ? _voteBar(canVote)
-          : null,
-      body: CustomScrollView(
-        slivers: [
-          _heroBar(),
-          SliverToBoxAdapter(
-            child: SafeArea(
-              top: false,
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 760),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 100),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        DefaultTextStyle.merge(
-                          style: const TextStyle(color: Colors.white),
-                          child: _identity(
-                            info,
-                            data,
-                            showTitle: item.poster(true) == null,
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        _actions(canVote),
-                        if (episodes.isNotEmpty) ...[
-                          const SizedBox(height: 16),
-                          _grid(ready),
-                        ],
-                        const SizedBox(height: 18),
-                        if (item.meta['doubanId'] != null)
-                          Text(
-                            '资料来源 · 豆瓣',
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: .7),
+    return DefaultTabController(
+      length: 5,
+      child: Scaffold(
+        key: const Key('room-work-detail'),
+        backgroundColor: const Color(0xff15161b),
+        bottomNavigationBar:
+            episodes.length > 1 && (voting || auth.canControl(room))
+            ? _voteBar(canVote)
+            : null,
+        body: CustomScrollView(
+          slivers: [
+            _heroBar(),
+            SliverToBoxAdapter(
+              child: SafeArea(
+                top: false,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 760),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 0, 18, 100),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          DefaultTextStyle.merge(
+                            style: const TextStyle(color: Colors.white),
+                            child: _identity(
+                              info,
+                              data,
+                              showTitle: item.poster(true) == null,
                             ),
                           ),
-                        WorkSummary(
-                          info: info,
-                          showMetadata: false,
-                          avatar: (i, fallback) => item.work == null
-                              ? fallback
-                              : art('cast$i', fallback),
-                          listen: auth.room,
-                          allowed: () => allowed,
-                        ),
-                        Wrap(
-                          children: [
-                            if (widget.correct != null)
-                              TextButton(
-                                onPressed: ready
-                                    ? () {
-                                        Navigator.pop(context);
-                                        widget.correct!();
-                                      }
-                                    : null,
-                                child: const Text('纠正本机匹配'),
-                              ),
+                          const SizedBox(height: 18),
+                          _actions(canVote),
+                          if (episodes.isNotEmpty) ...[
+                            const SizedBox(height: 16),
+                            _grid(ready),
                           ],
-                        ),
-                        if (canDiscover || canEnrich)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: Wrap(
-                              children: [
-                                if (canDiscover)
-                                  TextButton.icon(
-                                    icon: const Icon(Icons.travel_explore),
-                                    onPressed: ready ? _discover : null,
-                                    label: const Text('查找片源'),
-                                  ),
-                                if (canEnrich)
-                                  TextButton.icon(
-                                    icon: const Icon(
-                                      Icons.auto_fix_high_outlined,
-                                    ),
-                                    onPressed: ready && !refreshing
-                                        ? () => _updateLocal(true)
-                                        : null,
-                                    label: Text(
-                                      refreshing ? '正在更新…' : '刷新本机资料',
-                                    ),
-                                  ),
-                              ],
+                          const SizedBox(height: 18),
+                          if (item.meta['doubanId'] != null)
+                            Text(
+                              '资料来源 · 豆瓣',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: .7),
+                              ),
                             ),
+                          WorkSummary(
+                            info: info,
+                            showMetadata: false,
+                            avatar: (i, fallback) => item.work == null
+                                ? fallback
+                                : art('cast$i', fallback),
+                            listen: auth.room,
+                            allowed: () => allowed,
                           ),
-                      ],
+                          Wrap(
+                            children: [
+                              if (widget.correct != null)
+                                TextButton(
+                                  onPressed: ready
+                                      ? () {
+                                          Navigator.pop(context);
+                                          widget.correct!();
+                                        }
+                                      : null,
+                                  child: const Text('纠正本机匹配'),
+                                ),
+                            ],
+                          ),
+                          if (canDiscover || canEnrich)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: Wrap(
+                                children: [
+                                  if (canDiscover)
+                                    TextButton.icon(
+                                      icon: const Icon(Icons.travel_explore),
+                                      onPressed: ready ? _discover : null,
+                                      label: const Text('查找片源'),
+                                    ),
+                                  if (canEnrich)
+                                    TextButton.icon(
+                                      icon: const Icon(
+                                        Icons.auto_fix_high_outlined,
+                                      ),
+                                      onPressed: ready && !refreshing
+                                          ? () => _updateLocal(true)
+                                          : null,
+                                      label: Text(
+                                        refreshing ? '正在更新…' : '刷新本机资料',
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
