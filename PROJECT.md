@@ -12,7 +12,7 @@
 - 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
 
 ## 当前任务
-[v1.0.35 持续缓冲 · 修复待真机验收](docs/handoff/current.md)
+[网盘播放内核切换 · 待真机验收](docs/handoff/current.md)
 
 ## 现行依据
 - 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
@@ -51,6 +51,7 @@
 - Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
 
 ## 里程碑
+- [x] 1d8f0ae 网盘接入 libmpv，本地 HTTPS 播放和 Android 调试包构建通过。
 - [x] da142af 连续缓冲限时恢复和未知时长直播回归通过。
 - [x] [v1.0.35 缓冲同步修复](docs/releases/v1.0.35-20261226.md) 已发布并校验下载。
 - [x] 33b820f 缓冲期间的房间同步和慢速加载保护通过客户端回归。
