@@ -37,6 +37,7 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return ValueListenableBuilder<List<Map<String, dynamic>>>(
       valueListenable: widget.auth.danmaku,
       builder: (context, messages, _) {
@@ -47,21 +48,52 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
           children: [
             Expanded(
               child: visible.isEmpty
-                  ? const Center(child: Text('还没有聊天室消息'))
+                  ? Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.forum_outlined,
+                            size: 34,
+                            color: colors.outline,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            '还没有聊天室消息',
+                            style: TextStyle(color: colors.outline),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            '和房间成员聊两句吧',
+                            style: TextStyle(
+                              color: colors.outline,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
                   : ListView.builder(
                       controller: _scroll,
                       reverse: true,
-                      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+                      padding: const EdgeInsets.fromLTRB(12, 14, 12, 10),
                       itemCount: visible.length,
                       itemBuilder: (_, index) {
                         final message = visible[visible.length - 1 - index];
-                        return ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(message['text']?.toString() ?? ''),
-                          subtitle: Text(
-                            message['username']?.toString() ?? '房间成员',
+                        final sender =
+                            (message['username'] ?? message['sender'] ?? '房间成员')
+                                .toString();
+                        final mine = widget.auth.username == sender;
+                        return _ChatBubble(
+                          key: ValueKey(
+                            message['messageId'] ??
+                                message['_clientSequence'] ??
+                                '${sender}_${message['text']}_$index',
                           ),
+                          sender: sender,
+                          text: message['text']?.toString() ?? '',
+                          mine: mine,
+                          colors: colors,
                         );
                       },
                     ),
@@ -76,6 +108,16 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
                   onSubmitted: (_) => _send(),
                   decoration: InputDecoration(
                     hintText: '发送聊天室消息',
+                    filled: true,
+                    fillColor: colors.surfaceContainerHighest,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide.none,
+                    ),
                     suffixIcon: IconButton(
                       onPressed: _sending ? null : _send,
                       icon: const Icon(Icons.send_rounded),
@@ -87,6 +129,83 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
           ],
         );
       },
+    );
+  }
+}
+
+class _ChatBubble extends StatelessWidget {
+  const _ChatBubble({
+    super.key,
+    required this.sender,
+    required this.text,
+    required this.mine,
+    required this.colors,
+  });
+  final String sender;
+  final String text;
+  final bool mine;
+  final ColorScheme colors;
+
+  @override
+  Widget build(BuildContext context) {
+    final bubble = Container(
+      constraints: const BoxConstraints(maxWidth: 300),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: mine ? colors.primaryContainer : colors.surfaceContainerHigh,
+        borderRadius: BorderRadius.only(
+          topLeft: const Radius.circular(16),
+          topRight: const Radius.circular(16),
+          bottomLeft: Radius.circular(mine ? 16 : 4),
+          bottomRight: Radius.circular(mine ? 4 : 16),
+        ),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: mine ? colors.onPrimaryContainer : colors.onSurface,
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        mainAxisAlignment: mine
+            ? MainAxisAlignment.end
+            : MainAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          if (!mine) ...[
+            CircleAvatar(
+              radius: 14,
+              backgroundColor: colors.secondaryContainer,
+              child: Text(
+                sender.characters.first,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colors.onSecondaryContainer,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
+          Column(
+            crossAxisAlignment: mine
+                ? CrossAxisAlignment.end
+                : CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 4, right: 4, bottom: 3),
+                child: Text(
+                  sender,
+                  style: TextStyle(fontSize: 11, color: colors.outline),
+                ),
+              ),
+              bubble,
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
