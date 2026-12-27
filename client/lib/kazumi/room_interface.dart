@@ -33,11 +33,18 @@ class RoomInterface {
   Road get road => Road(
     name: snapshot.title,
     data: [for (final file in files) file['id'].toString()],
-    identifier: [
-      for (final file in files)
-        (file['title'] ?? file['name'] ?? file['id']).toString(),
-    ],
+    identifier: [for (final file in files) _episodeLabel(file)],
   );
+
+  String _episodeLabel(Map file) {
+    final season = int.tryParse('${file['season']}');
+    final episode = int.tryParse('${file['episode']}');
+    if (episode != null) {
+      final seasonText = season == null || season <= 0 ? '' : '第$season季 · ';
+      return '$seasonText第$episode集';
+    }
+    return '正片';
+  }
 
   Future<void> select(
     int episode,
