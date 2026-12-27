@@ -66,6 +66,30 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  bool _feedbackReplied(Map<String, dynamic> item) {
+    final reply = item['reply']?.toString().trim() ?? '';
+    final status = item['status']?.toString().trim().toLowerCase();
+    return reply.isNotEmpty ||
+        const {'replied', 'resolved', 'closed'}.contains(status);
+  }
+
+  int _feedbackMillis(Object? value) {
+    if (value is num) return value.toInt();
+    final parsed = int.tryParse('$value');
+    if (parsed != null) return parsed;
+    return DateTime.tryParse('$value')?.millisecondsSinceEpoch ?? 0;
+  }
+
+  List<Map<String, dynamic>> _sortFeedback(List<Map<String, dynamic>> items) {
+    final indexed = items.asMap().entries.toList();
+    indexed.sort((a, b) {
+      final time = _feedbackMillis(b.value['at'])
+          .compareTo(_feedbackMillis(a.value['at']));
+      return time == 0 ? a.key.compareTo(b.key) : time;
+    });
+    return indexed.map((entry) => entry.value).toList(growable: false);
+  }
+
   Future<void> clear() async {
     final room = widget.room!;
     final scope = auth.cacheScope(room);
@@ -103,7 +127,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _openFeedbackList() async {
     try {
-      final items = await auth.listFeedback();
+      final items = _sortFeedback(await auth.listFeedback());
       if (!mounted) return;
       await showModalBottomSheet<void>(
         context: context,
@@ -119,9 +143,9 @@ class _SettingsPageState extends State<SettingsPage> {
             builder: (context, setSheetState) {
               final filtered = items
                   .where((item) {
-                    final reply = item['reply']?.toString().trim() ?? '';
-                    if (filter == '待处理') return reply.isEmpty;
-                    if (filter == '已回复') return reply.isNotEmpty;
+                    final replied = _feedbackReplied(item);
+                    if (filter == '待处理') return !replied;
+                    if (filter == '已回复') return replied;
                     return true;
                   })
                   .toList(growable: false);
@@ -219,7 +243,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                   final item = filtered[index];
                                   final reply =
                                       item['reply']?.toString().trim() ?? '';
-                                  final replied = reply.isNotEmpty;
+                                  final replied = _feedbackReplied(item);
                                   final scheme = Theme.of(context).colorScheme;
                                   final statusColor = replied
                                       ? scheme.primary
@@ -256,7 +280,12 @@ class _SettingsPageState extends State<SettingsPage> {
                                       subtitle: Padding(
                                         padding: const EdgeInsets.only(top: 4),
                                         child: Text(
-                                          '${replied ? '已回复' : '待处理'} · ${_feedbackTime(item['at'])}',
+                                          [
+                                                replied ? '已回复' : '待处理',
+                                                _feedbackTime(item['at']),
+                                              ]
+                                              .where((part) => part.isNotEmpty)
+                                              .join(' · '),
                                           style: TextStyle(color: statusColor),
                                         ),
                                       ),
@@ -594,6 +623,43 @@ class _SettingsPageState extends State<SettingsPage> {
           title: const Text('弹幕源设置'),
           subtitle: const Text('播放页中打开弹幕源，支持自动匹配和手动选择'),
           trailing: const Text('播放页'),
+          onTap: () => showModalBottomSheet<void>(
+            context: context,
+            showDragHandle: true,
+            builder: (context) => SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: const [
+                    Text(
+                      '弹幕源设置',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    SizedBox(height: 8),
+                    Text('播放页内可手动搜索切换番剧与分集。'),
+                    SizedBox(height: 12),
+                    ListTile(
+                      title: Text('BiliBili'),
+                      trailing: Switch(value: true, onChanged: null),
+                    ),
+                    ListTile(
+                      title: Text('Gamer'),
+                      trailing: Switch(value: true, onChanged: null),
+                    ),
+                    ListTile(
+                      title: Text('弹弹play'),
+                      trailing: Switch(value: true, onChanged: null),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
         ValueListenableBuilder<bool>(
           valueListenable: auth.danmakuEnabled,
@@ -611,8 +677,44 @@ class _SettingsPageState extends State<SettingsPage> {
         ListTile(
           leading: const Icon(Icons.brightness_6_outlined),
           title: const Text('主题模式'),
-          subtitle: const Text('跟随系统（浅色 / 深色主题即将支持）'),
-          trailing: const Text('跟随系统'),
+          subtitle: const Text('跟随系统、浅色或深色主题'),
+          trailing: ValueListenableBuilder<ThemeMode>(
+            valueListenable: auth.themeMode,
+            builder: (_, mode, __) => Text(switch (mode) {
+              ThemeMode.light => '浅色模式',
+              ThemeMode.dark => '深色模式',
+              _ => '跟随系统',
+            }),
+          ),
+          onTap: () async {
+            final selected = await showModalBottomSheet<ThemeMode>(
+              context: context,
+              showDragHandle: true,
+              builder: (context) => SafeArea(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final entry in const [
+                      (ThemeMode.system, '跟随系统'),
+                      (ThemeMode.light, '浅色模式'),
+                      (ThemeMode.dark, '深色模式'),
+                    ])
+                      ListTile(
+                        title: Text(entry.$2),
+                        onTap: () => Navigator.pop(context, entry.$1),
+                      ),
+                  ],
+                ),
+              ),
+            );
+            if (selected != null) {
+              try {
+                await auth.setThemeMode(selected);
+              } catch (_) {
+                notice('设置未保存');
+              }
+            }
+          },
         ),
         ListTile(
           leading: const Icon(Icons.fullscreen_rounded),

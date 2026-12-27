@@ -27,6 +27,7 @@ Future<void> main() async {
   await ArtworkCache.prepare();
   await LocalMetadata.loadPreference();
   await AuthService.instance.restoreDanmakuSettings();
+  await AuthService.instance.restoreThemeMode();
   runApp(const SwApp());
 }
 
@@ -59,54 +60,70 @@ class SwApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const primary = Color(0xFF356AE6);
-    return MaterialApp(
-      scaffoldMessengerKey: kazumi.rootScaffoldMessengerKey,
-      navigatorKey: kazumi.rootNavigatorKey,
-      navigatorObservers: [kazumi.rootRouteObserver],
-      title: '星辰',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: primary),
-        scaffoldBackgroundColor: const Color(0xFFF7F8FC),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: Colors.white,
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 16,
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: AuthService.instance.themeMode,
+      builder: (_, mode, __) => MaterialApp(
+        scaffoldMessengerKey: kazumi.rootScaffoldMessengerKey,
+        navigatorKey: kazumi.rootNavigatorKey,
+        navigatorObservers: [kazumi.rootRouteObserver],
+        title: '星辰',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          useMaterial3: true,
+          colorScheme: ColorScheme.fromSeed(seedColor: primary),
+          scaffoldBackgroundColor: const Color(0xFFF7F8FC),
+          inputDecorationTheme: InputDecorationTheme(
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 16,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide.none,
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: Color(0xFFE6E8EF)),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: primary, width: 1.5),
+            ),
+            errorBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(color: Color(0xFFBA1A1A)),
+            ),
+            focusedErrorBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: const BorderSide(
+                color: Color(0xFFBA1A1A),
+                width: 1.5,
+              ),
+            ),
           ),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide.none,
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFFE6E8EF)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: primary, width: 1.5),
-          ),
-          errorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFFBA1A1A)),
-          ),
-          focusedErrorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Color(0xFFBA1A1A), width: 1.5),
+          navigationBarTheme: const NavigationBarThemeData(
+            height: 68,
+            labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
           ),
         ),
-        navigationBarTheme: const NavigationBarThemeData(
-          height: 68,
-          labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
+        darkTheme: ThemeData(
+          useMaterial3: true,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: primary,
+            brightness: Brightness.dark,
+          ),
+          inputDecorationTheme: const InputDecorationTheme(filled: true),
+          navigationBarTheme: const NavigationBarThemeData(height: 68),
         ),
+        themeMode: mode,
+        builder: (_, child) => Stack(
+          fit: StackFit.expand,
+          children: [child!, const DiagnosticsOverlay()],
+        ),
+        home: MainPage(loginAction: loginAction, accountAction: accountAction),
       ),
-      builder: (_, child) => Stack(
-        fit: StackFit.expand,
-        children: [child!, const DiagnosticsOverlay()],
-      ),
-      home: MainPage(loginAction: loginAction, accountAction: accountAction),
     );
   }
 }

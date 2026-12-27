@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'package:flutter/services.dart' show MethodChannel;
+import 'package:material_ui/material_ui.dart' show ThemeMode;
 
 import 'room.dart';
 
@@ -179,6 +180,26 @@ class AuthService {
   int _danmakuSequence = 0;
   final danmakuEnabled = ValueNotifier(true);
   final danmakuFollowSpeed = ValueNotifier(false);
+  final themeMode = ValueNotifier(ThemeMode.system);
+
+  Future<void> restoreThemeMode() async {
+    final prefs = await SharedPreferences.getInstance();
+    themeMode.value = switch (prefs.getString('themeMode')) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    };
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    themeMode.value = mode;
+    final value = switch (mode) {
+      ThemeMode.light => 'light',
+      ThemeMode.dark => 'dark',
+      _ => 'system',
+    };
+    await (await SharedPreferences.getInstance()).setString('themeMode', value);
+  }
 
   Future<void> restoreDanmakuSettings() async {
     final prefs = await SharedPreferences.getInstance();
@@ -196,6 +217,7 @@ class AuthService {
       hideBottom: !(prefs.getBool('danmakuBottom') ?? true),
     );
     danmakuFollowSpeed.value = prefs.getBool('danmakuFollowSpeed') ?? false;
+    danmakuEnabled.value = prefs.getBool('danmakuEnabled') ?? true;
   }
 
   final danmakuOption = ValueNotifier(

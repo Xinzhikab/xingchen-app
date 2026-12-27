@@ -34,6 +34,7 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
       'text': text,
       'username': widget.auth.username ?? '我',
       '_pending': true,
+      '_localPendingId': '${DateTime.now().microsecondsSinceEpoch}',
     };
     setState(() {
       _sendingCount++;
@@ -46,8 +47,10 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
       if (mounted) {
         setState(() {
           _pending.remove(local);
-          _input.text = text;
-          _input.selection = TextSelection.collapsed(offset: text.length);
+          if (_input.text.trim().isEmpty) {
+            _input.text = text;
+            _input.selection = TextSelection.collapsed(offset: text.length);
+          }
         });
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('发送失败，草稿已保留')));
@@ -68,7 +71,8 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
         final received = messages
             .where(
               (m) =>
-                  m['roomId']?.toString() == widget.room.id &&
+                  m['roomId']?.toString().toUpperCase() ==
+                      widget.room.id.toUpperCase() &&
                   m['destination'] == 'chat',
             )
             .toList(growable: false);
@@ -78,7 +82,8 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
             (pending) => !received.any(
               (message) =>
                   message['text'] == pending['text'] &&
-                  message['username'] == pending['username'],
+                  message['username'] == pending['username'] &&
+                  pending['_localPendingId'] == message['_localPendingId'],
             ),
           ),
         ];
@@ -123,10 +128,12 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
                                     message['from'] ??
                                     message['sender'] ??
                                     '房间成员')
-                                .toString();
+                                .toString()
+                                .trim();
+                        final safeSender = sender.isEmpty ? '房间成员' : sender;
                         final mine =
                             message['_mine'] == true ||
-                            widget.auth.username == sender ||
+                            widget.auth.username == safeSender ||
                             widget.auth.username == message['from'];
                         return _ChatBubble(
                           key: ValueKey(
@@ -134,7 +141,7 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
                                 message['_clientSequence'] ??
                                 '${sender}_${message['text']}_$index',
                           ),
-                          sender: sender,
+                          sender: safeSender,
                           text: message['text']?.toString() ?? '',
                           mine: mine,
                           colors: colors,

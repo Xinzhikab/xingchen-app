@@ -434,6 +434,7 @@ class _SessionState extends State<_Session> {
   }
 
   final incoming = RoomDanmaku();
+  int _lastDanmakuSequence = 0;
   void receive() {
     final events = link.service.danmaku.value;
     final layer = player.danmaku;
@@ -444,15 +445,25 @@ class _SessionState extends State<_Session> {
       return;
     try {
       final room = link.current();
-      final item = incoming.accept(
-        events.last,
-        room.id,
-        room.selection,
-        room.playback['fileId'],
-      );
-      if (item != null &&
-          !page.roomProfile!.isDanmakuBlocked(events.last['text'].toString())) {
-        layer.canvasController.addDanmaku(item);
+      for (final event in events.where(
+        (event) =>
+            (event['_clientSequence'] as num? ?? 0) > _lastDanmakuSequence,
+      )) {
+        _lastDanmakuSequence =
+            (event['_clientSequence'] as num?)?.toInt() ?? _lastDanmakuSequence;
+        if (!AuthService.instance.danmakuEnabled.value &&
+            event['destination'] != 'chat')
+          continue;
+        final item = incoming.accept(
+          event,
+          room.id,
+          room.selection,
+          room.playback['fileId'],
+        );
+        if (item != null &&
+            !page.roomProfile!.isDanmakuBlocked(event['text'].toString())) {
+          layer.canvasController.addDanmaku(item);
+        }
       }
     } on StateError {
       // A reconnect or episode change invalidates the previous session.
