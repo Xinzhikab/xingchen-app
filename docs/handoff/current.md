@@ -71,6 +71,9 @@
 
 ## 横竖屏播放页与网盘播放基线
 
+- rc.9 待真机验收，负责人 Codex。移植 Kazumi 的 canvas_danmaku 控件，竖屏侧栏改为聊天/选集，聊天接入服务端 danmaku 事件。固定上下滑动音量/亮度 HUD 高度，避免全屏约束拉伸。完整回归 113 通过、3 跳过。[rc.9+64](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.9) 已校验 APK，SHA-256 8061cabd49526616ee7e55fc6284f4cc1f106a28336372bf7fe22dc88e0f87a7。无 ADB 设备，下一步验证弹幕显示、登录、4K 出画与联播。
+
+
 - rc.7 待真机验收，负责人 Codex。恢复旧版 MPV 优先顺序，Android 网盘先用 MPV，仅在 MPV 初始化失败时切系统播放器，避免系统播放器 4K 假就绪后缓冲为 0 并在 24 秒误重试。静态检查通过，完整回归 113 通过、3 跳过。[rc.7+61](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.7) 已核对包名、版本、网络权限、三 ABI、签名和回下载字节，SHA-256 e355e233b83c3321f27a6867e05aaed9a0a7928ad71c2df5ea24aeb9338fc83d。无 ADB 设备，下一步验证登录、原 4K 片源续播、出画与联播。
 
 
