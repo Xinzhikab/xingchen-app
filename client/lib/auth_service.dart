@@ -336,6 +336,22 @@ class AuthService {
                     message['fileId'] != room.value!.playback['fileId']))) {
           return;
         }
+        final localIndex = event == 'chat-message'
+            ? danmaku.value.indexWhere(
+                (item) =>
+                    item['_localEcho'] == true &&
+                    item['roomId']?.toString() ==
+                        message['roomId']?.toString() &&
+                    item['text'] == message['text'] &&
+                    item['username'] == message['username'],
+              )
+            : -1;
+        if (localIndex >= 0) {
+          final next = [...danmaku.value];
+          next[localIndex] = message;
+          danmaku.value = next;
+          return;
+        }
         final next = [...danmaku.value, message];
         danmaku.value = next.length > 80
             ? next.sublist(next.length - 80)
@@ -718,6 +734,34 @@ class AuthService {
     });
     if (result['success'] != true) {
       throw StateError(result['code']?.toString() ?? '弹幕发送失败');
+    }
+    if (isChat) {
+      // Show the sender's own chat immediately in both the chat panel and the
+      // video overlay. A matching server echo replaces this local entry.
+      final username = this.username ?? '我';
+      final exists = danmaku.value.any(
+        (item) =>
+            item['roomId']?.toString() == r.id &&
+            item['destination'] == 'chat' &&
+            item['text'] == text.trim() &&
+            item['username'] == username,
+      );
+      if (!exists) {
+        final next = [
+          ...danmaku.value,
+          <String, dynamic>{
+            'roomId': r.id,
+            'text': text.trim(),
+            'username': username,
+            'destination': 'chat',
+            '_localEcho': true,
+            '_clientSequence': ++_danmakuSequence,
+          },
+        ];
+        danmaku.value = next.length > 80
+            ? next.sublist(next.length - 80)
+            : next;
+      }
     }
   }
 

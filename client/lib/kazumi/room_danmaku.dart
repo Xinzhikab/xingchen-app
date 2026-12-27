@@ -31,12 +31,11 @@ class RoomDanmaku {
     if (_seen.length > 160) _seen.remove(_seen.first);
     final text = raw.trim();
     if (event['destination'] == 'chat') {
-      final name = event['username'] ?? '房间';
       return DanmakuContentItem(
-        '$name：$text',
+        text,
         color: Colors.orange,
         isColorful: true,
-        type: DanmakuItemType.bottom,
+        type: DanmakuItemType.scroll,
         extra: sequence,
       );
     }
