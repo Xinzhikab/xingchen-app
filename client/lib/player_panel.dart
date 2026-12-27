@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
 
 import 'kazumi/pages/video/player_content_tabs.dart';
 import 'auth_service.dart';
@@ -134,43 +135,70 @@ class _ChatState extends State<_Chat> {
   );
 }
 
-class DanmakuOverlay extends StatelessWidget {
+class DanmakuOverlay extends StatefulWidget {
   const DanmakuOverlay({super.key, required this.service, required this.room});
   final AuthService service;
   final Room room;
   @override
+  State<DanmakuOverlay> createState() => _DanmakuOverlayState();
+}
+
+class _DanmakuOverlayState extends State<DanmakuOverlay> {
+  canvas.DanmakuController? controller;
+  int consumed = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.service.danmaku.addListener(_receive);
+  }
+
+  void _receive() {
+    final current = controller;
+    if (current == null) return;
+    final messages = widget.service.danmaku.value;
+    for (final message in messages.skip(consumed)) {
+      if (message['roomId']?.toString().toUpperCase() != widget.room.id) {
+        continue;
+      }
+      current.addDanmaku(
+        canvas.DanmakuContentItem(
+          message['text'].toString(),
+          color: _color(message['color']),
+          type: canvas.DanmakuItemType.scroll,
+        ),
+      );
+    }
+    consumed = messages.length;
+  }
+
+  Color _color(Object? value) {
+    final hex = (value?.toString() ?? '#ffffff').replaceFirst('#', '');
+    final parsed = int.tryParse(hex, radix: 16);
+    return parsed == null ? Colors.white : Color(0xff000000 | parsed);
+  }
+
+  @override
+  void dispose() {
+    widget.service.danmaku.removeListener(_receive);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) => IgnorePointer(
-    child: ValueListenableBuilder<List<Map<String, dynamic>>>(
-      valueListenable: service.danmaku,
-      builder: (_, messages, __) {
-        final visible = messages
-            .where((m) => m['roomId']?.toString().toUpperCase() == room.id)
-            .toList();
-        return Align(
-          alignment: Alignment.topCenter,
-          child: Padding(
-            padding: const EdgeInsets.only(top: 56, left: 12, right: 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final m in visible.take(4))
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      m['text'].toString(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        shadows: [Shadow(blurRadius: 4, color: Colors.black)],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        );
+    child: canvas.DanmakuScreen(
+      createdController: (value) {
+        controller = value;
+        _receive();
       },
+      option: const canvas.DanmakuOption(
+        area: 0.55,
+        opacity: 0.92,
+        fontSize: 18,
+        duration: 8,
+        lineHeight: 1.2,
+        strokeWidth: 2,
+      ),
     ),
   );
 }
