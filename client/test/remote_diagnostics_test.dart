@@ -7,6 +7,7 @@ import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/video_log.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('远程诊断只保留有限日志并脱敏凭据和 URL', () {
     final network = NetworkLogController.instance;
     final video = VideoLog.instance;
