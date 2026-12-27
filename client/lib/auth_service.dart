@@ -299,31 +299,49 @@ class AuthService {
         room.value = room.value!.apply(event, raw, envelope: _envelope);
       });
     }
-    socket.on('danmaku', (raw) {
-      if (_socket != socket ||
-          recovering.value ||
-          _changing ||
-          room.value == null)
-        return;
-      if (_envelope &&
-          (raw is! Map ||
-              raw['generation'] != _generation ||
-              raw['roomId']?.toString().toUpperCase() != _serverRoom)) {
-        return;
-      }
-      final value = _envelope && raw is Map ? raw['payload'] : raw;
-      if (value is! Map ||
-          value['roomId']?.toString().toUpperCase() != room.value!.id ||
-          (value['selectionVersion'] != null &&
-              value['selectionVersion'] != room.value!.selection) ||
-          value['text'] is! String) {
-        return;
-      }
-      final message = Map<String, dynamic>.from(value)
-        ..['_clientSequence'] = ++_danmakuSequence;
-      final next = [...danmaku.value, message];
-      danmaku.value = next.length > 80 ? next.sublist(next.length - 80) : next;
-    });
+    for (final event in ['danmaku', 'chat-message']) {
+      socket.on(event, (raw) {
+        if (_socket != socket ||
+            recovering.value ||
+            _changing ||
+            room.value == null) {
+          return;
+        }
+        if (_envelope &&
+            (raw is! Map ||
+                raw['generation'] != _generation ||
+                raw['roomId']?.toString().toUpperCase() != _serverRoom)) {
+          return;
+        }
+        final value = _envelope && raw is Map ? raw['payload'] : raw;
+        if (value is! Map ||
+            value['roomId']?.toString().toUpperCase() != room.value!.id ||
+            value['text'] is! String) {
+          return;
+        }
+        // The server has separate chat-message and danmaku channels. Keep a
+        // normalized destination so the chat panel never renders video-only
+        // danmaku as a conversation message.
+        final message = <String, dynamic>{
+          ...Map<String, dynamic>.from(value),
+          'destination': event == 'chat-message' ? 'chat' : 'video',
+          if (value['username'] == null && value['from'] != null)
+            'username': value['from'],
+          '_clientSequence': ++_danmakuSequence,
+        };
+        if (event == 'danmaku' &&
+            ((message['selectionVersion'] != null &&
+                    message['selectionVersion'] != room.value!.selection) ||
+                (message['fileId'] != null &&
+                    message['fileId'] != room.value!.playback['fileId']))) {
+          return;
+        }
+        final next = [...danmaku.value, message];
+        danmaku.value = next.length > 80
+            ? next.sublist(next.length - 80)
+            : next;
+      });
+    }
 
     return socket;
   }
@@ -676,6 +694,9 @@ class AuthService {
     String color = '#ffffff',
     String destination = 'chat',
   }) async {
+    if (destination != 'chat' && destination != 'video') {
+      throw ArgumentError.value(destination, 'destination', '仅支持聊天室或视频弹幕');
+    }
     final socket = _socket;
     if (socket == null ||
         !socket.connected ||
@@ -687,15 +708,13 @@ class AuthService {
         room.value?.playback['fileId'] != r.playback['fileId']) {
       throw StateError('未连接');
     }
-    final result = await _emitAck(socket, 'danmaku', {
+    final isChat = destination == 'chat';
+    final result = await _emitAck(socket, isChat ? 'chat-message' : 'danmaku', {
       'roomId': r.id,
       'generation': _generation,
-      'selectionVersion': r.selection,
+      if (!isChat) 'selectionVersion': r.selection,
       'text': text.trim(),
       'color': color,
-      // The current room protocol renders both destinations through danmaku.
-      // Keep the Kazumi destination explicit for a future server-side split.
-      'destination': destination,
     });
     if (result['success'] != true) {
       throw StateError(result['code']?.toString() ?? '弹幕发送失败');

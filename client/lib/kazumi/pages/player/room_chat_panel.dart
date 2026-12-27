@@ -15,7 +15,8 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
   final _pending = <Map<String, dynamic>>[];
-  bool _sending = false;
+  int _sendingCount = 0;
+  bool get _sending => _sendingCount > 0;
 
   @override
   void dispose() {
@@ -26,7 +27,7 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
 
   Future<void> _send() async {
     final text = _input.text.trim();
-    if (text.isEmpty || _sending) return;
+    if (text.isEmpty) return;
     _input.clear();
     final local = <String, dynamic>{
       'roomId': widget.room.id,
@@ -35,7 +36,7 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
       '_pending': true,
     };
     setState(() {
-      _sending = true;
+      _sendingCount++;
       _pending.add(local);
     });
     try {
@@ -52,7 +53,9 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
             .showSnackBar(const SnackBar(content: Text('发送失败，草稿已保留')));
       }
     } finally {
-      if (mounted) setState(() => _sending = false);
+      if (mounted) {
+        setState(() => _sendingCount = (_sendingCount - 1).clamp(0, 999));
+      }
     }
   }
 
@@ -63,7 +66,11 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
       valueListenable: widget.auth.danmaku,
       builder: (context, messages, _) {
         final received = messages
-            .where((m) => m['roomId']?.toString() == widget.room.id)
+            .where(
+              (m) =>
+                  m['roomId']?.toString() == widget.room.id &&
+                  m['destination'] == 'chat',
+            )
             .toList(growable: false);
         final visible = [
           ...received,
@@ -112,7 +119,10 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
                       itemBuilder: (_, index) {
                         final message = visible[visible.length - 1 - index];
                         final sender =
-                            (message['username'] ?? message['sender'] ?? '房间成员')
+                            (message['username'] ??
+                                    message['from'] ??
+                                    message['sender'] ??
+                                    '房间成员')
                                 .toString();
                         final mine = widget.auth.username == sender;
                         return _ChatBubble(
