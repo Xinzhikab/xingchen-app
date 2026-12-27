@@ -69,6 +69,7 @@ abstract class _PlayerDanmakuController with Store {
   final DownloadController downloadController;
 
   late canvas.DanmakuController canvasController;
+  bool roomCanvasReady = false;
 
   final List<DanmakuEntry> danDanmakus = [];
   @observable

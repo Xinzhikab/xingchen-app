@@ -21,7 +21,39 @@ class VideoSystemBars extends StatefulWidget {
   State<VideoSystemBars> createState() => _VideoSystemBarsState();
 }
 
-class _VideoSystemBarsState extends State<VideoSystemBars> with RouteAware {
+class _VideoSystemBarsState extends State<VideoSystemBars>
+    with RouteAware, WidgetsBindingObserver {
+  Timer? _restore;
+  bool _keyboardOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  void _refresh() {
+    _restore?.cancel();
+    // Android limits immersive mode changes for one second after IME dismissal.
+    _restore = Timer(const Duration(milliseconds: 1100), () {
+      if (mounted && _visible && !widget.isPip && !_keyboardOpen) {
+        DisplayModeService.refresh(this);
+      }
+    });
+  }
+
+  @override
+  void didChangeMetrics() {
+    final open = View.of(context).viewInsets.bottom > 0;
+    if (_keyboardOpen && !open) _refresh();
+    _keyboardOpen = open;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+
   PageRoute<void>? _route;
   bool _visible = true;
 
@@ -65,15 +97,19 @@ class _VideoSystemBarsState extends State<VideoSystemBars> with RouteAware {
       // PiP keeps the full-window preference until its original metrics return.
       final landscape =
           MediaQuery.orientationOf(context) == Orientation.landscape;
-      unawaited(DisplayModeService.setSystemBarsHidden(
-        owner: this,
-        hidden: widget.fullscreen || landscape,
-      ));
+      unawaited(
+        DisplayModeService.setSystemBarsHidden(
+          owner: this,
+          hidden: widget.fullscreen || landscape,
+        ),
+      );
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _restore?.cancel();
     rootRouteObserver.unsubscribe(this);
     unawaited(DisplayModeService.releaseSystemBars(this));
     super.dispose();

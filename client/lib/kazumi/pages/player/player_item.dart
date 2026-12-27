@@ -1309,6 +1309,7 @@ class _PlayerItemState extends State<PlayerItem>
     hideTimer?.cancel();
     mouseScrollerTimer?.cancel();
     _adjustmentHudHideTimer?.cancel();
+    playerController.danmaku.roomCanvasReady = false;
     _danmakuPositionSubscription.cancel();
     _panelVisibilityController.dispose();
     _screenshotFeedbackController.dispose();
@@ -1436,6 +1437,7 @@ class _PlayerItemState extends State<PlayerItem>
                         key: _danmuKey,
                         createdController: (DanmakuController e) {
                           playerController.danmaku.canvasController = e;
+                          playerController.danmaku.roomCanvasReady = true;
                           WidgetsBinding.instance.addPostFrameCallback((_) {
                             playerController.updateDanmakuSpeed();
                           });

@@ -123,7 +123,22 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     super.dispose();
   }
 
+  bool _submitting = false;
   Future<void> _submitDanmakuText(String message) async {
+    if (_submitting) return;
+    if (message.trim().length > 100) {
+      KazumiDialog.showToast(message: '弹幕内容过长');
+      return;
+    }
+    _submitting = true;
+    try {
+      await _sendDanmakuText(message);
+    } finally {
+      _submitting = false;
+    }
+  }
+
+  Future<void> _sendDanmakuText(String message) async {
     _holdResumeForDestinationSheet = true;
     textFieldFocus.unfocus();
 
@@ -193,7 +208,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   // A SyncPlay room is left alone: a local pause there is either broadcast to
   // everyone or undone by the next server state message.
   void _onDanmakuEditFocusChanged() {
-    if (playerController.syncplay.hasSession) return;
+    if (playerController.roomSend != null || playerController.syncplay.hasSession) return;
     if (textFieldFocus.hasFocus) {
       if (GStorage.getSetting<bool>(SettingsKeys.pauseOnDanmakuEdit) &&
           playerController.playback.playing) {

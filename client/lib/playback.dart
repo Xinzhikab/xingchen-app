@@ -1,3 +1,4 @@
+import 'kazumi/room_danmaku.dart';
 import 'video_log.dart';
 import 'kazumi/bean/widget/collect_button.dart';
 import 'kazumi/pages/collect/collect_controller.dart';
@@ -349,20 +350,32 @@ class _SessionState extends State<_Session> {
     player.roomSend = link.send;
   }
 
+  final incoming = RoomDanmaku();
   void receive() {
     final events = link.service.danmaku.value;
-    if (!mounted || events.isEmpty || player.playback.loading) return;
-    final event = events.last;
-    if (event['roomId']?.toString().toUpperCase() != widget.host.room.id)
+    final layer = player.danmaku;
+    if (!mounted ||
+        events.isEmpty ||
+        player.playback.loading ||
+        !layer.roomCanvasReady ||
+        !layer.danmakuOn)
       return;
-    if (event['selectionVersion'] != null &&
-        event['selectionVersion'] != widget.host.room.selection)
+    try {
+      final room = link.current();
+      final item = incoming.accept(
+        events.last,
+        room.id,
+        room.selection,
+        room.playback['fileId'],
+      );
+      if (item != null &&
+          !page.roomProfile!.isDanmakuBlocked(events.last['text'].toString())) {
+        layer.canvasController.addDanmaku(item);
+      }
+    } on StateError {
+      // A reconnect or episode change invalidates the previous session.
       return;
-    player.syncplay.emitChatMessage(
-      username: event['username']?.toString() ?? '房间',
-      message: event['text'].toString(),
-      fromRemote: true,
-    );
+    }
   }
 
   void reconnect() {
