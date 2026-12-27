@@ -15,6 +15,10 @@ class MainActivity : FlutterActivity() {
         SessionVault.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xingchen/room")
             .setMethodCallHandler { call, result ->
+                if (call.method == "getAndroidSdkVersion") {
+                    result.success(Build.VERSION.SDK_INT)
+                    return@setMethodCallHandler
+                }
                 if (call.method == "playerBrightness") {
                     val params = window.attributes
                     val delta = call.arguments as? Number

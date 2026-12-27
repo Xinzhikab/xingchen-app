@@ -153,10 +153,16 @@ if [[ "${SPLIT_PER_ABI:-0}" != 1 ]]; then
 fi
 
 if [[ "$mode" == "rc" ]]; then
-  "$FLUTTER_BIN" build apk --release --split-per-abi --no-pub --build-name="$display_name" --build-number="$next_number"
+  env ORG_GRADLE_PROJECT_force-version-code-ignoring-abi=true "$FLUTTER_BIN" build apk --release --split-per-abi --no-pub --build-name="$display_name" --build-number="$next_number"
 else
   "$FLUTTER_BIN" build apk --release --split-per-abi --no-pub
 fi
 
 echo "发布包:"
 find build/app/outputs/flutter-apk -maxdepth 1 -type f -name '*-release.apk' -printf '  %p (%s bytes)\n' | sort
+
+# Publish the compact Android build alongside the already verified universal APK.
+if [[ "$mode" == rc ]]; then
+  cd "$ROOT_DIR"
+  scripts/upload_client_apk.sh --rc "$rc_label" --arm64
+fi

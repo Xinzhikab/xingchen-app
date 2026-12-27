@@ -1,3 +1,4 @@
+import 'package:xingchen/video_log.dart';
 // ignore_for_file: library_private_types_in_public_api
 
 import 'dart:async';
@@ -438,23 +439,16 @@ abstract class _PlayerPlaybackController with Store {
 
       bool showPlayerError = GStorage.getSetting(SettingsKeys.showPlayerError);
       player.stream.error.listen((event) {
-        if (isCurrentPlayer(player)) {
-          final actionableMessage = PlayerErrorMapper.toActionableMessage(
-            event,
-            isBuffering: playerBuffering,
-          );
-          if (actionableMessage != null) {
-            KazumiDialog.showToast(
-                message: actionableMessage, showActionButton: true);
-          } else if (showPlayerError) {
-            KazumiDialog.showToast(
-                message: '播放器内部错误 ${event.toString()} ${videoUrl()}',
-                duration: const Duration(seconds: 5),
-                showActionButton: true);
-          }
+        if (!isCurrentPlayer(player)) return;
+        final issue = VideoLog.issue(event);
+        VideoLog.instance.add('MPV 播放错误 · $issue');
+        final actionableMessage = PlayerErrorMapper.toActionableMessage(
+          event, isBuffering: playerBuffering,
+        );
+        if (actionableMessage != null || showPlayerError) {
+          KazumiDialog.showToast(message: actionableMessage ?? issue, showActionButton: true);
         }
-        KazumiLogger().e('PlayerController: Player intent error ${videoUrl()}',
-            error: event);
+        KazumiLogger().e('PlayerController: $issue');
       });
 
       if (superResolutionMode != SuperResolutionMode.off) {
@@ -471,6 +465,7 @@ abstract class _PlayerPlaybackController with Store {
         }
       }
 
+      VideoLog.instance.add('MPV 打开媒体 · 渲染器 ${videoRenderer ?? "默认"}');
       await player.open(
         Media(videoUrl(),
             start: Duration(seconds: offset), httpHeaders: httpHeaders),

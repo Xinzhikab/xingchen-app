@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 repo="Xinzhikab/xingchen-app"
 rc_label="${RC_LABEL:-}"
 allow_unsigned=0
+arm64=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -12,6 +13,7 @@ while [[ $# -gt 0 ]]; do
       rc_label="${2:?--rc 需要指定标签，例如 rc.16}"
       shift 2
       ;;
+    --arm64) arm64=1; shift ;;
     --allow-unsigned)
       allow_unsigned=1
       shift
@@ -62,6 +64,11 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 apk_src="client/build/app/outputs/flutter-apk/app-release.apk"
+if (( arm64 )); then
+  [[ -n "$rc_label" ]]
+  apk_src=client/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+  asset="xingchen-v$name-arm64-v8a.apk"
+fi
 [[ -f "$apk_src" ]] || { echo "找不到构建产物: $apk_src" >&2; exit 1; }
 cp "$apk_src" "$tmp/$asset"
 
@@ -69,10 +76,14 @@ cp "$apk_src" "$tmp/$asset"
 grep -Fq "package: name='top.syncwe.xingchen' versionCode='$code' versionName='$name'" "$tmp/manifest"
 grep -Fq "application-label:'星辰'" "$tmp/manifest"
 grep -Fq "uses-permission: name='android.permission.INTERNET'" "$tmp/manifest"
+if (( arm64 )); then
+  grep -Eq "^native-code: 'arm64-v8a'[[:space:]]*$" "$tmp/manifest"
+else
 grep -Fq "arm64-v8a" "$tmp/manifest"
 grep -Fq "armeabi-v7a" "$tmp/manifest"
 grep -Fq "x86_64" "$tmp/manifest"
 
+fi
 sign_status="正式签名已校验"
 expected_cert='Signer #1 certificate SHA-256 digest: dcb917a3655e903cd679a3d7d6dc0adc61100a4c10b6a285d07b98725e34ad51'
 if "${bin%/*}/apksigner" verify --print-certs "$tmp/$asset" > "$tmp/cert" 2>/dev/null && grep -Fxq "$expected_cert" "$tmp/cert"; then
@@ -86,6 +97,15 @@ fi
 
 digest="$(sha256sum "$tmp/$asset" | cut -d ' ' -f1)"
 echo "v${name} (+${code}) SHA-256 ${digest}"
+
+if (( arm64 )); then
+  [[ $(gh api "repos/$repo/commits/$tag" --jq .sha) == "$commit" ]]
+  gh release upload "$tag" "$tmp/$asset" -R "$repo"
+  gh release download "$tag" -R "$repo" -p "$asset" -D "$tmp/download"
+  cmp "$tmp/$asset" "$tmp/download/$asset"
+  echo "ARM64 校验通过 https://github.com/$repo/releases/download/$tag/$asset"
+  exit 0
+fi
 
 if ! gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
   if [[ "$release_type" == "latest" ]]; then

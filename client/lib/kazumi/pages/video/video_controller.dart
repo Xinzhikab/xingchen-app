@@ -428,11 +428,23 @@ abstract class _VideoPageController with Store implements Disposable {
   }) async {
     final session = _playbackSessions.begin();
     if(roomOpen!=null){
+      final opening = episode == selectedEpisode.episode && currentRoad == selectedEpisode.road;
+      if (opening) {
+        _beginEpisodeSwitch(selectedEpisode);
+        playerController.playback.loading = true;
+      }
       try {
-        await roomOpen!(episode,currentRoad);
-        if(session.isActive)_finishLoading();
+        await roomOpen!(episode, currentRoad);
+        if (session.isActive) _finishLoading();
       } catch (_) {
-        if(session.isActive){playerController.playback.loading=false;_failLoading('房间播放请求失败');}
+        if (!session.isActive) return;
+        if (opening) {
+          // Keep the failed surface unmounted so the built-in retry stays accessible.
+          playerController.playback.loading = true;
+          _failLoading('房间播放请求失败，请重试');
+        } else {
+          KazumiDialog.showToast(message: '切集失败，请重试');
+        }
       }
       return;
     }

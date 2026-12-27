@@ -1,3 +1,4 @@
+import 'video_log.dart';
 import 'kazumi/bean/widget/collect_button.dart';
 import 'kazumi/pages/collect/collect_controller.dart';
 import 'kazumi/repositories/collect_crud_repository.dart';
@@ -264,12 +265,48 @@ class _SessionState extends State<_Session> {
       progressTimer?.cancel();
       final attempt = ++opening;
       timeline.invalidate();
-      final params = await link.resolve(bangumiId: 0);
-      if (attempt != opening) return;
-      if (!mounted) return;
-      if (!await player.init(params)) throw StateError('播放失败');
-      if (!mounted) return;
-      if (attempt != opening) return;
+      final log = VideoLog.instance;
+      final elapsed = Stopwatch()..start();
+      bool active() => mounted && attempt == opening;
+      log.add('开始解析房间片源');
+      var stage = '片源解析';
+      try {
+        final params = await link
+            .resolve(bangumiId: 0)
+            .timeout(const Duration(seconds: 25));
+        if (!active()) return;
+        stage = 'MPV 初始化';
+        log.add('解析成功 · ${elapsed.elapsedMilliseconds} ms · 初始化 MPV');
+        final ready = await player
+            .init(params)
+            .timeout(const Duration(seconds: 35));
+        if (!active()) return;
+        if (!ready) throw StateError('初始化失败');
+        final output = player.playback.videoController;
+        if (output == null) throw StateError('无画面输出');
+        log.add('MPV 初始化完成 · 等待首帧');
+        unawaited(
+          output.waitUntilFirstFrameRendered
+              .then((_) {
+                if (active())
+                  log.add(
+                    '首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
+                    level: NetworkLogLevel.success,
+                  );
+              })
+              .catchError((Object _) {
+                if (active()) log.add('首帧输出失败', level: NetworkLogLevel.error);
+              }),
+        );
+      } catch (error) {
+        if (!active()) return;
+        log.add(
+          '${stage}失败 · ${error is TimeoutException ? "超时" : VideoLog.issue(error)}',
+          level: NetworkLogLevel.error,
+        );
+        unawaited(player.stop());
+        rethrow;
+      }
       await buffering?.cancel();
       if (!mounted) return;
       buffering = player.playback.mediaPlayer?.stream.buffering

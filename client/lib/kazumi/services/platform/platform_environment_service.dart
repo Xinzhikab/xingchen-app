@@ -24,10 +24,17 @@ class PlatformEnvironmentService {
     if (!Platform.isAndroid) {
       return 0;
     }
+    return readAndroidSdk();
+  }
+
+  static Future<int> readAndroidSdk() async {
     try {
-      return await _intentChannel.invokeMethod('getAndroidSdkVersion');
-    } on PlatformException catch (e) {
-      KazumiLogger().e("Failed to get Android SDK version: '${e.message}'.");
+      return await const MethodChannel('xingchen/room')
+              .invokeMethod<int>('getAndroidSdkVersion') ??
+          0;
+    } on MissingPluginException {
+      return 0;
+    } on PlatformException {
       return 0;
     }
   }
