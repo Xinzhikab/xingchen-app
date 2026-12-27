@@ -63,9 +63,10 @@ void main() {
     );
     await t.tap(find.text('设置'));
     await t.pumpAndSettle();
-    for (final title in ['自动续播', '网络诊断', '清除当前房间片源缓存', '应用版本']) {
+    for (final title in ['自动续播', '网络诊断', '应用版本']) {
       expect(find.text(title), findsOneWidget);
     }
+    expect(find.text('清除当前房间片源缓存'), findsNothing);
     await t.pageBack();
     await t.pumpAndSettle();
     expect(find.text('退出登录'), findsOneWidget);
