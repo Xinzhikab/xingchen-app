@@ -368,6 +368,82 @@ extension _KazumiRoomPage on _RoomVideoState {
       ),
     ),
   );
+
+  Future<void> showDanmakuInput() async {
+    final input = TextEditingController();
+    try {
+      final text = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('发送弹幕'),
+          content: TextField(
+            controller: input,
+            autofocus: true,
+            maxLength: 100,
+            textInputAction: TextInputAction.send,
+            onSubmitted: (value) => Navigator.of(context).pop(value),
+            decoration: const InputDecoration(hintText: '输入弹幕内容'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(input.text),
+              child: const Text('发送'),
+            ),
+          ],
+        ),
+      );
+      final message = text?.trim() ?? '';
+      if (message.isEmpty || !mounted) return;
+      try {
+        await auth.sendDanmaku(room, message);
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(const SnackBar(content: Text('弹幕发送失败，请重试')));
+        }
+      }
+    } finally {
+      input.dispose();
+    }
+  }
+
+  Future<void> showDanmakuSettings() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (context) => SafeArea(
+        child: ValueListenableBuilder<bool>(
+          valueListenable: auth.danmakuEnabled,
+          builder: (context, enabled, _) => Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const ListTile(
+                leading: Icon(Icons.tune_rounded),
+                title: Text('弹幕设置'),
+                subtitle: Text('调整全屏播放器中的弹幕显示'),
+              ),
+              SwitchListTile(
+                title: const Text('显示弹幕'),
+                value: enabled,
+                onChanged: (value) => auth.danmakuEnabled.value = value,
+              ),
+              const ListTile(
+                title: Text('弹幕速度'),
+                subtitle: Text('当前为标准速度'),
+                trailing: Icon(Icons.speed_rounded),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget topBar(bool compact) => Row(
     children: [
       IconButton(
@@ -399,6 +475,18 @@ extension _KazumiRoomPage on _RoomVideoState {
           onPressed: () => auth.danmakuEnabled.value = !enabled,
         ),
       ),
+      if (!compact) ...[
+        IconButton(
+          tooltip: '输入弹幕',
+          icon: const Icon(Icons.edit_note_rounded),
+          onPressed: showDanmakuInput,
+        ),
+        IconButton(
+          tooltip: '弹幕设置',
+          icon: const Icon(Icons.tune_rounded),
+          onPressed: showDanmakuSettings,
+        ),
+      ],
       if (!compact)
         IconButton(
           icon: const Icon(Icons.menu_open_rounded),
