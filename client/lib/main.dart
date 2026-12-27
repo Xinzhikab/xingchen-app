@@ -341,7 +341,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
           child: Scaffold(
             // Dialog routes handle keyboard insets independently of the home grid.
             resizeToAvoidBottomInset: index == 1 || index == 2,
-            backgroundColor: const Color(0xFFEBF2FC),
+            backgroundColor: Theme.of(context).colorScheme.surface,
             body: index == 0
                 ? (_inRoom
                       ? RoomPlayerPage(room: _room!, onBack: _back)
@@ -516,7 +516,7 @@ class RoomHomePage extends StatelessWidget {
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
-      backgroundColor: Colors.white,
+      backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (context) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),

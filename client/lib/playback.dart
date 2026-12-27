@@ -475,12 +475,14 @@ class _SessionState extends State<_Session> {
       return;
     try {
       final room = link.current();
-      for (final event in events.where(
-        (event) =>
-            (event['_clientSequence'] as num? ?? 0) > _lastDanmakuSequence,
-      )) {
-        _lastDanmakuSequence =
-            (event['_clientSequence'] as num?)?.toInt() ?? _lastDanmakuSequence;
+      final since = _lastDanmakuSequence;
+      var nextSequence = since;
+      for (final event
+          in events
+              .where((event) => (event['_clientSequence'] as num? ?? 0) > since)
+              .toList(growable: false)) {
+        final sequence = (event['_clientSequence'] as num?)?.toInt() ?? since;
+        if (sequence > nextSequence) nextSequence = sequence;
         if (!link.service.danmakuEnabled.value &&
             event['destination'] != 'chat')
           continue;
@@ -495,6 +497,7 @@ class _SessionState extends State<_Session> {
           layer.canvasController.addDanmaku(item);
         }
       }
+      _lastDanmakuSequence = nextSequence;
     } on StateError {
       // A reconnect or episode change invalidates the previous session.
       return;

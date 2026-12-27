@@ -389,6 +389,10 @@ class AuthService {
           message['_alreadyDisplayed'] = true;
           message['_localSequence'] =
               danmaku.value[localIndex]['_clientSequence'];
+          if (danmaku.value[localIndex]['_localPendingId'] != null) {
+            message['_localPendingId'] =
+                danmaku.value[localIndex]['_localPendingId'];
+          }
           final next = [...danmaku.value];
           next[localIndex] = message;
           danmaku.value = next;
@@ -781,6 +785,7 @@ class AuthService {
     String text, {
     String color = '#ffffff',
     String destination = 'chat',
+    Object? localPendingId,
   }) async {
     if (destination != 'chat' && destination != 'video') {
       throw ArgumentError.value(destination, 'destination', '仅支持聊天室或视频弹幕');
@@ -830,6 +835,7 @@ class AuthService {
             '_localEcho': true,
             '_mine': true,
             '_clientSequence': ++_danmakuSequence,
+            if (localPendingId != null) '_localPendingId': localPendingId,
           },
         ];
         danmaku.value = next.length > 80

@@ -42,7 +42,12 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
       _pending.add(local);
     });
     try {
-      await widget.auth.sendDanmaku(widget.room, text, destination: 'chat');
+      await widget.auth.sendDanmaku(
+        widget.room,
+        text,
+        destination: 'chat',
+        localPendingId: local['_localPendingId'],
+      );
       if (mounted) setState(() => _pending.remove(local));
     } catch (_) {
       if (mounted) {

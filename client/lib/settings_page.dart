@@ -10,6 +10,7 @@ import 'drive_cache.dart';
 import 'room.dart';
 import 'local_metadata.dart';
 import 'remote_diagnostics.dart';
+import 'kazumi/services/storage/storage.dart';
 
 class PlaybackPreferences {
   PlaybackPreferences(this.scope);
@@ -104,6 +105,15 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _saveBool(String key, bool value) async {
     await (await SharedPreferences.getInstance()).setBool(key, value);
+    final keys = <String, SettingKey<bool>>{
+      'danmakuEnabled': SettingsKeys.danmakuEnabledByDefault,
+      'danmakuFollowSpeed': SettingsKeys.danmakuFollowSpeed,
+      'danmakuBiliBiliSource': SettingsKeys.danmakuBiliBiliSource,
+      'danmakuGamerSource': SettingsKeys.danmakuGamerSource,
+      'danmakuDanDanSource': SettingsKeys.danmakuDanDanSource,
+    };
+    final setting = keys[key];
+    if (setting != null) await GStorage.putSettingIfReady(setting, value);
   }
 
   String _feedbackTitle(Map<String, dynamic> item) {
@@ -117,8 +127,8 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   String _feedbackTime(Object? value) {
-    final millis = value is num ? value.toInt() : int.tryParse('$value');
-    if (millis == null) return '';
+    final millis = _feedbackMillis(value);
+    if (millis == 0) return '';
     final date = DateTime.fromMillisecondsSinceEpoch(millis).toLocal();
     String two(int number) => number.toString().padLeft(2, '0');
     return '${date.year}-${two(date.month)}-${two(date.day)} '
@@ -195,7 +205,9 @@ class _SettingsPageState extends State<SettingsPage> {
                             return Padding(
                               padding: const EdgeInsets.only(right: 8),
                               child: ChoiceChip(
-                                label: Text(label),
+                                label: Text(
+                                  '$label (${items.where((item) => label == '全部' || (label == '已回复' ? _feedbackReplied(item) : !_feedbackReplied(item))).length})',
+                                ),
                                 selected: filter == label,
                                 onSelected: (_) =>
                                     setSheetState(() => filter = label),
@@ -726,6 +738,9 @@ class _SettingsPageState extends State<SettingsPage> {
                     ])
                       ListTile(
                         title: Text(entry.$2),
+                        trailing: auth.themeMode.value == entry.$1
+                            ? const Icon(Icons.check)
+                            : null,
                         onTap: () => Navigator.pop(context, entry.$1),
                       ),
                   ],
