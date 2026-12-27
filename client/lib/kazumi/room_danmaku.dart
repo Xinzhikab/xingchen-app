@@ -39,7 +39,9 @@ class RoomDanmaku {
         text,
         color: Colors.orange,
         isColorful: true,
-        type: DanmakuItemType.bottom,
+        // Chat messages should remain visible even when the user hides the
+        // optional bottom danmaku lane.
+        type: DanmakuItemType.scroll,
         extra: sequence,
       );
     }
