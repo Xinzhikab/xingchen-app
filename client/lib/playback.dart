@@ -457,6 +457,14 @@ class _SessionState extends State<_Session> {
   Future<void> sync() async {
     final media = player.playback.mediaPlayer;
     if (!mounted || media == null || player.playback.loading) return;
+    final output = player.playback.videoController;
+    if (output != null) {
+      try {
+        await output.platform.future.timeout(const Duration(seconds: 3));
+      } catch (_) {
+        return;
+      }
+    }
     await timeline.apply(media, player.setPlaybackSpeed);
   }
 
