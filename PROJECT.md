@@ -9,7 +9,7 @@
 - **应用标识**：星辰 / `top.syncwe.xingchen`
 - **当前版本**：`1.0.47+70`（最新预发布：[v1.0.47-rc.15](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.15)；最新正式版：`v1.0.46+54`）
 - **开发分支**：`feature/source-picker`（主线稳定分支：`main`）
-- **当前任务**：[Kazumi 弹幕控件移植（v1.0.47-rc.15 待真机验收）](docs/handoff/current.md)
+- **当前任务**：[直接移植 Kazumi 弹幕控件](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)

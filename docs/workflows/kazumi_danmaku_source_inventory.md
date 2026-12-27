@@ -1,41 +1,12 @@
-# Kazumi 弹幕控件移植清单
+# Kazumi 弹幕控件源码清单
 
-## 上游来源
+来源为 [Predidit/Kazumi 7f32341](https://github.com/Predidit/Kazumi/tree/7f32341d3e9638f89f954c08556024049a981943)。许可见 [NOTICE](../../client/third_party/kazumi/NOTICE.md)。
 
-- 项目：Predidit/Kazumi
-- 本地参考目录：`/tmp/Kazumi`
-- 主要文件：
-  - `lib/pages/player/player_item_panel.dart`
-  - `lib/pages/player/danmaku_destination_sheet.dart`
-  - `lib/pages/settings/danmaku/danmaku_settings_sheet.dart`
-  - `lib/pages/player/player_item.dart`
-- 弹幕渲染依赖：`canvas_danmaku`
-- 许可证：按 `client/third_party/kazumi/NOTICE.md` 记录
-
-## 功能映射
-
-| Kazumi 功能 | 星辰实现 | 状态 |
+| 上游源码 | 星辰位置（`client/lib/kazumi/` 下） | 接线和验证 |
 | --- | --- | --- |
-| DanmakuScreen | `DanmakuOverlay` | 已接入 |
-| 弹幕开关 | `AuthService.danmakuEnabled` | 已接入 |
-| 输入弹幕 | 全屏 `showDanmakuInput` | 已接入 |
-| 发送目标选择 | 聊天室 / 视频弹幕底部选择 | 已接入，协议共用房间 danmaku，并发送 destination 字段 |
-| 字体大小 | `AuthService.danmakuOption` | 已接入 |
-| 不透明度 | `AuthService.danmakuOption` | 已接入 |
-| 显示区域 | `AuthService.danmakuOption` | 已接入 |
-| 行间距 | `AuthService.danmakuOption` | 已接入 |
-| 停留时间 | `AuthService.danmakuOption` | 已接入 |
-| 顶部、底部、滚动类型 | `AuthService.danmakuOption` | 已接入 |
-| 时间校准 | Kazumi 的远程弹幕时间轴 | 未支持，当前协议是实时房间弹幕 |
-| 屏蔽规则 | Kazumi shield settings | 未支持 |
-| 中日文转换 | Kazumi danmaku converter | 未支持 |
-| 弹幕源搜索 | Kazumi Danmaku API | 未支持，当前使用房间 Socket 事件 |
+| `pages/player/player_item_panel.dart` 的输入栏 | `pages/player/danmaku_input.dart` | 保留底栏输入和确认流程。同步房间编辑时不暂停。播放器测试验证空输入、发送与失败留稿 |
+| `pages/player/danmaku_destination_sheet.dart` | `pages/player/danmaku_destination_sheet.dart` | 两个目标分别传 `chat` 和 `video`，都走星辰现有房间事件。界面说明视频目标发送到当前房间 |
+| `pages/settings/danmaku/danmaku_settings_sheet.dart` | `pages/settings/danmaku/danmaku_settings_sheet.dart` | 保留外观/播放标签与滑杆范围。接入星辰的画布状态和 SharedPreferences。播放器测试验证设置更新与写入 |
+| `pages/player/player_panel_hold.dart` | `pages/player/player_panel_hold.dart` | 保留焦点占用与释放，接入星辰控制栏隐藏计时器 |
 
-## 验收重点
-
-- 控件入口来自全屏播放器顶栏
-- 输入为空和发送失败有提示
-- 发送目标选择后才发送
-- 设置修改立即更新当前画布
-- 切集、切房、关闭页面后控制器和监听器释放
-- 未支持项不显示为已完成的设置
+适配继续使用星辰现有弹幕默认值、开关和设置图标。画布沿用 canvas_danmaku，切集、切房和房间代次变化会清理已有弹幕。时间校准、屏蔽规则、中日文转换和远程弹幕源未接入。

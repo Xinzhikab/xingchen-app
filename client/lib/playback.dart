@@ -23,6 +23,10 @@ import 'kazumi/pages/player/player_transport_bar.dart';
 import 'kazumi/pages/player/player_progress_bar.dart';
 import 'kazumi/pages/player/player_adjustment_hud.dart';
 import 'kazumi/utils/format.dart';
+import 'kazumi/pages/player/danmaku_destination_sheet.dart';
+import 'kazumi/pages/player/danmaku_input.dart';
+import 'kazumi/pages/player/player_panel_hold.dart';
+import 'kazumi/pages/settings/danmaku/danmaku_settings_sheet.dart';
 
 part 'kazumi/pages/video/video_page.dart';
 
@@ -868,9 +872,22 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     adjustment = null;
   }
 
+  int _danmakuHolds = 0;
+  PlayerPanelHold holdDanmakuPanel() {
+    hideTimer?.cancel();
+    _danmakuHolds++;
+    return PlayerPanelHold(
+      onRelease: () {
+        _danmakuHolds--;
+        if (mounted) scheduleHide();
+      },
+    );
+  }
+
   void scheduleHide() {
     hideTimer?.cancel();
-    if (panelOpen ||
+    if (_danmakuHolds > 0 ||
+        panelOpen ||
         !visible ||
         dragging != null ||
         room.data['activeVote'] is Map ||

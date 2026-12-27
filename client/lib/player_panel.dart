@@ -167,16 +167,17 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
   void initState() {
     super.initState();
     widget.service.danmaku.addListener(_receive);
-    widget.service.danmakuOption.addListener(_optionChanged);
   }
-
-  void _optionChanged() =>
-      controller?.updateOption(widget.service.danmakuOption.value);
 
   @override
   void didUpdateWidget(covariant DanmakuOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.room.id != widget.room.id) {
+    if (oldWidget.option != widget.option)
+      controller?.updateOption(widget.option);
+    if (oldWidget.room.id != widget.room.id ||
+        oldWidget.room.selection != widget.room.selection ||
+        oldWidget.room.data['generation'] != widget.room.data['generation'] ||
+        oldWidget.room.playback['fileId'] != widget.room.playback['fileId']) {
       controller?.clear();
       lastSequence = _latestSequence();
     }
@@ -233,7 +234,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
   @override
   void dispose() {
     widget.service.danmaku.removeListener(_receive);
-    widget.service.danmakuOption.removeListener(_optionChanged);
+
     super.dispose();
   }
 

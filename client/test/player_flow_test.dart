@@ -26,6 +26,8 @@ class _RoomService extends Fake implements AuthService {
   @override
   final danmakuEnabled = ValueNotifier(true);
   @override
+  final danmakuFollowSpeed = ValueNotifier(false);
+  @override
   final danmakuOption = ValueNotifier(
     const canvas.DanmakuOption(
       area: 0.55,
@@ -64,6 +66,19 @@ class _RoomService extends Fake implements AuthService {
   String get accountScope => 'account';
   @override
   String cacheScope(Room expected) => 'scope';
+  final sent = <(String, String)>[];
+  bool rejectDanmaku = false;
+  @override
+  Future<void> sendDanmaku(
+    Room r,
+    String text, {
+    String color = '#ffffff',
+    String destination = 'chat',
+  }) async {
+    if (rejectDanmaku) throw StateError('未连接');
+    sent.add((text, destination));
+  }
+
   bool owner = true;
   String? mode;
   Completer<void>? resolving;
@@ -188,6 +203,87 @@ class _Video extends VideoPlayerPlatform {
 }
 
 void main() {
+  testWidgets('Kazumi 全屏输入、目标选择、失败保留草稿和设置', (t) async {
+    final old = VideoPlayerPlatform.instance,
+        video = _Video(),
+        auth = _RoomService();
+    VideoPlayerPlatform.instance = video;
+    addTearDown(() {
+      VideoPlayerPlatform.instance = old;
+    });
+    final files = auth.room.value!.files;
+    SharedPreferences.setMockInitialValues({
+      for (final file in files) positionKey('scope', file): 12.0,
+    });
+    await playFile(auth.room.value!, files.first, service: auth);
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(680, 360);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: auth.room,
+            builder: (_, r, _) =>
+                RoomVideo(room: r!, back: () {}, service: auth),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+
+    final field = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.hintText == '发个友善的弹幕见证当下',
+    );
+    expect(find.text('发个友善的弹幕见证当下'), findsOneWidget);
+    await t.tap(find.byTooltip('关闭弹幕'));
+    await t.pump();
+    expect(find.text('发个友善的弹幕见证当下'), findsNothing);
+    await t.tap(find.byTooltip('打开弹幕'));
+    await t.pump();
+    Future<void> submit(String message) async {
+      await t.enterText(field, message);
+      await t.pump();
+      await t.tap(find.text('发送').hitTestable().first);
+      await t.pumpAndSettle();
+    }
+
+    await submit('   ');
+    expect(find.text('弹幕内容为空'), findsOneWidget);
+    ScaffoldMessenger.of(t.element(field)).removeCurrentSnackBar();
+    await t.pump();
+    await submit('你好');
+    expect(find.text('发送到'), findsOneWidget);
+    await t.tap(find.text('一起看聊天室'));
+    await t.pumpAndSettle();
+    expect(auth.sent, [('你好', 'chat')]);
+    await submit('测试');
+    await t.tap(find.text('视频弹幕'));
+    await t.pumpAndSettle();
+    expect(auth.sent.last, ('测试', 'video'));
+    await t.tap(find.byTooltip('弹幕设置'));
+    await t.pumpAndSettle();
+    expect(find.text('字体大小'), findsOneWidget);
+    await t.tap(find.text('播放'));
+    await t.pumpAndSettle();
+    expect(find.text('停留时间'), findsOneWidget);
+    t.widget<Slider>(find.byType(Slider).hitTestable().first).onChanged!(9);
+    await t.pumpAndSettle();
+    expect(auth.danmakuOption.value.duration, 9);
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getDouble('danmakuDuration'), 9);
+    Navigator.of(t.element(find.text('停留时间'))).pop();
+    await t.pumpAndSettle();
+    await submit('失败保留');
+    auth.rejectDanmaku = true;
+    await t.tap(find.text('一起看聊天室'));
+    await t.pumpAndSettle();
+    expect(find.text('未连接，请稍后重试'), findsOneWidget);
+    expect(t.widget<TextField>(field).controller!.text, '失败保留');
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 4));
+  });
+
   testWidgets('Kazumi 双击、横滑、音量、窗口亮度恢复和成员权限', (t) async {
     final old = VideoPlayerPlatform.instance,
         video = _Video(),
@@ -727,9 +823,13 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(video.playing, isTrue);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await t.pump(const Duration(seconds: 15));
     expect(video.created, 1);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await t.pumpAndSettle();
     await t.pump(const Duration(seconds: 13));

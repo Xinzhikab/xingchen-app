@@ -216,11 +216,21 @@ extension _KazumiRoomPage on _RoomVideoState {
                 valueListenable: auth.danmakuEnabled,
                 builder: (_, enabled, __) => ValueListenableBuilder(
                   valueListenable: auth.danmakuOption,
-                  builder: (_, option, __) => DanmakuOverlay(
-                    service: auth,
-                    room: room,
-                    enabled: enabled,
-                    option: option,
+                  builder: (_, option, __) => ValueListenableBuilder<bool>(
+                    valueListenable: auth.danmakuFollowSpeed,
+                    builder: (_, follow, __) => DanmakuOverlay(
+                      service: auth,
+                      room: room,
+                      enabled: enabled,
+                      option: follow
+                          ? option.copyWith(
+                              duration:
+                                  option.duration /
+                                  ((room.playback['playbackRate'] as num?) ?? 1)
+                                      .clamp(.25, 4),
+                            )
+                          : option,
+                    ),
                   ),
                 ),
               ),
@@ -375,180 +385,6 @@ extension _KazumiRoomPage on _RoomVideoState {
     ),
   );
 
-  Future<void> showDanmakuInput() async {
-    final input = TextEditingController();
-    try {
-      final text = await showDialog<String>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('发送弹幕'),
-          content: TextField(
-            controller: input,
-            autofocus: true,
-            maxLength: 100,
-            textInputAction: TextInputAction.send,
-            onSubmitted: (value) => Navigator.of(context).pop(value),
-            decoration: const InputDecoration(hintText: '输入弹幕内容'),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(input.text),
-              child: const Text('发送'),
-            ),
-          ],
-        ),
-      );
-      final message = text?.trim() ?? '';
-      if (message.isEmpty || !mounted) return;
-      final destination = await showModalBottomSheet<String>(
-        context: context,
-        builder: (context) => SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const ListTile(title: Text('发送到')),
-              ListTile(
-                leading: const Icon(Icons.groups_rounded),
-                title: const Text('一起看聊天室'),
-                subtitle: const Text('与同房间的朋友聊天'),
-                onTap: () => Navigator.pop(context, 'chat'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.subtitles_outlined),
-                title: const Text('视频弹幕'),
-                subtitle: const Text('显示在视频画面上'),
-                onTap: () => Navigator.pop(context, 'video'),
-              ),
-            ],
-          ),
-        ),
-      );
-      if (destination == null || !mounted) return;
-      try {
-        await auth.sendDanmaku(room, message, destination: destination);
-      } catch (_) {
-        if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('弹幕发送失败，请重试')));
-        }
-      }
-    } finally {
-      input.dispose();
-    }
-  }
-
-  Future<void> showDanmakuSettings() async {
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (context) => SafeArea(
-        child: ValueListenableBuilder<bool>(
-          valueListenable: auth.danmakuEnabled,
-          builder: (context, enabled, _) => ValueListenableBuilder(
-            valueListenable: auth.danmakuOption,
-            builder: (context, option, _) => ListView(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-              children: [
-                const ListTile(
-                  leading: Icon(Icons.tune_rounded),
-                  title: Text('弹幕设置'),
-                ),
-                SwitchListTile(
-                  title: const Text('显示弹幕'),
-                  value: enabled,
-                  onChanged: (value) => auth.danmakuEnabled.value = value,
-                ),
-                _danmakuSlider(
-                  '字体大小',
-                  option.fontSize,
-                  10,
-                  48,
-                  (v) =>
-                      auth.danmakuOption.value = option.copyWith(fontSize: v),
-                ),
-                _danmakuSlider(
-                  '不透明度',
-                  option.opacity,
-                  .1,
-                  1,
-                  (v) => auth.danmakuOption.value = option.copyWith(opacity: v),
-                ),
-                _danmakuSlider(
-                  '显示区域',
-                  option.area,
-                  0,
-                  1,
-                  (v) => auth.danmakuOption.value = option.copyWith(area: v),
-                ),
-                _danmakuSlider(
-                  '行间距',
-                  option.lineHeight,
-                  .8,
-                  2,
-                  (v) =>
-                      auth.danmakuOption.value = option.copyWith(lineHeight: v),
-                ),
-                _danmakuSlider(
-                  '停留时间',
-                  option.duration,
-                  2,
-                  16,
-                  (v) =>
-                      auth.danmakuOption.value = option.copyWith(duration: v),
-                ),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    FilterChip(
-                      label: const Text('滚动'),
-                      selected: !option.hideScroll,
-                      onSelected: (v) => auth.danmakuOption.value = option
-                          .copyWith(hideScroll: !v),
-                    ),
-                    FilterChip(
-                      label: const Text('顶部'),
-                      selected: !option.hideTop,
-                      onSelected: (v) => auth.danmakuOption.value = option
-                          .copyWith(hideTop: !v),
-                    ),
-                    FilterChip(
-                      label: const Text('底部'),
-                      selected: !option.hideBottom,
-                      onSelected: (v) => auth.danmakuOption.value = option
-                          .copyWith(hideBottom: !v),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _danmakuSlider(
-    String label,
-    double value,
-    double min,
-    double max,
-    ValueChanged<double> onChanged,
-  ) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [Text(label), Text(value.toStringAsFixed(1))],
-      ),
-      Slider(value: value, min: min, max: max, onChanged: onChanged),
-    ],
-  );
-
   Widget topBar(bool compact) => Row(
     children: [
       IconButton(
@@ -570,28 +406,17 @@ extension _KazumiRoomPage on _RoomVideoState {
           onPressed: switchOutput,
         ),
       if (compact && !live) speedMenu(),
-      ValueListenableBuilder<bool>(
-        valueListenable: auth.danmakuEnabled,
-        builder: (_, enabled, __) => IconButton(
-          tooltip: enabled ? '关闭弹幕' : '打开弹幕',
-          icon: Icon(
-            enabled ? Icons.subtitles_rounded : Icons.subtitles_off_rounded,
+      if (compact)
+        ValueListenableBuilder<bool>(
+          valueListenable: auth.danmakuEnabled,
+          builder: (_, enabled, __) => IconButton(
+            tooltip: enabled ? '关闭弹幕' : '打开弹幕',
+            icon: Icon(
+              enabled ? Icons.subtitles_rounded : Icons.subtitles_off_rounded,
+            ),
+            onPressed: () => auth.danmakuEnabled.value = !enabled,
           ),
-          onPressed: () => auth.danmakuEnabled.value = !enabled,
         ),
-      ),
-      if (!compact) ...[
-        IconButton(
-          tooltip: '输入弹幕',
-          icon: const Icon(Icons.edit_note_rounded),
-          onPressed: showDanmakuInput,
-        ),
-        IconButton(
-          tooltip: '弹幕设置',
-          icon: const Icon(Icons.tune_rounded),
-          onPressed: showDanmakuSettings,
-        ),
-      ],
       if (!compact)
         IconButton(
           icon: const Icon(Icons.menu_open_rounded),
@@ -600,6 +425,69 @@ extension _KazumiRoomPage on _RoomVideoState {
         ),
     ],
   );
+  Future<void> _showDanmakuSettings() async {
+    final hold = holdDanmakuPanel();
+    try {
+      await showDanmakuSettingsSheet(
+        context: context,
+        danmakuController: auth.danmakuOption,
+        followSpeed: auth.danmakuFollowSpeed,
+      );
+    } finally {
+      hold.release();
+    }
+  }
+
+  Widget get _wideControls => ValueListenableBuilder<bool>(
+    valueListenable: auth.danmakuEnabled,
+    builder: (_, enabled, __) => LayoutBuilder(
+      builder: (_, constraints) {
+        final current = room;
+        return Row(
+          children: [
+            IconButton(
+              color: Colors.white,
+              icon: Icon(
+                enabled ? Icons.subtitles_rounded : Icons.subtitles_off_rounded,
+              ),
+              onPressed: () => auth.danmakuEnabled.value = !enabled,
+              tooltip: enabled ? '关闭弹幕' : '打开弹幕',
+            ),
+            if (enabled) ...[
+              IconButton(
+                onPressed: _showDanmakuSettings,
+                color: Colors.white,
+                icon: const Icon(Icons.tune_rounded),
+                tooltip: '弹幕设置',
+              ),
+              Expanded(
+                child: DanmakuInput(
+                  key: ValueKey((
+                    current.id,
+                    current.data['generation'],
+                    current.selection,
+                    current.playback['fileId'],
+                  )),
+                  enabled: enabled,
+                  acquirePlayerPanelHold: holdDanmakuPanel,
+                  send: (text, destination) => auth.sendDanmaku(
+                    current,
+                    text,
+                    destination: destination == DanmakuDestination.chatRoom
+                        ? 'chat'
+                        : 'video',
+                  ),
+                ),
+              ),
+            ] else
+              const Spacer(),
+            if (!live && constraints.maxWidth >= 310) speedMenu(),
+          ],
+        );
+      },
+    ),
+  );
+
   Widget transport(
     BuildContext context,
     bool compact,
@@ -657,10 +545,7 @@ extension _KazumiRoomPage on _RoomVideoState {
           fontFeatures: [FontFeature.tabularFigures()],
         ),
       ),
-      controls: Align(
-        alignment: Alignment.centerRight,
-        child: live ? const SizedBox.shrink() : speedMenu(),
-      ),
+      controls: _wideControls,
       fullscreen: IconButton(
         tooltip: '切换横竖屏',
         onPressed: rotate,

@@ -23,6 +23,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await DriveCache.prepare();
   await LocalMetadata.loadPreference();
+  await AuthService.instance.restoreDanmakuSettings();
   runApp(const SwApp());
 }
 

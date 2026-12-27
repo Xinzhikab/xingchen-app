@@ -178,6 +178,26 @@ class AuthService {
   final danmaku = ValueNotifier<List<Map<String, dynamic>>>(const []);
   int _danmakuSequence = 0;
   final danmakuEnabled = ValueNotifier(true);
+  final danmakuFollowSpeed = ValueNotifier(false);
+
+  Future<void> restoreDanmakuSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    final option = danmakuOption.value;
+    double read(String key, double fallback, double min, double max) =>
+        (prefs.getDouble(key) ?? fallback).clamp(min, max).toDouble();
+    danmakuOption.value = option.copyWith(
+      fontSize: read('danmakuFontSize', option.fontSize, 10, 48),
+      opacity: read('danmakuOpacity', option.opacity, .1, 1),
+      area: read('danmakuArea', option.area, 0, 1),
+      lineHeight: read('danmakuLineHeight', option.lineHeight, 0, 3),
+      duration: read('danmakuDuration', option.duration, 2, 16),
+      hideScroll: !(prefs.getBool('danmakuScroll') ?? true),
+      hideTop: !(prefs.getBool('danmakuTop') ?? true),
+      hideBottom: !(prefs.getBool('danmakuBottom') ?? true),
+    );
+    danmakuFollowSpeed.value = prefs.getBool('danmakuFollowSpeed') ?? false;
+  }
+
   final danmakuOption = ValueNotifier(
     const canvas.DanmakuOption(
       area: 0.55,
@@ -292,6 +312,8 @@ class AuthService {
       final value = _envelope && raw is Map ? raw['payload'] : raw;
       if (value is! Map ||
           value['roomId']?.toString().toUpperCase() != room.value!.id ||
+          (value['selectionVersion'] != null &&
+              value['selectionVersion'] != room.value!.selection) ||
           value['text'] is! String) {
         return;
       }
@@ -658,7 +680,9 @@ class AuthService {
         recovering.value ||
         _changing ||
         _generation == null ||
-        cacheScope(r) == null) {
+        cacheScope(r) == null ||
+        room.value?.selection != r.selection ||
+        room.value?.playback['fileId'] != r.playback['fileId']) {
       throw StateError('未连接');
     }
     final result = await _emitAck(socket, 'danmaku', {
