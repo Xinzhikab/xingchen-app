@@ -339,6 +339,11 @@ class _SessionState extends State<_Session> {
           .listen((value) {
             if (!value && mounted) reconnect();
           });
+      // Opening a room is an explicit play action. Do not wait for the first
+      // room-state tick, which may still describe the previous paused state.
+      if (!widget.host.room.isPlaying) {
+        await command(link.service, link.current(control: true), 'play');
+      }
       await sync();
       if (!mounted || attempt != opening) return;
       progressTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -353,7 +358,7 @@ class _SessionState extends State<_Session> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && !_started) {
         _started = true;
-        unawaited(page.roomOpen?.call(index, 0));
+        unawaited(page.changeEpisode(index, playerController: player));
       }
     });
     player.roomCommand = (action, seconds, rate) async {
