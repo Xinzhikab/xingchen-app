@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'auth_service.dart';
 import 'drive_cache.dart';
@@ -158,13 +157,14 @@ class _SettingsPageState extends State<SettingsPage> {
         ..writeln('房间：${widget.room?.id ?? '未加入房间'}')
         ..writeln()
         ..writeln('<!-- 如需进一步排查，请在此粘贴远程诊断码。 -->');
-      final uri = Uri.https(
-        'github.com',
-        '/Xinzhikab/xingchen-app/issues/new',
-        {'title': cleanTitle, 'body': body.toString(), 'labels': 'bug'},
-      );
-      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
-        notice('无法打开 Issue 提交页');
+      try {
+        final id = await auth.submitFeedback(
+          '类型：Bug\n标题：$cleanTitle\n\n${body.toString()}',
+        );
+        if (mounted)
+          notice('问题已提交，编号：${id.substring(0, id.length.clamp(0, 8))}');
+      } catch (_) {
+        if (mounted) notice('提交失败，请检查网络连接后重试');
       }
     } finally {
       title.dispose();

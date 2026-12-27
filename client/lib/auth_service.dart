@@ -705,6 +705,36 @@ class AuthService {
     return result;
   }
 
+  Future<String> submitFeedback(String text) async {
+    final socket = _socket;
+    if (socket == null || !socket.connected || recovering.value) {
+      throw StateError('未连接');
+    }
+    final result = await _emitAck(socket, 'feedback', {
+      'op': 'submit',
+      'text': text.trim(),
+    });
+    if (result['success'] != true || result['id'] == null) {
+      throw StateError(result['code']?.toString() ?? '提交失败');
+    }
+    return result['id'].toString();
+  }
+
+  Future<List<Map<String, dynamic>>> listFeedback() async {
+    final socket = _socket;
+    if (socket == null || !socket.connected || recovering.value) {
+      throw StateError('未连接');
+    }
+    final result = await _emitAck(socket, 'feedback', {'op': 'list'});
+    if (result['success'] != true || result['items'] is! List) {
+      throw StateError(result['code']?.toString() ?? '加载失败');
+    }
+    return (result['items'] as List)
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList(growable: false);
+  }
+
   Future<void> sendDanmaku(
     Room r,
     String text, {
