@@ -808,46 +808,44 @@ class AuthService {
       throw StateError('未连接');
     }
     final isChat = destination == 'chat';
-    final result = await _emitAck(socket, isChat ? 'chat-message' : 'danmaku', {
-      'roomId': r.id,
-      'generation': _generation,
-      if (!isChat) 'selectionVersion': r.selection,
-      'text': text.trim(),
-      'color': color,
-    });
-    if (result['success'] != true) {
-      throw StateError(result['code']?.toString() ?? '弹幕发送失败');
-    }
+    Map<String, dynamic>? localEcho;
     if (isChat) {
-      // Show the sender's own chat immediately in both the chat panel and the
-      // video overlay. A matching server echo replaces this local entry.
-      final username = this.username ?? '我';
-      final exists = danmaku.value.any(
-        (item) =>
-            item['roomId']?.toString().toUpperCase() == r.id.toUpperCase() &&
-            item['destination'] == 'chat' &&
-            item['_localEcho'] == true &&
-            item['text'] == text.trim() &&
-            item['username'] == username,
+      localEcho = <String, dynamic>{
+        'roomId': r.id,
+        'text': text.trim(),
+        'username': this.username ?? '我',
+        'destination': 'chat',
+        '_localEcho': true,
+        '_mine': true,
+        '_clientSequence': ++_danmakuSequence,
+        if (localPendingId != null) '_localPendingId': localPendingId,
+      };
+      // The server may broadcast before the acknowledgement callback. Add
+      // the local echo first so the incoming handler can replace it.
+      danmaku.value = [...danmaku.value, localEcho];
+    }
+    try {
+      final result = await _emitAck(
+        socket,
+        isChat ? 'chat-message' : 'danmaku',
+        {
+          'roomId': r.id,
+          'generation': _generation,
+          if (!isChat) 'selectionVersion': r.selection,
+          'text': text.trim(),
+          'color': color,
+        },
       );
-      if (!exists) {
-        final next = [
-          ...danmaku.value,
-          <String, dynamic>{
-            'roomId': r.id,
-            'text': text.trim(),
-            'username': username,
-            'destination': 'chat',
-            '_localEcho': true,
-            '_mine': true,
-            '_clientSequence': ++_danmakuSequence,
-            if (localPendingId != null) '_localPendingId': localPendingId,
-          },
-        ];
-        danmaku.value = next.length > 80
-            ? next.sublist(next.length - 80)
-            : next;
+      if (result['success'] != true) {
+        throw StateError(result['code']?.toString() ?? '弹幕发送失败');
       }
+    } catch (_) {
+      if (localEcho != null) {
+        danmaku.value = danmaku.value
+            .where((item) => item != localEcho)
+            .toList();
+      }
+      rethrow;
     }
   }
 
