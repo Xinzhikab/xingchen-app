@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'kazumi/pages/video/player_content_tabs.dart';
+import 'auth_service.dart';
 import 'library_entry.dart';
 import 'room.dart';
 
@@ -17,21 +18,23 @@ class PlayerPanel extends StatelessWidget {
     required this.items,
     required this.live,
     required this.select,
+    this.service,
     this.close,
   });
   final Room room;
   final List<Map> items;
   final bool live;
   final ValueChanged<Map>? select;
+  final AuthService? service;
   final VoidCallback? close;
   @override
   Widget build(BuildContext context) {
-    final members = room.members;
     final episodes = GlobalObjectKey<_EpisodesState>(context);
     return Material(
       color: Theme.of(context).colorScheme.surface,
       child: DefaultTabController(
         length: 2,
+        initialIndex: 1,
         child: Column(
           children: [
             Builder(
@@ -46,35 +49,8 @@ class PlayerPanel extends StatelessWidget {
             Expanded(
               child: TabBarView(
                 children: [
+                  _Chat(service: service ?? AuthService.instance, room: room),
                   _Episodes(key: episodes, panel: this),
-                  ListView(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    children: [
-                      ListTile(
-                        title: Text('房间 ${room.id}'),
-                        subtitle: Text(
-                          '${members.length} 位成员 · ${room.status}',
-                        ),
-                      ),
-                      for (final member in members)
-                        ListTile(
-                          leading: const CircleAvatar(
-                            child: Icon(Icons.person_outline),
-                          ),
-                          title: Text(
-                            (member['nickname'] ?? member['username'] ?? '成员')
-                                .toString(),
-                          ),
-                          trailing:
-                              member['isOwner'] == true ||
-                                  member['username'] != null &&
-                                      member['username'] ==
-                                          room.data['ownerUsername']
-                              ? const Text('房主')
-                              : null,
-                        ),
-                    ],
-                  ),
                 ],
               ),
             ),
@@ -83,6 +59,120 @@ class PlayerPanel extends StatelessWidget {
       ),
     );
   }
+}
+
+class _Chat extends StatefulWidget {
+  const _Chat({required this.service, required this.room});
+  final AuthService service;
+  final Room room;
+  @override
+  State<_Chat> createState() => _ChatState();
+}
+
+class _ChatState extends State<_Chat> {
+  final controller = TextEditingController();
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> send() async {
+    final text = controller.text.trim();
+    if (text.isEmpty) return;
+    controller.clear();
+    try {
+      await widget.service.sendDanmaku(widget.room, text);
+    } catch (_) {
+      if (mounted)
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('弹幕发送失败，请重试')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      Expanded(
+        child: ValueListenableBuilder<List<Map<String, dynamic>>>(
+          valueListenable: widget.service.danmaku,
+          builder: (_, messages, __) => ListView.builder(
+            reverse: true,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            itemCount: messages.length,
+            itemBuilder: (_, i) {
+              final m = messages[messages.length - 1 - i];
+              return ListTile(
+                dense: true,
+                title: Text(m['text'].toString()),
+                subtitle: Text(m['from']?.toString() ?? '成员'),
+              );
+            },
+          ),
+        ),
+      ),
+      SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => send(),
+                  decoration: const InputDecoration(hintText: '发送弹幕'),
+                ),
+              ),
+              IconButton(onPressed: send, icon: const Icon(Icons.send_rounded)),
+            ],
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+class DanmakuOverlay extends StatelessWidget {
+  const DanmakuOverlay({super.key, required this.service, required this.room});
+  final AuthService service;
+  final Room room;
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: ValueListenableBuilder<List<Map<String, dynamic>>>(
+      valueListenable: service.danmaku,
+      builder: (_, messages, __) {
+        final visible = messages
+            .where((m) => m['roomId']?.toString().toUpperCase() == room.id)
+            .toList();
+        return Align(
+          alignment: Alignment.topCenter,
+          child: Padding(
+            padding: const EdgeInsets.only(top: 56, left: 12, right: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final m in visible.take(4))
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      m['text'].toString(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        shadows: [Shadow(blurRadius: 4, color: Colors.black)],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }
 
 class _Episodes extends StatefulWidget {

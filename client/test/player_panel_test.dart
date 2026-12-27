@@ -59,9 +59,8 @@ void main() {
     expect(find.text('共 1 集'), findsOneWidget);
     await tap(find.byTooltip('定位当前集'));
     expect(find.text('61'), findsOneWidget);
-    await tap(find.text('房间'));
-    expect(find.text('小星'), findsOneWidget);
-    expect(find.text('房主'), findsOneWidget);
+    await tap(find.text('聊天'));
+    expect(find.byType(TextField), findsOneWidget);
   });
   testWidgets('定位当前集滚到长列表末尾', (t) async {
     t.view.devicePixelRatio = 1;

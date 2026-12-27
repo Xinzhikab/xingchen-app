@@ -34,9 +34,9 @@ class PlayerContentTabs extends StatelessWidget {
                 Expanded(
                   child: ConnectedTabs(
                     controller: controller,
-                    labels: [live ? '频道' : '选集', '房间'],
+                    labels: ['聊天', live ? '频道' : '选集'],
                     onSelected: (index) {
-                      if (index == 0) onEpisodesSelected();
+                      if (index == 1) onEpisodesSelected();
                     },
                   ),
                 ),

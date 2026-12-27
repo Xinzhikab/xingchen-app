@@ -21,6 +21,8 @@ class _RoomService extends Fake implements AuthService {
   @override
   final recovering = ValueNotifier(false);
   @override
+  final danmaku = ValueNotifier<List<Map<String, dynamic>>>(const []);
+  @override
   final room = ValueNotifier(
     Room.parse({
       'id': 'A',

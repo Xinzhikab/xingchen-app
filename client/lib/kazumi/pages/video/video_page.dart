@@ -102,6 +102,7 @@ extension _KazumiRoomPage on _RoomVideoState {
       items: items,
       live: live,
       select: control ? select : null,
+      service: auth,
       close: close,
     );
     return PopScope(
@@ -205,6 +206,7 @@ extension _KazumiRoomPage on _RoomVideoState {
             fit: StackFit.expand,
             children: [
               surface(c),
+              DanmakuOverlay(service: auth, room: room),
               if (ready)
                 LayoutBuilder(
                   builder: (_, box) => GestureDetector(

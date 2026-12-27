@@ -171,6 +171,9 @@ class AuthService {
   String? sessionToken;
 
   final room = ValueNotifier<Room?>(null);
+
+  /// Recent room danmaku received from the server, capped by the client UI.
+  final danmaku = ValueNotifier<List<Map<String, dynamic>>>(const []);
   final signedIn = ValueNotifier(false);
   bool _envelope = false;
   int? _generation;
@@ -260,6 +263,17 @@ class AuthService {
         room.value = room.value!.apply(event, raw, envelope: _envelope);
       });
     }
+    socket.on('danmaku', (raw) {
+      if (_socket != socket || recovering.value || room.value == null) return;
+      final value = _envelope && raw is Map ? raw['payload'] : raw;
+      if (value is! Map ||
+          value['roomId']?.toString().toUpperCase() != room.value!.id ||
+          value['text'] is! String) {
+        return;
+      }
+      final next = [...danmaku.value, Map<String, dynamic>.from(value)];
+      danmaku.value = next.length > 80 ? next.sublist(next.length - 80) : next;
+    });
 
     return socket;
   }
@@ -599,6 +613,30 @@ class AuthService {
     }
     if (result['success'] != true) throw StateError('请求被拒绝');
     return result;
+  }
+
+  Future<void> sendDanmaku(
+    Room r,
+    String text, {
+    String color = '#ffffff',
+  }) async {
+    final socket = _socket;
+    if (socket == null ||
+        !socket.connected ||
+        recovering.value ||
+        cacheScope(r) == null) {
+      throw StateError('未连接');
+    }
+    final result = await _emitAck(socket, 'danmaku', {
+      'roomId': r.id,
+      'generation': _generation,
+      'selectionVersion': r.selection,
+      'text': text.trim(),
+      'color': color,
+    });
+    if (result['success'] != true) {
+      throw StateError(result['code']?.toString() ?? '弹幕发送失败');
+    }
   }
 
   Future<Map<String, dynamic>> streamFor(Room r) {
