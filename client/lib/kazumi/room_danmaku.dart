@@ -35,7 +35,7 @@ class RoomDanmaku {
         text,
         color: Colors.orange,
         isColorful: true,
-        type: DanmakuItemType.scroll,
+        type: DanmakuItemType.bottom,
         extra: sequence,
       );
     }
