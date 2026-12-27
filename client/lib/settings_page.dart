@@ -306,7 +306,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                             item['text']?.toString() ?? '',
                                           ),
                                         ),
-                                        if (replied) ...[
+                                        if (replied && reply.isNotEmpty) ...[
                                           const Divider(height: 24),
                                           Align(
                                             alignment: Alignment.centerLeft,
@@ -621,41 +621,66 @@ class _SettingsPageState extends State<SettingsPage> {
         ListTile(
           leading: const Icon(Icons.subtitles_outlined),
           title: const Text('弹幕源设置'),
-          subtitle: const Text('播放页中打开弹幕源，支持自动匹配和手动选择'),
-          trailing: const Text('播放页'),
+          subtitle: ListenableBuilder(
+            listenable: Listenable.merge([
+              auth.danmakuBiliBiliSource,
+              auth.danmakuGamerSource,
+              auth.danmakuDanDanSource,
+            ]),
+            builder: (_, __) => Text(
+              [
+                    if (auth.danmakuBiliBiliSource.value) 'BiliBili',
+                    if (auth.danmakuGamerSource.value) 'Gamer',
+                    if (auth.danmakuDanDanSource.value) '弹弹play',
+                  ].join('、').isEmpty
+                  ? '未启用'
+                  : [
+                      if (auth.danmakuBiliBiliSource.value) 'BiliBili',
+                      if (auth.danmakuGamerSource.value) 'Gamer',
+                      if (auth.danmakuDanDanSource.value) '弹弹play',
+                    ].join('、'),
+            ),
+          ),
+          trailing: const Icon(Icons.chevron_right),
           onTap: () => showModalBottomSheet<void>(
             context: context,
             showDragHandle: true,
-            builder: (context) => SafeArea(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
-                    Text(
-                      '弹幕源设置',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    SizedBox(height: 8),
-                    Text('播放页内可手动搜索切换番剧与分集。'),
-                    SizedBox(height: 12),
-                    ListTile(
-                      title: Text('BiliBili'),
-                      trailing: Switch(value: true, onChanged: null),
-                    ),
-                    ListTile(
-                      title: Text('Gamer'),
-                      trailing: Switch(value: true, onChanged: null),
-                    ),
-                    ListTile(
-                      title: Text('弹弹play'),
-                      trailing: Switch(value: true, onChanged: null),
-                    ),
-                  ],
+            builder: (context) => StatefulBuilder(
+              builder: (context, setModalState) => SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('播放页内可手动搜索切换番剧与分集。'),
+                      for (final entry in [
+                        (
+                          'BiliBili',
+                          auth.danmakuBiliBiliSource,
+                          'danmakuBiliBiliSource',
+                        ),
+                        (
+                          'Gamer',
+                          auth.danmakuGamerSource,
+                          'danmakuGamerSource',
+                        ),
+                        (
+                          '弹弹play',
+                          auth.danmakuDanDanSource,
+                          'danmakuDanDanSource',
+                        ),
+                      ])
+                        SwitchListTile(
+                          title: Text(entry.$1),
+                          value: entry.$2.value,
+                          onChanged: (value) async {
+                            entry.$2.value = value;
+                            await _saveBool(entry.$3, value);
+                            setModalState(() {});
+                          },
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),

@@ -161,6 +161,29 @@ class _RoomVideoState extends State<RoomVideo> {
     MediaKit.ensureInitialized();
     Hive.init((await getApplicationSupportDirectory()).path + '/hive');
     await GStorage.init();
+    final auth = AuthService.instance;
+    await Future.wait([
+      GStorage.putSetting(
+        SettingsKeys.danmakuEnabledByDefault,
+        auth.danmakuEnabled.value,
+      ),
+      GStorage.putSetting(
+        SettingsKeys.danmakuFollowSpeed,
+        auth.danmakuFollowSpeed.value,
+      ),
+      GStorage.putSetting(
+        SettingsKeys.danmakuBiliBiliSource,
+        auth.danmakuBiliBiliSource.value,
+      ),
+      GStorage.putSetting(
+        SettingsKeys.danmakuGamerSource,
+        auth.danmakuGamerSource.value,
+      ),
+      GStorage.putSetting(
+        SettingsKeys.danmakuDanDanSource,
+        auth.danmakuDanDanSource.value,
+      ),
+    ]);
     final shaders = ShaderAssetService();
     await shaders.copyShadersToExternalDirectory();
     return shaders;
@@ -260,6 +283,13 @@ class _SessionState extends State<_Session> {
         )
         .toList();
     link = RoomInterface(widget.host.service ?? AuthService.instance, r, items);
+    _lastDanmakuSequence = link.service.danmaku.value.fold<int>(0, (
+      max,
+      event,
+    ) {
+      final sequence = (event['_clientSequence'] as num?)?.toInt() ?? 0;
+      return sequence > max ? sequence : max;
+    });
     args = OnlineVideoPlaybackArgs(
       bangumiItem: BangumiItem.fromJson({
         'id': 0,
@@ -451,7 +481,7 @@ class _SessionState extends State<_Session> {
       )) {
         _lastDanmakuSequence =
             (event['_clientSequence'] as num?)?.toInt() ?? _lastDanmakuSequence;
-        if (!AuthService.instance.danmakuEnabled.value &&
+        if (!link.service.danmakuEnabled.value &&
             event['destination'] != 'chat')
           continue;
         final item = incoming.accept(

@@ -22,8 +22,12 @@ class RoomDanmaku {
       return null;
     final id = event['messageId'] ?? event['danmakuId'] ?? event['id'];
     final sequence = event['_clientSequence'];
+    if (event['_alreadyDisplayed'] == true) return null;
+    final localSequence = event['_localSequence'];
     final key = id != null && id.toString().isNotEmpty
         ? 'server:' + id.toString()
+        : localSequence != null
+        ? 'local:' + localSequence.toString()
         : sequence == null
         ? null
         : 'local:' + sequence.toString();

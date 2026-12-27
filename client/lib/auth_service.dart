@@ -180,6 +180,9 @@ class AuthService {
   int _danmakuSequence = 0;
   final danmakuEnabled = ValueNotifier(true);
   final danmakuFollowSpeed = ValueNotifier(false);
+  final danmakuBiliBiliSource = ValueNotifier(true);
+  final danmakuGamerSource = ValueNotifier(true);
+  final danmakuDanDanSource = ValueNotifier(true);
   final themeMode = ValueNotifier(ThemeMode.system);
 
   Future<void> restoreThemeMode() async {
@@ -192,13 +195,22 @@ class AuthService {
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {
-    themeMode.value = mode;
+    final previous = themeMode.value;
     final value = switch (mode) {
       ThemeMode.light => 'light',
       ThemeMode.dark => 'dark',
       _ => 'system',
     };
-    await (await SharedPreferences.getInstance()).setString('themeMode', value);
+    try {
+      await (await SharedPreferences.getInstance()).setString(
+        'themeMode',
+        value,
+      );
+      themeMode.value = mode;
+    } catch (_) {
+      themeMode.value = previous;
+      rethrow;
+    }
   }
 
   Future<void> restoreDanmakuSettings() async {
@@ -218,6 +230,10 @@ class AuthService {
     );
     danmakuFollowSpeed.value = prefs.getBool('danmakuFollowSpeed') ?? false;
     danmakuEnabled.value = prefs.getBool('danmakuEnabled') ?? true;
+    danmakuBiliBiliSource.value =
+        prefs.getBool('danmakuBiliBiliSource') ?? true;
+    danmakuGamerSource.value = prefs.getBool('danmakuGamerSource') ?? true;
+    danmakuDanDanSource.value = prefs.getBool('danmakuDanDanSource') ?? true;
   }
 
   final danmakuOption = ValueNotifier(
@@ -362,14 +378,17 @@ class AuthService {
             ? danmaku.value.indexWhere(
                 (item) =>
                     item['_localEcho'] == true &&
-                    item['roomId']?.toString() ==
-                        message['roomId']?.toString() &&
+                    item['roomId']?.toString().toUpperCase() ==
+                        message['roomId']?.toString().toUpperCase() &&
                     item['text'] == message['text'] &&
                     item['username'] == message['username'],
               )
             : -1;
         if (localIndex >= 0) {
           message['_mine'] = true;
+          message['_alreadyDisplayed'] = true;
+          message['_localSequence'] =
+              danmaku.value[localIndex]['_clientSequence'];
           final next = [...danmaku.value];
           next[localIndex] = message;
           danmaku.value = next;
@@ -794,8 +813,9 @@ class AuthService {
       final username = this.username ?? '我';
       final exists = danmaku.value.any(
         (item) =>
-            item['roomId']?.toString() == r.id &&
+            item['roomId']?.toString().toUpperCase() == r.id.toUpperCase() &&
             item['destination'] == 'chat' &&
+            item['_localEcho'] == true &&
             item['text'] == text.trim() &&
             item['username'] == username,
       );

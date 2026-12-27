@@ -16,6 +16,7 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
   final _scroll = ScrollController();
   final _pending = <Map<String, dynamic>>[];
   int _sendingCount = 0;
+  int _nextPendingId = 0;
   bool get _sending => _sendingCount > 0;
 
   @override
@@ -34,7 +35,7 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
       'text': text,
       'username': widget.auth.username ?? '我',
       '_pending': true,
-      '_localPendingId': '${DateTime.now().microsecondsSinceEpoch}',
+      '_localPendingId': ++_nextPendingId,
     };
     setState(() {
       _sendingCount++;
@@ -83,7 +84,7 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
               (message) =>
                   message['text'] == pending['text'] &&
                   message['username'] == pending['username'] &&
-                  pending['_localPendingId'] == message['_localPendingId'],
+                  message['_localPendingId'] == pending['_localPendingId'],
             ),
           ),
         ];
@@ -231,7 +232,7 @@ class _ChatBubble extends StatelessWidget {
               radius: 14,
               backgroundColor: colors.secondaryContainer,
               child: Text(
-                sender.characters.first,
+                sender.isEmpty ? '房' : sender.characters.first,
                 style: TextStyle(
                   fontSize: 12,
                   color: colors.onSecondaryContainer,
