@@ -347,6 +347,7 @@ class AuthService {
               )
             : -1;
         if (localIndex >= 0) {
+          message['_mine'] = true;
           final next = [...danmaku.value];
           next[localIndex] = message;
           danmaku.value = next;
@@ -755,6 +756,7 @@ class AuthService {
             'username': username,
             'destination': 'chat',
             '_localEcho': true,
+            '_mine': true,
             '_clientSequence': ++_danmakuSequence,
           },
         ];

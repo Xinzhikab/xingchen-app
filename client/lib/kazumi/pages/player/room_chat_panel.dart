@@ -124,7 +124,10 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
                                     message['sender'] ??
                                     '房间成员')
                                 .toString();
-                        final mine = widget.auth.username == sender;
+                        final mine =
+                            message['_mine'] == true ||
+                            widget.auth.username == sender ||
+                            widget.auth.username == message['from'];
                         return _ChatBubble(
                           key: ValueKey(
                             message['messageId'] ??
