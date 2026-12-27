@@ -6,6 +6,8 @@ import 'package:flutter/services.dart' show MethodChannel;
 
 import 'room.dart';
 
+import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
@@ -176,6 +178,16 @@ class AuthService {
   final danmaku = ValueNotifier<List<Map<String, dynamic>>>(const []);
   int _danmakuSequence = 0;
   final danmakuEnabled = ValueNotifier(true);
+  final danmakuOption = ValueNotifier(
+    const canvas.DanmakuOption(
+      area: 0.55,
+      opacity: 1,
+      fontSize: 18,
+      duration: 8,
+      lineHeight: 1.2,
+      strokeWidth: 2,
+    ),
+  );
   final signedIn = ValueNotifier(false);
   bool _envelope = false;
   int? _generation;
@@ -638,6 +650,7 @@ class AuthService {
     Room r,
     String text, {
     String color = '#ffffff',
+    String destination = 'chat',
   }) async {
     final socket = _socket;
     if (socket == null ||
@@ -654,6 +667,9 @@ class AuthService {
       'selectionVersion': r.selection,
       'text': text.trim(),
       'color': color,
+      // The current room protocol renders both destinations through danmaku.
+      // Keep the Kazumi destination explicit for a future server-side split.
+      'destination': destination,
     });
     if (result['success'] != true) {
       throw StateError(result['code']?.toString() ?? '弹幕发送失败');

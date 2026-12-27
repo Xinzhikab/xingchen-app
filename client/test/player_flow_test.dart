@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/playback.dart';
@@ -24,6 +25,17 @@ class _RoomService extends Fake implements AuthService {
   final danmaku = ValueNotifier<List<Map<String, dynamic>>>(const []);
   @override
   final danmakuEnabled = ValueNotifier(true);
+  @override
+  final danmakuOption = ValueNotifier(
+    const canvas.DanmakuOption(
+      area: 0.55,
+      opacity: 1,
+      fontSize: 18,
+      duration: 8,
+      lineHeight: 1.2,
+      strokeWidth: 2,
+    ),
+  );
   @override
   final room = ValueNotifier(
     Room.parse({

@@ -214,9 +214,15 @@ extension _KazumiRoomPage on _RoomVideoState {
               surface(c),
               ValueListenableBuilder<bool>(
                 valueListenable: auth.danmakuEnabled,
-                builder: (_, enabled, __) => enabled
-                    ? DanmakuOverlay(service: auth, room: room, enabled: true)
-                    : DanmakuOverlay(service: auth, room: room, enabled: false),
+                builder: (_, enabled, __) => ValueListenableBuilder(
+                  valueListenable: auth.danmakuOption,
+                  builder: (_, option, __) => DanmakuOverlay(
+                    service: auth,
+                    room: room,
+                    enabled: enabled,
+                    option: option,
+                  ),
+                ),
               ),
               if (ready)
                 LayoutBuilder(
@@ -398,8 +404,32 @@ extension _KazumiRoomPage on _RoomVideoState {
       );
       final message = text?.trim() ?? '';
       if (message.isEmpty || !mounted) return;
+      final destination = await showModalBottomSheet<String>(
+        context: context,
+        builder: (context) => SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const ListTile(title: Text('发送到')),
+              ListTile(
+                leading: const Icon(Icons.groups_rounded),
+                title: const Text('一起看聊天室'),
+                subtitle: const Text('与同房间的朋友聊天'),
+                onTap: () => Navigator.pop(context, 'chat'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.subtitles_outlined),
+                title: const Text('视频弹幕'),
+                subtitle: const Text('显示在视频画面上'),
+                onTap: () => Navigator.pop(context, 'video'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (destination == null || !mounted) return;
       try {
-        await auth.sendDanmaku(room, message);
+        await auth.sendDanmaku(room, message, destination: destination);
       } catch (_) {
         if (mounted) {
           ScaffoldMessenger.of(context)
@@ -418,31 +448,106 @@ extension _KazumiRoomPage on _RoomVideoState {
       builder: (context) => SafeArea(
         child: ValueListenableBuilder<bool>(
           valueListenable: auth.danmakuEnabled,
-          builder: (context, enabled, _) => Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const ListTile(
-                leading: Icon(Icons.tune_rounded),
-                title: Text('弹幕设置'),
-                subtitle: Text('调整全屏播放器中的弹幕显示'),
-              ),
-              SwitchListTile(
-                title: const Text('显示弹幕'),
-                value: enabled,
-                onChanged: (value) => auth.danmakuEnabled.value = value,
-              ),
-              const ListTile(
-                title: Text('弹幕速度'),
-                subtitle: Text('当前为标准速度'),
-                trailing: Icon(Icons.speed_rounded),
-              ),
-              const SizedBox(height: 8),
-            ],
+          builder: (context, enabled, _) => ValueListenableBuilder(
+            valueListenable: auth.danmakuOption,
+            builder: (context, option, _) => ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+              children: [
+                const ListTile(
+                  leading: Icon(Icons.tune_rounded),
+                  title: Text('弹幕设置'),
+                ),
+                SwitchListTile(
+                  title: const Text('显示弹幕'),
+                  value: enabled,
+                  onChanged: (value) => auth.danmakuEnabled.value = value,
+                ),
+                _danmakuSlider(
+                  '字体大小',
+                  option.fontSize,
+                  10,
+                  48,
+                  (v) =>
+                      auth.danmakuOption.value = option.copyWith(fontSize: v),
+                ),
+                _danmakuSlider(
+                  '不透明度',
+                  option.opacity,
+                  .1,
+                  1,
+                  (v) => auth.danmakuOption.value = option.copyWith(opacity: v),
+                ),
+                _danmakuSlider(
+                  '显示区域',
+                  option.area,
+                  0,
+                  1,
+                  (v) => auth.danmakuOption.value = option.copyWith(area: v),
+                ),
+                _danmakuSlider(
+                  '行间距',
+                  option.lineHeight,
+                  .8,
+                  2,
+                  (v) =>
+                      auth.danmakuOption.value = option.copyWith(lineHeight: v),
+                ),
+                _danmakuSlider(
+                  '停留时间',
+                  option.duration,
+                  2,
+                  16,
+                  (v) =>
+                      auth.danmakuOption.value = option.copyWith(duration: v),
+                ),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    FilterChip(
+                      label: const Text('滚动'),
+                      selected: !option.hideScroll,
+                      onSelected: (v) => auth.danmakuOption.value = option
+                          .copyWith(hideScroll: !v),
+                    ),
+                    FilterChip(
+                      label: const Text('顶部'),
+                      selected: !option.hideTop,
+                      onSelected: (v) => auth.danmakuOption.value = option
+                          .copyWith(hideTop: !v),
+                    ),
+                    FilterChip(
+                      label: const Text('底部'),
+                      selected: !option.hideBottom,
+                      onSelected: (v) => auth.danmakuOption.value = option
+                          .copyWith(hideBottom: !v),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+
+  Widget _danmakuSlider(
+    String label,
+    double value,
+    double min,
+    double max,
+    ValueChanged<double> onChanged,
+  ) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [Text(label), Text(value.toStringAsFixed(1))],
+      ),
+      Slider(value: value, min: min, max: max, onChanged: onChanged),
+    ],
+  );
 
   Widget topBar(bool compact) => Row(
     children: [

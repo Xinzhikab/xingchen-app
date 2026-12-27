@@ -149,10 +149,12 @@ class DanmakuOverlay extends StatefulWidget {
     required this.service,
     required this.room,
     required this.enabled,
+    required this.option,
   });
   final AuthService service;
   final Room room;
   final bool enabled;
+  final canvas.DanmakuOption option;
   @override
   State<DanmakuOverlay> createState() => _DanmakuOverlayState();
 }
@@ -165,7 +167,11 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
   void initState() {
     super.initState();
     widget.service.danmaku.addListener(_receive);
+    widget.service.danmakuOption.addListener(_optionChanged);
   }
+
+  void _optionChanged() =>
+      controller?.updateOption(widget.service.danmakuOption.value);
 
   @override
   void didUpdateWidget(covariant DanmakuOverlay oldWidget) {
@@ -227,6 +233,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
   @override
   void dispose() {
     widget.service.danmaku.removeListener(_receive);
+    widget.service.danmakuOption.removeListener(_optionChanged);
     super.dispose();
   }
 
@@ -240,16 +247,7 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
           if (mounted) _receive();
         });
       },
-      option: const canvas.DanmakuOption(
-        area: 0.55,
-        // Keep the canvas layer opaque. Semi-transparent Flutter layers over
-        // Android's MPV surface can wash out the video during source changes.
-        opacity: 1,
-        fontSize: 18,
-        duration: 8,
-        lineHeight: 1.2,
-        strokeWidth: 2,
-      ),
+      option: widget.option,
     ),
   );
 }
