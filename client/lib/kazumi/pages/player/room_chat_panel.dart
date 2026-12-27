@@ -14,6 +14,7 @@ class RoomChatPanel extends StatefulWidget {
 class _RoomChatPanelState extends State<RoomChatPanel> {
   final _input = TextEditingController();
   final _scroll = ScrollController();
+  final _pending = <Map<String, dynamic>>[];
   bool _sending = false;
 
   @override
@@ -26,10 +27,30 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
   Future<void> _send() async {
     final text = _input.text.trim();
     if (text.isEmpty || _sending) return;
-    setState(() => _sending = true);
+    _input.clear();
+    final local = <String, dynamic>{
+      'roomId': widget.room.id,
+      'text': text,
+      'username': widget.auth.username ?? '我',
+      '_pending': true,
+    };
+    setState(() {
+      _sending = true;
+      _pending.add(local);
+    });
     try {
       await widget.auth.sendDanmaku(widget.room, text, destination: 'chat');
-      if (mounted) _input.clear();
+      if (mounted) setState(() => _pending.remove(local));
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _pending.remove(local);
+          _input.text = text;
+          _input.selection = TextSelection.collapsed(offset: text.length);
+        });
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('发送失败，草稿已保留')));
+      }
     } finally {
       if (mounted) setState(() => _sending = false);
     }
@@ -41,9 +62,19 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
     return ValueListenableBuilder<List<Map<String, dynamic>>>(
       valueListenable: widget.auth.danmaku,
       builder: (context, messages, _) {
-        final visible = messages
+        final received = messages
             .where((m) => m['roomId']?.toString() == widget.room.id)
             .toList(growable: false);
+        final visible = [
+          ...received,
+          ..._pending.where(
+            (pending) => !received.any(
+              (message) =>
+                  message['text'] == pending['text'] &&
+                  message['username'] == pending['username'],
+            ),
+          ),
+        ];
         return Column(
           children: [
             Expanded(
