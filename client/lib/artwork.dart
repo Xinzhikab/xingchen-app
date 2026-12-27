@@ -387,8 +387,8 @@ class _ImageViewState extends State<_ImageView> {
     final width = request.source.startsWith('cast')
         ? 162
         : request.source == 'poster' || request.source.contains('/w342/')
-        ? 342
-        : 780;
+        ? 240
+        : 640;
     return Image.memory(
       data.bytes,
       fit: BoxFit.cover,

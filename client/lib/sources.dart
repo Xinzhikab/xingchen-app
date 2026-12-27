@@ -1402,40 +1402,46 @@ class _SourceTabState extends State<SourceTab> {
         itemCount: films.length,
         itemBuilder: (context, index) {
           final f = films[index];
-          return SizedBox(
-            width: w,
-            child: InkWell(
-              onTap: () => openEntry(f),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    height: w * 1.38,
-                    child: art(
-                      f,
-                      Stack(
-                        children: [
-                          if (f.files.length != 1 || !awaitingDetails(f))
-                            Positioned(right: 6, top: 6, child: pill(f.badge)),
-                          if (demo) _posterTitle(f),
-                        ],
+          return RepaintBoundary(
+            child: SizedBox(
+              width: w,
+              child: InkWell(
+                onTap: () => openEntry(f),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      height: w * 1.38,
+                      child: art(
+                        f,
+                        Stack(
+                          children: [
+                            if (f.files.length != 1 || !awaitingDetails(f))
+                              Positioned(
+                                right: 6,
+                                top: 6,
+                                child: pill(f.badge),
+                              ),
+                            if (demo) _posterTitle(f),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    f.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  Text(
-                    caption(f),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: muted, fontSize: 12),
-                  ),
-                ],
+                    const SizedBox(height: 6),
+                    Text(
+                      f.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      caption(f),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: muted, fontSize: 12),
+                    ),
+                  ],
+                ),
               ),
             ),
           );
