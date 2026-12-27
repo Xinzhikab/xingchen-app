@@ -78,7 +78,9 @@ class _SettingsPageState extends State<SettingsPage> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('设置')),
     body: ListView(
+      padding: const EdgeInsets.only(bottom: 24),
       children: [
+        _sectionTitle('播放设置'),
         SwitchListTile(
           title: const Text('自动续播'),
           subtitle: const Text('重新选片时从上次观看位置开始'),
@@ -97,6 +99,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   }
                 },
         ),
+        _sectionTitle('连接与缓存'),
         ListenableBuilder(
           listenable: Listenable.merge([log, auth.recovering]),
           builder: (_, _) => ListTile(
@@ -117,11 +120,25 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         ListTile(
+          leading: const Icon(Icons.sync_rounded),
+          title: const Text('后台保持连接'),
+          subtitle: const Text('登录后使用 Android 前台服务自动恢复房间连接'),
+          trailing: Icon(
+            auth.signedIn.value
+                ? Icons.check_circle_rounded
+                : Icons.info_outline,
+            color: auth.signedIn.value
+                ? Theme.of(context).colorScheme.primary
+                : Theme.of(context).colorScheme.outline,
+          ),
+        ),
+        ListTile(
           title: const Text('清除片源缓存'),
           subtitle: Text(widget.room == null ? '加入房间后可清理' : '仅清理当前房间的网盘列表'),
           onTap: widget.room == null ? null : clear,
         ),
         ListTile(title: const Text('应用版本'), subtitle: Text(version)),
+        _sectionTitle('资料设置'),
         SwitchListTile(
           title: const Text('自动补充影视资料'),
           subtitle: const Text('按需用作品片名向豆瓣查询，结果仅保存在本机'),
@@ -152,6 +169,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 },
         ),
       ],
+    ),
+  );
+
+  Widget _sectionTitle(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+    child: Text(
+      title,
+      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+        color: Theme.of(context).colorScheme.primary,
+        fontWeight: FontWeight.w700,
+      ),
     ),
   );
 }
