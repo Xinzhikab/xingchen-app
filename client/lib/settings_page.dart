@@ -22,6 +22,27 @@ class PlaybackPreferences {
       (await SharedPreferences.getInstance()).setBool(key, enabled);
 }
 
+bool isFeedbackReplied(Map<String, dynamic> item) {
+  final reply = item['reply']?.toString().trim() ?? '';
+  final status = item['status']?.toString().trim().toLowerCase();
+  return reply.isNotEmpty ||
+      const {'replied', 'resolved', 'closed'}.contains(status);
+}
+
+int? parseFeedbackMillis(Object? value) {
+  if (value is num) return value.toInt();
+  final parsed = int.tryParse('$value');
+  return parsed ?? DateTime.tryParse('$value')?.millisecondsSinceEpoch;
+}
+
+String formatFeedbackTime(Object? value) {
+  final millis = parseFeedbackMillis(value);
+  if (millis == null) return '';
+  final date = DateTime.fromMillisecondsSinceEpoch(millis).toLocal();
+  String two(int number) => number.toString().padLeft(2, '0');
+  return '${date.year}-${two(date.month)}-${two(date.day)} ${two(date.hour)}:${two(date.minute)}';
+}
+
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.scope, required this.room});
   final String? scope;
@@ -68,17 +89,11 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   bool _feedbackReplied(Map<String, dynamic> item) {
-    final reply = item['reply']?.toString().trim() ?? '';
-    final status = item['status']?.toString().trim().toLowerCase();
-    return reply.isNotEmpty ||
-        const {'replied', 'resolved', 'closed'}.contains(status);
+    return isFeedbackReplied(item);
   }
 
   int _feedbackMillis(Object? value) {
-    if (value is num) return value.toInt();
-    final parsed = int.tryParse('$value');
-    if (parsed != null) return parsed;
-    return DateTime.tryParse('$value')?.millisecondsSinceEpoch ?? 0;
+    return parseFeedbackMillis(value) ?? 0;
   }
 
   List<Map<String, dynamic>> _sortFeedback(List<Map<String, dynamic>> items) {
@@ -127,17 +142,12 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   String _feedbackTime(Object? value) {
-    final millis = _feedbackMillis(value);
-    if (millis == 0) return '';
-    final date = DateTime.fromMillisecondsSinceEpoch(millis).toLocal();
-    String two(int number) => number.toString().padLeft(2, '0');
-    return '${date.year}-${two(date.month)}-${two(date.day)} '
-        '${two(date.hour)}:${two(date.minute)}';
+    return formatFeedbackTime(value);
   }
 
   Future<void> _openFeedbackList() async {
     try {
-      final items = _sortFeedback(await auth.listFeedback());
+      var items = _sortFeedback(await auth.listFeedback());
       if (!mounted) return;
       await showModalBottomSheet<void>(
         context: context,
@@ -188,6 +198,21 @@ class _SettingsPageState extends State<SettingsPage> {
                                   ),
                                 ],
                               ),
+                            ),
+                            IconButton(
+                              tooltip: '刷新',
+                              onPressed: () async {
+                                try {
+                                  final refreshed = _sortFeedback(
+                                    await auth.listFeedback(),
+                                  );
+                                  if (context.mounted)
+                                    setSheetState(() => items = refreshed);
+                                } catch (_) {
+                                  if (context.mounted) notice('刷新失败，已保留现有反馈');
+                                }
+                              },
+                              icon: const Icon(Icons.refresh),
                             ),
                             IconButton(
                               tooltip: '关闭',

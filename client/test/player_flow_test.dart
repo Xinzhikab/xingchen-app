@@ -73,6 +73,7 @@ class _RoomService extends Fake implements AuthService {
     String text, {
     String color = '#ffffff',
     String destination = 'chat',
+    Object? localPendingId,
   }) async {
     if (rejectDanmaku) throw StateError('未连接');
     sent.add((text, destination));
