@@ -72,7 +72,23 @@ class DrivePlayer extends VideoPlayerController {
     // media_kit defaults MPV network-timeout to 5 seconds. Cloud-drive
     // segments can legitimately pause longer while the demuxer refills.
     final native = player.platform as NativePlayer;
-    await native.setProperty('network-timeout', '30');
+    Future<void> option(String name, String value) async {
+      try {
+        await native.setProperty(name, value);
+      } catch (_) {
+        // Older bundled libmpv builds may not expose newer cache options.
+      }
+    }
+
+    await Future.wait([
+      option('network-timeout', '30'),
+      // Do not let a slow Range response turn into repeated decoder stalls.
+      // MPV pauses to refill instead of repeatedly starting with a tiny cache.
+      option('cache-pause', 'yes'),
+      option('cache-pause-initial', 'yes'),
+      option('cache-pause-wait', '2'),
+      option('demuxer-readahead-secs', '30'),
+    ]);
     await player.open(Media(dataSource, start: startPosition), play: false);
     await ready.future;
     if (failed) throw StateError('Source error');
