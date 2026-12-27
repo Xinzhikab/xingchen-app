@@ -79,7 +79,7 @@ class VideoSidePanelState extends State<VideoSidePanel>
       builder: (context, child) {
         if (_animation.isDismissed) return const SizedBox.shrink();
         return Stack(
-          alignment: Alignment.centerLeft,
+          alignment: Alignment.centerRight,
           children: [
             FadeTransition(
               opacity: _opacity,
@@ -115,8 +115,8 @@ class VideoSidePanelState extends State<VideoSidePanel>
         child: Material(
           color: Theme.of(context).colorScheme.surface,
           borderRadius: const BorderRadiusDirectional.only(
-            topEnd: Radius.circular(28),
-            bottomEnd: Radius.circular(28),
+            topStart: Radius.circular(28),
+            bottomStart: Radius.circular(28),
           ),
           clipBehavior: Clip.antiAlias,
           // Consume the hidden status-bar inset for the entire overlay.

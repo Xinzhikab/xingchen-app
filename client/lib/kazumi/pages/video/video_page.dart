@@ -596,7 +596,6 @@ class _VideoPageState extends State<VideoPage>
             child: TabBarView(
               controller: tabController,
               children: [
-                episodePanel,
                 widget.room == null
                     ? EpisodeCommentsSheet(
                         episode: episodeNum,
@@ -607,6 +606,7 @@ class _VideoPageState extends State<VideoPage>
                         room: widget.room!,
                         auth: AuthService.instance,
                       ),
+                episodePanel,
               ],
             ),
           ),

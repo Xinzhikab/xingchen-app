@@ -819,7 +819,9 @@ class _PlaybackSheetState extends State<PlaybackSheet> {
           ),
         ),
         title: Text(
-          file == null ? '第 ${key.number} 集暂无片源' : LibraryEntry.fileName(file),
+          file == null
+              ? '${_seasonTitle(key.season)} · 第 ${key.number} 集暂无片源'
+              : '${_seasonTitle(key.season)} · 第 ${key.number} 集',
           maxLines: 2,
           overflow: TextOverflow.ellipsis,
         ),
@@ -829,6 +831,7 @@ class _PlaybackSheetState extends State<PlaybackSheet> {
                 [
                   if (file['provider'] != null) sourceLabel(file),
                   if (tags(file).isNotEmpty) tags(file),
+                  LibraryEntry.fileName(file),
                   '${versions.length} 个版本',
                 ].join(' · '),
                 maxLines: 1,
