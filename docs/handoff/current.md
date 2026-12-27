@@ -4,7 +4,7 @@
 - 已接入全屏弹幕输入、发送目标选择、显示开关、字体大小、不透明度、显示区域、行间距、停留时间和滚动/顶部/底部类型。弹幕画布监听动态 `DanmakuOption`，切房和销毁时释放监听器。
 - 发送目标已写入 `destination` 字段，但当前服务端仍统一使用房间 `danmaku` 事件，因此“聊天室/视频弹幕”是协议适配，不是 Kazumi 远程弹幕源的完整移植。时间校准、屏蔽规则、中日文转换、弹幕源搜索暂未支持，界面不伪装这些入口。
 - 验证：`flutter analyze --no-pub` 无错误，仅有既有 lint 提示。专项播放与弹幕相关测试 15 项通过，全量测试 113 项通过、3 项跳过。
-- 下一步是构建 rc.15 APK、Manifest 检查、GitHub Release 上传和回下载 cmp/SHA-256 校验。移植工作流按用户要求不设置实体机验收和 Release 签名为门禁。
+- rc.15 已构建并上传。`top.syncwe.xingchen`、versionCode 70、INTERNET、arm64-v8a/armeabi-v7a/x86_64 已核对。APK SHA-256 为 `0ace845b5ed807fa1202636e56a1636cf5509e6282860bd9bc9895e0cfedb07d`，GitHub 回下载已 `cmp` 一致。下载地址：https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.15。移植工作流按用户要求不设置实体机验收和 Release 签名为门禁。
 
 # Kazumi 详情运行接入（rc.2 待真机验收）
 

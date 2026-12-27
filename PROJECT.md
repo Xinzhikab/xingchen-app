@@ -33,10 +33,10 @@
 ## 当前版本
 - 应用名称：星辰
 - Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.46+54`（已发布）
+- 版本：`1.0.47+70`（rc.15 已预发布）
 - 软件门禁已完成。签名材料、实体设备、网络登录和房间联播属于外部验收
 - 当前开发分支：`feature/source-picker`
-- 最新 GitHub Release：[星辰客户端 v1.0.45](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.45)
+- 最新 GitHub Release：[星辰客户端 v1.0.47-rc.15](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.15)
 
 ## 已验证成果
 - 登录、注册、找回密码使用真实 Socket.IO 接口
