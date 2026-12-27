@@ -170,9 +170,16 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     super.didUpdateWidget(old);
     if (old.room.selection != room.selection ||
         old.room.playback['fileId'] != room.playback['fileId']) {
+      // Invalidate an in-flight seek before changing source. A late MPV
+      // callback must not apply the previous room's position.
+      change++;
       save(old.room);
       load();
     } else if (old.room.playback != room.playback) {
+      if (old.room.playback['revision'] != room.playback['revision'] ||
+          old.room.isPlaying != room.isPlaying) {
+        change++;
+      }
       if (old.room.playback['revision'] != room.playback['revision'] ||
           soloPosition() == null) {
         retryPosition = null;
@@ -673,6 +680,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
         v == null ||
         !v.isInitialized ||
         behindTarget(v.position) ||
+        v.isBuffering ||
         f['isLive'] == true) {
       return;
     }
@@ -705,6 +713,7 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     }
     if (mounted &&
         control &&
+        !v.isBuffering &&
         v.duration.inMilliseconds > 0 &&
         r.playback['duration'] == null) {
       try {
