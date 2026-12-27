@@ -215,8 +215,8 @@ extension _KazumiRoomPage on _RoomVideoState {
               ValueListenableBuilder<bool>(
                 valueListenable: auth.danmakuEnabled,
                 builder: (_, enabled, __) => enabled
-                    ? DanmakuOverlay(service: auth, room: room)
-                    : const SizedBox.shrink(),
+                    ? DanmakuOverlay(service: auth, room: room, enabled: true)
+                    : DanmakuOverlay(service: auth, room: room, enabled: false),
               ),
               if (ready)
                 LayoutBuilder(

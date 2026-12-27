@@ -174,6 +174,7 @@ class AuthService {
 
   /// Recent room danmaku received from the server, capped by the client UI.
   final danmaku = ValueNotifier<List<Map<String, dynamic>>>(const []);
+  int _danmakuSequence = 0;
   final danmakuEnabled = ValueNotifier(true);
   final signedIn = ValueNotifier(false);
   bool _envelope = false;
@@ -265,14 +266,26 @@ class AuthService {
       });
     }
     socket.on('danmaku', (raw) {
-      if (_socket != socket || recovering.value || room.value == null) return;
+      if (_socket != socket ||
+          recovering.value ||
+          _changing ||
+          room.value == null)
+        return;
+      if (_envelope &&
+          (raw is! Map ||
+              raw['generation'] != _generation ||
+              raw['roomId']?.toString().toUpperCase() != _serverRoom)) {
+        return;
+      }
       final value = _envelope && raw is Map ? raw['payload'] : raw;
       if (value is! Map ||
           value['roomId']?.toString().toUpperCase() != room.value!.id ||
           value['text'] is! String) {
         return;
       }
-      final next = [...danmaku.value, Map<String, dynamic>.from(value)];
+      final message = Map<String, dynamic>.from(value)
+        ..['_clientSequence'] = ++_danmakuSequence;
+      final next = [...danmaku.value, message];
       danmaku.value = next.length > 80 ? next.sublist(next.length - 80) : next;
     });
 
@@ -397,6 +410,7 @@ class AuthService {
     _ownershipConfirmed = false;
     _envelope = false;
     _changing = false;
+    danmaku.value = const [];
     return cleared;
   }
 
@@ -413,6 +427,10 @@ class AuthService {
     if (response['roomId'] != null) state['roomId'] = response['roomId'];
     final next = Room.parse(state);
     if (requireRoom && next == null) return false;
+    if (next?.id != room.value?.id ||
+        next?.data['generation'] != room.value?.data['generation']) {
+      danmaku.value = const [];
+    }
     _serverRoom = next?.id;
     // A login without a room can still return the owner's last room.
     final user = _map(response['user']);
@@ -625,6 +643,8 @@ class AuthService {
     if (socket == null ||
         !socket.connected ||
         recovering.value ||
+        _changing ||
+        _generation == null ||
         cacheScope(r) == null) {
       throw StateError('未连接');
     }

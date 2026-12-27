@@ -81,9 +81,9 @@ class _ChatState extends State<_Chat> {
   Future<void> send() async {
     final text = controller.text.trim();
     if (text.isEmpty) return;
-    controller.clear();
     try {
       await widget.service.sendDanmaku(widget.room, text);
+      if (mounted) controller.clear();
     } catch (_) {
       if (mounted)
         ScaffoldMessenger.of(context)
@@ -97,19 +97,27 @@ class _ChatState extends State<_Chat> {
       Expanded(
         child: ValueListenableBuilder<List<Map<String, dynamic>>>(
           valueListenable: widget.service.danmaku,
-          builder: (_, messages, __) => ListView.builder(
-            reverse: true,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            itemCount: messages.length,
-            itemBuilder: (_, i) {
-              final m = messages[messages.length - 1 - i];
-              return ListTile(
-                dense: true,
-                title: Text(m['text'].toString()),
-                subtitle: Text(m['from']?.toString() ?? '成员'),
-              );
-            },
-          ),
+          builder: (_, messages, __) {
+            final roomMessages = messages
+                .where(
+                  (m) =>
+                      m['roomId']?.toString().toUpperCase() == widget.room.id,
+                )
+                .toList(growable: false);
+            return ListView.builder(
+              reverse: true,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              itemCount: roomMessages.length,
+              itemBuilder: (_, i) {
+                final m = roomMessages[roomMessages.length - 1 - i];
+                return ListTile(
+                  dense: true,
+                  title: Text(m['text'].toString()),
+                  subtitle: Text(m['from']?.toString() ?? '成员'),
+                );
+              },
+            );
+          },
         ),
       ),
       SafeArea(
@@ -136,16 +144,22 @@ class _ChatState extends State<_Chat> {
 }
 
 class DanmakuOverlay extends StatefulWidget {
-  const DanmakuOverlay({super.key, required this.service, required this.room});
+  const DanmakuOverlay({
+    super.key,
+    required this.service,
+    required this.room,
+    required this.enabled,
+  });
   final AuthService service;
   final Room room;
+  final bool enabled;
   @override
   State<DanmakuOverlay> createState() => _DanmakuOverlayState();
 }
 
 class _DanmakuOverlayState extends State<DanmakuOverlay> {
   canvas.DanmakuController? controller;
-  int consumed = 0;
+  int lastSequence = 0;
 
   @override
   void initState() {
@@ -153,12 +167,44 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
     widget.service.danmaku.addListener(_receive);
   }
 
+  @override
+  void didUpdateWidget(covariant DanmakuOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.room.id != widget.room.id) {
+      controller?.clear();
+      lastSequence = _latestSequence();
+    }
+    if (oldWidget.enabled != widget.enabled) {
+      if (widget.enabled) {
+        controller?.resume();
+        lastSequence = _latestSequence();
+      } else {
+        controller?.pause();
+        controller?.clear();
+      }
+    }
+  }
+
+  int _latestSequence() => widget.service.danmaku.value.fold<int>(
+    0,
+    (max, m) => (m['_clientSequence'] as int? ?? max) > max
+        ? (m['_clientSequence'] as int)
+        : max,
+  );
+
   void _receive() {
     final current = controller;
-    if (current == null) return;
+    if (current == null ||
+        !widget.enabled ||
+        current.viewWidth <= 0 ||
+        current.viewHeight <= 0)
+      return;
     final messages = widget.service.danmaku.value;
-    for (final message in messages.skip(consumed)) {
+    for (final message in messages) {
+      final sequence = message['_clientSequence'] as int? ?? 0;
+      if (sequence <= lastSequence) continue;
       if (message['roomId']?.toString().toUpperCase() != widget.room.id) {
+        lastSequence = sequence > lastSequence ? sequence : lastSequence;
         continue;
       }
       current.addDanmaku(
@@ -168,8 +214,8 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
           type: canvas.DanmakuItemType.scroll,
         ),
       );
+      lastSequence = sequence > lastSequence ? sequence : lastSequence;
     }
-    consumed = messages.length;
   }
 
   Color _color(Object? value) {
@@ -189,7 +235,10 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
     child: canvas.DanmakuScreen(
       createdController: (value) {
         controller = value;
-        _receive();
+        lastSequence = _latestSequence();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _receive();
+        });
       },
       option: const canvas.DanmakuOption(
         area: 0.55,
