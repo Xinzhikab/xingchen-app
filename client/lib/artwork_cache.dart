@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth_service.dart';
 import 'room.dart';
@@ -41,6 +42,18 @@ class ArtworkCache {
     this.remove = _remove,
   });
   static final shared = ArtworkCache();
+  static Future<void> prepare() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('artwork_url_aliases');
+    if (raw == null) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        shared._urls.addAll(decoded.map((k, v) => MapEntry('$k', '$v')));
+      }
+    } catch (_) {}
+  }
+
   static final _disk = CacheManager(
     Config(
       'xingchen_artwork',
@@ -67,7 +80,13 @@ class ArtworkCache {
     _urls.remove(key);
     _urls[key] = url;
     if (_urls.length > maxEntries) _urls.remove(_urls.keys.first);
+    unawaited(_persistUrls());
     return url;
+  }
+
+  Future<void> _persistUrls() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('artwork_url_aliases', jsonEncode(_urls));
   }
 
   // A short retry window avoids repeatedly fetching a missing backdrop

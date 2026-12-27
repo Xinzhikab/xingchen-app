@@ -23,6 +23,7 @@ import 'room_dialog.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await DriveCache.prepare();
+  await ArtworkCache.prepare();
   await LocalMetadata.loadPreference();
   await AuthService.instance.restoreDanmakuSettings();
   runApp(const SwApp());
