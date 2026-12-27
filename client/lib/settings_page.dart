@@ -82,6 +82,124 @@ class _SettingsPageState extends State<SettingsPage> {
     await (await SharedPreferences.getInstance()).setBool(key, value);
   }
 
+  String _feedbackTitle(Map<String, dynamic> item) {
+    final text = item['text']?.toString() ?? '';
+    final line = text
+        .split('\n')
+        .firstWhere((line) => line.startsWith('标题：'), orElse: () => '问题反馈');
+    return line.replaceFirst('标题：', '').trim().isEmpty
+        ? '问题反馈'
+        : line.replaceFirst('标题：', '').trim();
+  }
+
+  String _feedbackTime(Object? value) {
+    final millis = value is num ? value.toInt() : int.tryParse('$value');
+    if (millis == null) return '';
+    final date = DateTime.fromMillisecondsSinceEpoch(millis).toLocal();
+    String two(int number) => number.toString().padLeft(2, '0');
+    return '${date.year}-${two(date.month)}-${two(date.day)} '
+        '${two(date.hour)}:${two(date.minute)}';
+  }
+
+  Future<void> _openFeedbackList() async {
+    try {
+      final items = await auth.listFeedback();
+      if (!mounted) return;
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (sheetContext) => SafeArea(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(sheetContext).height * .78,
+            child: Column(
+              children: [
+                ListTile(
+                  title: const Text('我的反馈'),
+                  subtitle: Text('共 ${items.length} 条记录'),
+                  trailing: IconButton(
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.pop(sheetContext),
+                    icon: const Icon(Icons.close),
+                  ),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: items.isEmpty
+                      ? const Center(child: Text('还没有提交过问题'))
+                      : ListView.separated(
+                          padding: const EdgeInsets.all(16),
+                          itemCount: items.length,
+                          separatorBuilder: (_, _) =>
+                              const SizedBox(height: 10),
+                          itemBuilder: (_, index) {
+                            final item = items[index];
+                            final replied = item['reply']?.toString().trim();
+                            final status = replied == null || replied.isEmpty
+                                ? '待处理'
+                                : '已回复';
+                            return Card(
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            _feedbackTitle(item),
+                                            style: Theme.of(sheetContext)
+                                                .textTheme
+                                                .titleMedium
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                          ),
+                                        ),
+                                        Chip(label: Text(status)),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      '编号：${item['id'] ?? '未知'} · ${_feedbackTime(item['at'])}',
+                                      style: Theme.of(sheetContext)
+                                          .textTheme
+                                          .labelSmall,
+                                    ),
+                                    const SizedBox(height: 10),
+                                    Text(item['text']?.toString() ?? ''),
+                                    if (replied != null &&
+                                        replied.isNotEmpty) ...[
+                                      const Divider(height: 22),
+                                      Text(
+                                        '管理员回复',
+                                        style: Theme.of(sheetContext)
+                                            .textTheme
+                                            .labelLarge
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(replied),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } catch (_) {
+      if (mounted) notice('反馈列表加载失败，请检查网络连接');
+    }
+  }
+
   Future<void> _openIssueComposer() async {
     final title = TextEditingController();
     final description = TextEditingController();
@@ -256,11 +374,18 @@ class _SettingsPageState extends State<SettingsPage> {
             }
           },
         ),
+        _sectionTitle('帮助与反馈'),
         ListTile(
           leading: const Icon(Icons.bug_report_outlined),
           title: const Text('提交问题'),
           subtitle: const Text('按 Issue 格式填写问题并提交到项目反馈区'),
           onTap: _openIssueComposer,
+        ),
+        ListTile(
+          leading: const Icon(Icons.inbox_outlined),
+          title: const Text('我的反馈'),
+          subtitle: const Text('查看问题处理状态和管理员回复'),
+          onTap: _openFeedbackList,
         ),
         ListTile(
           leading: const Icon(Icons.sync_rounded),
