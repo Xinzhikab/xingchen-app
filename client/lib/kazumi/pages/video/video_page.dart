@@ -141,25 +141,31 @@ extension _KazumiRoomPage on _RoomVideoState {
 
   Widget surface(VideoPlayerController? c) {
     if (failed) {
-      return Center(
-        child: TextButton(
-          onPressed: () => updatePanel(() => load(resume: retryPosition)),
-          child: Text('$failure，点击重试'),
+      return ColoredBox(
+        color: Colors.black,
+        child: Center(
+          child: TextButton(
+            onPressed: () => updatePanel(() => load(resume: retryPosition)),
+            child: Text('$failure，点击重试'),
+          ),
         ),
       );
     }
     if (c == null || !ready) {
-      return Center(
-        child: Text(
-          auth.recovering.value
-              ? '正在重连'
-              : (room.playback['fileId'] ?? '') == ''
-              ? '请从片库选择影片'
-              : fallback
-              ? '正在切换播放内核'
-              : c == null
-              ? '正在解析片源'
-              : '正在加载视频',
+      return ColoredBox(
+        color: Colors.black,
+        child: Center(
+          child: Text(
+            auth.recovering.value
+                ? '正在重连'
+                : (room.playback['fileId'] ?? '') == ''
+                ? '请从片库选择影片'
+                : fallback
+                ? '正在切换播放内核'
+                : c == null
+                ? '正在解析片源'
+                : '正在加载视频',
+          ),
         ),
       );
     }
@@ -206,7 +212,12 @@ extension _KazumiRoomPage on _RoomVideoState {
             fit: StackFit.expand,
             children: [
               surface(c),
-              DanmakuOverlay(service: auth, room: room),
+              ValueListenableBuilder<bool>(
+                valueListenable: auth.danmakuEnabled,
+                builder: (_, enabled, __) => enabled
+                    ? DanmakuOverlay(service: auth, room: room)
+                    : const SizedBox.shrink(),
+              ),
               if (ready)
                 LayoutBuilder(
                   builder: (_, box) => GestureDetector(
@@ -378,6 +389,16 @@ extension _KazumiRoomPage on _RoomVideoState {
           onPressed: switchOutput,
         ),
       if (compact && !live) speedMenu(),
+      ValueListenableBuilder<bool>(
+        valueListenable: auth.danmakuEnabled,
+        builder: (_, enabled, __) => IconButton(
+          tooltip: enabled ? '关闭弹幕' : '打开弹幕',
+          icon: Icon(
+            enabled ? Icons.subtitles_rounded : Icons.subtitles_off_rounded,
+          ),
+          onPressed: () => auth.danmakuEnabled.value = !enabled,
+        ),
+      ),
       if (!compact)
         IconButton(
           icon: const Icon(Icons.menu_open_rounded),

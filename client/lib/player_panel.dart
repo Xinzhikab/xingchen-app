@@ -193,7 +193,9 @@ class _DanmakuOverlayState extends State<DanmakuOverlay> {
       },
       option: const canvas.DanmakuOption(
         area: 0.55,
-        opacity: 0.92,
+        // Keep the canvas layer opaque. Semi-transparent Flutter layers over
+        // Android's MPV surface can wash out the video during source changes.
+        opacity: 1,
         fontSize: 18,
         duration: 8,
         lineHeight: 1.2,

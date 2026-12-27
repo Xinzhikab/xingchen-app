@@ -174,6 +174,7 @@ class AuthService {
 
   /// Recent room danmaku received from the server, capped by the client UI.
   final danmaku = ValueNotifier<List<Map<String, dynamic>>>(const []);
+  final danmakuEnabled = ValueNotifier(true);
   final signedIn = ValueNotifier(false);
   bool _envelope = false;
   int? _generation;
