@@ -52,10 +52,12 @@ class RemoteDiagnostics {
     var result = value;
     result = result.replaceAllMapped(
       RegExp(
-        r'(bearer|token|password|passwd|secret|auth[_-]?key)\s*[=:]\s*[^\s,;]+',
+        r'(bearer\s+[^\s,;]+|(token|password|passwd|secret|auth[_-]?key)\s*[=:]\s*[^\s,;]+)',
         caseSensitive: false,
       ),
-      (match) => '${match.group(1)}=[REDACTED]',
+      (match) => match.group(1)!.toLowerCase().startsWith('bearer')
+          ? 'Bearer [REDACTED]'
+          : '${match.group(2)}=[REDACTED]',
     );
     result = result.replaceAllMapped(RegExp(r'https?://[^\s)]+'), (match) {
       final uri = Uri.tryParse(match.group(0)!);
