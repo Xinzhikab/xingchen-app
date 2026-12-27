@@ -105,6 +105,30 @@ class _SettingsPageState extends State<SettingsPage> {
                   }
                 },
         ),
+        ListTile(
+          leading: const Icon(Icons.skip_next_rounded),
+          title: const Text('自动播放下一集'),
+          subtitle: const Text('当前版本默认开启'),
+          trailing: const Icon(Icons.check_circle_outline_rounded),
+        ),
+        ListTile(
+          leading: const Icon(Icons.picture_in_picture_alt_rounded),
+          title: const Text('后台播放与画中画'),
+          subtitle: const Text('播放页内可使用，更多选项即将支持'),
+          trailing: const Text('已支持'),
+        ),
+        _sectionTitle('房间设置'),
+        ListTile(
+          leading: const Icon(Icons.meeting_room_outlined),
+          title: const Text('当前房间'),
+          subtitle: Text(widget.room?.id ?? '尚未加入房间'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.groups_outlined),
+          title: const Text('房间成员与权限'),
+          subtitle: const Text('在房间页查看成员和房主权限'),
+          trailing: const Text('房间页'),
+        ),
         _sectionTitle('连接与缓存'),
         ListenableBuilder(
           listenable: Listenable.merge([log, auth.recovering]),
@@ -139,6 +163,12 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         _sectionTitle('弹幕设置'),
+        ListTile(
+          leading: const Icon(Icons.subtitles_outlined),
+          title: const Text('弹幕源设置'),
+          subtitle: const Text('播放页中打开弹幕源，支持自动匹配和手动选择'),
+          trailing: const Text('播放页'),
+        ),
         ValueListenableBuilder<bool>(
           valueListenable: auth.danmakuEnabled,
           builder: (_, enabled, __) => SwitchListTile(
@@ -150,6 +180,19 @@ class _SettingsPageState extends State<SettingsPage> {
               unawaited(_saveBool('danmakuEnabled', value));
             },
           ),
+        ),
+        _sectionTitle('主题与显示'),
+        ListTile(
+          leading: const Icon(Icons.brightness_6_outlined),
+          title: const Text('主题模式'),
+          subtitle: const Text('跟随系统（浅色 / 深色主题即将支持）'),
+          trailing: const Text('跟随系统'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.fullscreen_rounded),
+          title: const Text('全屏显示'),
+          subtitle: const Text('全屏播放时隐藏系统状态栏'),
+          trailing: const Icon(Icons.check_circle_outline_rounded),
         ),
         ValueListenableBuilder<bool>(
           valueListenable: auth.danmakuFollowSpeed,

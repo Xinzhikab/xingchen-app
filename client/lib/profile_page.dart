@@ -112,6 +112,35 @@ class ProfilePage extends StatelessWidget {
               '播放、弹幕、连接和资料设置',
             ),
           ),
+          const SizedBox(height: 14),
+          _sectionLabel(context, '帮助与关于'),
+          Card(
+            elevation: 0,
+            margin: EdgeInsets.zero,
+            child: Column(
+              children: [
+                item(
+                  Icons.help_outline_rounded,
+                  '使用帮助',
+                  () => ScaffoldMessenger.of(context)
+                      .showSnackBar(const SnackBar(content: Text('帮助中心即将支持'))),
+                ),
+                const Divider(height: 1, indent: 56),
+                item(
+                  Icons.info_outline_rounded,
+                  '关于星辰',
+                  () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          SettingsPage(scope: auth.accountScope, room: room),
+                    ),
+                  ),
+                  '版本信息与隐私说明',
+                ),
+              ],
+            ),
+          ),
           const SizedBox(height: 18),
           OutlinedButton.icon(
             onPressed: auth.logout,
