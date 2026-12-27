@@ -164,7 +164,24 @@ class _RoomVideoState extends State<RoomVideo> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope<Object?>(
+    canPop: false,
+    onPopInvokedWithResult: (didPop, _) {
+      if (!didPop && mounted) _back();
+    },
+    child: _content(context),
+  );
+
+  void _back() {
+    final route = ModalRoute.of(context);
+    if (route != null && route.willHandlePopInternally) {
+      Navigator.of(context).pop();
+      return;
+    }
+    widget.back();
+  }
+
+  Widget _content(BuildContext context) {
     final r = widget.room;
     if (r.currentFile == null) return const Center(child: Text('请从片库选择影片'));
     return FutureBuilder<ShaderAssetService>(
@@ -188,6 +205,7 @@ class _RoomVideoState extends State<RoomVideo> {
           )),
           widget,
           s.requireData,
+          _back,
         );
       },
     );
@@ -195,7 +213,9 @@ class _RoomVideoState extends State<RoomVideo> {
 }
 
 class _Session extends StatefulWidget {
-  const _Session(Key key, this.host, this.shaders) : super(key: key);
+  final VoidCallback onBack;
+  const _Session(Key key, this.host, this.shaders, this.onBack)
+    : super(key: key);
   final RoomVideo host;
   final ShaderAssetService shaders;
   @override
@@ -250,7 +270,7 @@ class _SessionState extends State<_Session> {
     );
     page.roomHistory = history;
     page.roomProfile = MyController(repo, downloads, DanmakuShieldRepository());
-    page.roomBack = widget.host.back;
+    page.roomBack = widget.onBack;
     final index = items.indexWhere(r.isCurrent) + 1;
     page.applyPlaybackArgs(args);
     page.resetEpisodeState(episode: index);
@@ -357,8 +377,7 @@ class _SessionState extends State<_Session> {
     if (!mounted ||
         events.isEmpty ||
         player.playback.loading ||
-        !layer.roomCanvasReady ||
-        !layer.danmakuOn)
+        !layer.roomCanvasReady)
       return;
     try {
       final room = link.current();

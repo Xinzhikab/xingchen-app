@@ -157,6 +157,32 @@ class _Media extends Fake implements Player {
 }
 
 void main() {
+  testWidgets('播放页系统返回先退出全屏，再返回房间，根页面保留', (t) async {
+    final room = _RoomService().room.value!;
+    var backs = 0;
+    var fullscreen = true;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomVideo(room: room, back: () => backs++),
+        ),
+      ),
+    );
+    final route = ModalRoute.of(t.element(find.byType(RoomVideo)))!;
+    route.addLocalHistoryEntry(
+      LocalHistoryEntry(onRemove: () => fullscreen = false),
+    );
+    await t.pump();
+    expect(await t.binding.handlePopRoute(), isTrue);
+    await t.pump();
+    expect(fullscreen, isFalse);
+    expect(backs, 0);
+    expect(await t.binding.handlePopRoute(), isTrue);
+    await t.pump();
+    expect(backs, 1);
+    expect(route.isActive, isTrue);
+  });
+
   late _RoomService auth;
   late _Media media;
   late RoomInterface link;

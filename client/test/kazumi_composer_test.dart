@@ -102,6 +102,14 @@ void main() {
         ),
       ),
     );
+    // A room user must still be able to submit with provider comments off.
+    player.danmaku.setDanmakuEnabled(false);
+    await t.pump();
+    expect(find.byType(TextField), findsOneWidget);
+    expect(
+      t.widget<TextField>(find.byType(TextField)).decoration!.enabled,
+      isTrue,
+    );
     final field = find.byType(TextField);
     await t.enterText(field, '失败保留');
     for (final expected in ['失败保留', '']) {

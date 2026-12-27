@@ -245,6 +245,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     );
   }
 
+  bool get _canCompose => playerController.roomSend != null || playerController.danmaku.danmakuOn;
+
   Widget get _danmakuTextField {
     return Observer(builder: (context) {
       return PlayerPanelHoldFocusRegion(
@@ -261,11 +263,11 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
               controller: textController,
               textAlignVertical: TextAlignVertical.center,
               decoration: InputDecoration(
-                enabled: playerController.danmaku.danmakuOn,
+                enabled: _canCompose,
                 filled: true,
                 fillColor: Colors.white38,
                 floatingLabelBehavior: FloatingLabelBehavior.never,
-                hintText: playerController.danmaku.danmakuOn
+                hintText: _canCompose
                     ? '发个友善的弹幕见证当下'
                     : '已关闭弹幕',
                 hintStyle: TextStyle(
@@ -287,10 +289,10 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         unawaited(_submitDanmakuText(textController.text));
                       },
                       style: TextButton.styleFrom(
-                        foregroundColor: playerController.danmaku.danmakuOn
+                        foregroundColor: _canCompose
                             ? Theme.of(context).colorScheme.onPrimaryContainer
                             : Colors.white60,
-                        backgroundColor: playerController.danmaku.danmakuOn
+                        backgroundColor: _canCompose
                             ? Theme.of(context).colorScheme.primaryContainer
                             : Theme.of(context).disabledColor,
                         shape: RoundedRectangleBorder(
@@ -431,7 +433,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
               )
             : (danmakuOn ? _danmakuOnIcon(context) : _cachedDanmakuOffIcon),
         onPressed: danmakuLoading ? null : widget.handleDanmaku,
-        tooltip: danmakuLoading ? '弹幕加载中...' : (danmakuOn ? '关闭弹幕' : '打开弹幕'),
+        tooltip: danmakuLoading ? '弹幕加载中...' : (danmakuOn ? '关闭弹幕源' : '打开弹幕源'),
       );
     });
   }
@@ -706,9 +708,9 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                 ? _danmakuOnIcon(context)
                 : _cachedDanmakuOffIcon,
             onPressed: widget.handleDanmaku,
-            tooltip: playerController.danmaku.danmakuOn ? '关闭弹幕' : '打开弹幕',
+            tooltip: playerController.danmaku.danmakuOn ? '关闭弹幕源' : '打开弹幕源',
           ),
-          if (playerController.danmaku.danmakuOn) ...[
+          if (_canCompose) ...[
             _danmakuSettingsButton,
             Expanded(child: _danmakuEditBarrier(_danmakuTextField)),
           ] else

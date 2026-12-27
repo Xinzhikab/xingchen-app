@@ -575,7 +575,10 @@ class _PlayerItemState extends State<PlayerItem>
   }
 
   void handleDanmaku() {
-    playerController.danmaku.canvasController.clear();
+    // Room messages share this canvas. Let visible entries finish naturally.
+    if (playerController.roomSend == null) {
+      playerController.danmaku.canvasController.clear();
+    }
     if (playerController.danmaku.danmakuOn) {
       playerController.danmaku.setDanmakuEnabled(false);
       GStorage.putSetting(SettingsKeys.danmakuEnabledByDefault, false);
