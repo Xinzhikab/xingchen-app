@@ -317,6 +317,14 @@ class _VideoPageState extends State<VideoPage>
   }
 
   void _onBackPressed() {
+    if (videoPageController.isFullscreen) {
+      unawaited(videoPageController.fullscreen.setFullscreen(false));
+      return;
+    }
+    if (_sidePanelKey.currentState?.isOpen ?? false) {
+      _closeSidePanel();
+      return;
+    }
     final back = videoPageController.roomBack;
     if (back != null) {
       back();

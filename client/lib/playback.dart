@@ -37,6 +37,7 @@ import 'kazumi/request/apis/danmaku_api.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:media_kit/media_kit.dart' show MediaKit;
 
@@ -341,7 +342,9 @@ class _SessionState extends State<_Session> {
           });
       // Opening a room is an explicit play action. Do not wait for the first
       // room-state tick, which may still describe the previous paused state.
-      if (!widget.host.room.isPlaying) {
+      if (!widget.host.room.isPlaying &&
+          link.service.canControl(link.current())) {
+        _markPlaybackIntent();
         await command(link.service, link.current(control: true), 'play');
       }
       await sync();
@@ -365,8 +368,10 @@ class _SessionState extends State<_Session> {
       if (!mounted) return;
       try {
         if (action == 'pause') {
+          _markPlaybackIntent();
           unawaited(player.pause(enableSync: false));
         } else if (action == 'play') {
+          _markPlaybackIntent();
           unawaited(player.play(enableSync: false));
         }
         final r = link.current(control: true);
@@ -454,9 +459,21 @@ class _SessionState extends State<_Session> {
       unawaited(sync().catchError((Object _) {}));
   }
 
+  void _markPlaybackIntent() {
+    _playbackIntentAt = DateTime.now();
+  }
+
+  bool _protectsLocalPlaybackIntent() {
+    final at = _playbackIntentAt;
+    return at != null &&
+        DateTime.now().difference(at) < const Duration(milliseconds: 1400);
+  }
+
   int opening = 0;
   Timer? progressTimer;
+  Timer? _surfaceRetryTimer;
   final progress = RoomProgress();
+  DateTime? _playbackIntentAt;
   late final timeline = RoomTimeline(link);
   StreamSubscription<bool>? buffering;
   Future<void> sync() async {
@@ -466,10 +483,23 @@ class _SessionState extends State<_Session> {
     if (output != null) {
       try {
         await output.platform.future.timeout(const Duration(seconds: 3));
+        if (Platform.isAndroid) {
+          await WidgetsBinding.instance.endOfFrame;
+          await WidgetsBinding.instance.endOfFrame;
+          final state = media.state;
+          if ((state.width ?? 0) <= 0 || (state.height ?? 0) <= 0) {
+            _surfaceRetryTimer?.cancel();
+            _surfaceRetryTimer = Timer(const Duration(milliseconds: 180), () {
+              if (mounted) unawaited(sync().catchError((Object _) {}));
+            });
+            return;
+          }
+        }
       } catch (_) {
         return;
       }
     }
+    if (_protectsLocalPlaybackIntent()) return;
     await timeline.apply(media, player.setPlaybackSpeed);
   }
 
@@ -485,6 +515,7 @@ class _SessionState extends State<_Session> {
     link.service.danmaku.removeListener(receive);
     link.service.recovering.removeListener(reconnect);
     timeline.invalidate();
+    _surfaceRetryTimer?.cancel();
     unawaited(buffering?.cancel());
     progressTimer?.cancel();
     page.dispose();

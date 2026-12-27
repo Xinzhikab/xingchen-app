@@ -33,6 +33,8 @@ class VideoSidePanelState extends State<VideoSidePanel>
     CurveTween(curve: Curves.easeIn),
   );
 
+  bool get isOpen => _animation.value > 0;
+
   bool get _isOpening =>
       _animation.status == AnimationStatus.forward ||
       _animation.status == AnimationStatus.completed;

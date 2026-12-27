@@ -334,8 +334,13 @@ class PlayerController implements Disposable {
     await playback.playOrPause(pause: pause, play: play);
   }
 
-  Future<void> seek(Duration duration, {bool enableSync = true}) =>
-      enableSync && roomCommand != null ? roomCommand!('seek', duration.inMilliseconds/1000, null) : seeking.seekTo(duration, enableSync: enableSync);
+  Future<void> seek(Duration duration, {bool enableSync = true}) {
+    // Ignore drag events while the native player is being replaced.
+    if (playback.loading || playback.mediaPlayer == null) return Future.value();
+    return enableSync && roomCommand != null
+        ? roomCommand!('seek', duration.inMilliseconds / 1000, null)
+        : seeking.seekTo(duration, enableSync: enableSync);
+  }
 
   Future<void> seekBy(Duration offset, {bool enableSync = true}) =>
       seeking.seekBy(offset, enableSync: enableSync);
