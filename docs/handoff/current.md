@@ -71,6 +71,9 @@
 
 ## 横竖屏播放页与网盘播放基线
 
+- rc.11 待真机验收，负责人 Codex。修复 Neon 指出的弹幕 P0：DanmakuScreen 保持挂载并用 pause/resume 控制开关，首帧后消费新消息，改用客户端单调序号避免 80 条滑窗卡死，切房/登出清空弹幕，聊天按 roomId 过滤，danmaku 事件补 generation/roomId/_changing 校验。版本 `1.0.47+66`，提交 `3333ede`，专项 15 项和全量 113 项通过、3 项跳过。
+
+
 - rc.10 待真机验收，负责人 Codex。切集/切源时使用纯黑遮罩，弹幕画布改为不透明合成，加入 Kazumi 风格全屏弹幕开关。完整回归 113 通过、3 跳过。[rc.10+65](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.10) 已校验 APK，SHA-256 39f124b72de97f57126a485af8b24ec195fd7afc591c743af2f21358733d0cb5。无 ADB 设备，下一步验证偶发白雾、弹幕显示、4K 出画与联播。
 
 
