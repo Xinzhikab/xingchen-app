@@ -1,6 +1,5 @@
 import 'package:xingchen/kazumi/room_interface.dart';
 import 'package:xingchen/kazumi/room_timeline.dart';
-import 'package:xingchen/kazumi/pages/player/danmaku_destination_sheet.dart';
 import 'package:xingchen/kazumi/pages/player/player_gesture_detector.dart';
 import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
 import 'package:media_kit/media_kit.dart' show Player, PlayerState;
@@ -224,39 +223,15 @@ void main() {
       expect(auth.room.value!.playback['currentTime'], 42);
     }
   });
-  testWidgets('原版目标选择和弹幕发送，空内容、超长和失败不会误发', (t) async {
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Builder(
-            builder: (context) => TextButton(
-              onPressed: () async {
-                final dest = await showDanmakuDestinationSheet(context);
-                if (dest != null)
-                  await link.send(
-                    '测试',
-                    chat: dest == DanmakuDestination.chatRoom,
-                  );
-              },
-              child: const Text('发送'),
-            ),
-          ),
-        ),
-      ),
-    );
-    for (final label in ['一起看聊天室', '视频弹幕']) {
-      await t.tap(find.text('发送'));
-      await t.pumpAndSettle();
-      await t.tap(find.text(label));
-      await t.pumpAndSettle();
-    }
-    expect(auth.sent, [('测试', 'chat'), ('测试', 'video')]);
+  test('聊天室发送固定走 chat，空内容、超长和失败不会误发', () async {
+    await link.send('测试', chat: true);
+    expect(auth.sent, [('测试', 'chat')]);
     for (final msg in ['  ', 'a' * 101]) {
       await expectLater(link.send(msg, chat: true), throwsArgumentError);
     }
     auth.rejectDanmaku = true;
-    await expectLater(link.send('失败保留', chat: false), throwsStateError);
-    expect(auth.sent.length, 2);
+    await expectLater(link.send('失败保留', chat: true), throwsStateError);
+    expect(auth.sent.length, 1);
   });
   testWidgets('原版手势横滑、竖滑、成员权限', (t) async {
     double horizontal = 0, vertical = 0;

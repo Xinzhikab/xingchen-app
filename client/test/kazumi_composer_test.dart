@@ -112,22 +112,12 @@ void main() {
     );
     final field = find.byType(TextField);
     await t.enterText(field, '失败保留');
-    for (final expected in ['失败保留', '']) {
-      await t.tap(find.text('发送').first);
-      await t.pumpAndSettle(
-        const Duration(milliseconds: 50),
-        EnginePhase.sendSemanticsUpdate,
-        const Duration(seconds: 3),
-      );
-      await t.tap(find.text('一起看聊天室'));
-      await t.pumpAndSettle();
-      if (expected.isNotEmpty) {
-        expect(find.text('弹幕发送失败，请重试'), findsOneWidget);
-        await t.pump(const Duration(seconds: 6));
-        await t.pumpAndSettle();
-      }
-      expect(t.widget<TextField>(field).controller!.text, expected);
-    }
+    await t.tap(find.text('发送').first);
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(field).controller!.text, '失败保留');
+    await t.tap(find.text('发送').first);
+    await t.pumpAndSettle();
+    expect(t.widget<TextField>(field).controller!.text, '');
     expect(attempts, 2);
     await t.pumpWidget(const SizedBox());
   });

@@ -26,12 +26,14 @@ import 'kazumi/plugins/plugins_controller.dart';
 import 'kazumi/pages/history/history_controller.dart';
 import 'kazumi/pages/download/download_controller.dart';
 import 'kazumi/pages/player/player_controller.dart';
+import 'kazumi/pages/player/controller/player_danmaku_controller.dart';
 import 'kazumi/pages/my/my_controller.dart';
 import 'kazumi/pages/video/video_controller.dart';
 import 'kazumi/pages/video/video_page.dart';
 import 'kazumi/pages/video/video_playback_args.dart';
 import 'kazumi/modules/bangumi/bangumi_item.dart';
 import 'kazumi/room_interface.dart';
+import 'kazumi/request/apis/danmaku_api.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -240,6 +242,7 @@ class _SessionState extends State<_Session> {
   );
   late final OnlineVideoPlaybackArgs args;
   late final RoomInterface link;
+  bool _started = false;
   @override
   void initState() {
     super.initState();
@@ -305,6 +308,7 @@ class _SessionState extends State<_Session> {
         if (!ready) throw StateError('初始化失败');
         final output = player.playback.videoController;
         if (output == null) throw StateError('无画面输出');
+        unawaited(_loadRoomDanmaku(widget.host.room, index));
         log.add('MPV 初始化完成 · 等待首帧');
         unawaited(
           output.waitUntilFirstFrameRendered
@@ -346,9 +350,20 @@ class _SessionState extends State<_Session> {
         }
       });
     };
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_started) {
+        _started = true;
+        unawaited(page.roomOpen?.call(index, 0));
+      }
+    });
     player.roomCommand = (action, seconds, rate) async {
       if (!mounted) return;
       try {
+        if (action == 'pause') {
+          unawaited(player.pause(enableSync: false));
+        } else if (action == 'play') {
+          unawaited(player.play(enableSync: false));
+        }
         final r = link.current(control: true);
         if (r.playback['isLive'] == true && (action == 'seek' || rate != null))
           return;
@@ -365,9 +380,41 @@ class _SessionState extends State<_Session> {
         if (mounted) await sync();
       }
     };
+
     link.service.danmaku.addListener(receive);
     link.service.recovering.addListener(reconnect);
     player.roomSend = link.send;
+  }
+
+  Future<void> _loadRoomDanmaku(Room room, int episode) async {
+    final title = room.title.trim();
+    if (title.isEmpty) return;
+    try {
+      final found = await DanmakuApi.searchAnimes(title);
+      if (found.animes.isEmpty || !mounted) return;
+      final normalized = title.toLowerCase().replaceAll(RegExp(r'\s+'), '');
+      final anime = found.animes.firstWhere(
+        (item) =>
+            item.animeTitle.toLowerCase().replaceAll(RegExp(r'\s+'), '') ==
+            normalized,
+        orElse: () => found.animes.first,
+      );
+      final episodes = await DanmakuApi.getDanDanEpisodesByDanDanBangumiID(
+        anime.animeId,
+      );
+      if (!mounted || episodes.episodes.isEmpty) return;
+      final target = (episode - 1).clamp(0, episodes.episodes.length - 1);
+      final entries = await DanmakuApi.getDanDanmakuByEpisodeID(
+        episodes.episodes[target].episodeId,
+      );
+      if (!mounted || entries.isEmpty) return;
+      player.danmaku.applyDanmakuLoad(
+        DanmakuLoadResult.success(danmakus: entries, bangumiID: anime.animeId),
+        enableDanmaku: GStorage.getSetting(
+          SettingsKeys.danmakuEnabledByDefault,
+        ),
+      );
+    } catch (_) {}
   }
 
   final incoming = RoomDanmaku();
@@ -441,6 +488,7 @@ class _SessionState extends State<_Session> {
       videoPageController: page,
       historyController: history,
       downloadController: download,
+      room: widget.host.room,
     ),
   );
   late final collection = CollectController(CollectCrudRepository());

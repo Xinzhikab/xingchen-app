@@ -26,18 +26,13 @@ class PlayerContentTabs extends StatelessWidget {
         return Material(
           color: colors.surface,
           child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              gutter,
-              12,
-              hasClose ? 12 : gutter,
-              8,
-            ),
+            padding: EdgeInsets.fromLTRB(gutter, 12, hasClose ? 12 : gutter, 8),
             child: Row(
               children: [
                 Expanded(
                   child: ConnectedTabs(
                     controller: controller,
-                    labels: const ['选集', '评论'],
+                    labels: const ['选集', '聊天室'],
                     onSelected: (index) {
                       if (index == 0) onEpisodesSelected();
                     },
