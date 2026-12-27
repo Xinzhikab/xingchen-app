@@ -1,8 +1,9 @@
-import 'package:video_player/video_player.dart' show VideoPlayerController;
-import 'package:xingchen/video_log.dart';
-import 'package:xingchen/kazumi/pages/player/player_progress_bar.dart';
-import 'package:xingchen/kazumi/pages/player/player_transport_bar.dart';
+import 'package:xingchen/kazumi/room_interface.dart';
+import 'package:xingchen/kazumi/room_timeline.dart';
+import 'package:xingchen/kazumi/pages/player/danmaku_destination_sheet.dart';
+import 'package:xingchen/kazumi/pages/player/player_gesture_detector.dart';
 import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
+import 'package:media_kit/media_kit.dart' show Player, PlayerState;
 
 import 'dart:async';
 
@@ -11,12 +12,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:video_player_platform_interface/video_player_platform_interface.dart';
+
 import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/playback.dart';
-import 'package:xingchen/settings_page.dart';
 
 class _RoomService extends Fake implements AuthService {
   @override
@@ -128,432 +128,57 @@ class _RoomService extends Fake implements AuthService {
   }
 }
 
-class _Video extends VideoPlayerPlatform {
-  final outputs = <VideoViewType>[];
-  int created = 0, released = 0;
-  bool playing = false;
-  Duration duration = const Duration(seconds: 90);
-  int seeks = 0;
-  Duration position = Duration.zero;
+class _Media extends Fake implements Player {
   @override
-  Future<void> init() async {}
+  PlayerState state = const PlayerState();
+  final seeks = <Duration>[];
+  Completer<void>? pending;
   @override
-  Future<int> createWithOptions(VideoCreationOptions options) async {
-    position = Duration.zero;
-    outputs.add(options.viewType);
-    return ++created;
-  }
-
-  final events = <int, StreamController<VideoEvent>>{};
-  @override
-  Stream<VideoEvent> videoEventsFor(int playerId) {
-    final controller = events[playerId] = StreamController<VideoEvent>();
-    controller.add(
-      VideoEvent(
-        eventType: VideoEventType.initialized,
-        size: const Size(640, 360),
-        duration: duration,
-      ),
-    );
-    return controller.stream;
+  Future<void> seek(Duration pos) async {
+    seeks.add(pos);
+    await pending?.future;
+    state = state.copyWith(position: pos);
   }
 
   @override
-  Future<void> dispose(int playerId) async {
-    await events.remove(playerId)?.close();
-    released++;
+  Future<void> setRate(double value) async {
+    state = state.copyWith(rate: value);
   }
 
   @override
-  Future<void> play(int playerId) async {
-    playing = true;
+  Future<void> pause() async {
+    state = state.copyWith(playing: false);
   }
 
   @override
-  Future<void> pause(int playerId) async {
-    playing = false;
+  Future<void> play() async {
+    state = state.copyWith(playing: true);
   }
-
-  @override
-  Future<void> seekTo(int playerId, Duration value) async {
-    seeks++;
-    position = value;
-  }
-
-  @override
-  Future<Duration> getPosition(int playerId) async => position;
-  double level = 1;
-  @override
-  Future<void> setVolume(int playerId, double volume) async {
-    level = volume;
-  }
-
-  @override
-  Future<void> setLooping(int playerId, bool looping) async {}
-  @override
-  Future<void> setPlaybackSpeed(int playerId, double speed) async {}
-  @override
-  Future<void> setPreventsDisplaySleepDuringVideoPlayback(
-    int playerId,
-    bool prevents,
-  ) async {}
-  @override
-  Widget buildView(int playerId) =>
-      ColoredBox(key: ValueKey('frame-$playerId'), color: Colors.green);
 }
 
 void main() {
-  testWidgets('Kazumi 全屏输入、目标选择、失败保留草稿和设置', (t) async {
-    final old = VideoPlayerPlatform.instance,
-        video = _Video(),
-        auth = _RoomService();
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() {
-      VideoPlayerPlatform.instance = old;
-    });
-    final files = auth.room.value!.files;
-    SharedPreferences.setMockInitialValues({
-      for (final file in files) positionKey('scope', file): 12.0,
-    });
-    await playFile(auth.room.value!, files.first, service: auth);
-    t.view.devicePixelRatio = 1;
-    t.view.physicalSize = const Size(680, 360);
-    addTearDown(t.view.reset);
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ValueListenableBuilder(
-            valueListenable: auth.room,
-            builder: (_, r, _) =>
-                RoomVideo(room: r!, back: () {}, service: auth),
-          ),
-        ),
-      ),
-    );
-    await t.pumpAndSettle();
-
-    final field = find.byWidgetPredicate(
-      (w) => w is TextField && w.decoration?.hintText == '发个友善的弹幕见证当下',
-    );
-    expect(find.text('发个友善的弹幕见证当下'), findsOneWidget);
-    await t.tap(find.byTooltip('关闭弹幕'));
-    await t.pump();
-    expect(find.text('发个友善的弹幕见证当下'), findsNothing);
-    await t.tap(find.byTooltip('打开弹幕'));
-    await t.pump();
-    Future<void> submit(String message) async {
-      await t.enterText(field, message);
-      await t.pump();
-      await t.tap(find.text('发送').hitTestable().first);
-      await t.pumpAndSettle();
-    }
-
-    await submit('   ');
-    expect(find.text('弹幕内容为空'), findsOneWidget);
-    ScaffoldMessenger.of(t.element(field)).removeCurrentSnackBar();
-    await t.pump();
-    await submit('你好');
-    expect(find.text('发送到'), findsOneWidget);
-    await t.tap(find.text('一起看聊天室'));
-    await t.pumpAndSettle();
-    expect(auth.sent, [('你好', 'chat')]);
-    await submit('测试');
-    await t.tap(find.text('视频弹幕'));
-    await t.pumpAndSettle();
-    expect(auth.sent.last, ('测试', 'video'));
-    await t.tap(find.byTooltip('弹幕设置'));
-    await t.pumpAndSettle();
-    expect(find.text('字体大小'), findsOneWidget);
-    await t.tap(find.text('播放'));
-    await t.pumpAndSettle();
-    expect(find.text('停留时间'), findsOneWidget);
-    t.widget<Slider>(find.byType(Slider).hitTestable().first).onChanged!(9);
-    await t.pumpAndSettle();
-    expect(auth.danmakuOption.value.duration, 9);
-    final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getDouble('danmakuDuration'), 9);
-    Navigator.of(t.element(find.text('停留时间'))).pop();
-    await t.pumpAndSettle();
-    await submit('失败保留');
-    auth.rejectDanmaku = true;
-    await t.tap(find.text('一起看聊天室'));
-    await t.pumpAndSettle();
-    expect(find.text('未连接，请稍后重试'), findsOneWidget);
-    expect(t.widget<TextField>(field).controller!.text, '失败保留');
-    await t.pumpWidget(const SizedBox());
-    await t.pump(const Duration(seconds: 4));
-  });
-
-  testWidgets('Kazumi 双击、横滑、音量、窗口亮度恢复和成员权限', (t) async {
-    final old = VideoPlayerPlatform.instance,
-        video = _Video(),
-        auth = _RoomService();
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() {
-      VideoPlayerPlatform.instance = old;
-    });
-    final files = auth.room.value!.files;
-    SharedPreferences.setMockInitialValues({
-      for (final file in files) positionKey('scope', file): 12.0,
-    });
-    await playFile(auth.room.value!, files.first, service: auth);
-    t.view.devicePixelRatio = 1;
-    t.view.physicalSize = const Size(320, 568);
-    addTearDown(t.view.reset);
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ValueListenableBuilder(
-            valueListenable: auth.room,
-            builder: (_, r, _) =>
-                RoomVideo(room: r!, back: () {}, service: auth),
-          ),
-        ),
-      ),
-    );
-    await t.pumpAndSettle();
-    expect(video.playing, true);
-    const channel = MethodChannel('xingchen/room');
-    final calls = <dynamic>[];
-    final messenger = t.binding.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      if (call.method == 'playerBrightness') {
-        calls.add(call.arguments);
-        return .4;
-      }
-      return false;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    final surface = find.byKey(const Key('player-surface'));
-    final center = t.getCenter(surface);
-    await t.tapAt(center);
-    await t.pump(const Duration(milliseconds: 80));
-    await t.tapAt(center);
-    await t.pumpAndSettle();
-    expect(video.playing, false);
-    await t.dragFrom(center, const Offset(100, 0));
-    await t.pumpAndSettle();
-    expect(video.position.inSeconds, greaterThan(12));
-    await t.dragFrom(center + const Offset(80, 0), const Offset(0, 40));
-    await t.pumpAndSettle();
-    expect(video.level, lessThan(1));
-    await t.dragFrom(center - const Offset(80, 0), const Offset(0, 40));
-    await t.pumpAndSettle();
-    expect(calls.last, lessThan(0));
-    auth.owner = false;
-    t.view.physicalSize = const Size(568, 320);
-    await t.pumpAndSettle();
-    final before = auth.requests.length;
-    await t.drag(surface, const Offset(100, 0));
-    await t.pumpAndSettle();
-    expect(auth.requests.length, before);
-    await t.pumpWidget(const SizedBox());
-    await t.pumpAndSettle();
-    expect(calls.last, isNull);
-  });
-  testWidgets('模拟播放平台：续播、暂停、拖动、旋转、切集、关闭续播、释放', (t) async {
-    final old = VideoPlayerPlatform.instance,
-        video = _Video(),
-        auth = _RoomService();
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() {
-      VideoPlayerPlatform.instance = old;
-    });
-    final files = auth.room.value!.files;
-    SharedPreferences.setMockInitialValues({
-      for (final file in files) positionKey('scope', file): 12.0,
-    });
-    await playFile(auth.room.value!, files.first, service: auth);
-    t.view.devicePixelRatio = 1;
-    t.view.physicalSize = const Size(320, 568);
-    addTearDown(t.view.reset);
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ValueListenableBuilder(
-            valueListenable: auth.room,
-            builder: (_, r, _) =>
-                RoomVideo(room: r!, back: () {}, service: auth),
-          ),
-        ),
-      ),
-    );
-    await t.pumpAndSettle();
-    expect(video.playing, true);
-    expect(video.position.inSeconds, 12);
-    final frame = find.byKey(const ValueKey('frame-1'));
-    final originalFrame = t.element(frame);
-    final surface = find.byKey(const Key('player-surface'));
-    expect(t.getSize(surface), const Size(320, 180));
-    expect(find.text('选集'), findsOneWidget);
-    await t.tap(find.byTooltip('切换为列表视图'));
-    await t.pumpAndSettle();
-    expect(find.text('第二集'), findsOneWidget);
-    await t.tap(find.byTooltip('切换为网格视图'));
-    await t.pumpAndSettle();
-    expect(find.text('2'), findsOneWidget);
-    await t.pump(const Duration(seconds: 5));
-    await t.pumpAndSettle();
-    expect(find.byIcon(Icons.pause), findsNothing);
-    await t.tap(surface);
-    await t.pump(const Duration(milliseconds: 350));
-    await t.pumpAndSettle();
-    await t.tap(find.byIcon(Icons.pause));
-    await t.pumpAndSettle();
-    expect(video.playing, false);
-    await t.pump(const Duration(seconds: 15));
-    expect(video.created, 1);
-    expect(find.byType(VideoPageLayout), findsOneWidget);
-    expect(find.byType(PlayerTransportBar), findsOneWidget);
-    await t.tap(find.byType(PlayerProgressBar));
-    await t.pumpAndSettle();
-    expect(video.position.inSeconds, greaterThan(35));
-    t.view.physicalSize = const Size(568, 320);
-    await t.pumpAndSettle();
-    expect(t.getSize(surface), const Size(568, 320));
-    expect(video.created, 1);
-    expect(t.element(frame), same(originalFrame));
-    expect(video.released, 0);
-    expect(find.text('选集'), findsNothing);
-    await t.tap(find.byTooltip('选集面板'));
-    await t.pumpAndSettle();
-    expect(find.text('选集'), findsOneWidget);
-    await t.binding.handlePopRoute();
-    await t.pumpAndSettle();
-    expect(find.text('选集'), findsNothing);
-    await PlaybackPreferences('account').save(false);
-    await t.tap(find.byTooltip('下一集'));
-    await t.pumpAndSettle();
-    await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await t.pumpAndSettle();
-    expect(video.position.inSeconds, 0);
-    expect(video.created, 2);
-    await t.pumpWidget(const SizedBox());
-    await t.pumpAndSettle();
-    await t.runAsync(() async {
-      await Future<void>.delayed(Duration.zero);
-    });
-    await t.pump();
-    expect(video.released, 2);
-  });
-  testWidgets('缓冲和起播时忽略时钟跳转，本机进度推进后恢复同步', (t) async {
-    final old = VideoPlayerPlatform.instance,
-        video = _Video(),
-        auth = _RoomService();
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() => VideoPlayerPlatform.instance = old);
-    SharedPreferences.setMockInitialValues({});
-    await playFile(
-      auth.room.value!,
-      auth.room.value!.files.first,
-      service: auth,
-    );
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ValueListenableBuilder(
-            valueListenable: auth.room,
-            builder: (_, r, _) =>
-                RoomVideo(room: r!, back: () {}, service: auth),
-          ),
-        ),
-      ),
-    );
-    await t.pumpAndSettle();
-    expect(video.playing, isTrue);
-    Future<void> tick(int time) async {
-      final r = auth.room.value!;
-      auth.room.value = r.apply('playback-sync', {
-        ...r.playback,
-        'currentTime': time,
-        'serverTime': time * 1000,
-      }, envelope: false);
-      await t.pumpAndSettle();
-    }
-
-    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
-    await t.pumpAndSettle();
-    await tick(3);
-    await tick(6);
-    expect(video.seeks, 0);
-    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingEnd));
-    await t.pumpAndSettle();
-    await tick(8);
-    expect(video.seeks, 0);
-    video.position = const Duration(seconds: 1);
-    await t.pump(const Duration(milliseconds: 300));
-    await tick(9);
-    expect(video.position.inSeconds, 9);
-    await tick(12);
-    expect(video.seeks, 1);
-    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
-    await t.pumpAndSettle();
-    await command(auth, auth.room.value!, 'seek', seconds: 24);
-    await t.pumpAndSettle();
-    expect(video.position.inSeconds, 24);
-    await command(auth, auth.room.value!, 'pause');
-    await t.pumpAndSettle();
-    expect(video.playing, isFalse);
-    await t.pump(const Duration(seconds: 40));
-    expect(find.text('正在缓冲'), findsNothing);
-    expect(video.created, 1);
-    await t.pumpWidget(const SizedBox());
-    await t.pumpAndSettle();
-  });
-  for (final count in [1, 2]) {
-    testWidgets('Android 网盘原生输出，加载期间房间前进12秒，人数 $count', (t) async {
-      final old = VideoPlayerPlatform.instance,
-          video = _Video(),
-          auth = _RoomService()
-            ..mode = 'provider-direct'
-            ..resolving = Completer<void>();
-      VideoPlayerPlatform.instance = video;
-      addTearDown(() => VideoPlayerPlatform.instance = old);
-      SharedPreferences.setMockInitialValues({});
-      auth.room.value = Room.parse({
-        ...auth.room.value!.data,
-        'users': List.generate(count, (i) => {'username': 'u$i'}),
-      });
-      await playFile(
-        auth.room.value!,
-        auth.room.value!.files.first,
-        service: auth,
-      );
-      if (count == 1) expect(auth.room.value!.playback['playbackRate'], 1.0);
-      await t.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ValueListenableBuilder(
-              valueListenable: auth.room,
-              builder: (_, r, _) =>
-                  RoomVideo(room: r!, back: () {}, service: auth),
-            ),
-          ),
-        ),
-      );
-      final r = auth.room.value!;
-      auth.room.value = r.apply('playback-sync', {
-        ...r.playback,
-        'currentTime': 12,
-        'serverTime': 12000,
-      }, envelope: false);
-      await t.pump();
-      auth.resolving!.complete();
-      await t.pumpAndSettle();
-      expect(video.outputs, [VideoViewType.platformView]);
-      expect(video.position.inSeconds, count == 1 ? 0 : 12);
-      expect(video.playing, isTrue);
-      expect(
-        auth.requests.where((e) => e.$2['action'] == 'seek').length,
-        count == 1 ? 1 : 0,
-      );
-      await command(auth, auth.room.value!, 'seek', seconds: 24);
-      await t.pumpAndSettle();
-      expect(video.position.inSeconds, 24);
-      await t.pumpWidget(const SizedBox());
-      await t.pumpAndSettle();
+  late _RoomService auth;
+  late _Media media;
+  late RoomInterface link;
+  late RoomTimeline timeline;
+  void update(Map<String, dynamic> fields) {
+    final r = auth.room.value!;
+    auth.room.value = Room.parse({
+      ...r.data,
+      'playback': {...r.playback, ...fields},
     });
   }
+
+  Future<void> sync() => timeline.apply(media, media.setRate);
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    auth = _RoomService();
+    media = _Media();
+    update({'fileId': 'film', 'isPlaying': true, 'currentTime': 12});
+    final r = auth.room.value!;
+    link = RoomInterface(auth, r, r.files);
+    timeline = RoomTimeline(link);
+  });
   testWidgets('单人重新选同一部影片恢复正常速度，多人保留房间倍速', (t) async {
     for (final count in [1, 2]) {
       final auth = _RoomService();
@@ -573,400 +198,213 @@ void main() {
       expect(auth.room.value!.playback['currentTime'], 42);
     }
   });
-  testWidgets('网盘内核不可用自动切换系统播放器且不循环', (t) async {
-    final old = VideoPlayerPlatform.instance,
-        video = _Video(),
-        auth = _RoomService()..mode = 'provider-direct';
-    var attempts = 0;
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() => VideoPlayerPlatform.instance = old);
-    SharedPreferences.setMockInitialValues({});
-    await playFile(
-      auth.room.value!,
-      auth.room.value!.files.first,
-      service: auth,
-    );
+  testWidgets('原版目标选择和弹幕发送，空内容、超长和失败不会误发', (t) async {
     await t.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: RoomVideo(
-            driveFactory: (uri) {
-              attempts++;
-              throw StateError('unavailable');
-            },
-            room: auth.room.value!,
-            back: () {},
-            service: auth,
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                final dest = await showDanmakuDestinationSheet(context);
+                if (dest != null)
+                  await link.send(
+                    '测试',
+                    chat: dest == DanmakuDestination.chatRoom,
+                  );
+              },
+              child: const Text('发送'),
+            ),
           ),
         ),
       ),
     );
-    await t.pumpAndSettle();
-    expect(video.playing, isTrue);
-    expect(video.outputs, [VideoViewType.platformView]);
-    await t.tap(find.byTooltip('切回网盘播放器'));
-    await t.pumpAndSettle();
-    await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await t.pumpAndSettle();
-    expect(attempts, 1);
-    expect(video.created, 2);
-    expect(find.byTooltip('切回网盘播放器'), findsOneWidget);
-    await t.pumpWidget(const SizedBox());
-    await t.pumpAndSettle();
+    for (final label in ['一起看聊天室', '视频弹幕']) {
+      await t.tap(find.text('发送'));
+      await t.pumpAndSettle();
+      await t.tap(find.text(label));
+      await t.pumpAndSettle();
+    }
+    expect(auth.sent, [('测试', 'chat'), ('测试', 'video')]);
+    for (final msg in ['  ', 'a' * 101]) {
+      await expectLater(link.send(msg, chat: true), throwsArgumentError);
+    }
+    auth.rejectDanmaku = true;
+    await expectLater(link.send('失败保留', chat: false), throwsStateError);
+    expect(auth.sent.length, 2);
   });
-  testWidgets('网盘慢缓冲保留内核，切换后回到片头只纠正一次并保护续播', (t) async {
-    final old = VideoPlayerPlatform.instance,
-        video = _Video()..duration = const Duration(hours: 2),
-        auth = _RoomService()..mode = 'provider-direct';
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() => VideoPlayerPlatform.instance = old);
-    const target = Duration(minutes: 27, seconds: 31);
-    final key = positionKey('scope', auth.room.value!.files.first);
-    SharedPreferences.setMockInitialValues({key: 1651.0});
-    auth.room.value = Room.parse({
-      ...auth.room.value!.data,
-      'users': [
-        {'username': 'u'},
-      ],
-      'playback': {
-        'fileId': 'film',
-        'isPlaying': true,
-        'currentTime': 1651,
-        'revision': 1,
-        'duration': 7200,
-      },
-    });
-    VideoLog.instance.clear();
+  testWidgets('原版手势横滑、竖滑、成员权限', (t) async {
+    double horizontal = 0, vertical = 0;
+    bool? cancelled;
     await t.pumpWidget(
       MaterialApp(
-        home: RoomVideo(
-          room: auth.room.value!,
-          back: () {},
-          service: auth,
-          driveFactory: (uri) => VideoPlayerController.networkUrl(uri),
+        home: PlayerGestureDetector(
+          onSeekStart: () {},
+          onSeekUpdate: (dx, _) => horizontal += dx,
+          onSeekEnd: (c) => cancelled = c,
+          onVerticalDragUpdate: (d) => vertical += d.delta.dy,
         ),
       ),
     );
-    await t.pumpAndSettle();
-    expect(video.position, target);
-    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
-    await t.pumpAndSettle();
-    for (final ms in [200, 400, 600]) {
-      video.events[1]!.add(
-        VideoEvent(
-          eventType: VideoEventType.bufferingUpdate,
-          buffered: [
-            DurationRange(target, target + Duration(milliseconds: ms)),
-          ],
+    final surface = find.byType(PlayerGestureDetector);
+    await t.drag(surface, const Offset(120, 0));
+    await t.drag(surface, const Offset(0, -90));
+    expect(horizontal, greaterThan(0));
+    expect(vertical, lessThan(0));
+    expect(cancelled, false);
+    auth.owner = false;
+    expect(() => link.current(control: true), throwsStateError);
+  });
+  testWidgets('原版横竖屏布局与选集不重复创建播放画面', (t) async {
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    const frame = ColoredBox(key: Key('screen'), color: Colors.black);
+    t.view.physicalSize = const Size(320, 640);
+    await t.pumpWidget(
+      MaterialApp(
+        home: VideoPageLayout(
+          fullscreen: false,
+          isPip: false,
+          playerBuilder: (_, layout) => frame,
+          tabs: const Text('选集'),
         ),
-      );
-      await t.pumpAndSettle();
-      await t.pump(const Duration(seconds: 24));
-      expect(video.created, 1);
+      ),
+    );
+    final screen = find.byKey(const Key('screen'));
+    final element = t.element(screen);
+    expect(t.getSize(screen), const Size(320, 180));
+    expect(find.text('选集'), findsOneWidget);
+    t.view.physicalSize = const Size(640, 320);
+    await t.pump();
+    expect(t.element(screen), same(element));
+    expect(find.text('选集'), findsNothing);
+  });
+  test('缓冲时忽略跳转，恢复时对齐最新时钟', () async {
+    media.state = media.state.copyWith(buffering: true);
+    await sync();
+    expect(media.seeks, isEmpty);
+    update({'currentTime': 24});
+    media.state = media.state.copyWith(buffering: false);
+    await sync();
+    expect(media.seeks, [const Duration(seconds: 24)]);
+  });
+  for (final count in [1, 2]) {
+    test('网盘解析采用最新房间时间，人数 $count', () async {
+      auth.mode = 'provider-direct';
+      auth.resolving = Completer();
+      final r = auth.room.value!;
+      auth.room.value = Room.parse({
+        ...r.data,
+        'users': List.generate(count, (i) => {'username': 'u$i'}),
+      });
+      final result = link.resolve(bangumiId: 0);
+      update({'currentTime': 24});
+      auth.resolving!.complete();
+      final p = await result;
+      expect(p.offset, 24);
+      expect(p.httpHeaders, isEmpty);
+      expect(p.episode, 1);
+    });
+  }
+  test('解析期间切房时不复用旧源', () async {
+    auth.resolving = Completer();
+    final result = link.resolve(bangumiId: 0);
+    auth.room.value = Room.parse({'id': 'another'});
+    auth.resolving!.complete();
+    await expectLater(result, throwsStateError);
+  });
+  test('选集权限、换片请求和旧代次失效', () async {
+    auth.owner = false;
+    await expectLater(
+      link.select(2, 0, (r, f) async => fail('不应换片')),
+      throwsStateError,
+    );
+    auth.owner = true;
+    await link.select(2, 0, (r, f) => playFile(r, f, service: auth));
+    expect(auth.room.value!.playback['fileId'], 'episode');
+    expect(auth.requests.first.$1, 'select-file');
+    expect(link.current, throwsStateError);
+  });
+  test('拖动期间关闭页面不执行后续倍速及播放', () async {
+    media.pending = Completer();
+    update({'playbackRate': 2});
+    final result = sync();
+    timeline.invalidate();
+    media.pending!.complete();
+    await result;
+    expect(media.state.playing, false);
+    expect(media.state.rate, 1);
+  });
+  test('重连期间不操作内核，恢复后追齐', () async {
+    auth.recovering.value = true;
+    await sync();
+    expect(media.seeks, isEmpty);
+    auth.recovering.value = false;
+    await sync();
+    expect(media.state.playing, true);
+    expect(media.state.position.inSeconds, 12);
+  });
+  test('房间暂停和微小偏差容限', () async {
+    await sync();
+    update({'currentTime': 12.8});
+    await sync();
+    expect(media.seeks.length, 1);
+    update({'isPlaying': false});
+    await sync();
+    expect(media.seeks.last.inMilliseconds, 12800);
+    expect(media.state.playing, false);
+  });
+  test('切集后已过期的同步不会恢复播放', () async {
+    media.pending = Completer();
+    final first = sync();
+    update({'fileId': 'episode', 'selectionVersion': 2});
+    media.pending!.complete();
+    await first;
+    expect(media.state.playing, false);
+    await expectLater(sync(), throwsStateError);
+  });
+  test('直播跟随房主，不跳转或修改倍速', () async {
+    auth.owner = false;
+    update({'isLive': true, 'playbackRate': 2});
+    await sync();
+    expect(media.state.rate, 1);
+    expect(media.seeks, isEmpty);
+    expect(media.state.playing, true);
+    update({'isPlaying': false});
+    await sync();
+    expect(media.state.playing, false);
+  });
+  test('停滞仅重试一次，真正推进后恢复重试额度', () {
+    final guard = RoomProgress();
+    final state = media.state.copyWith(buffering: true);
+    for (int i = 1; i <= 80; i++) {
+      expect(guard.sample(state, playing: true), i == 24);
     }
-    await t.pump(const Duration(seconds: 19));
-    await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await t.pumpAndSettle();
-    expect(video.created, 2);
-    expect(video.position, target);
     expect(
-      VideoLog.instance.entries.any((e) => e.message.contains('进度开始推进')),
+      guard.sample(
+        state.copyWith(position: const Duration(seconds: 1)),
+        playing: true,
+      ),
       false,
     );
-    final seeks = video.seeks;
-    for (final seconds in [1, 2]) {
-      video.position = Duration(seconds: seconds);
-      await t.pump(const Duration(milliseconds: 300));
-      await t.pump(const Duration(seconds: 3));
-      if (seconds == 1) expect(video.position, target);
-      expect(video.seeks, seeks + 1);
-    }
-    await t.pump(const Duration(seconds: 11));
-    expect((await SharedPreferences.getInstance()).getDouble(key), 1651.0);
-    await t.pump(const Duration(seconds: 9));
-    await t.pumpAndSettle();
-    expect(find.text('播放无响应，点击重试'), findsOneWidget);
-    await t.tap(find.text('播放无响应，点击重试'));
-    await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await t.pumpAndSettle();
-    expect(video.position, target);
-    await t.pumpWidget(const SizedBox());
-    await t.pumpAndSettle();
+    expect(guard.retried, false);
   });
-  testWidgets('持续有缓存但没有播放进度也必须恢复', (t) async {
-    final old = VideoPlayerPlatform.instance,
-        video = _Video(),
-        auth = _RoomService();
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() => VideoPlayerPlatform.instance = old);
-    SharedPreferences.setMockInitialValues({});
-    await playFile(
-      auth.room.value!,
-      auth.room.value!.files.first,
-      service: auth,
-    );
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RoomVideo(room: auth.room.value!, back: () {}, service: auth),
-        ),
-      ),
-    );
-    await t.pumpAndSettle();
-    expect(video.playing, isTrue);
-    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
-    await t.pumpAndSettle();
-    for (final seconds in [2, 4]) {
-      video.events[1]!.add(
-        VideoEvent(
-          eventType: VideoEventType.bufferingUpdate,
-          buffered: [DurationRange(Duration.zero, Duration(seconds: seconds))],
-        ),
-      );
-      await t.pumpAndSettle();
-      await t.pump(const Duration(seconds: 12));
-      expect(find.text('正在缓冲'), findsOneWidget);
-    }
-    expect(video.created, 1);
-    video.events[1]!.add(
-      VideoEvent(
-        eventType: VideoEventType.bufferingUpdate,
-        buffered: [DurationRange(Duration.zero, const Duration(seconds: 8))],
-      ),
-    );
-    await t.pumpAndSettle();
-    await t.pump(const Duration(seconds: 13));
-    await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await t.pumpAndSettle();
-    expect(video.created, 2);
-    video.events[2]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
-    await t.pumpAndSettle();
-    await t.pump(const Duration(seconds: 13));
-    await t.pumpAndSettle();
-    expect(find.text('缓冲超时，点击重试'), findsOneWidget);
-    expect(video.created, 2);
-    await t.pumpWidget(const SizedBox());
-    await t.pumpAndSettle();
-  });
-  testWidgets('缓冲增加时保留播放器，读取失败提示不包含地址', (t) async {
-    final old = VideoPlayerPlatform.instance,
-        video = _Video(),
-        auth = _RoomService();
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() => VideoPlayerPlatform.instance = old);
-    SharedPreferences.setMockInitialValues({});
-    await playFile(
-      auth.room.value!,
-      auth.room.value!.files.first,
-      service: auth,
-    );
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RoomVideo(room: auth.room.value!, back: () {}, service: auth),
-        ),
-      ),
-    );
-    await t.pumpAndSettle();
-    expect(video.playing, isTrue);
-    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
-    await t.pumpAndSettle();
-    for (final seconds in [2, 4]) {
-      video.events[1]!.add(
-        VideoEvent(
-          eventType: VideoEventType.bufferingUpdate,
-          buffered: [DurationRange(Duration.zero, Duration(seconds: seconds))],
-        ),
-      );
-      await t.pumpAndSettle();
-      await t.pump(const Duration(seconds: 12));
-      expect(find.text('正在缓冲'), findsOneWidget);
-    }
-    expect(video.created, 1);
-    video.events[1]!.addError(
-      PlatformException(
-        code: 'VideoError',
-        message: 'Source error https://fixture.invalid/private',
-      ),
-    );
-    await t.pumpAndSettle();
-    expect(find.text('视频数据读取失败，点击重试'), findsOneWidget);
-    expect(find.textContaining('fixture.invalid'), findsNothing);
-    final report = VideoLog.instance.entries
-        .map((entry) => entry.message)
-        .join(' ');
-    expect(report, contains('初始化系统播放器'));
-    expect(report, contains('开始缓冲'));
-    expect(report, contains('视频数据读取失败'));
-    expect(report, isNot(contains('fixture.invalid')));
-    await t.pumpWidget(const SizedBox());
-    await t.pumpAndSettle();
-  });
-  testWidgets('房间播放中但本机无进度，限次重连并提供手动重试', (t) async {
-    final old = VideoPlayerPlatform.instance,
-        video = _Video(),
-        auth = _RoomService();
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() => VideoPlayerPlatform.instance = old);
-    SharedPreferences.setMockInitialValues({});
-    await playFile(
-      auth.room.value!,
-      auth.room.value!.files.first,
-      service: auth,
-    );
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RoomVideo(room: auth.room.value!, back: () {}, service: auth),
-        ),
-      ),
-    );
-    await t.pumpAndSettle();
-    expect(video.playing, isTrue);
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    await t.pump(const Duration(seconds: 15));
-    expect(video.created, 1);
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await t.pumpAndSettle();
-    await t.pump(const Duration(seconds: 13));
-    await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await t.pumpAndSettle();
-    expect(video.created, 2);
-    await t.pump(const Duration(seconds: 13));
-    await t.pumpAndSettle();
-    expect(find.text('播放无响应，点击重试'), findsOneWidget);
-    await t.pump(const Duration(seconds: 30));
-    expect(video.created, 2);
-    await t.tap(find.text('播放无响应，点击重试'));
-    await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await t.pumpAndSettle();
-    expect(video.created, 3);
-    expect(video.seeks, 0);
-    for (var i = 1; i <= 3; i++) {
-      video.position = Duration(seconds: i * 6);
-      await t.pump(const Duration(seconds: 6));
-    }
-    expect(video.created, 3);
-    expect(video.playing, isTrue);
-    await t.pumpWidget(const SizedBox());
-    await t.pumpAndSettle();
-  });
-  testWidgets('黑屏时切换显示保留本机进度，缓冲结束清除提示', (t) async {
-    final old = VideoPlayerPlatform.instance,
-        video = _Video(),
-        auth = _RoomService();
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() => VideoPlayerPlatform.instance = old);
-    SharedPreferences.setMockInitialValues({});
-    await playFile(
-      auth.room.value!,
-      auth.room.value!.files.first,
-      service: auth,
-    );
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: RoomVideo(room: auth.room.value!, back: () {}, service: auth),
-        ),
-      ),
-    );
-    await t.pumpAndSettle();
-    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
-    await t.pumpAndSettle();
-    expect(find.text('正在缓冲'), findsOneWidget);
-    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingEnd));
-    video.position = const Duration(seconds: 18);
-    await t.pump(const Duration(seconds: 1));
-    await t.pumpAndSettle();
-    expect(find.text('正在缓冲'), findsNothing);
-    video.position = Duration.zero;
-    await t.tap(find.byTooltip('黑屏？切换兼容显示'));
-    await t.pumpAndSettle();
-    await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await t.pumpAndSettle();
-    expect(video.outputs, [
-      VideoViewType.textureView,
-      VideoViewType.platformView,
-    ]);
-    expect(video.position.inSeconds, 18);
-    expect(video.playing, isTrue);
-    expect(video.released, 1);
-    await t.tap(find.byTooltip('切回默认画面'));
-    await t.pumpAndSettle();
-    await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await t.pumpAndSettle();
-    expect(video.outputs.last, VideoViewType.textureView);
-    await t.pumpWidget(const SizedBox());
-    await t.pumpAndSettle();
-  });
-  testWidgets('直播无进度条，成员只能跟随但可以投票', (t) async {
-    final old = VideoPlayerPlatform.instance;
-    final auth = _RoomService()..owner = false;
-    final video = _Video()..duration = Duration.zero;
-    VideoPlayerPlatform.instance = video;
-    addTearDown(() => VideoPlayerPlatform.instance = old);
-    SharedPreferences.setMockInitialValues({});
-    auth.room.value = Room.parse({
-      'id': 'A',
-      'playback': {'fileId': 'live', 'isLive': true, 'playing': true},
-      'files': [
-        {'id': 'live', 'title': '频道一', 'isLive': true},
-        {'id': 'other', 'title': '频道二', 'isLive': true},
-        {'id': 'film', 'title': '点播影片'},
-      ],
-    });
-    t.view.devicePixelRatio = 1;
-    t.view.physicalSize = const Size(320, 568);
-    addTearDown(t.view.reset);
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ValueListenableBuilder(
-            valueListenable: auth.room,
-            builder: (_, r, _) =>
-                RoomVideo(room: r!, back: () {}, service: auth),
+  test('持续增加的缓冲最多等待九十秒，暂停时不重试', () {
+    final guard = RoomProgress();
+    for (int i = 1; i <= 90; i++) {
+      expect(
+        guard.sample(
+          media.state.copyWith(
+            buffering: true,
+            buffer: Duration(milliseconds: i * 100),
           ),
+          playing: true,
         ),
-      ),
-    );
-    await t.pumpAndSettle();
-    expect(find.text('频道'), findsOneWidget);
-    expect(find.textContaining('跟随播放'), findsOneWidget);
-    expect(find.byType(PlayerProgressBar), findsNothing);
-    expect(find.byTooltip('播放速度'), findsNothing);
-    expect(
-      t
-          .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.pause))
-          .onPressed,
-      isNull,
-    );
-    await t.tap(find.text('频道二'));
-    expect(auth.requests, isEmpty);
-    t.view.physicalSize = const Size(568, 320);
-    await t.pumpAndSettle();
-    auth.room.value = auth.room.value!.apply('selection-vote', {
-      'voteId': 'v1',
-    }, envelope: false);
-    await t.pumpAndSettle();
-    await t.tap(find.text('同意'));
-    await t.pumpAndSettle();
-    expect(auth.requests.single.$1, 'selection-vote-cast');
-    expect(auth.requests.single.$2, {'voteId': 'v1', 'choice': 'agree'});
-    expect(find.text('同意'), findsNothing);
-    await t.pump(const Duration(seconds: 40));
-    expect(video.created, 1);
-    video.events[1]!.add(VideoEvent(eventType: VideoEventType.bufferingStart));
-    await t.pumpAndSettle();
-    await t.pump(const Duration(seconds: 13));
-    await t.runAsync(() => Future<void>.delayed(Duration.zero));
-    await t.pumpAndSettle();
-    expect(video.created, 2);
-    expect(video.position, Duration.zero);
-    await t.pumpWidget(const SizedBox());
-    await t.pumpAndSettle();
+        i == 90,
+      );
+    }
+    final paused = RoomProgress();
+    for (int i = 0; i < 100; i++) {
+      expect(paused.sample(media.state, playing: false), false);
+    }
   });
 }

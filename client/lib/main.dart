@@ -1,3 +1,4 @@
+import 'kazumi/navigation.dart' as kazumi;
 import 'diagnostics.dart';
 import 'local_metadata.dart';
 import 'artwork.dart';
@@ -57,6 +58,9 @@ class SwApp extends StatelessWidget {
   Widget build(BuildContext context) {
     const primary = Color(0xFF356AE6);
     return MaterialApp(
+      scaffoldMessengerKey: kazumi.rootScaffoldMessengerKey,
+      navigatorKey: kazumi.rootNavigatorKey,
+      navigatorObservers: [kazumi.rootRouteObserver],
       title: '星辰',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(

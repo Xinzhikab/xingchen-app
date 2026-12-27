@@ -4,7 +4,10 @@ import 'package:xingchen/kazumi/bean/dialog/adaptive_bottom_sheet.dart';
 import 'package:xingchen/kazumi/bean/dialog/material_bottom_sheet.dart';
 import 'package:xingchen/kazumi/bean/widget/split_list_row.dart';
 
-enum DanmakuDestination { chatRoom, remoteDanmaku }
+enum DanmakuDestination {
+  chatRoom,
+  remoteDanmaku,
+}
 
 Future<DanmakuDestination?> showDanmakuDestinationSheet(BuildContext context) {
   return showAdaptiveBottomSheet<DanmakuDestination>(
@@ -36,10 +39,9 @@ Future<DanmakuDestination?> showDanmakuDestinationSheet(BuildContext context) {
                     statesController: SplitListRow.statesOf(context),
                     leading: const Icon(Icons.subtitles_outlined),
                     title: const Text('视频弹幕'),
-                    subtitle: const Text('发送至当前房间画面，与聊天室共用房间通道'),
-                    onTap: () =>
-                        Navigator.of(context)
-                            .pop(DanmakuDestination.remoteDanmaku),
+                    subtitle: const Text('发送至远程弹幕库'),
+                    onTap: () => Navigator.of(context)
+                        .pop(DanmakuDestination.remoteDanmaku),
                   ),
                 ),
               ],

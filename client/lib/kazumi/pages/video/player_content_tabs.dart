@@ -7,13 +7,11 @@ class PlayerContentTabs extends StatelessWidget {
   const PlayerContentTabs({
     super.key,
     required this.controller,
-    this.live = false,
     required this.onEpisodesSelected,
     this.onClose,
   });
 
   final TabController controller;
-  final bool live;
   final VoidCallback onEpisodesSelected;
   final VoidCallback? onClose;
 
@@ -28,15 +26,20 @@ class PlayerContentTabs extends StatelessWidget {
         return Material(
           color: colors.surface,
           child: Padding(
-            padding: EdgeInsets.fromLTRB(gutter, 12, hasClose ? 12 : gutter, 8),
+            padding: EdgeInsets.fromLTRB(
+              gutter,
+              12,
+              hasClose ? 12 : gutter,
+              8,
+            ),
             child: Row(
               children: [
                 Expanded(
                   child: ConnectedTabs(
                     controller: controller,
-                    labels: ['聊天', live ? '频道' : '选集'],
+                    labels: const ['选集', '评论'],
                     onSelected: (index) {
-                      if (index == 1) onEpisodesSelected();
+                      if (index == 0) onEpisodesSelected();
                     },
                   ),
                 ),

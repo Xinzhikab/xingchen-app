@@ -1,0 +1,104 @@
+import 'dart:io';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:xingchen/kazumi/bean/widget/embedded_native_control_area.dart';
+import 'package:xingchen/kazumi/services/platform/desktop_window_config.dart';
+import 'package:window_manager/window_manager.dart';
+import 'package:xingchen/kazumi/utils/device.dart';
+
+class SysAppBar extends StatelessWidget implements PreferredSizeWidget {
+  final double? toolbarHeight;
+  final Widget? title;
+  final Color? backgroundColor;
+  final List<Widget>? actions;
+  final PreferredSizeWidget? bottom;
+  final Widget? leading;
+  final bool needTopOffset;
+  final bool automaticallyImplyLeading;
+  final ScrollNotificationPredicate notificationPredicate;
+
+  const SysAppBar({
+    super.key,
+    this.toolbarHeight,
+    this.title,
+    this.backgroundColor,
+    this.actions,
+    this.bottom,
+    this.leading,
+    this.needTopOffset = true,
+    this.automaticallyImplyLeading = true,
+    this.notificationPredicate = defaultScrollNotificationPredicate,
+  });
+
+  static SystemUiOverlayStyle overlayStyleOf(BuildContext context) =>
+      SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness:
+            Theme.of(context).brightness == Brightness.light
+            ? Brightness.dark
+            : Brightness.light,
+        systemNavigationBarColor: Colors.transparent,
+        systemNavigationBarDividerColor: Colors.transparent,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final desktop = isDesktop();
+    final appBarActions = <Widget>[...?actions];
+    if (desktop) {
+      if (!DesktopWindowConfig.showWindowButton) {
+        appBarActions.add(CloseButton(onPressed: () => windowManager.close()));
+      }
+      appBarActions.add(const SizedBox(width: 8));
+    }
+    final appBarLeading =
+        leading ??
+        (automaticallyImplyLeading &&
+                (ModalRoute.of(context)?.impliesAppBarDismissal ?? false)
+            ? IconButton(
+                onPressed: () => Navigator.maybePop(context),
+                icon: const Icon(Icons.arrow_back),
+              )
+            : null);
+
+    return GestureDetector(
+      onPanStart: desktop ? (_) => windowManager.startDragging() : null,
+      child: AppBar(
+        toolbarHeight: _toolbarHeight,
+        scrolledUnderElevation: 0.0,
+        notificationPredicate: notificationPredicate,
+        bottom: bottom,
+        title: title != null
+            ? EmbeddedNativeControlArea(
+                requireOffset: needTopOffset,
+                child: title!,
+              )
+            : null,
+        centerTitle: Platform.isIOS,
+        actions: appBarActions.map((action) {
+          return EmbeddedNativeControlArea(
+            requireOffset: needTopOffset,
+            child: action,
+          );
+        }).toList(),
+        leading: appBarLeading != null
+            ? EmbeddedNativeControlArea(
+                requireOffset: needTopOffset,
+                child: appBarLeading,
+              )
+            : null,
+        backgroundColor: backgroundColor,
+        automaticallyImplyLeading: false,
+        systemOverlayStyle: overlayStyleOf(context),
+      ),
+    );
+  }
+
+  double get _toolbarHeight =>
+      (toolbarHeight ?? kToolbarHeight) +
+      (needTopOffset ? EmbeddedNativeControlArea.offset : 0.0);
+
+  @override
+  Size get preferredSize =>
+      Size.fromHeight(_toolbarHeight + (bottom?.preferredSize.height ?? 0));
+}
