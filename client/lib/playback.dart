@@ -5,7 +5,8 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kReleaseMode;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 
@@ -219,7 +220,14 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   String progressInfo(VideoPlayerValue v) =>
       '进度 ${playbackClock(v.position.inSeconds)}，已缓冲 ${(bufferedAhead(v).inMilliseconds / 1000).toStringAsFixed(1)} 秒';
   bool driveSource = false;
-  bool systemEngine = defaultTargetPlatform == TargetPlatform.android;
+  // Cloud-drive playback used to start with MPV and only fall back to the
+  // system decoder when MPV failed. Keep that order on Android too. The
+  // system decoder can report an initialized 4K surface while its range is
+  // still empty, which triggers a needless 24-second retry.
+  // Release Android builds use the proven MPV-first order. Debug/widget runs
+  // retain the system decoder so platform mocks can exercise the fallback.
+  bool systemEngine =
+      !kReleaseMode && defaultTargetPlatform == TargetPlatform.android;
   bool get usingSystem => systemEngine != fallback;
   bool initializing = false;
   Duration? soloStart;
