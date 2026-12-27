@@ -8,6 +8,7 @@ import 'auth_service.dart';
 import 'drive_cache.dart';
 import 'room.dart';
 import 'local_metadata.dart';
+import 'remote_diagnostics.dart';
 
 class PlaybackPreferences {
   PlaybackPreferences(this.scope);
@@ -148,6 +149,19 @@ class _SettingsPageState extends State<SettingsPage> {
                   )
                 : null,
           ),
+        ),
+        ListTile(
+          leading: const Icon(Icons.support_agent_outlined),
+          title: const Text('远程诊断'),
+          subtitle: const Text('仅在你点击后上传最近的脱敏日志，生成一次性诊断码'),
+          onTap: () async {
+            try {
+              final code = await RemoteDiagnostics.upload(auth);
+              if (mounted) notice('诊断码：$code（30 分钟内有效）');
+            } catch (_) {
+              if (mounted) notice('远程诊断服务暂不可用');
+            }
+          },
         ),
         ListTile(
           leading: const Icon(Icons.sync_rounded),
