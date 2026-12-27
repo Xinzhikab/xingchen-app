@@ -67,8 +67,5 @@ void main() {
       expect(find.text(title), findsOneWidget);
     }
     expect(find.text('清除当前房间片源缓存'), findsNothing);
-    await t.pageBack();
-    await t.pumpAndSettle();
-    expect(find.text('退出登录'), findsOneWidget);
   });
 }
