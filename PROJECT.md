@@ -1,154 +1,34 @@
 # 星辰项目总览
 
-## 项目目标
-星辰是一个 Flutter Android 观影房间客户端，提供房间首页、登录注册、房间播放和网络连接诊断能力。
+## 项目与边界
+星辰是 Flutter Android 观影房间客户端（房间首页、登录注册、片库/片源、播放器、房间同步与网络诊断）。
+- **唯一主线**：`client/` 是新应用的唯一开发、测试、构建和发布来源。
+- **根目录归档**：仓库根目录旧 Flutter 应用仅作历史归档，禁止作为新功能或 Release 来源。
 
-## 当前阶段
-新应用持续开发与稳定性迭代。
+## 现行基线
+- **应用标识**：星辰 / `top.syncwe.xingchen`
+- **当前版本**：`1.0.47+70`（最新预发布：[v1.0.47-rc.15](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.15)；最新正式版：`v1.0.46+54`）
+- **开发分支**：`feature/source-picker`（主线稳定分支：`main`）
+- **当前任务**：[Kazumi 弹幕控件移植（v1.0.47-rc.15 待真机验收）](docs/handoff/current.md)
 
-## 应用架构边界
-- `client/` 是当前正在开发的新应用，也是唯一正式构建和发布来源。
-- 仓库根目录的 Flutter 应用是旧项目，仅保留作历史归档，不再作为新功能或 Release 来源。
-- 新需求、版本号、签名、CI 和 GitHub Release 都只修改 `client/` 链路。
+## 快捷索引
+- 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
+- 第三方控件移植规范：[docs/workflows/third_party_player_migration.md](docs/workflows/third_party_player_migration.md)
+- 一键检查与发布脚本：[scripts/fast_check.sh](scripts/fast_check.sh) / [scripts/release_android.sh](scripts/release_android.sh)
+- 客户端核心入口：`client/lib/main.dart`、`client/lib/auth_service.dart`、`client/android/app/build.gradle.kts`
+- 历史发布索引：[docs/releases/README.md](docs/releases/README.md)（完整历史记录不再堆积在本页）
+- 决策与交接归档：[docs/decisions/README.md](docs/decisions/README.md) / [docs/handoff/archive/](docs/handoff/archive/)
 
-## 当前任务
-[Kazumi 弹幕控件移植 v1.0.47-rc.15 已上传，待真机验收](docs/handoff/current.md)
+## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
+- [x] `v1.0.47-rc.15` 按 Kazumi 来源清单接入弹幕输入、发送目标、动态设置与 `destination` 字段，已回下载校验。
+- [x] `v1.0.47-rc.14` 修复海报磁盘缓存容量、原图回退、元数据调度锁死与失败重试。
+- [x] `v1.0.47-rc.12~13` 修复 MPV surface 切集白雾竞态，补齐全屏弹幕输入与设置入口。
+- [x] `v1.0.47-rc.9~11` 接入 Kazumi canvas 弹幕与手势 HUD，修复重挂载崩溃、80 条卡死与跨房串扰。
+- [x] `v1.0.47-rc.4~7` 移除旧播放页并接入 Kazumi 播放界面，恢复 Android 网盘 MPV 优先播放与慢缓冲保护。
+- [x] `v1.0.46` 正式版发布并回下载校验；`v1.0.47-rc.1~3` 接入 Kazumi 详情页并修复豆瓣图片请求。
 
-## 现行依据
-- 协作工作架构：`docs/WORKING_ARCHITECTURE.md`
-- 客户端入口：`client/lib/main.dart`
-- 认证与 Socket.IO：`client/lib/auth_service.dart`
-- Android 构建配置：`client/android/app/build.gradle.kts`
-- 服务端核查记录：`docs/handoff/auth-20261224.md`
-- 发布记录索引：[docs/releases/README.md](docs/releases/README.md)
-- 决策记录索引：[docs/decisions/README.md](docs/decisions/README.md)
-
-## 当前任务进展
-- 14309ee 完成横竖屏播放页，静态检查、两套回归和调试 APK 构建通过，待真机验收。
-- 55f92c1 修复同房重连成功后旧图片请求失效导致的占位图，已随 v1.0.32 发布。
-- 本机收藏 c5c1eac 已提交，按服务器、账号、房间和房主隔离，已随 v1.0.32 发布。
-- v1.0.31 已发布，包含回前台图片原位重试修复，待真机验证。
-- v1.0.30 已发布，包含文件夹导入与自动匹配、标题栏精简、缺图恢复和片库年份分类稳定性修复。真机和授权网盘待验。
-
-## 当前版本
-- 应用名称：星辰
-- Android 包名：`top.syncwe.xingchen`
-- 版本：`1.0.47+70`（rc.15 已预发布）
-- 软件门禁已完成。签名材料、实体设备、网络登录和房间联播属于外部验收
-- 当前开发分支：`feature/source-picker`
-- 最新 GitHub Release：[星辰客户端 v1.0.47-rc.15](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.15)
-
-## 已验证成果
-- 登录、注册、找回密码使用真实 Socket.IO 接口
-- 正式 APK 包含 Android 网络权限
-- 应用名称、图标和包名已更新
-- 网络日志悬浮窗支持展开、收起、拖动和清空
-- `flutter analyze` 通过
-- Widget tests 通过
-- Release APK 已上传 GitHub，并完成下载校验值复核
-- GitHub Actions 已用正式签名构建并校验 APK
-- 网络日志只按 Socket.IO 生命周期显示连接状态，初始状态显示“待连接”
-- Flutter Socket.IO 使用 WebSocket 传输，已验证服务端登录 ACK 可返回
-
-## 里程碑
-- [x] v1.0.47-rc.5 网盘起点保护和慢缓冲修复已预发布并回下载校验。
-- [x] v1.0.47-rc.6 异步续播同步、缓冲记录保护和 MPV 网络超时修复已预发布并回下载校验。
-- [x] v1.0.47-rc.7 恢复 Android 网盘 MPV 优先播放并回下载校验。
-- [x] v1.0.47-rc.9 接入 Kazumi canvas 弹幕、竖屏聊天/选集和手势 HUD 修复并回下载校验。
-- [x] v1.0.47-rc.10 修复切集白雾竞态并加入全屏弹幕开关，已回下载校验。
-- [x] v1.0.47-rc.11 修复弹幕重挂载崩溃、80 条卡死、跨房串扰和事件代次校验，已回下载校验。
-- [x] v1.0.47-rc.12 调整 MPV surface 切集卸载顺序、Video Key 和后台同步，已回下载校验。
-- [x] v1.0.47-rc.13 补齐全屏弹幕输入和弹幕设置控件，已回下载校验。
-- [x] v1.0.47-rc.14 修复海报磁盘缓存容量、原图回退、元数据调度锁死和失败重试，已回下载校验。
-- [x] v1.0.47-rc.15 按 Kazumi 来源清单接入弹幕输入、发送目标、动态设置和协议 destination 字段，已回下载校验。
-- [x] v1.0.47-rc.4 先移除旧播放页，再接入 Kazumi 组件，已预发布并回下载校验。
-- [x] v1.0.47-rc.3 网盘原生显示与单人起播修复已预发布，回下载一致。
-- [x] v1.0.47-rc.2 修复豆瓣图片请求与旧缓存重复读取，预发布回下载一致。
-- [x] v1.0.47-rc.1 已预发布，回下载校验通过。
-- [x] 82f7ddc 真实片库通过 Kazumi InfoPage 打开详情，开始观看调用播放底表。
-- [x] [v1.0.46 客户端正式包](docs/releases/v1.0.46-20261226.md) 已构建、上传并回下载校验。
-- [x] [v1.0.45 Kazumi 详情重复布局修复](docs/releases/v1.0.45-20261226.md) 已发布并校验下载。
-- [x] [v1.0.44 Kazumi 详情运行接入](docs/releases/v1.0.44-20261226.md) 已发布并校验下载。
-- [x] [v1.0.43 Kazumi GPLv3 详情页](docs/releases/v1.0.43-20261226.md) 已发布并校验下载。
-- [x] [v1.0.42 Fladder GPLv3 详情页](docs/releases/v1.0.42-20261226.md) 已发布并校验下载。
-- [x] [v1.0.40 Fladder 风格详情页](docs/releases/v1.0.40-20261226.md) 已发布并校验下载。
-- [x] [v1.0.39 客户端影视资料本地化](docs/releases/v1.0.39-20261226.md) 已发布并校验下载。
-- [x] [v1.0.38 电影与剧集详情](docs/releases/v1.0.38-20261226.md) 已发布并校验下载。
-- [x] 星辰小测服部署夸克下载节点兼容修复，隔离回归 219 项通过。
-- [x] [v1.0.37 视频加载日志](docs/releases/v1.0.37-20261226.md) 已发布并校验下载。
-- [x] f38b7c1 网络悬浮窗覆盖 App 内页面，视频加载日志与复制功能通过回归。
-- [x] [v1.0.36 网盘 MPV 播放](docs/releases/v1.0.36-20261226.md) 已发布并校验下载。
-- [x] 1d8f0ae 网盘接入 libmpv，本地 HTTPS 播放和 Android 调试包构建通过。
-- [x] da142af 连续缓冲限时恢复和未知时长直播回归通过。
-- [x] [v1.0.35 缓冲同步修复](docs/releases/v1.0.35-20261226.md) 已发布并校验下载。
-- [x] 33b820f 缓冲期间的房间同步和慢速加载保护通过客户端回归。
-- [x] [v1.0.34 播放修复](docs/releases/v1.0.34-20261226.md) 已发布并通过回下载校验。
-- [x] c99f1fc 播放无进度恢复通过模拟回归，原片源真机验收待完成。
-- [x] 475730b 横竖屏保留显示组件并支持手动切换视频输出，客户端回归通过。
-- [x] [v1.0.33 正式包](docs/releases/v1.0.33-20261226.md) 已发布并通过下载校验。
-- [x] 横竖屏播放页实现通过客户端回归并生成调试 APK。
-- [x] v1.0.32 从 caa8eb6 发布，GitHub 回下载与本地 APK 逐字节一致。
-- [x] 重连时按当前权限复用同一张房间图片，隔离旧连接返回的图片和失败状态。
-- [x] 片库和详情页共用本机收藏，保留本机旧记录，取消服务器收藏读写。
-- [x] v1.0.31 从 2056985 发布，后台恢复补图，GitHub 回下载与本地 APK 逐字节一致。
-- [x] v1.0.30 从 b1d1b79 发布，GitHub 回下载与本地 APK 逐字节一致。
-- [x] 绑定网盘按作品编号和季集合并版本，普通挂载按视频文件及季集识别导入。
-- [x] 两页标题栏已调整，窄屏及管理菜单交互测试通过。
-- [x] 片库取图失败后支持备用图、延时补试和重连恢复。
-- [x] 片库元数据按账号和房间隔离，后台刷新失败时保留上次显示的资料。
-- [x] v1.0.29 从 b4fceb9 发布，GitHub 回下载逐字节一致。
-- [x] 图片按作品及图片类型复用，播放卡保留已选封面，同一图片的并发请求合并。
-- [x] v1.0.28 已发布并核对下载，构建提交 2f94b6a。
-- [x] 从 main 的 ae52449 移植影片详情、作品资料、片源查找和版本设置。真机与真实房间验收待办。
-- [x] v1.0.27 正式版基线为 343e243。
-- [x] [RC7](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-rc-20261226-v1.0.23-rc.7) 首页和片库共用播放海报，已回下载验证。
-- [x] [RC4](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-rc-20261225-v1.0.23-rc.4) 与 RC3 同签名，预发布回下载一致，正式 Latest 仍为 v1.0.22。
-- [x] 已核对 RC3 基线 75a82ca 和接口。客户端阶段实现见唯一任务卡，提交 411b166、ab65388、b6b5cb3、64d17aa、5d5b411 待审。
-- [x] [v1.0.23-rc.1](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-rc-20261225-v1.0.23-rc.1) 正式签名候选包已回下载核验，待真机测试。正式 Latest 保持 v1.0.22。
-- [x] d5d1b2f 接入夸克扫码、按文件导入和首选版本。客户端双模式与本地服务端专项测试通过，待真机扫码验收。
-- [x] 7516003 正式版默认关闭示例，房间影片搜索、直播分流和切房隔离通过双模式自动化测试。待真机验收。
-- [x] 房间独立片源与片库隔离预览版 1.0.23-preview.3 已发布并回下载校验，待真机验收。
-- [x] 统一片源列表与右上角添加菜单已发布 v1.0.23-preview.2，回下载校验通过，待真机验收
-- [x] 片源选取、本机示例导入、片库搜索与直播入口已发布独立体验版并完成回下载校验，真实网盘导入与真机联调待完成
-- [x] 已登录会话 DNS 备用入口与前台重试已随 v1.0.22 发布，待 5G 真机验收
-- [x] v1.0.21+22 删房保留有效登录，服务端补丁和客户端本地联调通过，NAS 小测服已部署，客户端已发布，待真机验收
-- [x] 区分已有自建房和当前入房状态，细化拒绝提示（已随 v1.0.21 发布）
-- [x] 首页布局和底栏
-- [x] 居中登录弹窗
-- [x] 注册和找回密码真实接口
-- [x] 星辰名称、图标和 Android 包名
-- [x] 网络登录超时修复
-- [x] 网络日志悬浮窗
-- [x] 正式签名配置注入并完成 CI 构建
-- [x] GitHub Actions 质量检查、签名构建和 Artifact 上传
-- [x] 网络日志连接状态修复
-- [x] Socket.IO 连接和登录超时修复
-- [x] 首页区分登录与入房，记住账号支持回填和清除（组件测试）
-- [x] v1.0.14 子会话打包并核对上一版签名证书
-- [x] v1.0.14 正式发布及回下载校验，接入签名包自动上传
-- [x] v1.0.15 房间加入、切换、创建、成员和播放状态同步，签名包自动上传及下载核验
-- [x] v1.0.16 断线保留会话和房间、自动重试及灰点提示（模拟服务验证）
-- [x] v1.0.17 复制房号、粘贴口令、切换失败保留输入及房间信息，正式发布及下载核验
-- [x] v1.0.18 建房码、自定义房号、情侣房间及管理员删房入口，发布和下载核验
-- [x] v1.0.19 修复键盘挤压房间首页，发布及下载核验
-- [x] v1.0.20 自动登录和房间恢复通过模拟测试，签名 APK 已发布至 GitHub
-- [ ] 实体机回归测试（外部验收，不阻塞软件工作流）
-- [ ] 生产服务地址和健康检查
-
-## 当前风险和待决事项
-- 当前版本已禁止无签名材料的 Release 构建，正式 keystore 保存在仓库外，GitHub Secrets 已配置
-- 正式 keystore 需要离线备份，丢失后无法继续发布可升级版本
-- 尚未完成实体 Android 设备上的登录、注册、断网恢复和升级测试
-- 客户端仍使用小测入口 `https://xc-smoke.xzkb0703.xyz`
-- `t3/six-stage-setup` 尚未合并到 `main`
-- 服务端旧服 `syncwatch-server` 不在本项目整改范围内
-- 根目录旧应用不参与当前新应用开发和发布
-
-## 工作分支
-- `main` 稳定可发布版本
-- `develop` 集成验证版本
-- `feature/*` 功能开发
-- `fix/*` 缺陷修复
-- `release/*` 发布候选版本
-
-每个任务使用独立分支和任务卡。发布前必须记录版本、提交、APK 路径、校验值和验收结果。
+## 当前风险与外部待办
+- [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。
+- [ ] **生产服务地址与健康检查**：客户端当前仍指向小测入口 `https://xc-smoke.xzkb0703.xyz`。
+- 正式签名 keystore 保存在仓库外（本机与 GitHub Secrets 已配置），务必保持离线备份。
+- 旧服 `syncwatch-server` 不在本项目整改范围内，未授权不得操作。
