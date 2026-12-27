@@ -288,6 +288,8 @@ class _PlaybackSheetState extends State<PlaybackSheet> {
     super.initState();
     personal = widget.personal;
     _locate();
+    // Long seasons are easier to scan and cheaper to render as a list on phones.
+    if (episodes.length > 48) episodeList = true;
     auth.room.addListener(_changed);
     auth.recovering.addListener(_changed);
     _state();
