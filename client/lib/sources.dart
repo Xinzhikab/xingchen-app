@@ -190,7 +190,7 @@ class _SourceTabState extends State<SourceTab> {
   int libraryRead = 0;
   final _scheduled = <String>{};
   void scheduleLookup(LibraryEntry entry) {
-    if (loadingMetadata || entry.work == null || !_scheduled.add(entry.key)) {
+    if (entry.work == null || !_scheduled.add(entry.key)) {
       return;
     }
     final read = libraryRead;
@@ -438,7 +438,15 @@ class _SourceTabState extends State<SourceTab> {
 
   LibraryEntry displayEntry(List<Map> files) {
     final base = baseEntry(files);
-    return LibraryEntry(files, {...base.meta, ...?catalog.local[base.work]});
+    final merged = {...base.meta, ...?catalog.local[base.work]};
+    for (final slot in ['poster', 'backdrop']) {
+      final original = base.meta[slot];
+      if (original != null && original.toString().isNotEmpty) {
+        merged['fallback${slot[0].toUpperCase()}${slot.substring(1)}'] =
+            original;
+      }
+    }
+    return LibraryEntry(files, merged);
   }
 
   Future<Map?> fetchLocal(LibraryEntry entry, {bool force = false}) async {
@@ -472,6 +480,8 @@ class _SourceTabState extends State<SourceTab> {
     } catch (_) {
       if (force) rethrow;
       return null;
+    } finally {
+      _scheduled.remove(entry.key);
     }
   }
 

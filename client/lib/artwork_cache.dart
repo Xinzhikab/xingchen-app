@@ -41,6 +41,13 @@ class ArtworkCache {
     this.remove = _remove,
   });
   static final shared = ArtworkCache();
+  static final _disk = CacheManager(
+    Config(
+      'xingchen_artwork',
+      stalePeriod: const Duration(days: 90),
+      maxNrOfCacheObjects: 1500,
+    ),
+  );
   final retryEpoch = ValueNotifier<int>(0);
   void retryNow() {
     _misses.clear();
@@ -216,12 +223,15 @@ class ArtworkCache {
       DefaultCacheManager().removeFile(key);
   static Future<ArtworkData?> _read(ArtworkRequest request) async {
     if (!request.allowed) return null;
-    final manager = DefaultCacheManager();
+    final manager = _disk;
+    final legacy = DefaultCacheManager();
     final key = request.key;
     final now = DateTime.now();
     ArtworkData? stale;
     try {
-      final cached = await manager.getFileFromCache(key);
+      final cached =
+          await manager.getFileFromCache(key) ??
+          await legacy.getFileFromCache(key);
       if (cached != null) {
         try {
           final bytes = await cached.file.readAsBytes();
@@ -237,7 +247,10 @@ class ArtworkCache {
         } catch (_) {
           /* Missing cache file. */
         }
-        if (stale == null) await manager.removeFile(key);
+        if (stale == null) {
+          await manager.removeFile(key);
+          await legacy.removeFile(key);
+        }
       }
     } catch (_) {
       // A disk read failure must not block a fresh room image request.

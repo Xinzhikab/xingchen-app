@@ -28,6 +28,11 @@ List<String> artworkSources(
       : url;
   return <String>{
     if (cover) ...[?resolved, ?fileUrl] else ?url,
+    if (cover)
+      ?LibraryEntry.artworkUrl(
+        entry.meta['fallback${slot[0].toUpperCase()}${slot.substring(1)}'],
+        wide,
+      ),
     if (entry.work != null &&
         (cover || (slots is List && slots.contains(slot))))
       slot,
@@ -147,7 +152,7 @@ class Artwork extends StatelessWidget {
             selected['episodeId'] ??
             LibraryEntry.fileName(selected)
       else
-        sources,
+        slot,
     ]);
     return _ImageView(
       key: ValueKey(identity),
@@ -248,6 +253,13 @@ class _ImageViewState extends State<_ImageView> {
   @override
   void didUpdateWidget(_ImageView old) {
     super.didUpdateWidget(old);
+    final requestKeysChanged =
+        old.requests.length != widget.requests.length ||
+        old.requests.indexed.any(
+          (item) =>
+              item.$1 >= widget.requests.length ||
+              item.$2.key != widget.requests[item.$1].key,
+        );
     // A reconnect replaces the membership generation, not the cached artwork.
     // Keep the bytes only when the current room still authorizes the same key.
     if (image != null) {
@@ -272,6 +284,14 @@ class _ImageViewState extends State<_ImageView> {
       loading = false;
       retryRequested = false;
       _restart();
+    } else if (requestKeysChanged && image == null) {
+      loadEpoch++;
+      loading = false;
+      attempted.clear();
+      retryable.clear();
+      retry?.cancel();
+      retry = null;
+      _load();
     } else if (widget.requests.any((r) => supplied.contains(r.source))) {
       _restart();
     } else {
@@ -280,12 +300,7 @@ class _ImageViewState extends State<_ImageView> {
   }
 
   ArtworkRequest? get _next => widget.requests
-      .where(
-        (r) =>
-            r.allowed &&
-            !attempted.contains(r.key) &&
-            (retried || !widget.cache.recentlyFailed(r.key)),
-      )
+      .where((r) => r.allowed && !attempted.contains(r.key))
       .firstOrNull;
 
   Future<void> _load() async {
@@ -333,7 +348,9 @@ class _ImageViewState extends State<_ImageView> {
           retryRequested = false;
           _restart();
         } else if (!retried && retryable.isNotEmpty) {
-          retry ??= Timer(const Duration(seconds: 2), () {
+          retry?.cancel();
+          retry = Timer(const Duration(seconds: 2), () {
+            retry = null;
             if (!mounted || recovery.value || image != null) return;
             attempted.removeAll(retryable);
             retried = true;
