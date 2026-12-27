@@ -24,3 +24,18 @@ plugins {
 }
 
 include(":app")
+
+// flutter_inappwebview_android 1.1.3 still requests the AGP 8 defaults.
+// Keep the plugin's project directory and the shared pub cache untouched.
+findProject(":flutter_inappwebview_android")?.let { plugin ->
+    val original = plugin.projectDir.resolve("build.gradle")
+    val legacy = "getDefaultProguardFile('proguard-android.txt')"
+    if (original.isFile && original.readText().contains(legacy)) {
+        val script = settingsDir.resolve(".gradle/compat/inappwebview.gradle")
+        val patched = original.readText().replace(legacy,
+            "getDefaultProguardFile('proguard-android-optimize.txt')")
+        script.parentFile.mkdirs()
+        if (!script.exists() || script.readText() != patched) script.writeText(patched)
+        plugin.buildFileName = script.relativeTo(plugin.projectDir).path
+    }
+}
