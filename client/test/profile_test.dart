@@ -63,9 +63,9 @@ void main() {
     );
     await t.tap(find.text('设置'));
     await t.pumpAndSettle();
-    for (final title in ['自动续播', '网络诊断']) {
-      expect(find.text(title), findsOneWidget);
-    }
+    expect(find.text('自动续播'), findsOneWidget);
+    await t.scrollUntilVisible(find.text('网络诊断'), 240, scrollable: find.byType(Scrollable).last);
+    expect(find.text('网络诊断'), findsOneWidget);
     expect(find.text('清除当前房间片源缓存'), findsNothing);
   });
 }
