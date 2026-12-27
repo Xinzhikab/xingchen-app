@@ -255,9 +255,19 @@ class ArtworkCache {
     } catch (_) {
       // A disk read failure must not block a fresh room image request.
     }
+    // Show the last valid disk image immediately after a restart. The old
+    // image is preferable to a placeholder while the public URL is refreshed.
+    // A later metadata refresh will replace it through the normal request-key
+    // update path.
+    if (stale != null) {
+      if (request.public) {
+        unawaited(_refreshPublic(request, manager));
+      }
+      return stale;
+    }
     // Slot keys only read previously cached files from older releases.
     // New downloads always go directly to the public image host.
-    if (!request.public) return stale;
+    if (!request.public) return null;
     final Uint8List bytes;
     try {
       bytes = await publicBytes(
@@ -277,5 +287,28 @@ class ArtworkCache {
       /* A full disk should not prevent displaying the response. */
     }
     return (bytes: bytes, expires: now.add(age));
+  }
+
+  static Future<void> _refreshPublic(
+    ArtworkRequest request,
+    CacheManager manager,
+  ) async {
+    try {
+      final bytes = await publicBytes(
+        Uri.parse(request.source),
+        limit: 8 * 1024 * 1024,
+        image: true,
+      );
+      if (bytes.isNotEmpty) {
+        await manager.putFile(
+          request.key,
+          bytes,
+          fileExtension: 'jpg',
+          maxAge: const Duration(days: 90),
+        );
+      }
+    } catch (_) {
+      // Keep the stale image until the next retry window.
+    }
   }
 }
