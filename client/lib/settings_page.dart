@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -74,6 +76,10 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _saveBool(String key, bool value) async {
+    await (await SharedPreferences.getInstance()).setBool(key, value);
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('设置')),
@@ -132,6 +138,31 @@ class _SettingsPageState extends State<SettingsPage> {
                 : Theme.of(context).colorScheme.outline,
           ),
         ),
+        _sectionTitle('弹幕设置'),
+        ValueListenableBuilder<bool>(
+          valueListenable: auth.danmakuEnabled,
+          builder: (_, enabled, __) => SwitchListTile(
+            title: const Text('显示视频弹幕'),
+            subtitle: const Text('聊天室消息不受此开关影响'),
+            value: enabled,
+            onChanged: (value) {
+              auth.danmakuEnabled.value = value;
+              unawaited(_saveBool('danmakuEnabled', value));
+            },
+          ),
+        ),
+        ValueListenableBuilder<bool>(
+          valueListenable: auth.danmakuFollowSpeed,
+          builder: (_, enabled, __) => SwitchListTile(
+            title: const Text('弹幕跟随倍速'),
+            subtitle: const Text('播放速度变化时同步调整弹幕速度'),
+            value: enabled,
+            onChanged: (value) {
+              auth.danmakuFollowSpeed.value = value;
+              unawaited(_saveBool('danmakuFollowSpeed', value));
+            },
+          ),
+        ),
         ListTile(
           title: const Text('清除片源缓存'),
           subtitle: Text(widget.room == null ? '加入房间后可清理' : '仅清理当前房间的网盘列表'),
@@ -167,6 +198,12 @@ class _SettingsPageState extends State<SettingsPage> {
                     if (mounted) notice('清除失败，请重试');
                   }
                 },
+        ),
+        _sectionTitle('关于'),
+        ListTile(
+          leading: const Icon(Icons.info_outline_rounded),
+          title: const Text('星辰客户端'),
+          subtitle: Text(version == '读取中' ? '版本信息读取中' : '版本 $version'),
         ),
       ],
     ),
