@@ -71,6 +71,8 @@
 
 ## 横竖屏播放页与网盘播放基线
 
+- rc.6 待真机验收，负责人 Codex。修复异步 MPV 定位和切片源后的旧同步回调，缓冲期间停止本地观看记录和播放时长上报，MPV 网络超时由 5 秒调为 30 秒。静态检查通过，完整回归 113 通过、3 跳过。[rc.6+60](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.6) 已核对包名、版本、网络权限、三 ABI、签名和回下载字节，SHA-256 3a7a22252875f91daee956b2af80ec6b4dc796d0d799b30a351e7a70f314a54e。无 ADB 设备，下一步验证登录、原 4K 片源续播、出画与联播。
+
 - rc.5 待真机验收，负责人 Codex。修复 client 网盘续播从 27:31 回到片头及缓冲误超时，保留非网盘与联播行为，不改服务端。交付 APK，模拟验证回退纠正、慢缓冲和重试上限，原片需真机验证。
 - 3852e3a 让 MPV 打开时使用续播位置，持续回退纠正一次并保护记录。网盘每 24 秒检查增长，连续缓冲上限 90 秒。静态检查通过，播放专项 13 通过，完整 113 通过、3 跳过。[rc.5+59](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.47-rc.5) 已核对包名、版本、网络权限、三 ABI、签名和回下载字节，SHA-256 127b8e26ab3c994bf9a6e198712a6802e1a537e5388b82d9ea36efa48a49ee48。无 ADB 设备，下一步验证登录、原 4K 片源 27:31 续播、出画与联播。
 - rc.4 待真机验收，负责人 Codex。目标为先删除旧播放页再接入 Kazumi 组件。范围为 client 播放界面及手势，保留星辰联播和内核，不改服务端。交付验收 APK，检查旋转、选集、手势、权限和原 4K 片源。89d659d 已删除旧界面，63d91c7 接入 Kazumi 布局、控制栏、侧栏、手势和进度条。静态检查通过，完整回归 112 通过、3 跳过。已核对 top.syncwe.xingchen、构建号 58、INTERNET、三 ABI 和签名。[rc.4 验收包](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261226-v1.0.47-rc.4) 回下载 cmp 一致，SHA-256 acfe672b8c6df2b45d12a565d61d6e1f0d01aad0347df32e9da6e0b31fcc6284。无 ADB 设备，模拟平台无法证明真机出画，下一步验证网络登录、原 4K 片源画面、起点、倍速和多人联播。
