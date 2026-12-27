@@ -251,7 +251,9 @@ class AuthService {
     final socket = _socketFactory(
       baseUrl,
       io.OptionBuilder()
-          .setTransports(['websocket'])
+          // Mobile networks frequently close idle WebSocket transports. Keep
+          // WebSocket as the fast path and let Socket.IO fall back to polling.
+          .setTransports(['websocket', 'polling'])
           .enableForceNew()
           .disableAutoConnect()
           .disableReconnection()
@@ -1021,7 +1023,7 @@ class AuthService {
     final socket = _socketFactory(
       baseUrl,
       io.OptionBuilder()
-          .setTransports(['websocket'])
+          .setTransports(['websocket', 'polling'])
           .enableForceNew()
           .disableAutoConnect()
           .disableReconnection()
@@ -1152,7 +1154,7 @@ class AuthService {
         level: NetworkLogLevel.warning,
       );
     });
-    logs.add('开始 Socket.IO WebSocket 连接');
+    logs.add('开始 Socket.IO 连接（WebSocket / polling 自动回退）');
     socket.connect();
     await connected.future.timeout(
       const Duration(seconds: 15),
