@@ -448,14 +448,14 @@ class _PlayerItemState extends State<PlayerItem>
     if (playerController.playback.playerSpeed <
         defaultShortcutForwardPlaySpeed) {
       playerController.panel.showPlaySpeed = true;
-      await setPlaybackSpeed(defaultShortcutForwardPlaySpeed);
+      await playerController.setPlaybackSpeed(defaultShortcutForwardPlaySpeed);
     }
   }
 
   Future<void> handleShortcutForwardUp() async {
     if (playerController.panel.showPlaySpeed) {
       playerController.panel.showPlaySpeed = false;
-      await setPlaybackSpeed(lastPlayerSpeed);
+      await playerController.setPlaybackSpeed(lastPlayerSpeed);
     } else {
       try {
         await _seekWithPlayerTimer(
@@ -1418,7 +1418,9 @@ class _PlayerItemState extends State<PlayerItem>
                           playerController.panel.showPlaySpeed = true;
                         });
                         lastPlayerSpeed = playerController.playback.playerSpeed;
-                        setPlaybackSpeed(longPressPlaySpeed);
+                        // Temporary long-press speed stays local. Sending a
+                        // room rate command races the restore on release.
+                        unawaited(playerController.setPlaybackSpeed(longPressPlaySpeed));
                       },
                       onLongPressEnd: (_) {
                         if (playerController.panel.lockPanel) {
@@ -1427,7 +1429,7 @@ class _PlayerItemState extends State<PlayerItem>
                         setState(() {
                           playerController.panel.showPlaySpeed = false;
                         });
-                        setPlaybackSpeed(lastPlayerSpeed);
+                        unawaited(playerController.setPlaybackSpeed(lastPlayerSpeed));
                       },
                       child: Container(
                         color: Colors.transparent,
