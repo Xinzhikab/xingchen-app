@@ -108,92 +108,208 @@ class _SettingsPageState extends State<SettingsPage> {
       await showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
-        builder: (sheetContext) => SafeArea(
-          child: SizedBox(
-            height: MediaQuery.sizeOf(sheetContext).height * .78,
-            child: Column(
-              children: [
-                ListTile(
-                  title: const Text('我的反馈'),
-                  subtitle: Text('共 ${items.length} 条记录'),
-                  trailing: IconButton(
-                    tooltip: '关闭',
-                    onPressed: () => Navigator.pop(sheetContext),
-                    icon: const Icon(Icons.close),
-                  ),
-                ),
-                const Divider(height: 1),
-                Expanded(
-                  child: items.isEmpty
-                      ? const Center(child: Text('还没有提交过问题'))
-                      : ListView.separated(
-                          padding: const EdgeInsets.all(16),
-                          itemCount: items.length,
-                          separatorBuilder: (_, _) =>
-                              const SizedBox(height: 10),
-                          itemBuilder: (_, index) {
-                            final item = items[index];
-                            final replied = item['reply']?.toString().trim();
-                            final status = replied == null || replied.isEmpty
-                                ? '待处理'
-                                : '已回复';
-                            return Card(
-                              child: Padding(
-                                padding: const EdgeInsets.all(14),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            _feedbackTitle(item),
-                                            style: Theme.of(sheetContext)
-                                                .textTheme
-                                                .titleMedium
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                          ),
-                                        ),
-                                        Chip(label: Text(status)),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      '编号：${item['id'] ?? '未知'} · ${_feedbackTime(item['at'])}',
-                                      style: Theme.of(sheetContext)
-                                          .textTheme
-                                          .labelSmall,
-                                    ),
-                                    const SizedBox(height: 10),
-                                    Text(item['text']?.toString() ?? ''),
-                                    if (replied != null &&
-                                        replied.isNotEmpty) ...[
-                                      const Divider(height: 22),
-                                      Text(
-                                        '管理员回复',
-                                        style: Theme.of(sheetContext)
-                                            .textTheme
-                                            .labelLarge
-                                            ?.copyWith(
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(replied),
-                                    ],
-                                  ],
-                                ),
+        showDragHandle: true,
+        backgroundColor: Theme.of(context).colorScheme.surface,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        builder: (sheetContext) {
+          var filter = '全部';
+          return StatefulBuilder(
+            builder: (context, setSheetState) {
+              final filtered = items
+                  .where((item) {
+                    final reply = item['reply']?.toString().trim() ?? '';
+                    if (filter == '待处理') return reply.isEmpty;
+                    if (filter == '已回复') return reply.isNotEmpty;
+                    return true;
+                  })
+                  .toList(growable: false);
+              return SafeArea(
+                child: SizedBox(
+                  height: MediaQuery.sizeOf(sheetContext).height * .82,
+                  child: Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '我的反馈',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleLarge
+                                        ?.copyWith(fontWeight: FontWeight.w800),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '${filtered.length} 条${filter == '全部' ? '' : ' · $filter'}',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodySmall,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '关闭',
+                              onPressed: () => Navigator.pop(sheetContext),
+                              icon: const Icon(Icons.close),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                        child: Row(
+                          children: ['全部', '待处理', '已回复'].map((label) {
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                label: Text(label),
+                                selected: filter == label,
+                                onSelected: (_) =>
+                                    setSheetState(() => filter = label),
                               ),
                             );
-                          },
+                          }).toList(),
                         ),
+                      ),
+                      const Divider(height: 1),
+                      Expanded(
+                        child: filtered.isEmpty
+                            ? Center(
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      filter == '全部'
+                                          ? Icons.inbox_outlined
+                                          : Icons.filter_alt_off_outlined,
+                                      size: 40,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .outline,
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      filter == '全部'
+                                          ? '还没有提交过问题'
+                                          : '暂无$filter反馈',
+                                    ),
+                                  ],
+                                ),
+                              )
+                            : ListView.separated(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  16,
+                                  16,
+                                  28,
+                                ),
+                                itemCount: filtered.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(height: 10),
+                                itemBuilder: (_, index) {
+                                  final item = filtered[index];
+                                  final reply =
+                                      item['reply']?.toString().trim() ?? '';
+                                  final replied = reply.isNotEmpty;
+                                  final scheme = Theme.of(context).colorScheme;
+                                  final statusColor = replied
+                                      ? scheme.primary
+                                      : scheme.tertiary;
+                                  return Card(
+                                    margin: EdgeInsets.zero,
+                                    clipBehavior: Clip.antiAlias,
+                                    child: ExpansionTile(
+                                      tilePadding: const EdgeInsets.symmetric(
+                                        horizontal: 16,
+                                        vertical: 2,
+                                      ),
+                                      childrenPadding:
+                                          const EdgeInsets.fromLTRB(
+                                            16,
+                                            0,
+                                            16,
+                                            16,
+                                          ),
+                                      leading: Icon(
+                                        replied
+                                            ? Icons.mark_email_read_outlined
+                                            : Icons.schedule_outlined,
+                                        color: statusColor,
+                                      ),
+                                      title: Text(
+                                        _feedbackTitle(item),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      subtitle: Padding(
+                                        padding: const EdgeInsets.only(top: 4),
+                                        child: Text(
+                                          '${replied ? '已回复' : '待处理'} · ${_feedbackTime(item['at'])}',
+                                          style: TextStyle(color: statusColor),
+                                        ),
+                                      ),
+                                      children: [
+                                        Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: Text(
+                                            '编号：${item['id'] ?? '未知'}',
+                                            style: Theme.of(context)
+                                                .textTheme
+                                                .labelSmall,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 10),
+                                        Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: Text(
+                                            item['text']?.toString() ?? '',
+                                          ),
+                                        ),
+                                        if (replied) ...[
+                                          const Divider(height: 24),
+                                          Align(
+                                            alignment: Alignment.centerLeft,
+                                            child: Text(
+                                              '管理员回复',
+                                              style: Theme.of(context)
+                                                  .textTheme
+                                                  .labelLarge
+                                                  ?.copyWith(
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Align(
+                                            alignment: Alignment.centerLeft,
+                                            child: Text(reply),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
-        ),
+              );
+            },
+          );
+        },
       );
     } catch (_) {
       if (mounted) notice('反馈列表加载失败，请检查网络连接');
@@ -279,8 +395,9 @@ class _SettingsPageState extends State<SettingsPage> {
         final id = await auth.submitFeedback(
           '类型：Bug\n标题：$cleanTitle\n\n${body.toString()}',
         );
-        if (mounted)
+        if (mounted) {
           notice('问题已提交，编号：${id.substring(0, id.length.clamp(0, 8))}');
+        }
       } catch (_) {
         if (mounted) notice('提交失败，请检查网络连接后重试');
       }
@@ -297,6 +414,77 @@ class _SettingsPageState extends State<SettingsPage> {
     body: ListView(
       padding: const EdgeInsets.only(bottom: 24),
       children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+          child: Card(
+            margin: EdgeInsets.zero,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: ListenableBuilder(
+                listenable: Listenable.merge([
+                  auth.signedIn,
+                  auth.recovering,
+                  log,
+                ]),
+                builder: (_, _) {
+                  final connected = log.connected;
+                  final account = auth.username ?? '未登录';
+                  final roomName = widget.room?.id ?? '未加入房间';
+                  return Row(
+                    children: [
+                      CircleAvatar(
+                        radius: 22,
+                        backgroundColor: Theme.of(context)
+                            .colorScheme
+                            .primaryContainer,
+                        child: Icon(
+                          auth.signedIn.value
+                              ? Icons.person_rounded
+                              : Icons.person_outline_rounded,
+                          color: Theme.of(context)
+                              .colorScheme
+                              .onPrimaryContainer,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              account,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.titleMedium
+                                  ?.copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              roomName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        connected
+                            ? Icons.cloud_done_outlined
+                            : auth.recovering.value
+                            ? Icons.sync_rounded
+                            : Icons.cloud_off_outlined,
+                        color: connected
+                            ? Theme.of(context).colorScheme.primary
+                            : Theme.of(context).colorScheme.outline,
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
         _sectionTitle('播放设置'),
         SwitchListTile(
           title: const Text('自动续播'),
@@ -491,13 +679,27 @@ class _SettingsPageState extends State<SettingsPage> {
   );
 
   Widget _sectionTitle(String title) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
-    child: Text(
-      title,
-      style: Theme.of(context).textTheme.labelLarge?.copyWith(
-        color: Theme.of(context).colorScheme.primary,
-        fontWeight: FontWeight.w700,
-      ),
+    padding: const EdgeInsets.fromLTRB(20, 22, 20, 6),
+    child: Row(
+      children: [
+        Container(
+          width: 4,
+          height: 16,
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.primary,
+            borderRadius: BorderRadius.circular(4),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Text(
+          title,
+          style: Theme.of(context).textTheme.labelLarge?.copyWith(
+            color: Theme.of(context).colorScheme.primary,
+            fontWeight: FontWeight.w700,
+            letterSpacing: .2,
+          ),
+        ),
+      ],
     ),
   );
 }
