@@ -18,11 +18,6 @@ class RoomTimeline {
         !link.service.recovering.value &&
         identical(room, link.service.room.value);
     if (playback['isLive'] != true && room.currentFile?['isLive'] != true) {
-      // MPV can be ready while the Android surface is still being attached.
-      // Do not issue a seek against a player with no native video target.
-      final stateBeforeSeek = media.state;
-      final canSeek =
-          (stateBeforeSeek.width ?? 0) > 0 && (stateBeforeSeek.height ?? 0) > 0;
       final milliseconds =
           (((playback['currentTime'] as num?) ?? 0) * 1000).round() +
           link.delayMs;
@@ -30,8 +25,7 @@ class RoomTimeline {
         milliseconds: milliseconds < 0 ? 0 : milliseconds,
       );
       final state = media.state;
-      if (canSeek &&
-          (!room.isPlaying || !state.buffering) &&
+      if ((!room.isPlaying || !state.buffering) &&
           (state.position - target).inMilliseconds.abs() >
               (room.isPlaying ? 1200 : 150)) {
         await media.seek(target);
