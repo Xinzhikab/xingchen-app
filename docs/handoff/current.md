@@ -71,6 +71,9 @@
 
 ## 横竖屏播放页与网盘播放基线
 
+- rc.12 待真机验收，负责人 Codex。切集时先让旧 MPV `Video` 卸载，再延后一帧释放旧 `SurfaceProducer`，新 `Video` 使用独立 `ValueKey`，避免新旧原生 surface 同帧替换造成白雾。MPV Video 禁止后台静默暂停，回前台执行房间同步。版本 `1.0.47+67`，播放专项通过，待 Android 真机连续切集和 4K 验证。
+
+
 - rc.11 待真机验收，负责人 Codex。修复 Neon 指出的弹幕 P0：DanmakuScreen 保持挂载并用 pause/resume 控制开关，首帧后消费新消息，改用客户端单调序号避免 80 条滑窗卡死，切房/登出清空弹幕，聊天按 roomId 过滤，danmaku 事件补 generation/roomId/_changing 校验。版本 `1.0.47+66`，提交 `3333ede`，专项 15 项和全量 113 项通过、3 项跳过。
 
 

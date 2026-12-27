@@ -313,6 +313,9 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     monitorProgress();
+    if (state == AppLifecycleState.resumed && mounted && room.isPlaying) {
+      unawaited(sync());
+    }
   }
 
   void recoverStall() {
@@ -404,11 +407,22 @@ class _RoomVideoState extends State<RoomVideo> with WidgetsBindingObserver {
     video = null;
     if (old == null) return;
     old.removeListener(changed);
-    // A failed platform create can leave the plugin waiting for its player ID.
-    releasing = old
-        .dispose()
-        .timeout(const Duration(seconds: 3))
-        .catchError((Object _) {});
+    // Unmount the old Texture/Surface before releasing its Android
+    // SurfaceProducer. Disposing in the same frame as replacing Video can
+    // expose the platform surface's white clear color during episode changes.
+    releasing = () async {
+      try {
+        await WidgetsBinding.instance.endOfFrame.timeout(
+          const Duration(milliseconds: 500),
+        );
+      } catch (_) {
+        // Tests and teardown may not have a frame scheduler.
+      }
+      await old
+          .dispose()
+          .timeout(const Duration(seconds: 3))
+          .catchError((Object _) {});
+    }();
   }
 
   void switchOutput() {

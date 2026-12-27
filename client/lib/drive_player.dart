@@ -135,7 +135,15 @@ class DrivePlayer extends VideoPlayerController {
     );
   }
 
-  Widget view() => Video(controller: output, controls: NoVideoControls);
+  Widget view() => Video(
+    key: ValueKey(output),
+    controller: output,
+    controls: NoVideoControls,
+    // RoomVideo owns playback synchronization. Do not let the platform video
+    // widget silently pause the MPV instance while a dialog or route is in the
+    // background.
+    pauseUponEnteringBackgroundMode: false,
+  );
   @override
   Future<void> setVolume(double volume) =>
       player.setVolume(volume.clamp(0, 1) * 100);
