@@ -279,6 +279,11 @@ class _SessionState extends State<_Session> {
     page.applyPlaybackArgs(args);
     page.resetEpisodeState(episode: index);
     page.roomOpen = (episode, road) async {
+      final requestKey = '$episode:$road';
+      // VideoPage can replay the initial post-frame callback while the first
+      // resolve is still in flight. Keep one request for the same episode.
+      if (_openingKey == requestKey && player.playback.loading) return;
+      _openingKey = requestKey;
       if (episode != index || road != 0) {
         await link.select(
           episode,
@@ -349,6 +354,7 @@ class _SessionState extends State<_Session> {
       }
       await sync();
       if (!mounted || attempt != opening) return;
+      _openingKey = null;
       progressTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         final media = player.playback.mediaPlayer;
         if (media == null || link.service.recovering.value) return;
@@ -470,6 +476,7 @@ class _SessionState extends State<_Session> {
   }
 
   int opening = 0;
+  String? _openingKey;
   Timer? progressTimer;
   Timer? _surfaceRetryTimer;
   final progress = RoomProgress();
