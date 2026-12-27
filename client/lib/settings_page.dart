@@ -464,8 +464,9 @@ class _SettingsPageState extends State<SettingsPage> {
         if (mounted) {
           notice('问题已提交，编号：${id.substring(0, id.length.clamp(0, 8))}');
         }
-      } catch (_) {
-        if (mounted) notice('提交失败，请检查网络连接后重试');
+      } catch (error) {
+        if (mounted)
+          notice('提交失败：${error.toString().replaceFirst('Bad state: ', '')}');
       }
     } finally {
       title.dispose();

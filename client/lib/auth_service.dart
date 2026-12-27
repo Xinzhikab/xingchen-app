@@ -757,6 +757,8 @@ class AuthService {
     }
     final result = await _emitAck(socket, 'feedback', {
       'op': 'submit',
+      if (_serverRoom != null) 'roomId': _serverRoom,
+      if (_generation != null) 'generation': _generation,
       'text': text.trim(),
     });
     if (result['success'] != true || result['id'] == null) {
@@ -770,7 +772,11 @@ class AuthService {
     if (socket == null || !socket.connected || recovering.value) {
       throw StateError('未连接');
     }
-    final result = await _emitAck(socket, 'feedback', {'op': 'list'});
+    final result = await _emitAck(socket, 'feedback', {
+      'op': 'list',
+      if (_serverRoom != null) 'roomId': _serverRoom,
+      if (_generation != null) 'generation': _generation,
+    });
     if (result['success'] != true || result['items'] is! List) {
       throw StateError(result['code']?.toString() ?? '加载失败');
     }
