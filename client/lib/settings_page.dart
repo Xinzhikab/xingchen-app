@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -157,7 +158,8 @@ class _SettingsPageState extends State<SettingsPage> {
           onTap: () async {
             try {
               final code = await RemoteDiagnostics.upload(auth);
-              if (mounted) notice('诊断码：$code（30 分钟内有效）');
+              await Clipboard.setData(ClipboardData(text: code));
+              if (mounted) notice('诊断码已自动复制：$code（30 分钟内有效）');
             } catch (_) {
               if (mounted) notice('远程诊断服务暂不可用');
             }
