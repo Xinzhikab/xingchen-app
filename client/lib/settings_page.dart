@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'auth_service.dart';
 import 'drive_cache.dart';
@@ -80,6 +81,96 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _saveBool(String key, bool value) async {
     await (await SharedPreferences.getInstance()).setBool(key, value);
+  }
+
+  Future<void> _openIssueComposer() async {
+    final title = TextEditingController();
+    final description = TextEditingController();
+    final steps = TextEditingController();
+    try {
+      final submitted = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('提交问题'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: title,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: '问题标题',
+                    hintText: '例如：播放页打开后没有自动播放',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: description,
+                  minLines: 3,
+                  maxLines: 6,
+                  decoration: const InputDecoration(
+                    labelText: '问题描述',
+                    hintText: '请描述实际发生了什么',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: steps,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    labelText: '复现步骤（可选）',
+                    hintText: '1. …\n2. …',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('继续提交'),
+            ),
+          ],
+        ),
+      );
+      if (submitted != true) return;
+      final cleanTitle = title.text.trim();
+      final cleanDescription = description.text.trim();
+      if (cleanTitle.isEmpty || cleanDescription.isEmpty) {
+        notice('请填写问题标题和描述');
+        return;
+      }
+      final body = StringBuffer()
+        ..writeln('## 问题描述')
+        ..writeln(cleanDescription)
+        ..writeln()
+        ..writeln('## 复现步骤')
+        ..writeln(steps.text.trim().isEmpty ? '未提供' : steps.text.trim())
+        ..writeln()
+        ..writeln('## 环境信息')
+        ..writeln('星辰客户端 $version')
+        ..writeln('房间：${widget.room?.id ?? '未加入房间'}')
+        ..writeln()
+        ..writeln('<!-- 如需进一步排查，请在此粘贴远程诊断码。 -->');
+      final uri = Uri.https(
+        'github.com',
+        '/Xinzhikab/xingchen-app/issues/new',
+        {'title': cleanTitle, 'body': body.toString(), 'labels': 'bug'},
+      );
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        notice('无法打开 Issue 提交页');
+      }
+    } finally {
+      title.dispose();
+      description.dispose();
+      steps.dispose();
+    }
   }
 
   @override
@@ -164,6 +255,12 @@ class _SettingsPageState extends State<SettingsPage> {
               if (mounted) notice('远程诊断服务暂不可用');
             }
           },
+        ),
+        ListTile(
+          leading: const Icon(Icons.bug_report_outlined),
+          title: const Text('提交问题'),
+          subtitle: const Text('按 Issue 格式填写问题并提交到项目反馈区'),
+          onTap: _openIssueComposer,
         ),
         ListTile(
           leading: const Icon(Icons.sync_rounded),
