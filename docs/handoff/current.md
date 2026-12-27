@@ -71,6 +71,9 @@
 
 ## 横竖屏播放页与网盘播放基线
 
+- rc.7 待真机验收，负责人 Codex。恢复旧版 MPV 优先顺序，Android 网盘先用 MPV，仅在 MPV 初始化失败时切系统播放器，避免系统播放器 4K 假就绪后缓冲为 0 并在 24 秒误重试。静态检查通过，完整回归 113 通过、3 跳过。[rc.7+61](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.7) 已核对包名、版本、网络权限、三 ABI、签名和回下载字节，SHA-256 e355e233b83c3321f27a6867e05aaed9a0a7928ad71c2df5ea24aeb9338fc83d。无 ADB 设备，下一步验证登录、原 4K 片源续播、出画与联播。
+
+
 - rc.6 待真机验收，负责人 Codex。修复异步 MPV 定位和切片源后的旧同步回调，缓冲期间停止本地观看记录和播放时长上报，MPV 网络超时由 5 秒调为 30 秒。静态检查通过，完整回归 113 通过、3 跳过。[rc.6+60](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.6) 已核对包名、版本、网络权限、三 ABI、签名和回下载字节，SHA-256 3a7a22252875f91daee956b2af80ec6b4dc796d0d799b30a351e7a70f314a54e。无 ADB 设备，下一步验证登录、原 4K 片源续播、出画与联播。
 
 - rc.5 待真机验收，负责人 Codex。修复 client 网盘续播从 27:31 回到片头及缓冲误超时，保留非网盘与联播行为，不改服务端。交付 APK，模拟验证回退纠正、慢缓冲和重试上限，原片需真机验证。
