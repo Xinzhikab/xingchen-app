@@ -10,9 +10,11 @@ rc_explicit=""
 skip_checks=0
 allow_unsigned=0
 dry_run=0
+variant=arm64
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --universal) variant=universal; shift ;;
     --rc)
       mode="rc"
       if [[ $# -ge 2 && "$2" =~ ^rc\.[0-9]+$ ]]; then
@@ -40,7 +42,8 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       cat <<'EOF'
-用法: scripts/release_android.sh [--rc [rc.N] | --release] [--skip-checks] [--allow-unsigned] [--dry-run]
+用法: scripts/release_android.sh [--rc [rc.N] | --release] [--skip-checks] [--allow-unsigned] [--dry-run] [--universal]
+  默认仅发 ARM64，可用 --universal 改发通用包
   --rc [rc.N]       预发布模式：保持主版本号不变，自动递增 versionCode 与 rc.N 并上传 Pre-release
   --release         正式版模式（默认）：递增 patch 与 versionCode 并发布为 GitHub Latest
   --skip-checks     当前提交刚跑过 scripts/fast_check.sh 时跳过重复全量 analyze/test
@@ -110,6 +113,7 @@ else
   commit_msg="build: prepare client ${next_pubspec_version}"
 fi
 
+echo "APK: $variant"
 echo "模式: $mode | 分支: $branch | 版本: $current -> v${display_name} (+${next_number})"
 if (( dry_run == 1 )); then
   echo "[dry-run] pubspec.yaml -> version: $next_pubspec_version"
@@ -129,16 +133,17 @@ cd "$ROOT_DIR/client"
 git commit -m "$commit_msg" -- pubspec.yaml
 commit="$(git rev-parse HEAD)"
 
-if [[ "$mode" == "rc" ]]; then
-  "$FLUTTER_BIN" build apk --release --no-pub --build-name="$display_name" --build-number="$next_number"
+build_args=(build apk --release --no-pub --build-name="$display_name" --build-number="$next_number")
+if [[ $variant == arm64 ]]; then
+  env ORG_GRADLE_PROJECT_force-version-code-ignoring-abi=true "$FLUTTER_BIN" "${build_args[@]}" --target-platform android-arm64 --split-per-abi
 else
-  "$FLUTTER_BIN" build apk --release --no-pub
+  "$FLUTTER_BIN" "${build_args[@]}"
 fi
 
 [[ $(git rev-parse HEAD) == "$commit" && -z $(git status --porcelain) ]]
 git push origin "$commit:refs/heads/$branch"
 
-upload_args=()
+upload_args=("--$variant")
 if [[ -n "$rc_label" ]]; then
   upload_args+=(--rc "$rc_label")
 fi
@@ -146,23 +151,3 @@ if (( allow_unsigned == 1 )); then
   upload_args+=(--allow-unsigned)
 fi
 "$ROOT_DIR/scripts/upload_client_apk.sh" "${upload_args[@]}"
-
-if [[ "${SPLIT_PER_ABI:-0}" != 1 ]]; then
-  echo "通用包: $PWD/build/app/outputs/flutter-apk/app-release.apk"
-  exit 0
-fi
-
-if [[ "$mode" == "rc" ]]; then
-  env ORG_GRADLE_PROJECT_force-version-code-ignoring-abi=true "$FLUTTER_BIN" build apk --release --split-per-abi --no-pub --build-name="$display_name" --build-number="$next_number"
-else
-  "$FLUTTER_BIN" build apk --release --split-per-abi --no-pub
-fi
-
-echo "发布包:"
-find build/app/outputs/flutter-apk -maxdepth 1 -type f -name '*-release.apk' -printf '  %p (%s bytes)\n' | sort
-
-# Publish the compact Android build alongside the already verified universal APK.
-if [[ "$mode" == rc ]]; then
-  cd "$ROOT_DIR"
-  scripts/upload_client_apk.sh --rc "$rc_label" --arm64
-fi

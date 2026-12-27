@@ -19,7 +19,6 @@ import 'package:xingchen/kazumi/pages/video/video_controller.dart';
 import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
 import 'package:xingchen/kazumi/pages/player/player_controller.dart';
 import 'package:flutter/services.dart';
-import 'package:xingchen/kazumi/services/player/remote.dart';
 import 'package:xingchen/kazumi/bean/appbar/drag_to_move_bar.dart' as dtb;
 import 'package:xingchen/kazumi/pages/settings/danmaku/danmaku_settings_sheet.dart';
 import 'package:xingchen/kazumi/utils/constants.dart';
@@ -678,11 +677,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
         ),
       );
 
-  Widget get _syncPlayMenuItem => KazumiMenuItem(
-        onPressed: widget.showSyncPlayPanel,
-        label: '一起看',
-      );
-
   Widget get _danmakuSettingsMenuItem => KazumiMenuItem(
         onPressed: _showDanmakuSettings,
         label: '弹幕设置',
@@ -705,10 +699,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
           ] else
             const Spacer(),
         ],
-        TextButton(
-          onPressed: widget.showSuperResolutionDialog,
-          child: const Text('超分辨率', style: TextStyle(color: Colors.white)),
-        ),
         _menuButton(
           child: Text(
               playerController.playback.playerSpeed == 1
@@ -905,11 +895,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         child: const Text('视频比例')),
                     SubmenuButton(
                         menuChildren: _speedItems, child: const Text('倍速')),
-                    KazumiMenuItem(
-                      onPressed: widget.showSuperResolutionDialog,
-                      label: '超分辨率',
-                    ),
-                    _syncPlayMenuItem,
                   ],
                   KazumiMenuItem(
                     onPressed: widget.showDanmakuSwitch,
@@ -919,35 +904,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   KazumiMenuItem(
                     onPressed: widget.showVideoInfo,
                     label: '视频详情',
-                  ),
-                  KazumiMenuItem(
-                    onPressed: () {
-                      // Renderers fetch the URL themselves: they cannot reach
-                      // a file on this device or send the rule's Referer.
-                      if (playerController.isLocalPlayback) {
-                        KazumiDialog.showToast(message: '暂不支持离线视频');
-                        return;
-                      }
-                      if (playerController.referer.isNotEmpty) {
-                        KazumiDialog.showToast(message: '暂不支持该规则');
-                        return;
-                      }
-                      final needRestart = playerController.playback.playing;
-                      playerController.pause();
-                      RemotePlay()
-                          .castVideo(playerController.videoUrl,
-                              title: playerController.mediaTitle)
-                          .whenComplete(() {
-                        if (mounted && needRestart) {
-                          playerController.play();
-                        }
-                      });
-                    },
-                    label: '远程投屏',
-                  ),
-                  KazumiMenuItem(
-                    onPressed: playerController.launchExternalPlayer,
-                    label: '外部播放',
                   ),
                   SubmenuButton(
                     menuChildren: [
@@ -988,7 +944,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                       ),
                     ),
                   ),
-                  if (!compact) _syncPlayMenuItem,
                 ],
               ),
             ],

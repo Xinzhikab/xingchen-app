@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 repo="Xinzhikab/xingchen-app"
 rc_label="${RC_LABEL:-}"
 allow_unsigned=0
-arm64=0
+arm64=1
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -13,6 +13,7 @@ while [[ $# -gt 0 ]]; do
       rc_label="${2:?--rc 需要指定标签，例如 rc.16}"
       shift 2
       ;;
+    --universal) arm64=0; shift ;;
     --arm64) arm64=1; shift ;;
     --allow-unsigned)
       allow_unsigned=1
@@ -20,7 +21,8 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       cat <<'EOF'
-用法: scripts/upload_client_apk.sh [--rc <rc.N>] [--allow-unsigned]
+用法: scripts/upload_client_apk.sh [--rc <rc.N>] [--allow-unsigned] [--universal]
+  默认仅发布 ARM64，--universal 改发通用包
   无参数: 正式版校验（强验正式签名）并发布为 GitHub Latest
   --rc <rc.N>: 预发布校验并上传为 GitHub Pre-release（不覆盖 Latest）
 EOF
@@ -63,9 +65,10 @@ bin="$(find "$sdk/build-tools" -name aapt -type f | sort -V | tail -1)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+abi_label="三 ABI"
 apk_src="client/build/app/outputs/flutter-apk/app-release.apk"
 if (( arm64 )); then
-  [[ -n "$rc_label" ]]
+  abi_label=arm64-v8a
   apk_src=client/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
   asset="xingchen-v$name-arm64-v8a.apk"
 fi
@@ -97,15 +100,6 @@ fi
 
 digest="$(sha256sum "$tmp/$asset" | cut -d ' ' -f1)"
 echo "v${name} (+${code}) SHA-256 ${digest}"
-
-if (( arm64 )); then
-  [[ $(gh api "repos/$repo/commits/$tag" --jq .sha) == "$commit" ]]
-  gh release upload "$tag" "$tmp/$asset" -R "$repo"
-  gh release download "$tag" -R "$repo" -p "$asset" -D "$tmp/download"
-  cmp "$tmp/$asset" "$tmp/download/$asset"
-  echo "ARM64 校验通过 https://github.com/$repo/releases/download/$tag/$asset"
-  exit 0
-fi
 
 if ! gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
   if [[ "$release_type" == "latest" ]]; then
@@ -140,7 +134,7 @@ cat <<EOF
 
 --- 标准交接证据（可直接粘贴至 docs/handoff/current.md）---
 - **版本**：\`v${name}\`（\`versionCode ${code}\`，提交 \`${short_commit}\`）
-- **产物校验**：\`top.syncwe.xingchen\` / \`INTERNET\` / 三 ABI / ${sign_status} / 回下载 \`cmp\` 一致
+- **产物校验**：\`top.syncwe.xingchen\` / \`INTERNET\` / $abi_label / ${sign_status} / 回下载 \`cmp\` 一致
 - **SHA-256**：\`${digest}\`
 - **下载地址**：[v${name}](${release_url})
 -----------------------------------------------------------
