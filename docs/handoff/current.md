@@ -71,6 +71,9 @@
 
 ## 横竖屏播放页与网盘播放基线
 
+- rc.10 待真机验收，负责人 Codex。切集/切源时使用纯黑遮罩，弹幕画布改为不透明合成，加入 Kazumi 风格全屏弹幕开关。完整回归 113 通过、3 跳过。[rc.10+65](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.10) 已校验 APK，SHA-256 39f124b72de97f57126a485af8b24ec195fd7afc591c743af2f21358733d0cb5。无 ADB 设备，下一步验证偶发白雾、弹幕显示、4K 出画与联播。
+
+
 - rc.9 待真机验收，负责人 Codex。移植 Kazumi 的 canvas_danmaku 控件，竖屏侧栏改为聊天/选集，聊天接入服务端 danmaku 事件。固定上下滑动音量/亮度 HUD 高度，避免全屏约束拉伸。完整回归 113 通过、3 跳过。[rc.9+64](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.9) 已校验 APK，SHA-256 8061cabd49526616ee7e55fc6284f4cc1f106a28336372bf7fe22dc88e0f87a7。无 ADB 设备，下一步验证弹幕显示、登录、4K 出画与联播。
 
 
