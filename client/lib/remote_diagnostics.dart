@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'artwork_log.dart';
 import 'auth_service.dart';
@@ -28,6 +29,37 @@ class RemoteDiagnostics {
       'playback': _entries(videoLog.entries),
       'artwork': _entries(artworkLog.entries),
     };
+  }
+
+  /// Uploads one user-approved bundle. The server returns a short-lived code.
+  /// The endpoint is deliberately separate from feedback and requires the
+  /// current session bearer token.
+  static Future<String> upload(AuthService auth) async {
+    final page = auth.adminPage;
+    final token = auth.sessionToken;
+    if (page == null || token == null) throw StateError('未登录');
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final request = await client.postUrl(
+        page.resolve('/api/diagnostics/upload'),
+      );
+      request.headers
+        ..contentType = ContentType.json
+        ..set(HttpHeaders.authorizationHeader, 'Bearer $token');
+      request.write(encode());
+      final response = await request.close();
+      final body = jsonDecode(await utf8.decoder.bind(response).join());
+      if (response.statusCode != 200 ||
+          body is! Map ||
+          body['success'] != true) {
+        throw StateError('诊断上传失败');
+      }
+      final code = body['code'];
+      if (code is! String || code.isEmpty) throw StateError('诊断码无效');
+      return code;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   static String encode({
