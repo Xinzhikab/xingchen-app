@@ -1,10 +1,10 @@
-# 当前任务卡：房间网盘直链解析失败
+# 当前任务卡：房间夸克直链已修复，待备用入口与真机验收
 
-- 分支 `feature/source-picker`，客户端基线 v1.1.19。
-- 星辰只分发校验通过的直链，由手机直连网盘播放。小测服 15:35、15:43、16:30:04 同一资源在 `fs-link` 阶段报 `ORIGIN_NOT_ALLOWED`，16:30 记录为 unknown、默认端口。下发前失败，早前 WebView 连接错误需单独验证。
-- 16:45 北京时间已备份代码和三个数据库，更新[限频诊断](../../server-patches/quark-origin/README.md)。仅补充来源分类，未放宽规则。隔离测试 221 项通过，容器健康，两个入口均返回 200。等待新请求核对分类。
-- 房间选集由房间状态决定，同集并发共用请求。直链校验失败或不可用时等待 350 ms 后重试一次。切集、关闭页面或权限错误不会继续重试。失败后右上角刷新可重新解析。
-- 客户端定向测试 35 项通过。全量 133 项通过、3 项跳过，分析仅有 info。无 ADB 真机，待 vivo 验收。
-- [v1.1.19-rc.1](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.19-rc.1) 已发布，versionCode 126，修复 ee5790f，构建 5f58cb9。ARM64、Manifest、正式签名与回下载 cmp 均通过。
-- SHA-256 `a21bad7ceed2aa7a6b1209ca643ece1e72ccd67247ddd3dcb7f14e0894526255`
+- 分支 `feature/source-picker`。2026-12-28 08:30:04、08:46:59 UTC 同一资源在 `fs-link` 被拒。复查该资源时确认 `dl-c-zb.pds.quark.cn` 不匹配原有单层 drive 节点规则，历史日志只保留了分类。
+- [PDS 补丁](../../server-patches/quark-origin/README.md)安全复审 PASS。仅扩展到上述节点，显式配置也须满足夸克门槛。断网隔离测试 228 通过，0 失败，0 跳过。
+- Nas 备份目录 `/vol1/1000/docker/xingchen-smoke-1218/pds-20261228-094936/backup`。挂载源码与备份一致，三个 SQLite 在线快照通过独立 SHA-256 比对和完整性检查，四份文件的校验清单已复核。完整代码摘要见补丁记录。
+- 09:51 UTC 仅重启 `xingchen-smoke-1218-signal-1`。上线前后摘要分别匹配 `7bb25abd2e8d`、`98e68b7a367d` 开头的已核验版本。容器 healthy，重启计数 0，健康检查 200。
+- 原房间、原资源仅复验元数据。现行校验通过，受控进程记录 `quark_direct_validated` 的 `rotating` 事件，无拒绝诊断。未请求视频内容。
+- **公网验收未全部通过**。xc-smoke 返回 200，watch 从本机和 Nas 复查均返回 504。容器内以两个主机名访问管理页均为 200，待排查 watch 公网链路。未改网关。
+- `client/` 本次无代码变更，沿用已发布的 `v1.1.19-rc.1 (+126)`。同集并发合并，失败后等待 350 ms 重试一次，仍可手动刷新。待 vivo 真机复播原片、切集和刷新，确认手机直连播放与 WebView 表现。
 - [上次交接](archive/2026-12-28-webview-ua.md)

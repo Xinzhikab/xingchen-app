@@ -77,3 +77,142 @@ test('classify rejected direct links without disclosing hosts or changing policy
   }
   assert.equal(logs.length, 0);
 });
+
+const pdsHost = 'dl-c-zb.pds.quark.cn';
+const pds = 'https://' + pdsHost;
+test('only the observed PDS node inherits the Quark deployment opt-in', () => {
+  for (const origin of [pds, pds + ':443', pds.toUpperCase()]) {
+    assert.equal(resolve(origin).mode, 'provider-direct');
+  }
+  for (const scope of [[alternate], providerOrigins({baseUrl:pds}, allowed)]) {
+    assert.throws(() => resolve(pds, scope), {directFailureReason:'ORIGIN_NOT_ALLOWED'});
+  }
+});
+
+const listConfig = {baseUrl:'https://' + 'list.example.org'};
+test('explicit PDS entries cannot bypass the Quark opt-in or authority checks', () => {
+  const only = providerOrigins(listConfig, [pds]);
+  const both = providerOrigins(listConfig, [...allowed, pds, pds + ':8443']);
+  const deny = (origin, scope) => assert.throws(() => resolve(origin, scope),
+    {directFailureReason:'ORIGIN_NOT_ALLOWED'});
+  deny(pds, only);
+  assert.equal(resolve(pds + ':443', both).mode, 'provider-direct');
+  for (const host of ['user@' + pdsHost, '@' + pdsHost, '%64' + pdsHost.slice(1),
+      pdsHost.replace('.', '\u3002'), pdsHost + ':', pdsHost + ':0443', pdsHost + ':8443']) {
+    deny('https://' + host, both);
+  }
+  for (const origin of [pds + '.', 'https://' + 'other.pds.quark.cn', 'https://' + 'extra.' + pdsHost]) {
+    deny(origin, providerOrigins(listConfig, [...allowed, origin]));
+  }
+  for (const host of ['127.0.0.1','[::1]','user@' + pdsHost,'%64' + pdsHost.slice(1)]) {
+    assert.throws(() => providerOrigins(listConfig, ['https://' + host]), {code:'INVALID_CONFIG'});
+  }
+  const other = 'https://' + 'media.example.org:8443';
+  assert.equal(resolve(other, providerOrigins(listConfig, [other])).mode, 'provider-direct');
+});
+
+test('PDS audit distinguishes automatic and explicit grants from redacted denials', t => {
+  const logs = [];
+  t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
+  const both = providerOrigins(listConfig, [...allowed, pds]);
+  const check = (scope, origin, now) => providerDirect(scope, {raw_url:origin + '/sample?q=x'},
+    {}, now, s => new URL(s));
+  assert.equal(check(allowed, pds, 3000000).mode, 'provider-direct');
+  assert.equal(check(both, pds, 3000001).mode, 'provider-direct');
+  assert.deepEqual(logs.splice(0), [
+    {event:'quark_direct_validated',route:'rotating'},
+    {event:'quark_direct_validated',route:'configured'}
+  ]);
+  const reject = (origin, now) => assert.throws(() => check(both, origin, now),
+    {directFailureReason:'ORIGIN_NOT_ALLOWED'});
+  reject('https://' + '%64' + pdsHost.slice(1), 3000002);
+  reject(pds + ':8443', 3000003);
+  reject(pds + ':8443', 3060002);
+  assert.deepEqual(logs, [
+    {event:'quark_origin_rejected',family:'quark',node:'unknown',nonDefaultPort:false},
+    {event:'quark_origin_rejected',family:'quark',node:'unknown',nonDefaultPort:true}
+  ]);
+});
+
+test('encoded path credentials fail before a success audit', t => {
+  const logs = [];
+  t.mock.method(console, 'info', line => logs.push(line));
+  const both = providerOrigins(listConfig, [...allowed, pds]);
+  for (const scope of [allowed, both]) {
+    for (const encoded of ['%77ithheld','wi%74hh%65ld','%77%69%74%68%68%65%6C%64']) {
+      assert.throws(() => providerDirect(scope, {raw_url:pds + '/' + encoded},
+        {sample:'withheld'}, 0, s => new URL(s)), {directFailureReason:'CREDENTIAL_VALUE_PRESENT'});
+    }
+  }
+  assert.deepEqual(logs, []);
+});
+
+test('reject unobserved PDS nodes, ambiguous authorities and unrelated origins', () => {
+  for (const host of [
+    'pds.quark.cn', 'dl-other.pds.quark.cn', 'dl-c-zb-u.pds.quark.cn',
+    'extra.' + pdsHost, 'dl-c-zb.extra.pds.quark.cn', pdsHost + '.invalid',
+    'dl-c-zb.pds.fakequark.cn', 'dl-c-zb.pds.uc.cn', '127.0.0.1', '[::1]',
+    'user@' + pdsHost, '@' + pdsHost, pdsHost + '@example.org', pdsHost + '.',
+    pdsHost + ':80', pdsHost + ':8443', pdsHost + ':', pdsHost + ':0443',
+    '%64' + pdsHost.slice(1), pdsHost.replace('.', '\u3002')
+  ]) {
+    assert.throws(() => resolve('https://' + host), {directFailureReason:'ORIGIN_NOT_ALLOWED'});
+  }
+  assert.throws(() => resolve('http://' + pdsHost), {directFailureReason:'ORIGIN_NOT_ALLOWED'});
+});
+
+test('PDS keeps path, sensitive query, embedded credential and header checks', () => {
+  assert.throws(() => resolve(pds, allowed, '/'), {directFailureReason:'ROOT_PATH'});
+  for (const key of ['Authorization', 'coo%6bie', 'access_token', 'refresh_token', 'PASSWORD']) {
+    assert.throws(() => resolve(pds, allowed, '/v?' + key + '=x'),
+      {directFailureReason:'SENSITIVE_QUERY_PRESENT'});
+  }
+  const check = data => providerDirect(allowed, data, {sample:'withheld'}, 0, s => new URL(s));
+  for (const suffix of ['/withheld', '/v?q=%77ithheld']) {
+    assert.throws(() => check({raw_url:pds + suffix}), {directFailureReason:'CREDENTIAL_VALUE_PRESENT'});
+  }
+  assert.throws(() => check({raw_url:pds + '/v', header:{extra:'x'}}),
+    {code:'OPENLIST_DIRECT_UNAVAILABLE'});
+});
+
+test('managed PDS resolution uses only metadata and the real URL validator', async () => {
+  const {createRoomSources} = require('../src/source-v2');
+  const baseUrl = 'https://' + 'list.example.org';
+  const calls = [];
+  let candidate;
+  const api = createRoomSources({
+    authorize: (_, roomId) => ({roomId, memberId:'member', roomGeneration:'epoch',
+      generation:1, guest:false, active:true}),
+    credentials:{get(){}, set(){}},
+    openlist:{baseUrl, rootPrefix:'/root', rules:[{base:baseUrl}], providerOrigins:allowed},
+    drivePairing:{adminToken:() => 'synthetic-management'},
+    drives:{
+      readToken:'synthetic-read', roots:() => [{path:'/root'}],
+      files:() => [{id:'file', work:'work', title:'title', path:'/root/sample.mp4'}]
+    },
+    transport:{
+      lookup:async () => [{address:'93.184.216.34'}],
+      send:async ({method,url}) => {
+        const u = new URL(url);
+        assert.equal(u.origin, baseUrl);
+        assert.equal(method, 'POST');
+        calls.push(u.pathname);
+        const data = u.pathname === '/api/fs/get'
+          ? {is_dir:false,raw_url:baseUrl} : {url:candidate};
+        return {status:200,body:Buffer.from(JSON.stringify({code:200,data}))};
+      }
+    }
+  });
+  const request = () => api.resolve({}, 'ROOM', 'file');
+  candidate = pds + '/v';
+  assert.equal((await request()).mode, 'provider-direct');
+  assert.deepEqual(calls, ['/api/fs/get','/api/fs/link']);
+  candidate = pds + '/%73ynthetic-read';
+  await assert.rejects(request(), {directFailureReason:'CREDENTIAL_VALUE_PRESENT'});
+  candidate = pds + '/synthetic-%6Danagement';
+  await assert.rejects(request(), {directFailureReason:'CREDENTIAL_VALUE_PRESENT'});
+  for (const suffix of ['/invalid%','/a%2fb','/a%5Cb','/a%2eb','/v#fragment','/a\\b']) {
+    candidate = pds + suffix;
+    await assert.rejects(request(), {directFailureReason:'URL_STRUCTURE'});
+  }
+});
