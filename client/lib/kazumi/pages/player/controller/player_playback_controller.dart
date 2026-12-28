@@ -14,6 +14,7 @@ import 'package:xingchen/kazumi/utils/constants.dart';
 import 'package:xingchen/kazumi/services/logging/logger.dart';
 import 'package:xingchen/kazumi/services/network/proxy_utils.dart';
 import 'package:xingchen/kazumi/services/network/system_proxy_service.dart';
+import 'package:xingchen/kazumi/services/platform/platform_environment_service.dart';
 import 'package:xingchen/kazumi/services/player/playback_cache_policy.dart';
 import 'package:xingchen/kazumi/services/player/player_error_mapper.dart';
 import 'package:xingchen/kazumi/services/storage/storage.dart';
@@ -403,12 +404,14 @@ abstract class _PlayerPlaybackController with Store {
         );
 
         if (androidVideoRenderer == 'auto') {
-          // OpenGL is the broadest Android renderer on vivo devices. Keep
-          // hardware decoding, but avoid the embed path that can stay black.
-          videoRenderer = 'gpu';
+          // Follow Kazumi's Android policy. Android 14+ has the newer Vulkan
+          // renderer, while older devices keep the broader OpenGL path.
+          final androidSdk =
+              await PlatformEnvironmentService.getAndroidSdkVersion();
+          videoRenderer = androidSdk >= 34 ? 'gpu-next' : 'gpu';
           // Copy decoded frames through MediaCodec on the automatic path.
-          // This avoids the direct-surface path that is prone to 4K 10-bit
-          // HEVC reference-frame failures on some vivo devices.
+          // This keeps the decoder choice explicit while the renderer owns
+          // the final texture output.
           if (hardwareDecoder == 'auto' || hardwareDecoder == 'auto-safe') {
             hardwareDecoder = 'mediacodec-copy';
           }
@@ -428,9 +431,12 @@ abstract class _PlayerPlaybackController with Store {
         configuration: VideoControllerConfiguration(
           vo: videoRenderer,
           enableHardwareAcceleration: hAenable,
-          enableAndroidSurfaceProducer: true,
+          // Match Kazumi's stable Android defaults. The SurfaceProducer path
+          // can leave MediaCodec without a native window during 4K HEVC
+          // startup on some vivo devices.
+          enableAndroidSurfaceProducer: false,
           hwdec: hAenable ? hardwareDecoder : 'no',
-          androidAttachSurfaceAfterVideoParameters: true,
+          androidAttachSurfaceAfterVideoParameters: false,
         ),
       );
       player.setPlaylistMode(PlaylistMode.none);
@@ -471,14 +477,33 @@ abstract class _PlayerPlaybackController with Store {
       }
 
       VideoLog.instance.add('MPV 打开媒体 · 渲染器 ${videoRenderer ?? "默认"}');
+      // Let MPV and the Android video output finish their first parameter
+      // negotiation before applying a resume seek. Passing a large start
+      // offset into open() can issue seek while the Surface is still being
+      // attached, which is the race seen in the vivo logs.
+      final deferStartOffset = Platform.isAndroid && offset > 0;
       await player.open(
-        Media(
-          videoUrl(),
-          start: Duration(seconds: offset),
-          httpHeaders: httpHeaders,
-        ),
-        play: autoPlay,
+        Media(videoUrl(), httpHeaders: httpHeaders),
+        play: deferStartOffset ? false : autoPlay,
       );
+      if (deferStartOffset && isCurrentPlayer(player)) {
+        final pp = player.platform as NativePlayer;
+        await pp.waitForPlayerInitialization.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {},
+        );
+        await pp.waitForVideoControllerInitializationIfAttached.timeout(
+          const Duration(seconds: 3),
+          onTimeout: () {},
+        );
+        if (!isCurrentPlayer(player)) {
+          return await _discardIfNotCurrent(candidate);
+        }
+        await player.seek(Duration(seconds: offset));
+        if (autoPlay && isCurrentPlayer(player)) {
+          await player.play();
+        }
+      }
       if (!isCurrentPlayer(player)) {
         return await _discardIfNotCurrent(candidate);
       }
