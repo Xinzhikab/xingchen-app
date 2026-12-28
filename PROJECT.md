@@ -7,9 +7,9 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本** `1.1.19+127`（最新预发布 [v1.1.19-rc.2](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.19-rc.2)，最新正式版 `v1.1.19+125`）
+- **当前版本** `1.1.19+129`（最新预发布 [v1.1.19-rc.4](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.19-rc.4)，最新正式版 `v1.1.19+125`）
 - **开发分支**：`feature/source-picker`（主线稳定分支：`main`）
-- **当前任务** [房间 MKV 播放与 WebView 回退验收](docs/handoff/current.md)
+- **当前任务** [房间 MKV 播放与 WebView 纯 WebView 验收](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
@@ -20,7 +20,7 @@
 - 决策与交接归档：[docs/decisions/README.md](docs/decisions/README.md) / [docs/handoff/archive/](docs/handoff/archive/)
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
-- [x] `v1.1.19-rc.2` 房间 MKV 等直链直接用 MPV 播放，WebView 失败时回退一次，补齐首帧超时与脱敏错误码。
+- [x] `v1.1.19-rc.4` Android 外部直链统一使用 WebView，对齐 SyncWatch 配置，补齐取消、终态错误和暂停意图护栏。
 - [x] `v1.1.19-rc.1` 合并同集并发解析，修复失败后刷新无效，网盘直链异常时自动重试一次。
 - [x] `v1.0.47-rc.16` 用 Kazumi 源码替换全屏弹幕输入条、发送目标和设置面板，已回下载校验。
 - [x] `v1.0.47-rc.15` 按 Kazumi 来源清单接入弹幕输入、发送目标、动态设置与 `destination` 字段，已回下载校验。
