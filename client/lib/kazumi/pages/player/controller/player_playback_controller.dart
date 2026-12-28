@@ -482,6 +482,13 @@ abstract class _PlayerPlaybackController with Store {
       // offset into open() can issue seek while the Surface is still being
       // attached, which is the race seen in the vivo logs.
       final deferStartOffset = Platform.isAndroid && offset > 0;
+      final Future<void>? videoParamsReadyFuture = deferStartOffset
+          ? player.stream.videoParams
+                .firstWhere(
+                  (params) => (params.w ?? 0) > 0 && (params.h ?? 0) > 0,
+                )
+                .then((_) {})
+          : null;
       await player.open(
         Media(videoUrl(), httpHeaders: httpHeaders),
         play: deferStartOffset ? false : autoPlay,
@@ -489,17 +496,39 @@ abstract class _PlayerPlaybackController with Store {
       if (deferStartOffset && isCurrentPlayer(player)) {
         final pp = player.platform as NativePlayer;
         await pp.waitForPlayerInitialization.timeout(
-          const Duration(seconds: 3),
+          const Duration(seconds: 8),
           onTimeout: () {},
         );
         await pp.waitForVideoControllerInitializationIfAttached.timeout(
-          const Duration(seconds: 3),
+          const Duration(seconds: 8),
           onTimeout: () {},
         );
         if (!isCurrentPlayer(player)) {
           return await _discardIfNotCurrent(candidate);
         }
-        await player.seek(Duration(seconds: offset));
+        // The controller future only means that the texture exists. MPV can
+        // still be negotiating the actual video output at that point. Wait
+        // for non-zero dimensions before seeking so the command is not sent
+        // while MediaCodec has no native window yet.
+        var videoParamsReady = videoParamsReadyFuture == null;
+        try {
+          await videoParamsReadyFuture?.timeout(const Duration(seconds: 8));
+          videoParamsReady = true;
+        } catch (_) {
+          KazumiLogger().w(
+            'PlayerController: video parameters were not ready for resume seek',
+          );
+        }
+        if (videoParamsReady && isCurrentPlayer(player)) {
+          try {
+            await player.seek(Duration(seconds: offset));
+          } catch (error) {
+            KazumiLogger().w(
+              'PlayerController: resume seek failed, continuing from start',
+              error: error,
+            );
+          }
+        }
         if (autoPlay && isCurrentPlayer(player)) {
           await player.play();
         }
