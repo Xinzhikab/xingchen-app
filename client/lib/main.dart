@@ -1009,11 +1009,10 @@ class _QuickActionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Material(
-      color: Theme.of(context).brightness == Brightness.dark
-          ? colors.surfaceContainerHigh
-          : Colors.white,
+      color: colors.surfaceContainer,
       borderRadius: BorderRadius.circular(22),
       child: InkWell(
         borderRadius: BorderRadius.circular(22),
@@ -1087,7 +1086,7 @@ class _FloatingNavigationBar extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
         child: Material(
-          color: Colors.white,
+          color: Theme.of(context).colorScheme.surfaceContainer,
           elevation: 0,
           borderRadius: BorderRadius.circular(34),
           child: SizedBox(
@@ -1109,7 +1108,9 @@ class _FloatingNavigationBar extends StatelessWidget {
                       height: 32,
                       child: DecoratedBox(
                         decoration: BoxDecoration(
-                          color: const Color(0xFFD7E5FF),
+                          color: Theme.of(context)
+                              .colorScheme
+                              .secondaryContainer,
                           borderRadius: BorderRadius.circular(18),
                         ),
                       ),
@@ -1158,6 +1159,7 @@ class _AppleMotionNavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
     return Semantics(
       button: true,
       selected: selected,
@@ -1179,8 +1181,8 @@ class _AppleMotionNavItem extends StatelessWidget {
                 child: Icon(
                   icon,
                   color: selected
-                      ? const Color(0xFF103D82)
-                      : const Color(0xFF48546B),
+                      ? colors.onSecondaryContainer
+                      : colors.onSurfaceVariant,
                 ),
               ),
             ),
@@ -1191,8 +1193,8 @@ class _AppleMotionNavItem extends StatelessWidget {
               style: TextStyle(
                 fontSize: selected ? 12.2 : 12,
                 color: selected
-                    ? const Color(0xFF101835)
-                    : const Color(0xFF48546B),
+                    ? colors.onSecondaryContainer
+                    : colors.onSurfaceVariant,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
               ),
               child: Text(title),
