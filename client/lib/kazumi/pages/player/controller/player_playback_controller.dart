@@ -24,7 +24,6 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:mobx/mobx.dart';
 import 'package:xingchen/kazumi/utils/device.dart';
 import 'package:xingchen/kazumi/utils/media.dart';
-import 'package:xingchen/kazumi/services/platform/platform_environment_service.dart';
 
 part 'player_playback_controller.g.dart';
 
@@ -400,17 +399,9 @@ abstract class _PlayerPlaybackController with Store {
             GStorage.getSetting(SettingsKeys.androidVideoRenderer);
 
         if (androidVideoRenderer == 'auto') {
-          // Older Vulkan drivers may render gpu-next as a black screen.
-          final int androidSdkVersion =
-              await PlatformEnvironmentService.getAndroidSdkVersion();
-          if (!isCurrentPlayer(player)) {
-            return await _discardIfNotCurrent(candidate);
-          }
-          if (androidSdkVersion >= 34) {
-            videoRenderer = 'gpu-next';
-          } else {
-            videoRenderer = 'gpu';
-          }
+          // Surface-backed MediaCodec is more reliable for 4K HEVC on
+          // Android phones than gpu-next + mediacodec-copy.
+          videoRenderer = 'mediacodec_embed';
         } else {
           videoRenderer = androidVideoRenderer;
         }
