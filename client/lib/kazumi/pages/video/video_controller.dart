@@ -438,6 +438,12 @@ abstract class _VideoPageController with Store implements Disposable {
     _failLoading('MPV $stage${timedOut ? '超时' : '失败'}，请点击刷新重试');
   }
 
+  void failRoomWebView(int sessionId, String reason) {
+    if (!isPlaybackSessionActive(sessionId)) return;
+    final detail = reason.trim();
+    _failLoading('WebView 播放失败${detail.isEmpty ? '' : '：$detail'}，请点击刷新重试');
+  }
+
   Future<void> _openRoomEpisode(
     VideoEpisodeSelection target,
     PlayerController playerController,

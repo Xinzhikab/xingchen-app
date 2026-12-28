@@ -36,6 +36,8 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
             ? ChromiumVideoPlayer(
                 key: playerController.playback.webVideoKey,
                 url: playerController.playback.webVideoUrl!,
+                pageUrl: playerController.playback.webVideoPageUrl,
+                generation: webGeneration,
                 offset: playerController.playback.webVideoOffset,
                 initialRate: playerController.playback.playerSpeed,
                 autoPlay: playerController.playback.autoPlay,

@@ -62,6 +62,9 @@ void main() {
     expect(page.errorMessage, isNull);
     expect(page.loading, false);
     expect(player.playback.loading, false);
+    page.failRoomWebView(page.playbackSessionId, 'HTTP 403');
+    expect(page.errorMessage, contains('WebView 播放失败'));
+    expect(page.errorMessage, contains('刷新重试'));
     expect(
       VideoLog.issue('HTTP 403 https://fixture.invalid/video'),
       'HTTP 403',

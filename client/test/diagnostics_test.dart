@@ -67,5 +67,9 @@ void main() {
       'HTTP 403',
     );
     expect(VideoLog.issue(const SourceFailure('private')), '服务端未返回可用片源');
+    expect(
+      VideoLog.issue('WebView 媒体错误 net::ERR_FAILED https://example.invalid/a'),
+      'net::ERR_FAILED',
+    );
   });
 }

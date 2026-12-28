@@ -41,7 +41,7 @@ class PlayerController implements Disposable {
 
   Future<void> Function(String, double?, double?)? roomCommand;
   Future<void> Function(String, {required bool chat})? roomSend;
-  Future<void> Function(String reason)? onWebViewFatalError;
+  Future<void> Function(String reason)? onWebViewFailure;
   final ShaderAssetService shaderAssetService;
   final AudioController audioController;
   final AsyncSessionOwner _initializations = AsyncSessionOwner();
@@ -227,8 +227,9 @@ class PlayerController implements Disposable {
         await playback.configureWebView(
           url: params.videoUrl,
           offset: params.offset,
+          pageUrl: params.pageUrl,
           onFailure: (reason) async {
-            final handler = onWebViewFatalError;
+            final handler = onWebViewFailure;
             if (handler != null) await handler(reason);
           },
         );
@@ -465,7 +466,7 @@ class PlayerController implements Disposable {
   /// method returns.
   void beginShutdown() {
     _initializations.close();
-    onWebViewFatalError = null;
+    onWebViewFailure = null;
     if (_shutdownFuture != null) {
       return;
     }
@@ -518,7 +519,7 @@ class PlayerController implements Disposable {
 
   Future<void> stop() async {
     _initializations.cancel();
-    onWebViewFatalError = null;
+    onWebViewFailure = null;
     playback.invalidateWebVideo();
     await _releasePlaybackResources();
   }

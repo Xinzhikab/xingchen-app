@@ -1,6 +1,7 @@
 import 'package:xingchen/kazumi/room_interface.dart';
 import 'package:xingchen/kazumi/room_timeline.dart';
 import 'package:xingchen/kazumi/pages/player/player_gesture_detector.dart';
+import 'package:xingchen/kazumi/pages/player/controller/player_models.dart';
 import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
 import 'package:media_kit/media_kit.dart' show Player, PlayerState;
 
@@ -475,5 +476,27 @@ void main() {
     for (int i = 0; i < 100; i++) {
       expect(paused.sample(media.state, playing: false), false);
     }
+  });
+
+  test('WebView 页面 Origin 随播放参数保留且不会丢失同源鉴权头', () {
+    const params = PlaybackInitParams(
+      videoUrl: 'https://media.invalid/episode.mp4',
+      offset: 3,
+      isLocalPlayback: false,
+      bangumiId: 1,
+      pluginName: '星辰',
+      episode: 1,
+      danmakuEpisodeNumber: 1,
+      httpHeaders: {'Authorization': 'Bearer redacted'},
+      adBlockerEnabled: false,
+      episodeTitle: '第一集',
+      referer: '',
+      currentRoad: 0,
+      pageUrl: 'https://xingchen.example/room/1',
+      useWebView: true,
+    );
+    final copied = params.copyWith(useWebView: true);
+    expect(copied.pageUrl, 'https://xingchen.example/room/1');
+    expect(copied.httpHeaders['Authorization'], 'Bearer redacted');
   });
 }

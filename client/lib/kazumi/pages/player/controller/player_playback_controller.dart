@@ -83,6 +83,7 @@ abstract class _PlayerPlaybackController with Store {
   VideoController? videoController;
   GlobalKey<ChromiumVideoPlayerState>? webVideoKey;
   String? webVideoUrl;
+  String? webVideoPageUrl;
   int webVideoOffset = 0;
   int webVideoGeneration = 0;
   Completer<void>? _webVideoReady;
@@ -95,12 +96,15 @@ abstract class _PlayerPlaybackController with Store {
   Future<void> configureWebView({
     required String url,
     required int offset,
+    String? pageUrl,
     WebVideoFailureCallback? onFailure,
   }) async {
+    _cancelWebVideoDom();
     autoPlay = GStorage.getSetting(SettingsKeys.autoPlay);
     startOffset = offset;
     webVideoGeneration++;
     webVideoUrl = url;
+    webVideoPageUrl = pageUrl;
     webVideoOffset = offset;
     webVideoKey = GlobalKey<ChromiumVideoPlayerState>();
     _webVideoReady = Completer<void>();
@@ -166,6 +170,7 @@ abstract class _PlayerPlaybackController with Store {
         nativeType: nativeType,
         networkState: state['networkState'],
         readyState: state['readyState'],
+        canPlayType: state['canPlayType'],
       );
       final messageSuffix = message?.isNotEmpty == true && message != detail
           ? ' · $message'
@@ -179,6 +184,37 @@ abstract class _PlayerPlaybackController with Store {
       if (ready != null && !ready.isCompleted) {
         ready.completeError(StateError('WebView media error $detail'));
       }
+    } else if (type == 'networkRetry') {
+      final retryCount = (state['retryCount'] as num?)?.toInt() ?? 0;
+      final retryDelay = (state['retryDelayMs'] as num?)?.toInt() ?? 0;
+      VideoLog.instance.add(
+        'WebView 网络抖动，${retryDelay}ms 后重试（第 $retryCount 次）',
+        level: NetworkLogLevel.warning,
+      );
+    } else if (type == 'networkError') {
+      final code = state['nativeErrorCode']?.toString().trim();
+      final detail = _webErrorDetail(
+        jsCode: (state['errorCode'] as num?)?.toInt() ?? 2,
+        netCode: code,
+        nativeType: state['nativeErrorType'],
+        networkState: state['networkState'],
+        readyState: state['readyState'],
+        canPlayType: state['canPlayType'],
+      );
+      VideoLog.instance.add(
+        'WebView 网络错误 · $detail',
+        level: NetworkLogLevel.warning,
+      );
+    } else if (type == 'renderProcessGone') {
+      playing = false;
+      isBuffering = false;
+      final crashed = state['didCrash'] == true;
+      final detail = crashed ? '渲染进程崩溃' : '渲染进程被系统回收';
+      VideoLog.instance.add('WebView $detail', level: NetworkLogLevel.error);
+      reportWebVideoFailure(generation: generation, reason: detail);
+      final ready = _webVideoReady;
+      if (ready != null && !ready.isCompleted)
+        ready.completeError(StateError(detail));
     } else if (type == 'httpError') {
       playing = false;
       isBuffering = false;
@@ -228,14 +264,30 @@ abstract class _PlayerPlaybackController with Store {
     String? nativeType,
     Object? networkState,
     Object? readyState,
+    Object? canPlayType,
   }) {
-    if (netCode != null && netCode.isNotEmpty) return netCode;
-    if (jsCode > 0) {
+    if (netCode != null && netCode.isNotEmpty) {
       final suffix = [
         if (networkState is num) 'networkState=${networkState.toInt()}',
         if (readyState is num) 'readyState=${readyState.toInt()}',
+        if (canPlayType is String) 'canPlayType=$canPlayType',
       ];
-      return 'JS MediaError.code=$jsCode${suffix.isEmpty ? '' : ' (${suffix.join(', ')})'}';
+      return '$netCode${suffix.isEmpty ? '' : ' (${suffix.join(', ')})'}';
+    }
+    if (jsCode > 0) {
+      final category = switch (jsCode) {
+        2 => '媒体网络错误',
+        3 => '浏览器解码失败',
+        4 => '浏览器不支持当前视频容器或编码',
+        _ => '浏览器媒体错误',
+      };
+      final suffix = [
+        'MediaError.code=$jsCode',
+        if (networkState is num) 'networkState=${networkState.toInt()}',
+        if (readyState is num) 'readyState=${readyState.toInt()}',
+        if (canPlayType is String) 'canPlayType=$canPlayType',
+      ];
+      return '$category（${suffix.join(', ')}）';
     }
     if (nativeType != null && nativeType.isNotEmpty) return nativeType;
     return '媒体错误';
@@ -921,15 +973,21 @@ abstract class _PlayerPlaybackController with Store {
         onWebVideoFailure == null) {
       return;
     }
+    _cancelWebVideoDom();
     final ready = _webVideoReady;
     if (ready != null && !ready.isCompleted) ready.complete();
     webVideoUrl = null;
+    webVideoPageUrl = null;
     webVideoKey = null;
     _webVideoReady = null;
     webVideoReady = false;
     onWebVideoFailure = null;
     _webVideoFailureReported = false;
     webVideoGeneration++;
+  }
+
+  void _cancelWebVideoDom() {
+    unawaited(webVideoKey?.currentState?.cancelMediaSession());
   }
 
   Future<void> stop() async {

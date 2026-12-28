@@ -7,43 +7,15 @@ import 'modules/roads/road_module.dart';
 
 /// A selection-scoped link. Never reuse a resolved URL across room changes.
 class RoomInterface {
-  static const _mpvOnlyContainers = <String>{
-    'mkv',
-    'ts',
-    'm2ts',
-    'avi',
-    'flv',
-    'wmv',
-    'rmvb',
-  };
-
-  static String? externalContainerExtension(Uri uri, [Map? file]) {
-    final candidates = <String>[
-      uri.path,
-      if (file != null) ...[
-        '${file['name'] ?? ''}',
-        '${file['title'] ?? ''}',
-        '${file['fileName'] ?? ''}',
-        '${file['originalName'] ?? ''}',
-        '${file['path'] ?? ''}',
-      ],
-    ];
-    for (final candidate in candidates) {
-      final name = candidate.split('/').last.split('\\').last;
-      final dot = name.lastIndexOf('.');
-      if (dot < 0 || dot == name.length - 1) continue;
-      final extension = name.substring(dot + 1).toLowerCase();
-      if (_mpvOnlyContainers.contains(extension)) return extension;
-    }
-    return null;
-  }
-
+  /// Android direct links use Chromium regardless of the filename extension.
+  /// Same-origin protected media keeps the MPV path because its Bearer header
+  /// cannot be attached to an HTMLMediaElement request by WebView.
   static bool shouldUseWebViewForUri(
     Uri uri, {
     required bool isAndroid,
     required bool isLocal,
     Map? file,
-  }) => isAndroid && !isLocal && externalContainerExtension(uri, file) == null;
+  }) => isAndroid && !isLocal;
 
   RoomInterface(this.service, this.snapshot, Iterable<Map> files)
     : files = List.unmodifiable(files),
@@ -143,7 +115,6 @@ class RoomInterface {
     final seconds =
         ((r.playback['currentTime'] as num?) ?? 0) +
         ((response['delayMs'] as num?) ?? 0) / 1000;
-    final container = externalContainerExtension(uri, r.currentFile);
     final useWebView = shouldUseWebViewForUri(
       uri,
       isAndroid: Platform.isAndroid,
@@ -165,10 +136,8 @@ class RoomInterface {
       episodeTitle: r.title,
       referer: '',
       currentRoad: 0,
+      pageUrl: origin.toString(),
       useWebView: useWebView,
-      playbackRouteReason: container == null
-          ? null
-          : '${container.toUpperCase()} 容器，切换 MPV 播放',
     );
   }
 

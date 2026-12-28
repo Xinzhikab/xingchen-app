@@ -269,14 +269,12 @@ class RoomPlaybackAttempt {
   Timer? _firstFrameTimer;
   Timer? _timer;
   bool _cancelled = false;
-  bool _fallbackStarted = false;
 
   bool get active =>
       !_cancelled &&
       isMounted() &&
       page.isPlaybackSessionActive(sessionId) &&
       !player.isClosed;
-  bool get initialActive => active && !_fallbackStarted;
 
   void cancel() {
     _cancelled = true;
@@ -286,7 +284,7 @@ class RoomPlaybackAttempt {
   }
 
   void startMonitoring() {
-    if (initialActive) _startTimer();
+    if (active) _startTimer();
   }
 
   void _startTimer() {
@@ -313,7 +311,7 @@ class RoomPlaybackAttempt {
 
     // Mounting the room surface depends on roomOpen returning. Observe the
     // frame asynchronously, independently of the audio/progress clock.
-    final label = _fallbackStarted ? 'MPV 回退' : 'MPV';
+    const label = 'MPV';
     VideoLog.instance.add('$label 初始化完成 · 等待首帧');
     bool current() =>
         active && identical(output, player.playback.videoController);
@@ -365,34 +363,16 @@ class RoomPlaybackAttempt {
     );
   }
 
-  Future<void> fallback(
-    PlaybackInitParams params,
-    String reason, {
-    required Future<void> Function() onReady,
-  }) async {
-    if (!initialActive) return;
-    _fallbackStarted = true;
-    _timer?.cancel();
-    progress.resetSamples();
-    final log = VideoLog.instance;
-    log.add(
-      'WebView 播放失败 · $reason · 切换 MPV 重试一次',
-      level: NetworkLogLevel.warning,
-    );
+  void failWebView(String reason) {
     if (!active) return;
-    try {
-      await initialize(
-        params.copyWith(
-          useWebView: false,
-          playbackRouteReason: 'WebView 失败，切换 MPV 播放',
-        ),
-      );
-      if (!active) return;
-      await onReady();
-      if (active) _startTimer();
-    } catch (error) {
-      _failMpv(firstFrame: false, timedOut: error is TimeoutException);
-    }
+    cancel();
+    player.playback.loading = true;
+    stopPlayer();
+    page.failRoomWebView(sessionId, reason);
+    VideoLog.instance.add(
+      'WebView 播放失败 · $reason · 等待手动刷新',
+      level: NetworkLogLevel.error,
+    );
   }
 }
 
@@ -502,11 +482,11 @@ class _SessionState extends State<_Session> {
         },
       );
       currentAttempt = attempt;
-      player.onWebViewFatalError = null;
+      player.onWebViewFailure = null;
       timeline.invalidate();
       final log = VideoLog.instance;
       final elapsed = attempt._elapsed;
-      bool active() => attempt.initialActive;
+      bool active() => attempt.active;
 
       log.add('开始解析房间片源');
       var stage = '片源解析';
@@ -525,27 +505,10 @@ class _SessionState extends State<_Session> {
           '${webViewPlayback ? '初始化 WebView' : '初始化 MPV'}',
         );
         if (webViewPlayback) {
-          player.onWebViewFatalError = (reason) async {
+          player.onWebViewFailure = (reason) async {
             if (!active()) return;
             timeline.invalidate();
-            await attempt.fallback(
-              params,
-              reason,
-              onReady: () async {
-                await buffering?.cancel();
-                if (!attempt.active) return;
-                buffering = player.playback.mediaPlayer?.stream.buffering
-                    .distinct()
-                    .listen((value) {
-                      if (!value && attempt.active) reconnect();
-                    });
-                try {
-                  await sync();
-                } catch (_) {
-                  // A room change can invalidate the timeline during handoff.
-                }
-              },
-            );
+            attempt.failWebView(reason);
           };
         }
         await attempt.initialize(params);
