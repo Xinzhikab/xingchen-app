@@ -102,6 +102,15 @@ void main() {
       ChromiumVideoPlayerState.isRetryableNetError('net::ERR_FAILED'),
       isFalse,
     );
+    expect(
+      ChromiumVideoPlayerState.isRetryableMediaError(
+        code: 2,
+        message: 'net::ERR_FAILED',
+      ),
+      isFalse,
+    );
+    expect(ChromiumVideoPlayerState.isRetryableMediaError(code: 2), isTrue);
+    expect(ChromiumVideoPlayerState.isRetryableMediaError(code: 4), isFalse);
     final playback = PlayerPlaybackController(
       shaderAssetService: ShaderAssetService(),
       debug: PlayerDebugController(),
@@ -175,6 +184,16 @@ void main() {
     final source = File('lib/kazumi/pages/player/chromium_video_player.dart')
         .readAsStringSync();
     expect(source, contains('window.__xingchenCancelMedia=cancelMediaSession'));
+    expect(source, contains('let cancelled=false'));
+    expect(source, contains("activeUrl=''"));
+    expect(source, contains('if(cancelled || !activeUrl) return'));
+    expect(source, contains('loadNewSource(url)'));
+    expect(
+      source,
+      contains(
+        "video.addEventListener('loadedmetadata',function(){\n    if(cancelled || !activeUrl) return;",
+      ),
+    );
     expect(source, contains('clearTimeout(retryTimer)'));
     expect(source, contains('clearTimeout(stableTimer)'));
     expect(source, contains('sourceGeneration++'));
@@ -189,6 +208,27 @@ void main() {
     );
     expect(source, contains('restore ? restore.intentToPlay :'));
     expect(source, contains('playbackIntent'));
+    expect(source, contains('shouldPlay'));
+    expect(source, contains('internalPause'));
+    expect(source, contains('window.__xingchenPlay'));
+    expect(source, contains('window.__xingchenPause'));
+    expect(source, isNot(contains('preload="auto" autoplay')));
+    expect(
+      source,
+      contains("if(jsText.includes('NET::ERR_FAILED')) return false"),
+    );
+    expect(
+      source,
+      contains(
+        "const jsText=[error?.message,video.error?.message].filter(Boolean).join(' ').toUpperCase();",
+      ),
+    );
+    expect(
+      source,
+      contains(
+        'window.__xingchenPause=function(){if(cancelled || !activeUrl) return;setPlaybackIntent(false);video.pause();};',
+      ),
+    );
     expect(source, isNot(contains('NET::ERR_(FAILED|')));
 
     final playback = PlayerPlaybackController(

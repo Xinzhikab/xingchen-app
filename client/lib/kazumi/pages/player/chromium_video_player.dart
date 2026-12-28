@@ -62,11 +62,10 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
     final encodedUrl = jsonEncode(widget.url);
     final offset = widget.offset.clamp(0, 2592000);
     final rate = widget.initialRate.clamp(0.25, 4.0);
-    final autoplay = widget.autoPlay ? ' autoplay' : '';
     return '''<!doctype html>
 <html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>html,body{margin:0;padding:0;background:#000;width:100%;height:100%;overflow:hidden}video{display:block;width:100%;height:100%;background:#000;object-fit:contain}</style>
-</head><body><video id="video" playsinline webkit-playsinline preload="auto"$autoplay></video>
+</head><body><video id="video" playsinline webkit-playsinline preload="auto"></video>
 <script>
 (function(){
   const video=document.getElementById('video');
@@ -80,12 +79,18 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
   let sourceGeneration=0;
   let pendingRestore=null;
   let retrySnapshot=null;
+  let shouldPlay=${widget.autoPlay};
   let playbackIntent=${widget.autoPlay};
   let restoring=false;
+  let internalPause=false;
+  let cancelled=false;
+  let terminalError=false;
+  let activeUrl=url;
   let nativeErrorCode='';
   function safeMessage(value){return String(value||'').replace(/https?:\\/\\/\\S+/g,'<url>').replace(/\\?.*/,'').slice(0,180);}
   function resourceKey(value){try{const parsed=new URL(value,document.baseURI);return parsed.host+parsed.pathname;}catch(e){return '';}}
   function snapshot(){return {currentTime:Number(video.currentTime||0),volume:Number(video.volume||0),muted:!!video.muted,playbackRate:Number(video.playbackRate||1),intentToPlay:playbackIntent};}
+  function setPlaybackIntent(value){shouldPlay=!!value;playbackIntent=shouldPlay;if(retrySnapshot) retrySnapshot.intentToPlay=shouldPlay;}
   function send(type, extra){
     const buffered=video.buffered.length ? video.buffered.end(video.buffered.length-1) : 0;
     const mediaError=video.error;
@@ -97,26 +102,51 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
   function clearStableTimer(){if(stableTimer){clearTimeout(stableTimer);stableTimer=null;}}
   function clearRetryTimer(){sourceGeneration++;if(retryTimer){clearTimeout(retryTimer);retryTimer=null;}pendingRestore=null;}
   function cancelMediaSession(){
+    cancelled=true;
+    activeUrl='';
     clearRetryTimer();
     clearStableTimer();
     pendingRestore=null;
     retrySnapshot=null;
     retryCount=0;
+    terminalError=true;
     nativeErrorCode='';
     restoring=true;
-    playbackIntent=false;
+    setPlaybackIntent(false);
+    internalPause=true;
     video.pause();
+    internalPause=false;
     video.removeAttribute('src');
     video.load();
     restoring=false;
   }
+  function loadNewSource(nextUrl){
+    cancelled=false;
+    terminalError=false;
+    activeUrl=nextUrl;
+    retryCount=0;
+    retrySnapshot=null;
+    pendingRestore=null;
+    nativeErrorCode='';
+    shouldPlay=${widget.autoPlay};
+    playbackIntent=shouldPlay;
+    video.src=activeUrl;
+    video.load();
+  }
   function isRetryable(error){
+    if(cancelled || terminalError || !activeUrl) return false;
     const code=video.error?.code||0;
-    const text=String(nativeErrorCode||error?.message||video.error?.message||'').toUpperCase();
-    const knownNetworkError=/NET::ERR_(CONNECTION_ABORTED|CONNECTION_CLOSED|CONNECTION_RESET|TIMED_OUT|NETWORK_CHANGED|INTERNET_DISCONNECTED)/.test(text);
-    return nativeErrorCode ? knownNetworkError : (code===2 || knownNetworkError);
+    const jsText=[error?.message,video.error?.message].filter(Boolean).join(' ').toUpperCase();
+    if(jsText.includes('NET::ERR_FAILED')) return false;
+    const knownJsNetwork=/NET::ERR_(CONNECTION_ABORTED|CONNECTION_CLOSED|CONNECTION_RESET|TIMED_OUT|NETWORK_CHANGED|INTERNET_DISCONNECTED)/.test(jsText);
+    if(jsText) return knownJsNetwork;
+    const nativeText=String(nativeErrorCode||'').toUpperCase();
+    if(nativeText.includes('NET::ERR_FAILED')) return false;
+    const knownNativeNetwork=/NET::ERR_(CONNECTION_ABORTED|CONNECTION_CLOSED|CONNECTION_RESET|TIMED_OUT|NETWORK_CHANGED|INTERNET_DISCONNECTED)/.test(nativeText);
+    return nativeErrorCode ? knownNativeNetwork : (code===2 || knownNativeNetwork);
   }
   function scheduleRetry(){
+    if(cancelled || terminalError || !activeUrl) return;
     clearStableTimer();
     if(retryTimer) return;
     if(retryCount>=retryDelays.length){send('error',{retryExhausted:true,nativeErrorCode:'net::ERR_FAILED'});return;}
@@ -127,13 +157,15 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
     send('networkRetry',{retryCount:retryCount,retryDelayMs:delay,diagnostic:{canPlayType:video.canPlayType('video/mp4')||'',errorCode:video.error?.code||0,networkState:video.networkState,readyState:video.readyState}});
     retryTimer=setTimeout(function(){
       retryTimer=null;
-      if(generation!==sourceGeneration) return;
+      if(cancelled || !activeUrl || generation!==sourceGeneration) return;
       restoring=true;
       nativeErrorCode='';
+      internalPause=true;
       video.pause();
+      internalPause=false;
       video.removeAttribute('src');
       video.load();
-      video.src=url;
+      video.src=activeUrl;
       video.load();
       pendingRestore=saved;
     },delay);
@@ -141,23 +173,31 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
   window.__xingchenCancelMedia=cancelMediaSession;
   window.__xingchenSetNativeErrorCode=function(code){nativeErrorCode=String(code||'');};
   window.__xingchenHandleNativeError=function(code,retry){
+    if(cancelled || terminalError || !activeUrl) return;
     clearStableTimer();
     nativeErrorCode=String(code||'');
     if(retry) scheduleRetry(); else {clearRetryTimer();retrySnapshot=null;retryCount=0;}
   };
   window.__xingchenRetryMedia=function(){scheduleRetry();};
-  ['loadstart','loadedmetadata','loadeddata','durationchange','canplay','playing','play','pause','waiting','stalled','timeupdate','ended','progress','abort','emptied'].forEach(function(name){video.addEventListener(name,function(){if(name==='play'){playbackIntent=true;if(retrySnapshot) retrySnapshot.intentToPlay=true;}if(name==='pause'&&!restoring){playbackIntent=false;if(retrySnapshot) retrySnapshot.intentToPlay=false;}if(name==='pause'||name==='abort'||name==='emptied'||name==='waiting'||name==='stalled') clearStableTimer();if(name==='playing'){nativeErrorCode='';clearStableTimer();stableTimer=setTimeout(function(){if(!video.paused&&!video.error){retryCount=0;retrySnapshot=null;stableTimer=null;}},3000);} send(name);});});
+  window.__xingchenPlay=function(){if(cancelled || !activeUrl) return;setPlaybackIntent(true);video.play().catch(function(error){send('playError',{playError:String(error?.name||'unknown')});});};
+  window.__xingchenPause=function(){if(cancelled || !activeUrl) return;setPlaybackIntent(false);video.pause();};
+  ['loadstart','loadedmetadata','loadeddata','durationchange','canplay','playing','play','pause','waiting','stalled','timeupdate','ended','progress','abort','emptied'].forEach(function(name){video.addEventListener(name,function(){if(cancelled || !activeUrl) return;if(name==='play') setPlaybackIntent(true);if(name==='pause'&&!internalPause) setPlaybackIntent(false);if(name==='pause'||name==='abort'||name==='emptied'||name==='waiting'||name==='stalled') clearStableTimer();if(name==='playing'){nativeErrorCode='';clearStableTimer();stableTimer=setTimeout(function(){if(!cancelled&&!video.paused&&!video.error){retryCount=0;retrySnapshot=null;stableTimer=null;}},3000);} send(name);});});
   video.addEventListener('error',function(){
+    if(cancelled || !activeUrl) return;
     clearStableTimer();
     restoring=false;
     const diagnostic={canPlayType:video.canPlayType('video/mp4')||'',errorCode:video.error?.code||0,networkState:video.networkState,readyState:video.readyState};
     const code=video.error?.code||0;
-    if(code===3 || code===4){clearRetryTimer();retrySnapshot=null;retryCount=0;send('error',diagnostic);return;}
+    if(code===3 || code===4){terminalError=true;clearRetryTimer();retrySnapshot=null;retryCount=0;send('error',diagnostic);return;}
     if(isRetryable(video.error) && retryCount<retryDelays.length){scheduleRetry();return;}
+    terminalError=true;
     clearRetryTimer();
+    retrySnapshot=null;
+    retryCount=0;
     send('error',diagnostic);
   });
   video.addEventListener('loadedmetadata',function(){
+    if(cancelled || !activeUrl) return;
     const restore=pendingRestore;
     pendingRestore=null;
     video.playbackRate=restore ? restore.playbackRate : initialRate;
@@ -168,8 +208,7 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
     send('ready');
     if(restore ? restore.intentToPlay : ${widget.autoPlay}) video.play().catch(function(error){send('playError',{playError:String(error?.name||'unknown')});});
   });
-  video.src=url;
-  video.load();
+  loadNewSource(url);
 })();
 </script></body></html>''';
   }
@@ -223,9 +262,9 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
   }
 
   Future<void> play() =>
-      _evaluate("document.getElementById('video').play().catch(function(){});");
+      _evaluate('window.__xingchenPlay&&window.__xingchenPlay();');
   Future<void> pause() =>
-      _evaluate("document.getElementById('video').pause();");
+      _evaluate('window.__xingchenPause&&window.__xingchenPause();');
   Future<void> seek(Duration position) => _evaluate(
     "document.getElementById('video').currentTime=${position.inMilliseconds / 1000};",
   );
@@ -392,5 +431,13 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
     return RegExp(
       r'NET::ERR_(CONNECTION_ABORTED|CONNECTION_CLOSED|CONNECTION_RESET|TIMED_OUT|NETWORK_CHANGED|INTERNET_DISCONNECTED)',
     ).hasMatch(code.toUpperCase());
+  }
+
+  static bool isRetryableMediaError({required int code, String? message}) {
+    final text = message?.toUpperCase() ?? '';
+    if (code == 3 || code == 4 || text.contains('NET::ERR_FAILED')) {
+      return false;
+    }
+    return code == 2 || isRetryableNetError(text);
   }
 }
