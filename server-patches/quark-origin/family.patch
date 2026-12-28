@@ -1,0 +1,52 @@
+--- a/src/source-v2/provider-direct.js
++++ b/src/source-v2/provider-direct.js
+@@ -5,4 +5,6 @@
++// Associate each normalized list with its own OpenList service for diagnostics.
++const serviceOrigins = new WeakMap();
+ function providerOrigins(config, origins) {
+   if (!Array.isArray(origins) || !origins.length) throw fault('INVALID_CONFIG');
+-  return [...new Set(origins.map(value => {
++  const allowed = [...new Set(origins.map(value => {
+     const u = new URL(value);
+@@ -13,2 +15,4 @@
+   }))];
++  serviceOrigins.set(allowed, new URL(config.baseUrl).origin);
++  return allowed;
+ }
+@@ -24,3 +28,15 @@
+ let nextReport = 0;
+-function reportRejectedNode(url, secrets, now) {
++function rejectedFamily(url, origins) {
++  if (url.origin === serviceOrigins.get(origins)) return 'openlist';
++  const host = url.hostname;
++  if (isIP(host) || host.startsWith('[')) return 'ip';
++  if (host.endsWith('.drive.quark.cn')) return 'quark-drive';
++  if (host.endsWith('.quark.cn')) return 'quark';
++  if (host.endsWith('.drive.uc.cn')) return 'uc-drive';
++  if (host.endsWith('.uc.cn')) return 'uc';
++  if (host.endsWith('.aliyuncs.com')) return 'aliyuncs';
++  if (host.endsWith('.alicdn.com')) return 'alicdn';
++  return 'other';
++}
++function reportRejectedNode(url, secrets, now, origins) {
+   try {
+@@ -28,9 +44,10 @@
+     const host = url.hostname;
+-    const recognized = url.protocol === 'https:' && !url.username && !url.password &&
+-      host.length <= 80 &&
+-      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.](?:drive[.])?quark[.]cn$/.test(host) &&
++    const safe = url.protocol === 'https:' && !url.username && !url.password &&
+       !secrets.some(value => host.includes(String(value).toLowerCase()));
++    const family = safe ? rejectedFamily(url, origins) : 'redacted';
++    const recognized = safe && family !== 'openlist' && host.length <= 80 &&
++      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.](?:drive[.])?quark[.]cn$/.test(host);
+     nextReport = now + 60000;
+     console.info(JSON.stringify({event:'quark_origin_rejected',
+-      node:recognized ? host : 'unknown',
++      family, node:recognized ? host : 'unknown',
+       nonDefaultPort:!!url.port}));
+@@ -54,3 +71,3 @@
+     if (origins.includes('https://dl-c-zb-u.drive.quark.cn')) {
+-      reportRejectedNode(url, secretValues, now);
++      reportRejectedNode(url, secretValues, now, origins);
+     }

@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {providerDirect} = require('../src/source-v2/provider-direct');
+const {providerDirect, providerOrigins} = require('../src/source-v2/provider-direct');
 const allowed = ['https://dl-c-zb-u.drive.quark.cn'];
 const alternate = 'https://dl-test-2.drive.quark.cn';
 function resolve(origin, origins = allowed, path = '/video.mp4') {
@@ -43,11 +43,37 @@ test('rejection diagnostics never change policy or log grants', t => {
   reject('cache.drive.quark.cn.invalid', 180001);
   reject('withheld.drive.quark.cn', 240001);
   reject('user@cache.drive.quark.cn', 300001);
-  const report = (node, nonDefaultPort = false) => ({event:'quark_origin_rejected',node,nonDefaultPort});
+  const report = (node, nonDefaultPort = false, family = 'quark-drive') =>
+    ({event:'quark_origin_rejected',node,nonDefaultPort,family});
   assert.deepEqual(lines, [
     report('cache.drive.quark.cn'), report('dl-test.drive.quark.cn', true),
-    report('unknown'), report('unknown'), report('unknown')
+    report('unknown', false, 'other'), report('unknown', false, 'redacted'),
+    report('unknown', false, 'redacted')
   ]);
   t.mock.method(console, 'info', () => { throw new Error('synthetic logging failure'); });
   reject('cache.drive.quark.cn', 360001);
+});
+test('classify rejected direct links without disclosing hosts or changing policy', t => {
+  const logs = [];
+  t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
+  const origins = providerOrigins({baseUrl:'https://list.example.org'}, allowed);
+  const other = providerOrigins({baseUrl:'https://other.example.org'}, allowed);
+  assert.deepEqual(origins, allowed);
+  let at = 1000000;
+  for (const [host,family,scope=origins] of [
+    ['list.example.org','openlist'], ['list.example.org','other',other],
+    ['edge.cdn.drive.quark.cn','quark-drive'], ['edge.cdn.quark.cn','quark'],
+    ['edge.drive.uc.cn','uc-drive'], ['edge.uc.cn','uc'],
+    ['edge.aliyuncs.com','aliyuncs'], ['edge.alicdn.com','alicdn'],
+    ['192.0.2.1','ip'], ['[2001:db8::1]','ip'],
+    ['edge.drive.uc.cn.example.org','other'], ['fakequark.cn','other']
+  ]) {
+    const raw_url = 'https://' + host + '/private/video?sig=fixture';
+    at += 60001;
+    assert.throws(() => providerDirect(scope,{raw_url},{},at,v => new URL(v)),
+      {directFailureReason:'ORIGIN_NOT_ALLOWED'});
+    assert.deepEqual(logs.pop(), {event:'quark_origin_rejected', family,
+      node:'unknown', nonDefaultPort:false});
+  }
+  assert.equal(logs.length, 0);
 });
