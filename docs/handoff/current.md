@@ -1,12 +1,12 @@
-# 当前任务卡：接入 Android Chromium WebView 播放
+# 当前任务卡：修复 Android Chromium WebView 播放首帧死等
 
 - **分支**：`feature/source-picker`
-- **范围**：解决 vivo 上 MPV 4K HEVC 黑屏，按 SyncWatch 的 Android WebView `<video>` 链路播放在线直链，保留 MPV 作为本地和非 Android 回退。
-- **实现**：新增可见 `flutter_inappwebview` 播放组件，使用 Chromium `<video>` 直接加载在线地址，监听 metadata、缓冲、播放、暂停、进度、结束和错误事件。播放、暂停、seek、倍速、音量与房间同步均桥接到 WebView。用 generation token 隔离切集后的旧 WebView 回调。
-- **路由规则**：Android 在线片源 `PlaybackInitParams.useWebView=true`，本地片源、桌面平台和同源授权片源继续走 MPV。
-- **代码提交**：`d3fad87`（WebView 播放链路）、`455c2cc`（v1.1.16 构建版本）。
-- **发布**：`v1.1.16`，versionCode 122，下载地址 https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.16
-- **测试**：定向播放器测试通过，全量 126 项通过、3 项跳过。`flutter analyze --no-pub --no-fatal-infos` 仅保留项目既有 info。
-- **验包**：ARM64、正式签名、包名、权限和回下载校验由 `scripts/release_android.sh --release` 完成。
-- **SHA-256**：`da6b625fd0115b96bd3ca2f50e89bf574e9cc72ef23a417691c783833e0d7fc1`
-- **验收状态**：未做真机验证，等待 vivo 安装后确认 4K 首帧、拖动和房间同步表现。
+- **范围**：解决 vivo 上 Android 在线片源进入房间后 WebView 未挂载却同步等待首帧，20 秒后误报“MPV 初始化失败”的问题。
+- **根因**：`VideoPageController.loading` 为 true 时不会挂载 `PlayerItem/WebView`，而 `roomOpen()` 在 WebView 分支等待 `waitForWebVideoReady()`，形成首帧死锁。
+- **修复**：WebView 分支在播放器初始化后立即返回，让页面先挂载 Chromium `<video>`，首帧等待改为异步观察。日志阶段使用 `params.useWebView && Platform.isAndroid` 判断，避免初始化前误记为 MPV。MPV 分支保持原有首帧等待逻辑。
+- **代码提交**：`b327b04`（修复 WebView 挂载与首帧等待）；`78a834f`（v1.1.17 构建版本）。
+- **发布**：`v1.1.17`，versionCode 123，下载地址 https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.17
+- **测试**：定向播放器、房间和进度测试 28 项通过。全量测试 126 项通过、3 项跳过。`flutter analyze --no-pub --no-fatal-infos` 无 error，仅项目既有 info。
+- **验包**：ARM64、正式签名、包名、权限、ABI 与回下载逐字节校验由 `scripts/release_android.sh --release` 完成。
+- **SHA-256**：`b4d1d9315cdaa2e6c3d5d2e29715fc89bfaeb8c0ed646508a3545ce00b878cb5`
+- **验收状态**：未做 vivo 真机验证，等待安装 `v1.1.17` 后确认日志顺序为“初始化 WebView → 浏览器加载中 → WebView 首帧就绪”，且不再出现 MPV 超时。
