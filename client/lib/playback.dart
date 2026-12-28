@@ -335,8 +335,12 @@ class _SessionState extends State<_Session> {
             .resolve(bangumiId: 0)
             .timeout(const Duration(seconds: 25));
         if (!active()) return;
-        stage = 'MPV 初始化';
-        log.add('解析成功 · ${elapsed.elapsedMilliseconds} ms · 初始化 MPV');
+        final webViewPlayback = params.useWebView && Platform.isAndroid;
+        stage = webViewPlayback ? 'WebView 初始化' : 'MPV 初始化';
+        log.add(
+          '解析成功 · ${elapsed.elapsedMilliseconds} ms · '
+          '${webViewPlayback ? '初始化 WebView' : '初始化 MPV'}',
+        );
         final ready = await player
             .init(params)
             .timeout(const Duration(seconds: 35));
@@ -348,14 +352,30 @@ class _SessionState extends State<_Session> {
         }
         unawaited(_loadRoomDanmaku(widget.host.room, index));
         if (player.playback.webVideoEnabled) {
-          log.add('WebView 初始化完成 · 等待浏览器首帧');
-          await player.playback.waitForWebVideoReady();
-          if (active()) {
-            log.add(
-              'WebView 首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
-              level: NetworkLogLevel.success,
-            );
-          }
+          // The room page only mounts PlayerItem after roomOpen returns. Do
+          // not await the browser frame here or the WebView would deadlock
+          // behind VideoPageController.loading and time out before mounting.
+          log.add('WebView 初始化完成 · 浏览器加载中');
+          unawaited(
+            player.playback
+                .waitForWebVideoReady()
+                .then((_) {
+                  if (active()) {
+                    log.add(
+                      'WebView 首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
+                      level: NetworkLogLevel.success,
+                    );
+                  }
+                })
+                .catchError((Object error) {
+                  if (active()) {
+                    log.add(
+                      'WebView 首帧等待失败 · ${error is TimeoutException ? '超时' : VideoLog.issue(error)}',
+                      level: NetworkLogLevel.error,
+                    );
+                  }
+                }),
+          );
         } else {
           log.add('MPV 初始化完成 · 等待首帧');
           unawaited(
