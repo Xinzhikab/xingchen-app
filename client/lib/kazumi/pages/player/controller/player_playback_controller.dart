@@ -427,9 +427,9 @@ abstract class _PlayerPlaybackController with Store {
         configuration: VideoControllerConfiguration(
           vo: videoRenderer,
           enableHardwareAcceleration: hAenable,
-          enableAndroidSurfaceProducer: false,
+          enableAndroidSurfaceProducer: true,
           hwdec: hAenable ? hardwareDecoder : 'no',
-          androidAttachSurfaceAfterVideoParameters: false,
+          androidAttachSurfaceAfterVideoParameters: true,
         ),
       );
       player.setPlaylistMode(PlaylistMode.none);

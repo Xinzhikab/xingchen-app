@@ -57,7 +57,7 @@ void main() {
             'v',
           )!
           .type,
-      DanmakuItemType.bottom,
+      DanmakuItemType.scroll,
     );
     for (int i = 0; i < 200; i++) {
       expect(feed.accept({...event, 'messageId': i}, 'A', 1, 'v'), isNotNull);
