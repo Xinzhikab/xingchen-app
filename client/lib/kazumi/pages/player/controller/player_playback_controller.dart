@@ -178,8 +178,10 @@ abstract class _PlayerPlaybackController with Store {
       await player.play();
       startOffset = 0;
     } catch (e) {
-      KazumiLogger()
-          .w('PlayerController: failed to restart from beginning', error: e);
+      KazumiLogger().w(
+        'PlayerController: failed to restart from beginning',
+        error: e,
+      );
     }
   }
 
@@ -285,8 +287,9 @@ abstract class _PlayerPlaybackController with Store {
       GStorage.getSetting(SettingsKeys.defaultSuperResolutionMode),
     );
     hAenable = GStorage.getSetting(SettingsKeys.hAenable);
-    androidEnableOpenSLES =
-        GStorage.getSetting(SettingsKeys.androidEnableOpenSLES);
+    androidEnableOpenSLES = GStorage.getSetting(
+      SettingsKeys.androidEnableOpenSLES,
+    );
     hardwareDecoder = GStorage.getSetting(SettingsKeys.hardwareDecoder);
     autoPlay = GStorage.getSetting(SettingsKeys.autoPlay);
     playerDebugMode = GStorage.getSetting(SettingsKeys.playerDebugMode);
@@ -337,7 +340,9 @@ abstract class _PlayerPlaybackController with Store {
         return await _discardIfNotCurrent(candidate);
       }
       await pp.setProperty(
-          "gpu-shader-cache-dir", await getPlayerShaderCachePath());
+        "gpu-shader-cache-dir",
+        await getPlayerShaderCachePath(),
+      );
       if (!isCurrentPlayer(player)) {
         return await _discardIfNotCurrent(candidate);
       }
@@ -386,22 +391,27 @@ abstract class _PlayerPlaybackController with Store {
         }
       }
 
-      await player.setAudioTrack(
-        AudioTrack.auto(),
-      );
+      await player.setAudioTrack(AudioTrack.auto());
       if (!isCurrentPlayer(player)) {
         return await _discardIfNotCurrent(candidate);
       }
 
       String? videoRenderer;
       if (Platform.isAndroid) {
-        final String androidVideoRenderer =
-            GStorage.getSetting(SettingsKeys.androidVideoRenderer);
+        final String androidVideoRenderer = GStorage.getSetting(
+          SettingsKeys.androidVideoRenderer,
+        );
 
         if (androidVideoRenderer == 'auto') {
           // OpenGL is the broadest Android renderer on vivo devices. Keep
           // hardware decoding, but avoid the embed path that can stay black.
           videoRenderer = 'gpu';
+          // Copy decoded frames through MediaCodec on the automatic path.
+          // This avoids the direct-surface path that is prone to 4K 10-bit
+          // HEVC reference-frame failures on some vivo devices.
+          if (hardwareDecoder == 'auto' || hardwareDecoder == 'auto-safe') {
+            hardwareDecoder = 'mediacodec-copy';
+          }
         } else {
           videoRenderer = androidVideoRenderer;
         }
@@ -434,10 +444,14 @@ abstract class _PlayerPlaybackController with Store {
         final issue = VideoLog.issue(event);
         VideoLog.instance.add('MPV 播放错误 · $issue');
         final actionableMessage = PlayerErrorMapper.toActionableMessage(
-          event, isBuffering: playerBuffering,
+          event,
+          isBuffering: playerBuffering,
         );
         if (actionableMessage != null || showPlayerError) {
-          KazumiDialog.showToast(message: actionableMessage ?? issue, showActionButton: true);
+          KazumiDialog.showToast(
+            message: actionableMessage ?? issue,
+            showActionButton: true,
+          );
         }
         KazumiLogger().e('PlayerController: $issue');
       });
@@ -458,8 +472,11 @@ abstract class _PlayerPlaybackController with Store {
 
       VideoLog.instance.add('MPV 打开媒体 · 渲染器 ${videoRenderer ?? "默认"}');
       await player.open(
-        Media(videoUrl(),
-            start: Duration(seconds: offset), httpHeaders: httpHeaders),
+        Media(
+          videoUrl(),
+          start: Duration(seconds: offset),
+          httpHeaders: httpHeaders,
+        ),
         play: autoPlay,
       );
       if (!isCurrentPlayer(player)) {
@@ -492,8 +509,10 @@ abstract class _PlayerPlaybackController with Store {
       if (!identical(mediaPlayer, currentPlayer)) {
         return;
       }
-      final useCompute = SuperResolutionShader.fromStorageValue(
-              GStorage.getSetting(SettingsKeys.superResolutionShader)) ==
+      final useCompute =
+          SuperResolutionShader.fromStorageValue(
+            GStorage.getSetting(SettingsKeys.superResolutionShader),
+          ) ==
           SuperResolutionShader.compute;
       List<String> selectShaders(
         List<String> fragment,
@@ -507,20 +526,20 @@ abstract class _PlayerPlaybackController with Store {
       final shaders = switch (mode) {
         SuperResolutionMode.off => null,
         SuperResolutionMode.sharpen => selectShaders(
-            mpvAnime4KShadersSharpen,
-            mpvAnime4KShadersSharpenCompute,
-            mpvAnime4KShadersSharpenComputeMobile,
-          ),
+          mpvAnime4KShadersSharpen,
+          mpvAnime4KShadersSharpenCompute,
+          mpvAnime4KShadersSharpenComputeMobile,
+        ),
         SuperResolutionMode.efficiency => selectShaders(
-            mpvAnime4KShadersLite,
-            mpvAnime4KShadersLiteCompute,
-            mpvAnime4KShadersLiteComputeMobile,
-          ),
+          mpvAnime4KShadersLite,
+          mpvAnime4KShadersLiteCompute,
+          mpvAnime4KShadersLiteComputeMobile,
+        ),
         SuperResolutionMode.quality => selectShaders(
-            mpvAnime4KShaders,
-            mpvAnime4KShadersCompute,
-            mpvAnime4KShadersComputeMobile,
-          ),
+          mpvAnime4KShaders,
+          mpvAnime4KShadersCompute,
+          mpvAnime4KShadersComputeMobile,
+        ),
       };
       if (shaders == null) {
         await pp.command(['change-list', 'glsl-shaders', 'clr', '']);
@@ -546,8 +565,10 @@ abstract class _PlayerPlaybackController with Store {
     try {
       mediaPlayer!.setRate(playerSpeed);
     } catch (e) {
-      KazumiLogger()
-          .e('PlayerController: failed to set playback speed', error: e);
+      KazumiLogger().e(
+        'PlayerController: failed to set playback speed',
+        error: e,
+      );
     }
   }
 

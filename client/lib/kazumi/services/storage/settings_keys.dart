@@ -50,7 +50,7 @@ class SettingsKeys {
   );
   static const hardwareDecoder = SettingKey<String>(
     _SettingBoxKey.hardwareDecoder,
-    'auto-safe',
+    'mediacodec-copy',
     group: SettingGroup.player,
   );
   static const searchEnhanceEnable = SettingKey<bool>(
@@ -103,6 +103,7 @@ class SettingsKeys {
     true,
     group: SettingGroup.danmaku,
   );
+
   /// Off on desktop and on on mobile, like the B 站 client.
   static final pauseOnDanmakuEdit = SettingKey<bool>(
     'pauseOnDanmakuEdit',
@@ -693,7 +694,7 @@ class SettingsKeys {
   static List<SettingKey<Object?>> byGroup(SettingGroup group) {
     return [
       for (final key in all)
-        if (key.group == group) key
+        if (key.group == group) key,
     ];
   }
 
