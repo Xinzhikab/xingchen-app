@@ -7,9 +7,9 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本**：`1.0.47+71`（最新预发布 [v1.0.47-rc.16](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261227-v1.0.47-rc.16)，最新正式版 `v1.0.46+54`）
+- **当前版本** `1.1.19+126`（最新预发布 [v1.1.19-rc.1](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.19-rc.1)，最新正式版 `v1.1.19+125`）
 - **开发分支**：`feature/source-picker`（主线稳定分支：`main`）
-- **当前任务**：[直接移植 Kazumi 弹幕控件](docs/handoff/current.md)
+- **当前任务** [房间网盘直链解析与重试](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
@@ -20,12 +20,12 @@
 - 决策与交接归档：[docs/decisions/README.md](docs/decisions/README.md) / [docs/handoff/archive/](docs/handoff/archive/)
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
+- [x] `v1.1.19-rc.1` 合并同集并发解析，修复失败后刷新无效，网盘直链异常时自动重试一次。
 - [x] `v1.0.47-rc.16` 用 Kazumi 源码替换全屏弹幕输入条、发送目标和设置面板，已回下载校验。
 - [x] `v1.0.47-rc.15` 按 Kazumi 来源清单接入弹幕输入、发送目标、动态设置与 `destination` 字段，已回下载校验。
 - [x] `v1.0.47-rc.14` 修复海报磁盘缓存容量、原图回退、元数据调度锁死与失败重试。
 - [x] `v1.0.47-rc.12~13` 修复 MPV surface 切集白雾竞态，补齐全屏弹幕输入与设置入口。
 - [x] `v1.0.47-rc.9~11` 接入 Kazumi canvas 弹幕与手势 HUD，修复重挂载崩溃、80 条卡死与跨房串扰。
-- [x] `v1.0.47-rc.4~7` 移除旧播放页并接入 Kazumi 播放界面，恢复 Android 网盘 MPV 优先播放与慢缓冲保护。
 
 ## 当前风险与外部待办
 - [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。
