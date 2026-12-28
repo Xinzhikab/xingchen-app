@@ -399,9 +399,9 @@ abstract class _PlayerPlaybackController with Store {
             GStorage.getSetting(SettingsKeys.androidVideoRenderer);
 
         if (androidVideoRenderer == 'auto') {
-          // Surface-backed MediaCodec is more reliable for 4K HEVC on
-          // Android phones than gpu-next + mediacodec-copy.
-          videoRenderer = 'mediacodec_embed';
+          // OpenGL is the broadest Android renderer on vivo devices. Keep
+          // hardware decoding, but avoid the embed path that can stay black.
+          videoRenderer = 'gpu';
         } else {
           videoRenderer = androidVideoRenderer;
         }
