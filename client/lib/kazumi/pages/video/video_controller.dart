@@ -119,6 +119,13 @@ abstract class _VideoPageController with Store implements Disposable {
   final AsyncSessionOwner _playbackSessions = AsyncSessionOwner();
   final AsyncSessionOwner _danmakuSessions = AsyncSessionOwner();
   final AsyncSessionOwner _commentSessions = AsyncSessionOwner();
+  int _playbackSessionId = 0;
+
+  int get playbackSessionId => _playbackSessionId;
+
+  bool isPlaybackSessionActive(int id) {
+    return !_playbackSessions.isClosed && id == _playbackSessionId;
+  }
 
   @observable
   bool isPip = false;
@@ -421,6 +428,16 @@ abstract class _VideoPageController with Store implements Disposable {
     _errorMessage = message;
   }
 
+  // The first frame can fail after the room open request has finished.
+  void failRoomMpv(int sessionId, {
+    required bool firstFrame,
+    required bool timedOut,
+  }) {
+    if (!isPlaybackSessionActive(sessionId)) return;
+    final stage = firstFrame ? '首帧' : '初始化';
+    _failLoading('MPV $stage${timedOut ? '超时' : '失败'}，请点击刷新重试');
+  }
+
   Future<void> _openRoomEpisode(
     VideoEpisodeSelection target,
     PlayerController playerController,
@@ -439,6 +456,7 @@ abstract class _VideoPageController with Store implements Disposable {
     }
 
     final session = _playbackSessions.begin();
+    _playbackSessionId++;
     _beginEpisodeSwitch(target);
     playerController.playback.loading = true;
     try {
@@ -471,6 +489,7 @@ abstract class _VideoPageController with Store implements Disposable {
       );
     }
     final session = _playbackSessions.begin();
+    _playbackSessionId++;
     _beginEpisodeSwitch(selection);
     _danmakuSessions.cancel();
     playerController.danmaku.finishDanmakuLoad();

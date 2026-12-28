@@ -82,6 +82,13 @@ class RoomProgress {
   int stalled = 0, unchanged = 0;
   bool retried = false;
   Duration? position, buffer;
+
+  void resetSamples() {
+    // Switching engines is not playback progress. Preserve the retry budget.
+    stalled = unchanged = 0;
+    position = buffer = null;
+  }
+
   bool sample(PlayerState state, {required bool playing}) {
     if (!playing ||
         state.completed ||

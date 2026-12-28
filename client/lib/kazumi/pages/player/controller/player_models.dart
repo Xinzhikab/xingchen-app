@@ -21,6 +21,7 @@ class PlaybackInitParams {
   final String? coverUrl;
   final String? bangumiName;
   final bool useWebView;
+  final String? playbackRouteReason;
 
   const PlaybackInitParams({
     required this.videoUrl,
@@ -41,7 +42,33 @@ class PlaybackInitParams {
     this.coverUrl,
     this.bangumiName,
     this.useWebView = false,
+    this.playbackRouteReason,
   });
+
+  PlaybackInitParams copyWith({
+    bool? useWebView,
+    String? playbackRouteReason,
+  }) => PlaybackInitParams(
+    videoUrl: videoUrl,
+    offset: offset,
+    isLocalPlayback: isLocalPlayback,
+    videoSourceFormat: videoSourceFormat,
+    bangumiId: bangumiId,
+    pluginName: pluginName,
+    episode: episode,
+    danmakuEpisodeNumber: danmakuEpisodeNumber,
+    pageUrl: pageUrl,
+    sortNumber: sortNumber,
+    httpHeaders: httpHeaders,
+    adBlockerEnabled: adBlockerEnabled,
+    episodeTitle: episodeTitle,
+    referer: referer,
+    currentRoad: currentRoad,
+    coverUrl: coverUrl,
+    bangumiName: bangumiName,
+    useWebView: useWebView ?? this.useWebView,
+    playbackRouteReason: playbackRouteReason ?? this.playbackRouteReason,
+  );
 }
 
 class SyncPlayChatMessage {

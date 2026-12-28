@@ -21,6 +21,7 @@ import 'package:xingchen/kazumi/services/logging/logger.dart';
 import 'package:xingchen/kazumi/services/shaders/shader_asset_service.dart';
 import 'package:xingchen/kazumi/pages/download/download_controller.dart';
 import 'package:xingchen/kazumi/services/player/audio_controller.dart';
+import 'package:xingchen/kazumi/utils/async_serial_queue.dart';
 import 'package:xingchen/kazumi/utils/async_session.dart';
 import 'package:xingchen/kazumi/utils/device.dart';
 
@@ -40,9 +41,11 @@ class PlayerController implements Disposable {
 
   Future<void> Function(String, double?, double?)? roomCommand;
   Future<void> Function(String, {required bool chat})? roomSend;
+  Future<void> Function(String reason)? onWebViewFatalError;
   final ShaderAssetService shaderAssetService;
   final AudioController audioController;
   final AsyncSessionOwner _initializations = AsyncSessionOwner();
+  final _releaseQueue = AsyncSerialQueue();
   Future<void>? _shutdownFuture;
   final PlayerPanelController panel = PlayerPanelController();
   final PlayerScreenshotController screenshots = PlayerScreenshotController();
@@ -96,6 +99,9 @@ class PlayerController implements Disposable {
 
   bool muted = false;
   double _preMuteVolume = 100;
+  StreamSubscription<double>? _volumeSubscription;
+
+  bool get isClosed => _initializations.isClosed;
 
   Future<void> toggleMute() async {
     if (!muted && playback.volume > 0) {
@@ -210,7 +216,7 @@ class PlayerController implements Disposable {
     try {
       await _releasePlaybackResources();
     } catch (_) {}
-    if (initialization.isStale) {
+    if (!_isInitializationCurrent(initialization)) {
       return false;
     }
 
@@ -221,7 +227,12 @@ class PlayerController implements Disposable {
         await playback.configureWebView(
           url: params.videoUrl,
           offset: params.offset,
+          onFailure: (reason) async {
+            final handler = onWebViewFatalError;
+            if (handler != null) await handler(reason);
+          },
         );
+        if (!_isInitializationCurrent(initialization)) return false;
       } else {
         player = await playback.createVideoController(
           params.httpHeaders,
@@ -232,7 +243,7 @@ class PlayerController implements Disposable {
         );
       }
     } catch (e) {
-      if (initialization.isStale) {
+      if (initialization.isStale || isClosed) {
         return false;
       }
       playback.loading = false;
@@ -256,31 +267,23 @@ class PlayerController implements Disposable {
         playback.volume = muted ? 0 : remembered;
       }
       await setVolume(playback.volume);
-      if (!useWebView &&
-          (player == null || !_ownsInitialization(initialization, player))) {
+      if (!_isInitializationCurrent(initialization, player: player))
         return false;
-      }
     } else {
-      await FlutterVolumeController.getVolume().then((value) {
-        playback.volume = (value ?? 0.0) * 100;
-      });
-      if (!useWebView &&
-          (player == null || !_ownsInitialization(initialization, player))) {
+      final currentVolume = await FlutterVolumeController.getVolume();
+      if (!_isInitializationCurrent(initialization, player: player))
         return false;
-      }
+      playback.volume = (currentVolume ?? 0.0) * 100;
 
       await FlutterVolumeController.updateShowSystemUI(false);
-      if (!useWebView &&
-          (player == null || !_ownsInitialization(initialization, player))) {
+      if (!_isInitializationCurrent(initialization, player: player)) {
         await FlutterVolumeController.updateShowSystemUI(true);
         return false;
       }
 
-      FlutterVolumeController.addListener(
+      _volumeSubscription = FlutterVolumeController.addListener(
         (volume) {
-          if (!useWebView &&
-              (player == null ||
-                  !_ownsInitialization(initialization, player))) {
+          if (!_isInitializationCurrent(initialization, player: player)) {
             return;
           }
           if (panel.volumeSeeking) {
@@ -299,28 +302,31 @@ class PlayerController implements Disposable {
         category: AudioSessionCategory.playback,
         emitOnStart: false,
       );
-      if (!useWebView &&
-          (player == null || !_ownsInitialization(initialization, player))) {
+      if (!_isInitializationCurrent(initialization, player: player)) {
         return false;
       }
     }
     await setPlaybackSpeed(playback.playerSpeed);
-    if (!useWebView &&
-        (player == null || !_ownsInitialization(initialization, player))) {
+    if (!_isInitializationCurrent(initialization, player: player)) {
       return false;
     }
     KazumiLogger().i('PlayerController: video initialized');
+    if (!_isInitializationCurrent(initialization, player: player)) return false;
     playback.loading = false;
 
+    if (!_isInitializationCurrent(initialization, player: player)) return false;
     coverUrl = params.coverUrl;
 
     if (syncplay.syncplayController?.isConnected ?? false) {
       if (syncplay.syncplayController!.currentFileName !=
           "$bangumiId[$currentEpisode]") {
-        setSyncPlayPlayingBangumi(
+        await setSyncPlayPlayingBangumi(
           forceSyncPlaying: true,
           forceSyncPosition: 0.0,
         );
+        if (!_isInitializationCurrent(initialization, player: player)) {
+          return false;
+        }
       }
     }
     return true;
@@ -330,6 +336,11 @@ class PlayerController implements Disposable {
     return player != null &&
         initialization.isActive &&
         playback.isCurrentPlayer(player);
+  }
+
+  bool _isInitializationCurrent(AsyncSession initialization, {Player? player}) {
+    if (isClosed || !initialization.isActive) return false;
+    return player == null || playback.isCurrentPlayer(player);
   }
 
   Future<void> setShader(SuperResolutionMode mode, {Player? player}) async {
@@ -454,6 +465,7 @@ class PlayerController implements Disposable {
   /// method returns.
   void beginShutdown() {
     _initializations.close();
+    onWebViewFatalError = null;
     if (_shutdownFuture != null) {
       return;
     }
@@ -475,9 +487,15 @@ class PlayerController implements Disposable {
     await Future.wait([_releasePlaybackResources(), syncplay.dispose()]);
   }
 
-  Future<void> _releasePlaybackResources() async {
+  Future<void> _releasePlaybackResources() =>
+      _releaseQueue.run(_releasePlaybackResourcesNow);
+
+  Future<void> _releasePlaybackResourcesNow() async {
     hideVolumeUITimer?.cancel();
     _volumeGestureSyncTimer?.cancel();
+    final volumeSubscription = _volumeSubscription;
+    _volumeSubscription = null;
+    await volumeSubscription?.cancel();
     FlutterVolumeController.removeListener();
     await Future.wait([
       audioController.deactivate(),
@@ -500,6 +518,8 @@ class PlayerController implements Disposable {
 
   Future<void> stop() async {
     _initializations.cancel();
+    onWebViewFatalError = null;
+    playback.invalidateWebVideo();
     await _releasePlaybackResources();
   }
 

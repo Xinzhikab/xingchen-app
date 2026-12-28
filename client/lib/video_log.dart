@@ -36,7 +36,18 @@ class VideoLog extends ChangeNotifier {
         _ => '服务端未返回可用片源',
       };
     }
-    final text = error.toString().toLowerCase();
+    final originalText = error.toString();
+    final text = originalText.toLowerCase();
+    final netCode = RegExp(
+      r'\bnet::err_[a-z0-9_]+\b',
+      caseSensitive: false,
+    ).firstMatch(originalText)?.group(0);
+    if (netCode != null)
+      return netCode.toUpperCase().replaceFirst('NET::', 'net::');
+    final jsCode = RegExp(r'\b(?:js\s+)?mediaerror\.code\s*[=: ]+([1-4])\b')
+        .firstMatch(text)
+        ?.group(1);
+    if (jsCode != null) return 'JS MediaError.code=$jsCode';
     final code = RegExp(
       r'\b(?:http(?:/\d(?:\.\d)?)?(?: error)?|response code|status code)[: =]+([45]\d\d)\b',
     ).firstMatch(text)?.group(1);

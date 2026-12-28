@@ -238,6 +238,164 @@ class _RoomVideoState extends State<RoomVideo> {
   }
 }
 
+/// One room open owns its progress timer through the WebView to MPV handoff.
+class RoomPlaybackAttempt {
+  RoomPlaybackAttempt({
+    required this.page,
+    required this.player,
+    required this.progress,
+    required this.isMounted,
+    required this.onTick,
+    RoomPlaybackAttempt? previous,
+    bool? requireFirstFrame,
+  }) : sessionId = page.playbackSessionId,
+       requireFirstFrame = requireFirstFrame ?? Platform.isAndroid {
+    // Only a new room open reaches here. Concurrent requests for the same
+    // selection share their original future in VideoPageController.
+    if (previous != null) {
+      previous.cancel();
+      stopPlayer();
+    }
+  }
+
+  final VideoPageController page;
+  final PlayerController player;
+  final RoomProgress progress;
+  final bool Function() isMounted;
+  final void Function(Timer) onTick;
+  final int sessionId;
+  final bool requireFirstFrame;
+  final _elapsed = Stopwatch()..start();
+  Timer? _firstFrameTimer;
+  Timer? _timer;
+  bool _cancelled = false;
+  bool _fallbackStarted = false;
+
+  bool get active =>
+      !_cancelled &&
+      isMounted() &&
+      page.isPlaybackSessionActive(sessionId) &&
+      !player.isClosed;
+  bool get initialActive => active && !_fallbackStarted;
+
+  void cancel() {
+    _cancelled = true;
+    _firstFrameTimer?.cancel();
+    _firstFrameTimer = null;
+    _timer?.cancel();
+  }
+
+  void startMonitoring() {
+    if (initialActive) _startTimer();
+  }
+
+  void _startTimer() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!active) {
+        timer.cancel();
+        return;
+      }
+      onTick(timer);
+    });
+  }
+
+  Future<void> initialize(PlaybackInitParams params) async {
+    final ready = await player
+        .init(params)
+        .timeout(const Duration(seconds: 35));
+    if (!active) return;
+    if (!ready) throw StateError('初始化失败');
+    if (player.playback.webVideoEnabled) return;
+    final output = player.playback.videoController;
+    if (output == null) throw StateError('无画面输出');
+    if (!requireFirstFrame) return;
+
+    // Mounting the room surface depends on roomOpen returning. Observe the
+    // frame asynchronously, independently of the audio/progress clock.
+    final label = _fallbackStarted ? 'MPV 回退' : 'MPV';
+    VideoLog.instance.add('$label 初始化完成 · 等待首帧');
+    bool current() =>
+        active && identical(output, player.playback.videoController);
+    _firstFrameTimer = Timer(const Duration(seconds: 20), () {
+      if (current()) _failMpv(firstFrame: true, timedOut: true);
+    });
+    unawaited(
+      Future<void>.sync(() => output.waitUntilFirstFrameRendered).then(
+        (_) {
+          if (!current()) return;
+          _firstFrameTimer?.cancel();
+          _firstFrameTimer = null;
+          VideoLog.instance.add(
+            '$label 首帧就绪 · ${_elapsed.elapsedMilliseconds} ms',
+            level: NetworkLogLevel.success,
+          );
+        },
+        onError: (Object error) {
+          if (current()) {
+            _failMpv(firstFrame: true, timedOut: error is TimeoutException);
+          }
+        },
+      ),
+    );
+  }
+
+  void _failMpv({required bool firstFrame, required bool timedOut}) {
+    if (!active) return;
+    cancel();
+    player.playback.loading = true;
+    stopPlayer();
+    page.failRoomMpv(sessionId, firstFrame: firstFrame, timedOut: timedOut);
+    final stage = firstFrame ? '首帧' : '初始化';
+    VideoLog.instance.add(
+      'MPV $stage${timedOut ? '超时' : '失败'}',
+      level: NetworkLogLevel.error,
+    );
+  }
+
+  void stopPlayer() {
+    // stop invalidates the initialization synchronously. Native cleanup can
+    // continue in the release queue while the retry button is already usable.
+    unawaited(
+      player.stop().catchError((Object _) {
+        if (active) {
+          VideoLog.instance.add('播放器清理失败', level: NetworkLogLevel.warning);
+        }
+      }),
+    );
+  }
+
+  Future<void> fallback(
+    PlaybackInitParams params,
+    String reason, {
+    required Future<void> Function() onReady,
+  }) async {
+    if (!initialActive) return;
+    _fallbackStarted = true;
+    _timer?.cancel();
+    progress.resetSamples();
+    final log = VideoLog.instance;
+    log.add(
+      'WebView 播放失败 · $reason · 切换 MPV 重试一次',
+      level: NetworkLogLevel.warning,
+    );
+    if (!active) return;
+    try {
+      await initialize(
+        params.copyWith(
+          useWebView: false,
+          playbackRouteReason: 'WebView 失败，切换 MPV 播放',
+        ),
+      );
+      if (!active) return;
+      await onReady();
+      if (active) _startTimer();
+    } catch (error) {
+      _failMpv(firstFrame: false, timedOut: error is TimeoutException);
+    }
+  }
+}
+
 class _Session extends StatefulWidget {
   final VoidCallback onBack;
   const _Session(Key key, this.host, this.shaders, this.onBack)
@@ -316,12 +474,40 @@ class _SessionState extends State<_Session> {
         );
         return;
       }
-      progressTimer?.cancel();
-      final attempt = ++opening;
+      final attempt = RoomPlaybackAttempt(
+        previous: currentAttempt,
+        page: page,
+        player: player,
+        progress: progress,
+        isMounted: () => mounted,
+        onTick: (timer) {
+          final media = player.playback.mediaPlayer;
+          if (link.service.recovering.value) return;
+          final stalled = player.playback.webVideoEnabled
+              ? progress.sampleWeb(
+                  position: player.playback.currentPosition,
+                  buffer: player.playback.buffer,
+                  completed: player.playback.completed,
+                  playing: widget.host.room.isPlaying,
+                )
+              : media != null &&
+                    progress.sample(
+                      media.state,
+                      playing: widget.host.room.isPlaying,
+                    );
+          if (stalled) {
+            timer.cancel();
+            unawaited(page.changeEpisode(index, playerController: player));
+          }
+        },
+      );
+      currentAttempt = attempt;
+      player.onWebViewFatalError = null;
       timeline.invalidate();
       final log = VideoLog.instance;
-      final elapsed = Stopwatch()..start();
-      bool active() => mounted && attempt == opening;
+      final elapsed = attempt._elapsed;
+      bool active() => attempt.initialActive;
+
       log.add('开始解析房间片源');
       var stage = '片源解析';
       try {
@@ -331,19 +517,39 @@ class _SessionState extends State<_Session> {
         if (!active()) return;
         final webViewPlayback = params.useWebView && Platform.isAndroid;
         stage = webViewPlayback ? 'WebView 初始化' : 'MPV 初始化';
+        if (params.playbackRouteReason != null) {
+          log.add(params.playbackRouteReason!);
+        }
         log.add(
           '解析成功 · ${elapsed.elapsedMilliseconds} ms · '
           '${webViewPlayback ? '初始化 WebView' : '初始化 MPV'}',
         );
-        final ready = await player
-            .init(params)
-            .timeout(const Duration(seconds: 35));
-        if (!active()) return;
-        if (!ready) throw StateError('初始化失败');
-        final output = player.playback.videoController;
-        if (!player.playback.webVideoEnabled && output == null) {
-          throw StateError('无画面输出');
+        if (webViewPlayback) {
+          player.onWebViewFatalError = (reason) async {
+            if (!active()) return;
+            timeline.invalidate();
+            await attempt.fallback(
+              params,
+              reason,
+              onReady: () async {
+                await buffering?.cancel();
+                if (!attempt.active) return;
+                buffering = player.playback.mediaPlayer?.stream.buffering
+                    .distinct()
+                    .listen((value) {
+                      if (!value && attempt.active) reconnect();
+                    });
+                try {
+                  await sync();
+                } catch (_) {
+                  // A room change can invalidate the timeline during handoff.
+                }
+              },
+            );
+          };
         }
+        await attempt.initialize(params);
+        if (!active()) return;
         unawaited(_loadRoomDanmaku(widget.host.room, index));
         if (player.playback.webVideoEnabled) {
           // The room page only mounts PlayerItem after roomOpen returns. Do
@@ -354,7 +560,7 @@ class _SessionState extends State<_Session> {
             player.playback
                 .waitForWebVideoReady()
                 .then((_) {
-                  if (active()) {
+                  if (active() && player.playback.webVideoEnabled) {
                     log.add(
                       'WebView 首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
                       level: NetworkLogLevel.success,
@@ -363,27 +569,18 @@ class _SessionState extends State<_Session> {
                   }
                 })
                 .catchError((Object error) {
-                  if (active()) {
+                  if (active() && player.playback.webVideoEnabled) {
+                    if (error is TimeoutException) {
+                      player.playback.reportWebVideoFailure(
+                        generation: player.playback.webVideoGeneration,
+                        reason: '首帧等待超时',
+                      );
+                    }
                     log.add(
                       'WebView 首帧等待失败 · ${error is TimeoutException ? '超时' : VideoLog.issue(error)}',
                       level: NetworkLogLevel.error,
                     );
                   }
-                }),
-          );
-        } else {
-          log.add('MPV 初始化完成 · 等待首帧');
-          unawaited(
-            output!.waitUntilFirstFrameRendered
-                .then((_) {
-                  if (active())
-                    log.add(
-                      '首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
-                      level: NetworkLogLevel.success,
-                    );
-                })
-                .catchError((Object _) {
-                  if (active()) log.add('首帧输出失败', level: NetworkLogLevel.error);
                 }),
           );
         }
@@ -393,16 +590,16 @@ class _SessionState extends State<_Session> {
           '${stage}失败 · ${error is TimeoutException ? "超时" : VideoLog.issue(error)}',
           level: NetworkLogLevel.error,
         );
-        unawaited(player.stop());
+        attempt.stopPlayer();
         rethrow;
       }
       await buffering?.cancel();
-      if (!mounted) return;
+      if (!active()) return;
       if (!player.playback.webVideoEnabled) {
         buffering = player.playback.mediaPlayer?.stream.buffering
             .distinct()
             .listen((value) {
-              if (!value && mounted) reconnect();
+              if (!value && attempt.active) reconnect();
             });
       }
       // Opening a room is an explicit play action. Do not wait for the first
@@ -411,29 +608,10 @@ class _SessionState extends State<_Session> {
           link.service.canControl(link.current())) {
         _markPlaybackIntent();
         await command(link.service, link.current(control: true), 'play');
+        if (!active()) return;
       }
       await sync();
-      if (!mounted || attempt != opening) return;
-      progressTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-        final media = player.playback.mediaPlayer;
-        if (link.service.recovering.value) return;
-        final stalled = player.playback.webVideoEnabled
-            ? progress.sampleWeb(
-                position: player.playback.currentPosition,
-                buffer: player.playback.buffer,
-                completed: player.playback.completed,
-                playing: widget.host.room.isPlaying,
-              )
-            : media != null &&
-                  progress.sample(
-                    media.state,
-                    playing: widget.host.room.isPlaying,
-                  );
-        if (stalled) {
-          progressTimer?.cancel();
-          unawaited(page.changeEpisode(index, playerController: player));
-        }
-      });
+      attempt.startMonitoring();
     };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -559,8 +737,7 @@ class _SessionState extends State<_Session> {
         DateTime.now().difference(at) < const Duration(milliseconds: 1400);
   }
 
-  int opening = 0;
-  Timer? progressTimer;
+  RoomPlaybackAttempt? currentAttempt;
   Timer? _surfaceRetryTimer;
   final progress = RoomProgress();
   DateTime? _playbackIntentAt;
@@ -626,7 +803,7 @@ class _SessionState extends State<_Session> {
     timeline.invalidate();
     _surfaceRetryTimer?.cancel();
     unawaited(buffering?.cancel());
-    progressTimer?.cancel();
+    currentAttempt?.cancel();
     page.dispose();
     player.dispose();
     super.dispose();

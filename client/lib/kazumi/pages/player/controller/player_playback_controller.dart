@@ -16,7 +16,6 @@ import 'package:xingchen/kazumi/utils/constants.dart';
 import 'package:xingchen/kazumi/services/logging/logger.dart';
 import 'package:xingchen/kazumi/services/network/proxy_utils.dart';
 import 'package:xingchen/kazumi/services/network/system_proxy_service.dart';
-import 'package:xingchen/kazumi/services/platform/platform_environment_service.dart';
 import 'package:xingchen/kazumi/services/player/playback_cache_policy.dart';
 import 'package:xingchen/kazumi/services/player/player_error_mapper.dart';
 import 'package:xingchen/kazumi/services/storage/storage.dart';
@@ -60,6 +59,8 @@ final class _OwnedPlayer {
   }
 }
 
+typedef WebVideoFailureCallback = FutureOr<void> Function(String reason);
+
 abstract class _PlayerPlaybackController with Store {
   _PlayerPlaybackController({
     required this.shaderAssetService,
@@ -86,12 +87,15 @@ abstract class _PlayerPlaybackController with Store {
   int webVideoGeneration = 0;
   Completer<void>? _webVideoReady;
   bool webVideoReady = false;
+  WebVideoFailureCallback? onWebVideoFailure;
+  bool _webVideoFailureReported = false;
 
   bool get webVideoEnabled => webVideoUrl != null;
 
   Future<void> configureWebView({
     required String url,
     required int offset,
+    WebVideoFailureCallback? onFailure,
   }) async {
     autoPlay = GStorage.getSetting(SettingsKeys.autoPlay);
     startOffset = offset;
@@ -101,6 +105,8 @@ abstract class _PlayerPlaybackController with Store {
     webVideoKey = GlobalKey<ChromiumVideoPlayerState>();
     _webVideoReady = Completer<void>();
     webVideoReady = false;
+    _webVideoFailureReported = false;
+    onWebVideoFailure = onFailure;
     loading = true;
     isBuffering = true;
   }
@@ -152,11 +158,23 @@ abstract class _PlayerPlaybackController with Store {
       isBuffering = false;
       final code = (state['errorCode'] as num?)?.toInt() ?? 0;
       final message = state['errorMessage']?.toString().trim();
-      final detail = code > 0 ? 'code=$code' : '媒体错误';
+      final netCode = state['nativeErrorCode']?.toString().trim();
+      final nativeType = state['nativeErrorType']?.toString().trim();
+      final detail = _webErrorDetail(
+        jsCode: code,
+        netCode: netCode,
+        nativeType: nativeType,
+        networkState: state['networkState'],
+        readyState: state['readyState'],
+      );
+      final messageSuffix = message?.isNotEmpty == true && message != detail
+          ? ' · $message'
+          : '';
       VideoLog.instance.add(
-        'WebView 媒体错误 · $detail${message?.isNotEmpty == true ? ' · $message' : ''}',
+        'WebView 媒体错误 · $detail$messageSuffix',
         level: NetworkLogLevel.error,
       );
+      reportWebVideoFailure(generation: generation, reason: detail);
       final ready = _webVideoReady;
       if (ready != null && !ready.isCompleted) {
         ready.completeError(StateError('WebView media error $detail'));
@@ -169,10 +187,21 @@ abstract class _PlayerPlaybackController with Store {
         'WebView 片源请求失败 · HTTP $status',
         level: NetworkLogLevel.error,
       );
+      reportWebVideoFailure(generation: generation, reason: 'HTTP $status');
       final ready = _webVideoReady;
       if (ready != null && !ready.isCompleted) {
         ready.completeError(StateError('WebView HTTP $status'));
       }
+    } else if (type == 'subresourceError' || type == 'subresourceHttpError') {
+      final status = (state['statusCode'] as num?)?.toInt();
+      final code = state['nativeErrorCode']?.toString().trim();
+      final detail = status != null && status > 0
+          ? 'HTTP $status'
+          : (code?.isNotEmpty == true ? code : '资源错误');
+      VideoLog.instance.add(
+        'WebView 子资源错误 · $detail',
+        level: NetworkLogLevel.warning,
+      );
     } else if (type == 'playError') {
       final message = state['playError']?.toString().trim();
       VideoLog.instance.add(
@@ -191,6 +220,41 @@ abstract class _PlayerPlaybackController with Store {
       playing = state['paused'] != true;
     }
     _positions.add(currentPosition);
+  }
+
+  static String _webErrorDetail({
+    required int jsCode,
+    String? netCode,
+    String? nativeType,
+    Object? networkState,
+    Object? readyState,
+  }) {
+    if (netCode != null && netCode.isNotEmpty) return netCode;
+    if (jsCode > 0) {
+      final suffix = [
+        if (networkState is num) 'networkState=${networkState.toInt()}',
+        if (readyState is num) 'readyState=${readyState.toInt()}',
+      ];
+      return 'JS MediaError.code=$jsCode${suffix.isEmpty ? '' : ' (${suffix.join(', ')})'}';
+    }
+    if (nativeType != null && nativeType.isNotEmpty) return nativeType;
+    return '媒体错误';
+  }
+
+  void reportWebVideoFailure({
+    required int generation,
+    required String reason,
+  }) {
+    if (generation != webVideoGeneration ||
+        !webVideoEnabled ||
+        _webVideoFailureReported) {
+      return;
+    }
+    _webVideoFailureReported = true;
+    final callback = onWebVideoFailure;
+    if (callback != null) {
+      unawaited(Future<void>.microtask(() => callback(reason)));
+    }
   }
 
   bool isCurrentPlayback(Player? player) {
@@ -407,6 +471,12 @@ abstract class _PlayerPlaybackController with Store {
     });
   }
 
+  Future<void> startIfCurrent(Player player, bool Function() canInstall) async {
+    if (autoPlay && canInstall() && isCurrentPlayer(player)) {
+      await player.play();
+    }
+  }
+
   Future<Player?> createVideoController(
     Map<String, String> httpHeaders,
     bool adBlockerEnabled, {
@@ -535,14 +605,11 @@ abstract class _PlayerPlaybackController with Store {
         );
 
         if (androidVideoRenderer == 'auto') {
-          // Follow Kazumi's Android policy. Android 14+ has the newer Vulkan
-          // renderer, while older devices keep the broader OpenGL path.
-          final androidSdk =
-              await PlatformEnvironmentService.getAndroidSdkVersion();
-          videoRenderer = androidSdk >= 34 ? 'gpu-next' : 'gpu';
+          // Keep the conservative OpenGL path on every Android version. The
+          // Vulkan renderer can leave a vivo surface black during fallback.
+          videoRenderer = 'gpu';
           // Copy decoded frames through MediaCodec on the automatic path.
-          // This keeps the decoder choice explicit while the renderer owns
-          // the final texture output.
+          // Manual renderer and decoder choices remain untouched below.
           if (hardwareDecoder == 'auto' || hardwareDecoder == 'auto-safe') {
             hardwareDecoder = 'mediacodec-copy';
           }
@@ -607,24 +674,27 @@ abstract class _PlayerPlaybackController with Store {
         }
       }
 
+      // A refresh invalidates the session before queued disposal detaches MPV.
+      if (!canInstall()) return null;
       VideoLog.instance.add('MPV 打开媒体 · 渲染器 ${videoRenderer ?? "默认"}');
       // Let MPV and the Android video output finish their first parameter
       // negotiation before applying a resume seek. Passing a large start
       // offset into open() can issue seek while the Surface is still being
       // attached, which is the race seen in the vivo logs.
       final deferStartOffset = Platform.isAndroid && offset > 0;
-      final Future<void>? videoParamsReadyFuture = deferStartOffset
+      final Future<bool>? videoParamsReadyFuture = deferStartOffset
           ? player.stream.videoParams
                 .firstWhere(
                   (params) => (params.w ?? 0) > 0 && (params.h ?? 0) > 0,
                 )
-                .then((_) {})
+                .then((_) => true, onError: (Object _) => false)
           : null;
       await player.open(
         Media(videoUrl(), httpHeaders: httpHeaders),
-        play: deferStartOffset ? false : autoPlay,
+        // An Android open can outlive the room selection, even at offset 0.
+        play: Platform.isAndroid ? false : autoPlay,
       );
-      if (deferStartOffset && isCurrentPlayer(player)) {
+      if (deferStartOffset && canInstall() && isCurrentPlayer(player)) {
         final pp = player.platform as NativePlayer;
         await pp.waitForPlayerInitialization.timeout(
           const Duration(seconds: 8),
@@ -641,16 +711,16 @@ abstract class _PlayerPlaybackController with Store {
         // still be negotiating the actual video output at that point. Wait
         // for non-zero dimensions before seeking so the command is not sent
         // while MediaCodec has no native window yet.
-        var videoParamsReady = videoParamsReadyFuture == null;
-        try {
-          await videoParamsReadyFuture?.timeout(const Duration(seconds: 8));
-          videoParamsReady = true;
-        } catch (_) {
+        final videoParamsReady = await videoParamsReadyFuture!.timeout(
+          const Duration(seconds: 8),
+          onTimeout: () => false,
+        );
+        if (!videoParamsReady) {
           KazumiLogger().w(
             'PlayerController: video parameters were not ready for resume seek',
           );
         }
-        if (videoParamsReady && isCurrentPlayer(player)) {
+        if (videoParamsReady && canInstall() && isCurrentPlayer(player)) {
           try {
             await player.seek(Duration(seconds: offset));
           } catch (error) {
@@ -660,9 +730,9 @@ abstract class _PlayerPlaybackController with Store {
             );
           }
         }
-        if (autoPlay && isCurrentPlayer(player)) {
-          await player.play();
-        }
+      }
+      if (Platform.isAndroid) {
+        await startIfCurrent(player, canInstall);
       }
       if (!isCurrentPlayer(player)) {
         return await _discardIfNotCurrent(candidate);
@@ -845,16 +915,29 @@ abstract class _PlayerPlaybackController with Store {
     }
   }
 
+  void invalidateWebVideo() {
+    if (!webVideoEnabled &&
+        _webVideoReady == null &&
+        onWebVideoFailure == null) {
+      return;
+    }
+    final ready = _webVideoReady;
+    if (ready != null && !ready.isCompleted) ready.complete();
+    webVideoUrl = null;
+    webVideoKey = null;
+    _webVideoReady = null;
+    webVideoReady = false;
+    onWebVideoFailure = null;
+    _webVideoFailureReported = false;
+    webVideoGeneration++;
+  }
+
   Future<void> stop() async {
     cachePolicy.stopWatching();
     final ownedPlayer = _ownedPlayer;
     _ownedPlayer = null;
     videoController = null;
-    webVideoUrl = null;
-    webVideoKey = null;
-    _webVideoReady = null;
-    webVideoReady = false;
-    webVideoGeneration++;
+    invalidateWebVideo();
     playing = false;
     loading = true;
     // media_kit stops playback as part of disposal before releasing native

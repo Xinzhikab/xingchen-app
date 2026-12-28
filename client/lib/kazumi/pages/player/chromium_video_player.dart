@@ -33,8 +33,10 @@ class ChromiumVideoPlayer extends StatefulWidget {
 }
 
 class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
+  static const _pageHost = 'player.xingchen.invalid';
   InAppWebViewController? _controller;
   bool _loaded = false;
+  String? _videoResourceKey;
 
   String get _html {
     final encodedUrl = jsonEncode(widget.url);
@@ -51,13 +53,16 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
   const url=$encodedUrl;
   const startOffset=$offset;
   const initialRate=$rate;
-  function safeMessage(value){return String(value||'').replace(/https?:\\/\\/\\S+/g,'<url>').slice(0,180);}
+  function safeMessage(value){return String(value||'').replace(/https?:\\/\\/\\S+/g,'<url>').replace(/\\?.*/,'').slice(0,180);}
   function send(type){
     const buffered=video.buffered.length ? video.buffered.end(video.buffered.length-1) : 0;
     const mediaError=video.error;
-    const state={type:type,currentTime:Number(video.currentTime||0),duration:Number(video.duration||0),buffered:Number(buffered||0),paused:!!video.paused,ended:!!video.ended,readyState:video.readyState,networkState:video.networkState,errorCode:mediaError?.code||0,errorMessage:safeMessage(mediaError?.message),videoWidth:video.videoWidth||0,videoHeight:video.videoHeight||0};
+    const currentSrc=video.currentSrc||video.src||'';
+    const videoResourceKey=resourceKey(currentSrc);
+    const state={type:type,currentTime:Number(video.currentTime||0),duration:Number(video.duration||0),buffered:Number(buffered||0),paused:!!video.paused,ended:!!video.ended,readyState:video.readyState,networkState:video.networkState,errorCode:mediaError?.code||0,errorMessage:safeMessage(mediaError?.message),videoWidth:video.videoWidth||0,videoHeight:video.videoHeight||0,videoResourceKey:videoResourceKey};
     try{window.flutter_inappwebview.callHandler('state',state);}catch(e){}
   }
+  function resourceKey(value){try{const parsed=new URL(value,document.baseURI);return parsed.host+parsed.pathname;}catch(e){return '';}}
   ['loadstart','loadedmetadata','loadeddata','durationchange','canplay','playing','pause','waiting','stalled','timeupdate','ended','error','progress','abort','emptied'].forEach(function(name){video.addEventListener(name,function(){send(name);});});
   video.addEventListener('loadedmetadata',function(){
     video.playbackRate=initialRate;
@@ -119,7 +124,7 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
         // used by API clients can make signed drive endpoints close the media
         // connection before returning metadata. SyncWatch follows this path
         // and only appends an application marker.
-        applicationNameForUserAgent: ' XingchenAndroid/1.1.18',
+        applicationNameForUserAgent: 'XingchenAndroid/1.1.19',
         transparentBackground: false,
         disableVerticalScroll: true,
         disableHorizontalScroll: true,
@@ -134,6 +139,10 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
           callback: (args) {
             if (args.isEmpty || args.first is! Map) return null;
             final state = Map<String, dynamic>.from(args.first as Map);
+            final resourceKey = state['videoResourceKey'];
+            if (resourceKey is String && resourceKey.isNotEmpty) {
+              _videoResourceKey = resourceKey;
+            }
             widget.onState(state);
             if (state['type'] == 'canplay' || state['type'] == 'playing') {
               widget.onReady?.call();
@@ -153,16 +162,22 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
         if (mounted) setState(() => _loaded = true);
       },
       onReceivedError: (controller, request, error) {
+        final isVideo = _isCurrentVideoRequest(request.url);
         widget.onState(<String, dynamic>{
-          'type': 'error',
+          'type': isVideo ? 'error' : 'subresourceError',
+          'isForMainFrame': request.isForMainFrame,
+          'nativeErrorType': error.type.toString(),
+          'nativeErrorCode': _extractNetError(error.description),
           'errorMessage': _sanitizeMessage(error.description),
         });
       },
       onReceivedHttpError: (controller, request, response) {
         final status = response.statusCode ?? 0;
         if (status >= 400) {
+          final isVideo = _isCurrentVideoRequest(request.url);
           widget.onState(<String, dynamic>{
-            'type': 'httpError',
+            'type': isVideo ? 'httpError' : 'subresourceHttpError',
+            'isForMainFrame': request.isForMainFrame,
             'statusCode': status,
           });
         }
@@ -186,5 +201,49 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
             .trim() ??
         '';
     return message.length <= 180 ? message : message.substring(0, 180);
+  }
+
+  bool _isCurrentVideoRequest(WebUri requestUrl) {
+    return requestBelongsToVideo(
+      widget.url,
+      requestUrl,
+      currentSourceKey: _videoResourceKey,
+    );
+  }
+
+  static bool matchesVideoRequest(String expectedUrl, WebUri requestUrl) {
+    final expected = Uri.tryParse(expectedUrl);
+    final actual = Uri.tryParse(requestUrl.toString());
+    return expected != null &&
+        actual != null &&
+        expected.host == actual.host &&
+        expected.path == actual.path;
+  }
+
+  static bool requestBelongsToVideo(
+    String expectedUrl,
+    WebUri requestUrl, {
+    String? currentSourceKey,
+  }) {
+    if (matchesVideoRequest(expectedUrl, requestUrl)) return true;
+    final actual = Uri.tryParse(requestUrl.toString());
+    if (actual == null ||
+        (actual.scheme != 'http' && actual.scheme != 'https')) {
+      return false;
+    }
+    final key = _resourceKey(actual);
+    if (currentSourceKey != null && key == currentSourceKey) return true;
+    // The inline page has no external scripts or media. Requests to its
+    // virtual host are page resources, including favicon.ico. A different
+    // HTTP(S) host/path is therefore the video request after a redirect.
+    return actual.host != _pageHost;
+  }
+
+  static String _resourceKey(Uri uri) => '${uri.host}${uri.path}';
+
+  static String? _extractNetError(Object? value) {
+    final match = RegExp(r'net::ERR_[A-Z0-9_]+')
+        .firstMatch(value?.toString() ?? '');
+    return match?.group(0);
   }
 }
