@@ -81,6 +81,8 @@ class _RoomService extends Fake implements AuthService {
 
   bool owner = true;
   String? mode;
+  final failures = <String>[];
+  var resolveCount = 0;
   Completer<void>? resolving;
   final requests = <(String, Map<String, dynamic>)>[];
   @override
@@ -89,7 +91,9 @@ class _RoomService extends Fake implements AuthService {
   Uri get adminPage => Uri.https('fixture.invalid');
   @override
   Future<Map<String, dynamic>> streamFor(Room r) async {
+    resolveCount++;
     await resolving?.future;
+    if (failures.isNotEmpty) throw SourceFailure(failures.removeAt(0));
     return {'mode': mode, 'url': 'https://fixture.invalid/video.mp4'};
   }
 
@@ -307,6 +311,69 @@ void main() {
       expect(p.episode, 1);
     });
   }
+  testWidgets('直链校验失败后仅重试一次，采用最新房间进度', (t) async {
+    auth.mode = 'provider-direct';
+    auth.failures.add('OPENLIST_DIRECT_UNVERIFIED');
+    final result = link.resolve(bangumiId: 0);
+    await t.pump();
+    expect(auth.resolveCount, 1);
+    update({'currentTime': 29});
+    await t.pump(const Duration(seconds: 1));
+    final params = await result;
+    expect(auth.resolveCount, 2);
+    expect(params.offset, 29);
+    expect(params.httpHeaders, isEmpty);
+  });
+  testWidgets('连续拒绝直链时保留错误，手动重试可以重新解析', (t) async {
+    auth.failures.addAll([
+      'OPENLIST_DIRECT_UNAVAILABLE',
+      'OPENLIST_DIRECT_UNVERIFIED',
+    ]);
+    final failed = expectLater(
+      link.resolve(bangumiId: 0),
+      throwsA(
+        isA<SourceFailure>().having(
+          (e) => e.code,
+          'code',
+          'OPENLIST_DIRECT_UNVERIFIED',
+        ),
+      ),
+    );
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    await failed;
+    expect(auth.resolveCount, 2);
+    await link.resolve(bangumiId: 0);
+    expect(auth.resolveCount, 3);
+  });
+  testWidgets('延迟重试期间切集，旧请求失效', (t) async {
+    auth.failures.add('OPENLIST_DIRECT_UNVERIFIED');
+    final failed = expectLater(link.resolve(bangumiId: 0), throwsStateError);
+    await t.pump();
+    update({'selectionVersion': 2, 'fileId': 'episode'});
+    await t.pump(const Duration(seconds: 1));
+    await failed;
+    expect(auth.resolveCount, 1);
+  });
+  testWidgets('等待重试时关闭播放页，即使房间仍在线也不再请求', (t) async {
+    auth.failures.add('OPENLIST_DIRECT_UNAVAILABLE');
+    final failed = expectLater(link.resolve(bangumiId: 0), throwsStateError);
+    await t.pump();
+    link.dispose();
+    await t.pump(const Duration(seconds: 1));
+    await failed;
+    expect(auth.resolveCount, 1);
+  });
+  test('权限或选集错误不自动重试', () async {
+    auth.failures.addAll(['FORBIDDEN', 'STALE_SELECTION']);
+    for (var i = 1; i <= 2; i++) {
+      await expectLater(
+        link.resolve(bangumiId: 0),
+        throwsA(isA<SourceFailure>()),
+      );
+      expect(auth.resolveCount, i);
+    }
+  });
   test('解析期间切房时不复用旧源', () async {
     auth.resolving = Completer();
     final result = link.resolve(bangumiId: 0);

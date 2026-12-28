@@ -15,8 +15,12 @@ class RoomInterface {
   final List<Map> files;
   final String? scope;
   int delayMs = 0;
+  bool _disposed = false;
+
+  void dispose() => _disposed = true;
 
   Room current({bool control = false}) {
+    if (_disposed) throw StateError('播放页已关闭');
     final r = service.room.value;
     if (r == null ||
         r.id != snapshot.id ||
@@ -82,7 +86,7 @@ class RoomInterface {
   }
 
   Future<PlaybackInitParams> resolve({required int bangumiId}) async {
-    final response = await service.streamFor(current());
+    final response = await _resolveStreamWithRetry();
     final r = current();
     final origin = service.adminPage;
     final path = response['url'];
@@ -118,5 +122,18 @@ class RoomInterface {
       currentRoad: 0,
       useWebView: Platform.isAndroid && !local,
     );
+  }
+
+  // A new resolve may return a different node. Recheck the room after waiting.
+  Future<Map<String, dynamic>> _resolveStreamWithRetry() async {
+    try {
+      return await service.streamFor(current());
+    } on SourceFailure catch (error) {
+      if (error.code != 'OPENLIST_DIRECT_UNVERIFIED' &&
+          error.code != 'OPENLIST_DIRECT_UNAVAILABLE')
+        rethrow;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    return service.streamFor(current());
   }
 }

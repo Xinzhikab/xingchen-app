@@ -66,7 +66,8 @@ abstract class _VideoPageController with Store implements Disposable {
   HistoryController? roomHistory;
   MyController? roomProfile;
   void Function()? roomBack;
-  Future<void> Function(int,int)? roomOpen;
+  Future<void> Function(int, int)? roomOpen;
+  final _roomRequests = <VideoEpisodeSelection, Future<void>>{};
   late BangumiItem bangumiItem;
   EpisodeInfo episodeInfo = EpisodeInfo.fromTemplate();
 
@@ -420,38 +421,56 @@ abstract class _VideoPageController with Store implements Disposable {
     _errorMessage = message;
   }
 
+  Future<void> _openRoomEpisode(
+    VideoEpisodeSelection target,
+    PlayerController playerController,
+  ) async {
+    if (target != selectedEpisode) {
+      // A selection request can be denied or start a vote. Keep the current
+      // load alive until the room actually changes selection.
+      try {
+        await roomOpen!(target.episode, target.road);
+      } catch (_) {
+        if (!_playbackSessions.isClosed) {
+          KazumiDialog.showToast(message: '切集失败，请重试');
+        }
+      }
+      return;
+    }
+
+    final session = _playbackSessions.begin();
+    _beginEpisodeSwitch(target);
+    playerController.playback.loading = true;
+    try {
+      await roomOpen!(target.episode, target.road);
+      if (session.isActive) _finishLoading();
+    } catch (_) {
+      if (session.isStale) return;
+      playerController.playback.loading = true;
+      _failLoading('房间播放请求失败，请重试');
+    }
+  }
+
   Future<void> changeEpisode(
     int episode, {
     int currentRoad = 0,
     int offset = 0,
     required PlayerController playerController,
   }) async {
-    final session = _playbackSessions.begin();
-    if(roomOpen!=null){
-      final opening = episode == selectedEpisode.episode && currentRoad == selectedEpisode.road;
-      if (opening) {
-        _beginEpisodeSwitch(selectedEpisode);
-        playerController.playback.loading = true;
-      }
-      try {
-        await roomOpen!(episode, currentRoad);
-        if (session.isActive) _finishLoading();
-      } catch (_) {
-        if (!session.isActive) return;
-        if (opening) {
-          // Keep the failed surface unmounted so the built-in retry stays accessible.
-          playerController.playback.loading = true;
-          _failLoading('房间播放请求失败，请重试');
-        } else {
-          KazumiDialog.showToast(message: '切集失败，请重试');
-        }
-      }
-      return;
-    }
+    if (_playbackSessions.isClosed) return;
     final selection = VideoEpisodeSelection(
       episode: episode,
       road: currentRoad,
     );
+    if (roomOpen != null) {
+      return _roomRequests.putIfAbsent(
+        selection,
+        () => _openRoomEpisode(selection, playerController).whenComplete(() {
+          _roomRequests.remove(selection);
+        }),
+      );
+    }
+    final session = _playbackSessions.begin();
     _beginEpisodeSwitch(selection);
     _danmakuSessions.cancel();
     playerController.danmaku.finishDanmakuLoad();
@@ -770,7 +789,7 @@ abstract class _VideoPageController with Store implements Disposable {
   @override
   void dispose() {
     unawaited(fullscreen.close());
-    _playbackSessions.cancel();
+    _playbackSessions.close();
     _danmakuSessions.cancel();
     _commentSessions.cancel();
     _logSubscription?.cancel();

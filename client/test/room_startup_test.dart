@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xingchen/kazumi/services/platform/platform_environment_service.dart';
@@ -64,5 +66,60 @@ void main() {
       VideoLog.issue('HTTP 403 https://fixture.invalid/video'),
       'HTTP 403',
     );
+  });
+  test('同集并发打开共享失败结果，手动重试重新请求', () async {
+    final page = VideoPageController(_History(), _Repo(), _Manager());
+    final player = PlayerController(
+      ShaderAssetService(),
+      _Downloads(),
+      AudioController(),
+    );
+    final response = Completer<void>();
+    var requests = 0;
+    page.roomOpen = (episode, road) async {
+      if (++requests == 1) await response.future;
+      player.playback.loading = false;
+    };
+    final first = page.changeEpisode(1, playerController: player);
+    final duplicate = page.changeEpisode(1, playerController: player);
+    await Future<void>.delayed(Duration.zero);
+    final initialRequests = requests;
+    final wasLoading = page.loading;
+    response.completeError(StateError('解析失败'));
+    await Future.wait([first, duplicate]);
+    expect(initialRequests, 1);
+    expect(wasLoading, isTrue);
+    expect(page.errorMessage, isNotNull);
+    await page.changeEpisode(1, playerController: player);
+    expect(requests, 2);
+    expect(page.errorMessage, isNull);
+    expect(player.playback.loading, isFalse);
+  });
+  test('切集投票不提前结束当前片源解析，成功后可再刷新', () async {
+    final page = VideoPageController(_History(), _Repo(), _Manager());
+    final player = PlayerController(
+      ShaderAssetService(),
+      _Downloads(),
+      AudioController(),
+    );
+    final response = Completer<void>();
+    final requests = <int>[];
+    page.roomOpen = (episode, road) async {
+      requests.add(episode);
+      if (episode == 1) {
+        await response.future;
+        player.playback.loading = false;
+      }
+    };
+    final first = page.changeEpisode(1, playerController: player);
+    await page.changeEpisode(2, playerController: player);
+    expect(page.loading, isTrue);
+    final duplicate = page.changeEpisode(1, playerController: player);
+    response.complete();
+    await Future.wait([first, duplicate]);
+    expect(page.loading, isFalse);
+    expect(requests, [1, 2]);
+    await page.changeEpisode(1, playerController: player);
+    expect(requests, [1, 2, 1]);
   });
 }

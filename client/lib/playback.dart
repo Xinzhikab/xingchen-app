@@ -266,7 +266,6 @@ class _SessionState extends State<_Session> {
   );
   late final OnlineVideoPlaybackArgs args;
   late final RoomInterface link;
-  bool _started = false;
   @override
   void initState() {
     super.initState();
@@ -309,11 +308,6 @@ class _SessionState extends State<_Session> {
     page.applyPlaybackArgs(args);
     page.resetEpisodeState(episode: index);
     page.roomOpen = (episode, road) async {
-      final requestKey = '$episode:$road';
-      // VideoPage can replay the initial post-frame callback while the first
-      // resolve is still in flight. Keep one request for the same episode.
-      if (_openingKey == requestKey && player.playback.loading) return;
-      _openingKey = requestKey;
       if (episode != index || road != 0) {
         await link.select(
           episode,
@@ -420,7 +414,6 @@ class _SessionState extends State<_Session> {
       }
       await sync();
       if (!mounted || attempt != opening) return;
-      _openingKey = null;
       progressTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         final media = player.playback.mediaPlayer;
         if (link.service.recovering.value) return;
@@ -443,8 +436,7 @@ class _SessionState extends State<_Session> {
       });
     };
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_started) {
-        _started = true;
+      if (mounted) {
         unawaited(page.changeEpisode(index, playerController: player));
       }
     });
@@ -568,7 +560,6 @@ class _SessionState extends State<_Session> {
   }
 
   int opening = 0;
-  String? _openingKey;
   Timer? progressTimer;
   Timer? _surfaceRetryTimer;
   final progress = RoomProgress();
@@ -629,6 +620,7 @@ class _SessionState extends State<_Session> {
 
   @override
   void dispose() {
+    link.dispose();
     link.service.danmaku.removeListener(receive);
     link.service.recovering.removeListener(reconnect);
     timeline.invalidate();

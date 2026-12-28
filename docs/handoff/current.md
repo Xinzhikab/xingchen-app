@@ -1,12 +1,8 @@
-# 当前任务卡：修复 Android WebView 片源连接失败
+# 当前任务卡：房间网盘直链解析失败
 
-- **分支**：`feature/source-picker`
-- **现象**：v1.1.18 在 vivo 上出现 `WebView 媒体错误 · net::ERR_FAILED`、`ERR_CONNECTION_CLOSED`，随后部分请求报“网盘直链校验未通过”。
-- **判断**：WebView 请求已进入网络层，但上一版强制使用随机桌面 UA。夸克边缘节点可能按 UA 关闭连接。SyncWatch 使用系统 Android WebView UA，仅追加应用标识。
-- **修复**：移除随机 UA，改用系统 WebView 原生 Android UA，并追加 `XingchenAndroid/1.1.18` 标识。其余首帧、无 Referer、混合内容兼容和脱敏错误日志保持不变。
-- **代码提交**：`73eaa72`。
-- **发布**：`v1.1.19`，versionCode 125，正式 ARM64 APK。
-- **下载**：https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.19
-- **SHA-256**：`2043f16c9cbf8fe073510140c3cacbf6ef6a31dbd3865d859ed94611a7ca1d9b`
-- **测试**：全量测试 126 项通过、3 项跳过。`flutter analyze --no-pub --no-fatal-infos` 无 error，仅项目既有 info。
-- **验收**：未做 vivo 真机验证。若 v1.1.19 仍报 `ERR_FAILED`，需要保留新的 HTTP 状态或错误日志，再判断是否是夸克签名过期、源站连接策略或容器格式问题。
+- 分支 `feature/source-picker`，客户端基线 v1.1.19。
+- 星辰小测服 15:35 和 15:43 两次同一资源 `fs-link / ORIGIN_NOT_ALLOWED`。当前日志未记录节点，不能判定具体来源。之前的 WebView 连接错误另待验证。
+- 小测服已备份代码和三个数据库，部署[限频诊断](../../server-patches/quark-origin/README.md)，保留服务端校验。隔离测试 220 项通过，容器健康。等待新请求确定拒绝节点。
+- 房间选集由房间状态决定，同集并发共用请求。直链校验失败或不可用时等待 350 ms 后重试一次。切集、关闭页面或权限错误不会继续重试。失败后右上角刷新可重新解析。
+- 客户端定向测试 35 项通过。全量 133 项通过、3 项跳过，分析仅有 info。无 ADB 真机，待 vivo 验收。
+- [上次交接](archive/2026-12-28-webview-ua.md)

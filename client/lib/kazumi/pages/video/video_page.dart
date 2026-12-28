@@ -126,7 +126,10 @@ class _VideoPageState extends State<VideoPage>
   }
 
   void _initializePlayback() {
-    if (videoPageController.isOfflineMode) {
+    if (widget.room != null) {
+      // The room owns startup and selection. Local history must not switch it.
+      _revealCurrentEpisode();
+    } else if (videoPageController.isOfflineMode) {
       _initOfflineMode();
     } else {
       _initOnlineMode();
