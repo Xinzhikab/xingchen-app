@@ -1,24 +1,28 @@
 package top.syncwe.xingchen
 
+import androidx.media3.common.C
 import androidx.media3.common.ParserException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
-import androidx.media3.common.C
-import okhttp3.HttpUrl
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.OkHttpClient
 import java.io.EOFException
 import java.io.IOException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 internal class MediaResponseFailure(val category: String) : IOException(category)
 
@@ -33,7 +37,21 @@ internal object Media3DataSource {
         .followSslRedirects(false)
         .build()
 
-    fun create(url: String, trustedOrigin: String?, headers: Map<*, *>?): OkHttpDataSource.Factory {
+    // Loader threads only update counters. No request or response objects cross the bridge.
+    class Metrics : TransferListener {
+        val bytes = AtomicLong()
+        @Volatile var retrying = false
+        override fun onTransferInitializing(source: DataSource, spec: DataSpec, network: Boolean) = Unit
+        override fun onTransferStart(source: DataSource, spec: DataSpec, network: Boolean) = Unit
+        override fun onTransferEnd(source: DataSource, spec: DataSpec, network: Boolean) = Unit
+        override fun onBytesTransferred(source: DataSource, spec: DataSpec, network: Boolean, count: Int) {
+            bytes.addAndGet(count.toLong())
+            retrying = false
+        }
+    }
+
+    fun create(url: String, trustedOrigin: String?, headers: Map<*, *>?, metrics: Metrics,
+               report: (Long, Int, Long) -> Unit): OkHttpDataSource.Factory {
         val initial = requireNotNull(url.toHttpUrlOrNull())
         require(initial.isHttps && initial.username.isEmpty() && initial.password.isEmpty())
         val trusted = trustedOrigin?.toHttpUrlOrNull()
@@ -48,7 +66,14 @@ internal object Media3DataSource {
             .addNetworkInterceptor { chain ->
                 // Scope credentials to the destination of each actual network request.
                 val request = scopedRequest(chain.request(), trusted, auth)
+                val start = request.header("Range")?.let {
+                    rangeStart.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull()
+                } ?: 0L
+                val before = System.nanoTime()
                 val response = chain.proceed(request)
+                if (!response.isRedirect) {
+                    report(start, response.code, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before))
+                }
                 try {
                     validateResponse(request, response)
                     response
@@ -57,7 +82,7 @@ internal object Media3DataSource {
                     throw error
                 }
             }.build()
-        return OkHttpDataSource.Factory(client).setUserAgent("Xingchen/Android")
+        return OkHttpDataSource.Factory(client).setUserAgent("Xingchen/Android").setTransferListener(metrics)
     }
 
     private fun sameOrigin(target: HttpUrl, trusted: HttpUrl?) =
@@ -105,9 +130,12 @@ internal object Media3DataSource {
             (parts[3] == "*" || (parts[3].toLongOrNull() ?: 0L) > end)
     }
 
-    class RetryPolicy : DefaultLoadErrorHandlingPolicy(3) {
-        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long =
-            retryDelay(loadErrorInfo.exception, loadErrorInfo.errorCount)
+    class RetryPolicy(private val metrics: Metrics) : DefaultLoadErrorHandlingPolicy(3) {
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long {
+            val delay = retryDelay(loadErrorInfo.exception, loadErrorInfo.errorCount)
+            metrics.retrying = delay != C.TIME_UNSET
+            return delay
+        }
     }
 
     private val delays = longArrayOf(500, 1500, 3500)

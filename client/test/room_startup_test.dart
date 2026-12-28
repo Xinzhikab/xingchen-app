@@ -27,6 +27,15 @@ void main() {
   final messenger =
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
   const channel = MethodChannel('xingchen/room');
+  // On Linux, VideoPageController.dispose restores the desktop window mode.
+  const desktop = MethodChannel('window_manager');
+  setUp(
+    () => messenger.setMockMethodCallHandler(desktop, (call) async {
+      if (call.method == 'setFullScreen') return null;
+      throw MissingPluginException();
+    }),
+  );
+  tearDown(() => messenger.setMockMethodCallHandler(desktop, null));
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
   test('解析失败连续刷新，未创建的播放器不发释放命令或清理告警', () async {
     final page = VideoPageController(_History(), _Repo(), _Manager());
@@ -111,6 +120,49 @@ void main() {
     expect(player.playback.loading, isFalse);
     expect(page.loading, isFalse);
     expect(player.playback.media3!.ready, isFalse);
+    await player.stop();
+    player.dispose();
+    page.dispose();
+  });
+  test('重开后无进度进入当前页刷新入口，旧尝试不干扰手动刷新', () async {
+    final page = VideoPageController(_History(), _Repo(), _Manager());
+    final player = PlayerController(
+      ShaderAssetService(),
+      _Downloads(),
+      AudioController(),
+    );
+    final progress = RoomProgress()..retried = true;
+    late RoomPlaybackAttempt attempt;
+    page.roomOpen = (_, _) async {
+      attempt = RoomPlaybackAttempt(
+        previous: null,
+        page: page,
+        player: player,
+        progress: progress,
+        isMounted: () => true,
+        onTick: (_) {},
+      );
+      player.playback.loading = false;
+    };
+    await page.changeEpisode(1, playerController: player);
+    final old = attempt;
+    for (var i = 0; i < 24; i++) {
+      progress.sampleMedia3(
+        position: Duration.zero,
+        buffer: Duration.zero,
+        completed: false,
+        playing: true,
+      );
+    }
+    expect(progress.exhausted, isTrue);
+    old.failMedia3('自动重试后仍无播放进度');
+    expect(page.errorMessage, contains('刷新重试'));
+    expect(player.playback.loading, isTrue);
+    await page.changeEpisode(1, playerController: player);
+    old.failMedia3('旧事件');
+    expect(page.errorMessage, isNull);
+    expect(player.playback.loading, isFalse);
+    attempt.cancel();
     await player.stop();
     player.dispose();
     page.dispose();

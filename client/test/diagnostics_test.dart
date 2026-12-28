@@ -75,6 +75,48 @@ void main() {
       'c2.vendor.hevc.decoder',
     );
   });
+  test('播放诊断只接受白名单枚举和数字，保留超过 4GiB 的 Range', () {
+    const unsafe = 'private-fixture?credential=hidden';
+    for (final type in [
+      'videoFormat',
+      'audioFormat',
+      'surface',
+      'range',
+      'renderer',
+      'loadError',
+      'audioTrack',
+    ]) {
+      final message = VideoLog.media3Diagnostic({
+        'type': type,
+        'codec': unsafe,
+        'profile': unsafe,
+        'space': unsafe,
+        'transfer': unsafe,
+        'depth': unsafe,
+        'surfaceType': unsafe,
+        'kind': unsafe,
+        'sampleRate': unsafe,
+        'http': unsafe,
+        'message': unsafe,
+        'offset': 5000000000,
+      });
+      expect(message, isNotNull);
+      expect(message, isNot(contains('private')));
+      if (type == 'range') expect(message, contains('5000000000'));
+    }
+    expect(
+      VideoLog.media3Diagnostic({
+        'type': 'videoFormat',
+        'codec': 'HEVC',
+        'space': 'BT2020',
+        'transfer': 'PQ',
+        'depth': 10,
+        'chroma': 10,
+      }),
+      contains('BT2020/PQ · Y/C=10/10 bit'),
+    );
+    expect(VideoLog.media3Diagnostic({'type': unsafe}), isNull);
+  });
   test('仅输出可识别的安全错误类别', () {
     expect(
       VideoLog.issue('HTTP error 403 Forbidden https://example.invalid?a=b'),

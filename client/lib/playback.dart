@@ -117,11 +117,19 @@ extension RoomPlayerSync on RoomTimeline {
     final native = state.media3;
     if (native == null ||
         state.loading ||
-        !native.prepared ||
         native.blocked ||
         player.seeking.hasActiveInteractiveSeek) {
       return;
     }
+    // Media3 can expose a seekable timeline before the first READY. Only a
+    // fresh room command may use that window, never routine drift correction.
+    final earlySeek =
+        !native.prepared &&
+        state.isBuffering &&
+        native.seekable &&
+        !native.params.isLive &&
+        hasNewMedia3Target(link.current());
+    if (!native.prepared && !earlySeek) return;
     final completed = state.completed;
     bool current() =>
         identical(native, state.media3) &&
@@ -131,12 +139,13 @@ extension RoomPlayerSync on RoomTimeline {
       position: state.currentPosition,
       wantsPlay: native.wantsPlay,
       buffering: state.isBuffering,
-      seekable: state.canSeek,
+      seekable: earlySeek || state.canSeek,
       completed: completed,
       duration: state.duration,
       isCurrent: current,
       currentRate: state.playerSpeed,
       seek: (target) async {
+        if (earlySeek) return native.seek(target);
         await player.seek(target, enableSync: false);
         if (completed && current()) state.completed = false;
       },
@@ -548,6 +557,8 @@ class _SessionState extends State<_Session> {
         return;
       }
       final initialOpen = currentAttempt == null;
+      if (!_automaticReopen) progress.retried = false;
+      _automaticReopen = false;
       final attempt = RoomPlaybackAttempt(
         previous: currentAttempt,
         page: page,
@@ -556,21 +567,37 @@ class _SessionState extends State<_Session> {
         isMounted: () => mounted,
         onTick: (timer) {
           final media = player.playback.mediaPlayer;
-          if (link.service.recovering.value) return;
+          if (link.service.recovering.value) {
+            progress.resetSamples();
+            return;
+          }
           final native = player.playback.media3;
+          // A new target might have arrived before the timeline was seekable.
+          if (native != null &&
+              native.seekable &&
+              player.playback.isBuffering &&
+              timeline.hasNewMedia3Target(widget.host.room)) {
+            reconnect();
+          }
           if (native != null &&
               (!native.prepared ||
                   native.blocked ||
-                  !native.firstFrame ||
+                  !native.frameReady ||
                   player.seeking.hasActiveInteractiveSeek ||
                   !native.wantsPlay)) {
             progress.resetSamples();
             return;
           }
+          if (native != null && timeline.startupDue(native.position)) {
+            reconnect();
+          }
           final stalled = native != null
               ? progress.sampleMedia3(
-                  position: player.playback.currentPosition,
+                  position: native.position,
                   buffer: player.playback.buffer,
+                  seekSerial: native.seekSerial,
+                  advancing: player.playback.playing,
+                  retryingLoad: native.retryingLoad,
                   completed: player.playback.completed,
                   playing: widget.host.room.isPlaying,
                 )
@@ -579,6 +606,21 @@ class _SessionState extends State<_Session> {
                       media.state,
                       playing: widget.host.room.isPlaying,
                     );
+          if (native != null) {
+            if (stalled ||
+                progress.exhausted ||
+                const {3, 8, 15, 24}.contains(progress.stalled)) {
+              native.logStall(progress.stalled);
+            }
+            if (progress.exhausted) {
+              native.stallFailed();
+              return;
+            }
+            if (stalled) {
+              _automaticReopen = true;
+              VideoLog.instance.add('Media3 停滞自动重开 · 已使用唯一重试');
+            }
+          }
           if (stalled) {
             timer.cancel();
             unawaited(page.changeEpisode(index, playerController: player));
@@ -599,7 +641,12 @@ class _SessionState extends State<_Session> {
       var stage = '片源解析';
       try {
         final params = await link
-            .resolve(bangumiId: 0)
+            .resolve(
+              bangumiId: 0,
+              startPosition: Platform.isAndroid
+                  ? (room) => active() ? timeline.media3StartPosition(room) : 0
+                  : null,
+            )
             .timeout(const Duration(seconds: 25));
         if (!active()) return;
         final native = params.useMedia3 && Platform.isAndroid;
@@ -613,7 +660,7 @@ class _SessionState extends State<_Session> {
           };
           player.onMedia3Sync = () {
             if (!active()) return;
-            timeline.media3Ready();
+            timeline.media3Ready(position: player.playback.media3?.position);
             reconnect();
           };
         }
@@ -781,6 +828,7 @@ class _SessionState extends State<_Session> {
   }
 
   RoomPlaybackAttempt? currentAttempt;
+  bool _automaticReopen = false;
   Timer? _intentTimer;
   final progress = RoomProgress();
   DateTime? _playbackIntentAt;

@@ -1,5 +1,7 @@
 import 'package:media_kit/media_kit.dart';
 
+import '../room.dart';
+import '../video_log.dart';
 import 'room_interface.dart';
 
 // A reconnect may deserialize the same clock sample into a fresh map.
@@ -34,16 +36,62 @@ class RoomTimeline {
     _anchorAt = _clock.elapsedMilliseconds;
   }
 
+  int _age(Room room) => _anchor == _stamp(room.playback)
+      ? _clock.elapsedMilliseconds - _anchorAt
+      : 0;
+
+  (Object?, bool, double) _command(Room room) => (
+    room.playback['revision'],
+    room.isPlaying,
+    (room.playback['playbackRate'] as num?)?.toDouble() ?? 1,
+  );
+
+  (Object?, bool, double)? _startupCommand;
+  int? _startupAt;
+  int _startupPosition = 0;
+
+  int media3StartPosition(Room room) {
+    observePlayback(room.playback);
+    final start = link.targetPositionMs(room, elapsedMs: _age(room));
+    _lastCommand = _command(room);
+    _appliedPlayback = _stamp(room.playback);
+    _startupCommand = room.isPlaying ? _lastCommand : null;
+    _startupPosition = start;
+    _startupAt = null;
+    return start;
+  }
+
+  // Recheck even when the server sends no new samples during startup.
+  bool startupDue(Duration position) =>
+      _startupCommand != null &&
+      _startupAt != null &&
+      _clock.elapsedMilliseconds - _startupAt! >= 2500 &&
+      position.inMilliseconds > _startupPosition;
+
   int _generation = 0;
   void invalidate() {
     _generation++;
     _appliedPlayback = null;
+    _startupCommand = null;
+    _startupAt = null;
     _resetCorrections();
   }
 
   static const _cooldownMs = 5000;
   static const _maxCorrections = 2;
   (Object?, bool, double)? _lastCommand;
+  // Periodic clock samples may advance currentTime without a new command.
+  bool hasNewMedia3Target(Room room) {
+    final revision = room.playback['revision'];
+    final seconds = room.playback['currentTime'];
+    return _lastCommand != null &&
+        revision != null &&
+        revision != _lastCommand!.$1 &&
+        seconds is num &&
+        seconds.isFinite &&
+        seconds >= 0;
+  }
+
   _PlaybackStamp? _appliedPlayback;
   int _corrections = 0;
   int? _correctedAt;
@@ -56,7 +104,11 @@ class RoomTimeline {
   }
 
   // MethodChannel acknowledges seekTo before ExoPlayer has finished buffering.
-  void media3Ready() {
+  void media3Ready({Duration? position}) {
+    if (_startupCommand != null && _startupAt == null) {
+      _startupAt = _clock.elapsedMilliseconds;
+      _startupPosition = position?.inMilliseconds ?? _startupPosition;
+    }
     if (!_awaitingReady) return;
     _awaitingReady = false;
     _correctedAt = _clock.elapsedMilliseconds;
@@ -134,37 +186,55 @@ class RoomTimeline {
       final expectedRate = (playback['playbackRate'] as num?)?.toDouble() ?? 1;
       // Periodic clock samples share a revision. A new command takes priority
       // even if it arrived during the previous seek's buffering interval.
-      final command = (playback['revision'], room.isPlaying, expectedRate);
-      if (_lastCommand != command) {
-        _resetCorrections();
-        _lastCommand = command;
+      final command = _command(room);
+      final newTarget = hasNewMedia3Target(room);
+      if (_lastCommand != command) _resetCorrections();
+      if (_startupCommand != command || completed || startupDue(position)) {
+        _startupCommand = null;
       }
-      final age =
-          elapsedMs ??
-          (_anchor == stamp ? _clock.elapsedMilliseconds - _anchorAt : 0);
-      final milliseconds =
-          (((seconds as num?) ?? 0) * 1000).round() +
-          link.delayMs +
-          (room.isPlaying ? (age * expectedRate).round() : 0);
       final target = Duration(
-        milliseconds: milliseconds < 0 ? 0 : milliseconds,
+        milliseconds: link.targetPositionMs(
+          room,
+          elapsedMs: elapsedMs ?? _age(room),
+        ),
       );
       final end = duration > Duration.zero ? duration : position;
       if (completed && target >= end) return;
-      if (!buffering) _appliedPlayback = stamp;
       final drift = (position - target).inMilliseconds.abs();
-      final needsSeek = completed || drift > (room.isPlaying ? 1200 : 150);
+      final needsSeek =
+          completed ||
+          (buffering && newTarget) ||
+          drift > (room.isPlaying ? 1200 : 150);
       final now = _clock.elapsedMilliseconds;
       final cooling = _correctedAt != null && now - _correctedAt! < _cooldownMs;
-      if (!buffering && !needsSeek && !cooling) _resetCorrections();
+      if (!buffering && !needsSeek && !cooling && !_awaitingReady) {
+        _resetCorrections();
+      }
       if (seekable &&
-          !buffering &&
+          (!buffering || newTarget) &&
           needsSeek &&
+          _startupCommand == null &&
+          !_awaitingReady &&
           (completed || (!cooling && _corrections < _maxCorrections))) {
         _corrections++;
         _awaitingReady = true;
         _correctedAt = now; // Also cover seeks that stay READY throughout.
-        await seek(target);
+        final reason = completed
+            ? '重播'
+            : newTarget
+            ? '新指令'
+            : '时间纠偏';
+        VideoLog.instance.add(
+          'Media3 同步跳转 · $reason · ${position.inMilliseconds}→${target.inMilliseconds} ms',
+        );
+        // Consume on dispatch, before another sample can enqueue the same seek.
+        final pending = seek(target);
+        _lastCommand = command;
+        _appliedPlayback = stamp;
+        await pending;
+      } else if (!buffering && !needsSeek) {
+        _lastCommand = command;
+        _appliedPlayback = stamp;
       }
       if (!active()) return;
       if ((currentRate - expectedRate).abs() > 0.01) await rate(expectedRate);
@@ -180,10 +250,13 @@ class RoomTimeline {
 class RoomProgress {
   int stalled = 0, unchanged = 0;
   bool retried = false;
+  bool exhausted = false;
+  int _seekSerial = 0;
   Duration? position, buffer;
 
   void resetSamples() {
     // Switching engines is not playback progress. Preserve the retry budget.
+    exhausted = false;
     stalled = unchanged = 0;
     position = buffer = null;
   }
@@ -200,12 +273,25 @@ class RoomProgress {
     required Duration buffer,
     required bool completed,
     required bool playing,
+    int seekSerial = 0,
+    bool advancing = true,
+    bool retryingLoad = false,
   }) {
+    exhausted = false;
+    if (seekSerial != _seekSerial) {
+      _seekSerial = seekSerial;
+      resetSamples();
+    }
     if (!playing ||
         completed ||
         (this.position != null && position != this.position)) {
       stalled = unchanged = 0;
-      if (this.position != null && position > this.position!) retried = false;
+      if (advancing &&
+          playing &&
+          this.position != null &&
+          position > this.position!) {
+        retried = false;
+      }
     } else {
       stalled++;
       unchanged = this.buffer != null && buffer > this.buffer!
@@ -214,9 +300,13 @@ class RoomProgress {
     }
     this.position = position;
     this.buffer = buffer;
-    if (retried || (unchanged < 24 && stalled < 90)) return false;
+    if ((unchanged < 24 || retryingLoad) && stalled < 90) return false;
+    if (retried) {
+      exhausted = true;
+      return false;
+    }
     retried = true;
-    stalled = unchanged = 0;
+    // The caller starts a new attempt and resets samples after logging.
     return true;
   }
 }

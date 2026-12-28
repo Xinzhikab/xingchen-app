@@ -91,7 +91,24 @@ class RoomInterface {
     );
   }
 
-  Future<PlaybackInitParams> resolve({required int bangumiId}) async {
+  int targetPositionMs(Room room, {int elapsedMs = 0}) {
+    final playback = room.playback;
+    if (playback['isLive'] == true || room.currentFile?['isLive'] == true) {
+      return 0;
+    }
+    final seconds = (playback['currentTime'] as num?) ?? 0;
+    final rate = (playback['playbackRate'] as num?) ?? 1;
+    final ms =
+        (seconds * 1000).round() +
+        delayMs +
+        (room.isPlaying ? (elapsedMs * rate).round() : 0);
+    return ms < 0 ? 0 : ms;
+  }
+
+  Future<PlaybackInitParams> resolve({
+    required int bangumiId,
+    int Function(Room)? startPosition,
+  }) async {
     final response = await _resolveStreamWithRetry();
     final r = current();
     final origin = service.adminPage;
@@ -112,12 +129,16 @@ class RoomInterface {
     final episode = files.indexWhere(r.isCurrent) + 1;
     if (episode == 0) throw StateError('当前影片不在播放列表');
     delayMs = (response['delayMs'] as num?)?.round() ?? 0;
-    final seconds =
-        ((r.playback['currentTime'] as num?) ?? 0) +
-        ((response['delayMs'] as num?) ?? 0) / 1000;
     final isLive =
         r.playback['isLive'] == true || r.currentFile?['isLive'] == true;
-    final startMs = isLive || seconds < 0 ? 0 : (seconds * 1000).round();
+    var startMs = isLive ? 0 : startPosition?.call(r) ?? targetPositionMs(r);
+    // Only bound the initial open. EOF sync still needs the unbounded room
+    // target to distinguish a real rewind from a clock advancing past EOF.
+    final duration = r.playback['duration'];
+    if (duration is num && duration.isFinite && duration > 0) {
+      final endMs = (duration * 1000).floor();
+      if (startMs >= endMs) startMs = endMs > 0 ? endMs - 1 : 0;
+    }
     return PlaybackInitParams(
       videoUrl: uri.toString(),
       offset: startMs ~/ 1000,

@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_models.dart';
@@ -76,6 +77,15 @@ void main() {
     final create =
         platformCalls.singleWhere((c) => c.method == 'create').arguments as Map;
     expect(create['hybrid'], true);
+    final native = find.byType(AndroidViewSurface);
+    expect(
+      t.widget<AndroidViewSurface>(native).hitTestBehavior,
+      PlatformViewHitTestBehavior.transparent,
+    );
+    expect(
+      find.ancestor(of: native, matching: find.byType(IgnorePointer)),
+      findsWidgets,
+    );
     expect(create['viewType'], 'xingchen/media3/view');
     expect(
       const StandardMessageCodec().decodeMessage(

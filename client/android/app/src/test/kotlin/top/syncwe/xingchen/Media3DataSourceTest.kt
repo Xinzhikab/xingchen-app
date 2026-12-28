@@ -17,6 +17,27 @@ import javax.net.ssl.SSLException
 
 @UnstableApi
 class Media3DataSourceTest {
+    @Test fun onlySupportedFlacPrefersExtension() {
+        val route = FlacRoute()
+        assertEquals(true, route.prefer("audio/flac") { true })
+        assertEquals(false, route.prefer("audio/flac") { false })
+        assertEquals(false, route.prefer("audio/flac") { throw UnsatisfiedLinkError() })
+        var probes = 0
+        for (mime in listOf("audio/mp4a-latm", "audio/mpeg", "audio/opus", null)) {
+            assertEquals(false, route.prefer(mime) { probes++; true })
+        }
+        assertEquals(0, probes)
+    }
+
+    @Test fun flacRendererFailureFallsBackOncePerSession() {
+        val route = FlacRoute()
+        assertEquals(false, route.fallback("audio/opus"))
+        assertEquals(true, route.fallback("audio/flac"))
+        assertEquals(false, route.prefer("audio/flac") { true })
+        assertEquals(false, route.fallback("audio/flac"))
+        assertEquals(true, FlacRoute().prefer("audio/flac") { true })
+    }
+
     private val origin = "https://room.invalid".toHttpUrl()
     private val request = Request.Builder().url(origin).build()
 

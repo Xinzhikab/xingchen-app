@@ -360,7 +360,7 @@ void main() {
         onFailure: fail,
         onSync: () {
           syncCount++;
-          timeline.media3Ready();
+          timeline.media3Ready(position: player.playback.media3?.position);
           synced = timeline.syncMedia3Player(player);
         },
         onPlaying: (_) {},
@@ -413,6 +413,89 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       await synced;
     }
+
+    test('起播外推快照年龄和倍速，首次 READY 等待宽限及真实推进', () async {
+      update({'playbackRate': 1.5});
+      timeline.observePlayback(link.current().playback);
+      clock.elapsedMilliseconds = 2000;
+      final params = await link.resolve(
+        bangumiId: 1,
+        startPosition: timeline.media3StartPosition,
+      );
+      expect(params.startPositionMs, 15000);
+      player.playback.playerSpeed = 1.5;
+      clock.elapsedMilliseconds += 1929;
+      await emit('ready', 15000);
+      clock.elapsedMilliseconds += 2499;
+      expect(timeline.startupDue(const Duration(seconds: 16)), isFalse);
+      clock.elapsedMilliseconds++;
+      await timeline.syncMedia3Player(player);
+      expect(calls, isEmpty);
+      await emit('position', 16000);
+      expect(timeline.startupDue(native.position), isTrue);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 21644']);
+      clock.elapsedMilliseconds += 6000;
+      await timeline.syncMedia3Player(player);
+      expect(calls, hasLength(1)); // No second seek before READY.
+    });
+
+    test('首次 READY 宽限不拦主动拖动、房主跳转及暂停', () async {
+      timeline.media3StartPosition(link.current());
+      clock.elapsedMilliseconds += 2000;
+      await emit('ready', 12000);
+      expect(calls, isEmpty);
+      await player.seek(const Duration(seconds: 7), enableSync: false);
+      update({'revision': 1, 'currentTime': 24});
+      timeline.observePlayback(link.current().playback);
+      await timeline.syncMedia3Player(player);
+      update({'revision': 2, 'currentTime': 24, 'isPlaying': false});
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 7000', 'seek 24000', 'pause']);
+    });
+
+    test('旧位置一直缓冲也立即执行新跳转，同版本采样不重复 seek', () async {
+      timeline.media3StartPosition(link.current());
+      await emit('buffering', 12000, seekable: false);
+      update({'revision': 1, 'currentTime': 40});
+      await timeline.syncMedia3Player(player);
+      expect(calls, isEmpty);
+      await emit('buffering', 12000);
+      await timeline.syncMedia3Player(player);
+      expect(native.prepared, isFalse);
+      expect(calls, ['seek 40000']);
+      await emit('ready', 40000);
+      await emit('buffering', 40000);
+      update({'currentTime': 48});
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 40000']);
+      update({'revision': 2, 'currentTime': 7});
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 40000', 'seek 7000']);
+      await emit('buffering', 40000);
+      await timeline.syncMedia3Player(player);
+      update({'revision': 3, 'currentTime': 26});
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 40000', 'seek 7000', 'seek 26000']);
+      await emit('ready', 26000);
+      expect(calls, hasLength(3));
+    });
+
+    test('卡在 40 秒缓冲时，房主回退至 39 秒立即执行且同版本只跳一次', () async {
+      update({'currentTime': 40});
+      timeline.media3StartPosition(link.current());
+      await emit('ready', 40000);
+      await emit('buffering', 40000);
+      update({'revision': 1, 'currentTime': 39});
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 39000']);
+      for (final seconds in [39, 42]) {
+        await emit('buffering', 40000);
+        update({'currentTime': seconds});
+        await timeline.syncMedia3Player(player);
+      }
+      expect(calls, ['seek 39000']);
+    });
 
     test('慢速纠偏从 READY 起冷却，同一指令最多两次，新指令与手动跳转不受限', () async {
       await emit('ready', 0);
@@ -536,7 +619,15 @@ void main() {
     });
 
     test('最后五秒入房播完不触发本机重播，无时间戳的重复快照也不重播', () async {
-      update({'currentTime': 86});
+      update({'currentTime': 86, 'duration': 90});
+      timeline.observePlayback(link.current().playback);
+      clock.elapsedMilliseconds = 5000;
+      final params = await link.resolve(
+        bangumiId: 1,
+        startPosition: timeline.media3StartPosition,
+      );
+      expect(params.startPositionMs, 89999);
+      expect(params.offset, 89);
       player.playback.startOffset = 86;
       await emit('ready', 86000);
       await emit('completed', 90000);
@@ -808,6 +899,28 @@ void main() {
     );
     expect(guard.retried, false);
   });
+  test('读取重试有上限，重开后再停滞触发终态，seek 不恢复额度', () {
+    final guard = RoomProgress();
+    bool sample({bool retrying = false, int seek = 0}) => guard.sampleMedia3(
+      position: Duration(seconds: seek * 30),
+      buffer: Duration.zero,
+      completed: false,
+      playing: true,
+      retryingLoad: retrying,
+      seekSerial: seek,
+    );
+    for (var i = 1; i <= 90; i++) {
+      expect(sample(retrying: true), i == 90);
+    }
+    guard.resetSamples();
+    sample();
+    for (var i = 1; i <= 24; i++) {
+      expect(sample(seek: 1), isFalse);
+      expect(guard.exhausted, i == 24);
+    }
+    expect(guard.retried, isTrue);
+  });
+
   test('持续增加的缓冲最多等待九十秒，暂停时不重试', () {
     final guard = RoomProgress();
     for (int i = 1; i <= 90; i++) {

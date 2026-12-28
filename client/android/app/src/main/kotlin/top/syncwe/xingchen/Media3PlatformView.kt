@@ -1,12 +1,15 @@
 package top.syncwe.xingchen
 
 import android.content.Context
-import android.graphics.Matrix
-import android.view.TextureView
+import android.os.Build
+import android.view.Gravity
+import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.SubtitleView
 import io.flutter.plugin.platform.PlatformView
 
@@ -17,39 +20,42 @@ internal class Media3PlatformView(
     val key: PlaybackKey,
     private val onDispose: (Media3PlatformView) -> Unit
 ) : PlatformView {
-    val texture = TextureView(context)
-    val subtitles = SubtitleView(context)
+    // Keep the video behind the window so HC can composite Flutter's HUD above it.
+    val surface = SurfaceView(context).apply {
+        setZOrderOnTop(false)
+        setZOrderMediaOverlay(false)
+        isClickable = false
+        isFocusable = false
+        if (Build.VERSION.SDK_INT >= 34) {
+            setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT)
+        }
+    }
+    val subtitles = SubtitleView(context).apply {
+        isClickable = false
+        isFocusable = false
+    }
+    private val content = AspectRatioFrameLayout(context).apply {
+        addView(surface, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+    }
     private val root = FrameLayout(context).apply {
         isClickable = false
+        clipChildren = true
         descendantFocusability = FrameLayout.FOCUS_BLOCK_DESCENDANTS
-        addView(texture)
-        addView(subtitles)
+        addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
+        addView(subtitles, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
     private var disposed = false
-    private var size = VideoSize.UNKNOWN
-    private var fit = "contain"
-
-    init {
-        texture.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> transform() }
-    }
 
     fun resize(video: VideoSize, mode: String) {
-        size = video
-        fit = mode
-        transform()
-    }
-
-    private fun transform() {
-        val w = texture.width.toFloat()
-        val h = texture.height.toFloat()
-        if (disposed || w <= 0 || h <= 0 || size.width <= 0 || size.height <= 0) return
-        val scale = size.width * size.pixelWidthHeightRatio / size.height * h / w
-        val matrix = Matrix()
-        if (fit != "fill" && scale > 0) {
-            if ((scale > 1) == (fit == "cover")) matrix.setScale(scale, 1f, w / 2, h / 2)
-            else matrix.setScale(1f, 1 / scale, w / 2, h / 2)
+        if (disposed) return
+        content.resizeMode = when (mode) {
+            "fill" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            "cover" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
-        texture.setTransform(matrix)
+        content.setAspectRatio(if (video.width > 0 && video.height > 0) {
+            video.width * video.pixelWidthHeightRatio / video.height
+        } else 0f)
     }
 
     override fun getView(): View = root

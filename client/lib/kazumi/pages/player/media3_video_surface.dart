@@ -20,7 +20,31 @@ class Media3VideoSurface extends StatefulWidget {
   State<Media3VideoSurface> createState() => _Media3VideoSurfaceState();
 }
 
-class _Media3VideoSurfaceState extends State<Media3VideoSurface> {
+class _Media3VideoSurfaceState extends State<Media3VideoSurface>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.bridge.expectVideoOutput(
+      WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused,
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.resumed) {
+      widget.bridge.expectVideoOutput(state == AppLifecycleState.resumed);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
   @override
   void didUpdateWidget(Media3VideoSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -32,6 +56,8 @@ class _Media3VideoSurfaceState extends State<Media3VideoSurface> {
   @override
   Widget build(BuildContext context) {
     final session = widget.bridge;
+    // SurfaceView needs HC. Keep native hit testing off so Flutter's danmaku,
+    // controls and gesture HUD stay in the overlay above the video.
     return IgnorePointer(
       child: PlatformViewLink(
         key: ObjectKey(session),

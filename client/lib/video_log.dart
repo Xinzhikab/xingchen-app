@@ -40,6 +40,61 @@ class VideoLog extends ChangeNotifier {
     return code is int ? '$category · Media3 $code' : category;
   }
 
+  static String _number(Object? value) =>
+      value is int && value >= 0 ? '$value' : '?';
+
+  static String media3Sample(Map<Object?, Object?> e) =>
+      'pos=${_number(e['positionMs'])} buffered=${_number(e['bufferedMs'])} '
+      'ahead=${_number(e['totalBuffer'])} ms bytes=${_number(e['bytes'])} frames=${_number(e['frames'])}';
+
+  // Never stringify arbitrary channel data, format objects or exceptions.
+  static String? media3Diagnostic(Map<Object?, Object?> e) {
+    String n(String field) => _number(e[field]);
+    String choice(String field, Set<String> allowed) {
+      final value = e[field];
+      return value is String && allowed.contains(value) ? value : '?';
+    }
+
+    final state = switch (e['state']) {
+      1 => 'IDLE',
+      2 => 'BUFFERING',
+      3 => 'READY',
+      4 => 'ENDED',
+      _ => null,
+    };
+    if (state != null) {
+      return '$state · playWhenReady=${e['playWhenReady'] == true} playing=${e['playing'] == true} '
+          'loading=${e['loading'] == true} suppression=${n('suppression')}';
+    }
+    return switch (e['type']) {
+      'surfaceReset' =>
+        'Surface · ${e['valid'] == true ? '已创建' : '等待创建'} · ${n('viewId')}/${n('surfaceEpoch')}',
+      'surface' =>
+        '${choice('surfaceType', const {'surfaceView', 'textureView'})} · 视图 ${n('viewW')}×${n('viewH')} px · 输出 ${n('surfaceW')}×${n('surfaceH')} px · valid=${e['valid'] == true}',
+      'videoFormat' =>
+        '${choice('codec', const {'AVC', 'HEVC', 'AV1', 'DV', 'other'})} · profile=${n('profile')} level=${n('level')} · '
+            '${choice('space', const {'BT709', 'BT601', 'BT2020'})}/${choice('transfer', const {'SDR', 'PQ', 'HLG'})} · Y/C=${n('depth')}/${n('chroma')} bit',
+      'audioFormat' =>
+        '${e['flac'] == true ? 'FLAC ${n('sourceBits')}bit' : '音频'} · ${n('channels')}ch · ${n('sampleRate')} Hz · 输入 PCM=${n('pcm')}',
+      'audioTrack' =>
+        'AudioTrack 初始化 · ${n('sampleRate')} Hz · 输出 PCM=${n('pcm')} mask=${n('mask')}',
+      'audioAdvancing' => '音频时钟开始推进',
+      'flacFallback' => 'FLAC 扩展异常 · 切换系统音频解码器',
+      'renderer' =>
+        '${choice('kind', const {'audio', 'video'})} rendererReady=${e['rendererReady'] == true}',
+      'seekTime' => '跳转就绪 · ${n('ms')} ms',
+      'range' =>
+        'Range · offset=${n('offset')} · HTTP ${n('http')} · 响应 ${n('ms')} ms',
+      'loadError' =>
+        '读取异常 · offset=${n('offset')} · ${n('ms')} ms · retry=${e['retrying'] == true}',
+      'sinkError' => '音频输出异常',
+      'audioError' => '音频解码异常',
+      'videoError' => '视频解码异常',
+      'underrun' => '音频缓冲耗尽',
+      _ => null,
+    };
+  }
+
   static String decoderName(Object? value) {
     if (value is String && RegExp(r'^[a-zA-Z0-9._+-]{1,96}$').hasMatch(value)) {
       return value;
