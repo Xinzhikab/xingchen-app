@@ -1,10 +1,12 @@
-# 当前任务卡：房间夸克直链已修复，待备用入口与真机验收
+# 房间 MKV 播放与 WebView 回退，待 vivo 验收
 
-- 分支 `feature/source-picker`。2026-12-28 08:30:04、08:46:59 UTC 同一资源在 `fs-link` 被拒。复查该资源时确认 `dl-c-zb.pds.quark.cn` 不匹配原有单层 drive 节点规则，历史日志只保留了分类。
-- [PDS 补丁](../../server-patches/quark-origin/README.md)安全复审 PASS。仅扩展到上述节点，显式配置也须满足夸克门槛。断网隔离测试 228 通过，0 失败，0 跳过。
-- Nas 备份目录 `/vol1/1000/docker/xingchen-smoke-1218/pds-20261228-094936/backup`。挂载源码与备份一致，三个 SQLite 在线快照通过独立 SHA-256 比对和完整性检查，四份文件的校验清单已复核。完整代码摘要见补丁记录。
-- 09:51 UTC 仅重启 `xingchen-smoke-1218-signal-1`。上线前后摘要分别匹配 `7bb25abd2e8d`、`98e68b7a367d` 开头的已核验版本。容器 healthy，重启计数 0，健康检查 200。
-- 原房间、原资源仅复验元数据。现行校验通过，受控进程记录 `quark_direct_validated` 的 `rotating` 事件，无拒绝诊断。未请求视频内容。
-- **公网验收未全部通过**。xc-smoke 返回 200，watch 从本机和 Nas 复查均返回 504。容器内以两个主机名访问管理页均为 200，待排查 watch 公网链路。未改网关。
-- `client/` 本次无代码变更，沿用已发布的 `v1.1.19-rc.1 (+126)`。同集并发合并，失败后等待 350 ms 重试一次，仍可手动刷新。待 vivo 真机复播原片、切集和刷新，确认手机直连播放与 WebView 表现。
-- [上次交接](archive/2026-12-28-webview-ua.md)
+- 2026-12-28，`feature/source-picker`。终审 PASS，客户端提交 `326f728`，构建提交 `282c599`。
+- [v1.1.19-rc.2](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.19-rc.2) 为 GitHub 预发布，versionCode 127，Latest 仍为 v1.1.19。 [下载 ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261228-v1.1.19-rc.2/xingchen-v1.1.19-rc.2-arm64-v8a.apk)（53,247,920 字节）。
+- SHA-256 `b7fc556ddec60fd6516d2a02b092307a14d7764f9ca235d018f66d309dad5259`
+- Android 外部直链的 MKV、TS、M2TS、AVI、FLV、WMV、RMVB 直接使用 MPV。MP4、M4V、WebM 和未知容器默认使用 WebView。
+- WebView 视频致命错误或首帧等待 20 秒超时后，复用本次解析结果回退 MPV 一次。回退期间暂停停滞监控，刷新立即取消旧初始化。MPV 初始化限时 35 秒，首帧限时 20 秒，失败可手动刷新。
+- 区分页面子资源与视频错误，保留脱敏的网络错误码、HTTP 状态、JS MediaError.code、networkState 和 readyState。
+- `scripts/release_android.sh --rc` 退出码 0。分析 0 error、0 warning、179 info。全量测试成功，按同环境注册清单复核 27 个文件共 157 项，154 通过、0 失败、3 跳过（预览模式 2 项，未提供本地媒体样本 1 项）。
+- Manifest 校验通过（`top.syncwe.xingchen`、星辰、版本与 INTERNET），仅 `arm64-v8a`，正式证书验签通过。GitHub 回下载 `cmp` 一致。
+- 待 vivo 真机复播原 MKV，检查画面和声音、MP4 首帧、回退与房间同步、连续切集和手动刷新。
+- [上次交接](archive/2026-12-28-quark-pds.md) 记录 xc-smoke 返回 200，watch 公网入口返回 504，仍待排查。本次未复测网关。
