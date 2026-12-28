@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
-import 'package:xingchen/kazumi/utils/http_headers.dart';
 
 typedef ChromiumVideoStateCallback = void Function(Map<String, dynamic> state);
 
@@ -116,7 +115,11 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
         hardwareAcceleration: false,
         mixedContentMode: MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,
         upgradeKnownHostsToHTTPS: false,
-        userAgent: getRandomUA(),
+        // Keep Android System WebView's native mobile UA. Random desktop UAs
+        // used by API clients can make signed drive endpoints close the media
+        // connection before returning metadata. SyncWatch follows this path
+        // and only appends an application marker.
+        applicationNameForUserAgent: ' XingchenAndroid/1.1.18',
         transparentBackground: false,
         disableVerticalScroll: true,
         disableHorizontalScroll: true,
