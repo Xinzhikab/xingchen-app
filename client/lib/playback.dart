@@ -365,6 +365,7 @@ class _SessionState extends State<_Session> {
                       'WebView 首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
                       level: NetworkLogLevel.success,
                     );
+                    unawaited(sync().catchError((Object _) {}));
                   }
                 })
                 .catchError((Object error) {
@@ -578,6 +579,10 @@ class _SessionState extends State<_Session> {
     final media = player.playback.mediaPlayer;
     if (!mounted || player.playback.loading) return;
     if (player.playback.webVideoEnabled) {
+      // Do not copy the room clock into Dart before Chromium has metadata.
+      // The WebView command would be dropped while the platform view is still
+      // mounting, leaving a fake position and playing state in the controls.
+      if (!player.playback.webVideoReady) return;
       if (_protectsLocalPlaybackIntent()) return;
       await timeline.applyWeb(
         position: player.playback.currentPosition,

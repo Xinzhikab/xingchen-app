@@ -1,4 +1,5 @@
 import 'package:xingchen/video_log.dart';
+import 'package:xingchen/auth_service.dart' show NetworkLogLevel;
 // ignore_for_file: library_private_types_in_public_api
 
 import 'dart:async';
@@ -84,6 +85,7 @@ abstract class _PlayerPlaybackController with Store {
   int webVideoOffset = 0;
   int webVideoGeneration = 0;
   Completer<void>? _webVideoReady;
+  bool webVideoReady = false;
 
   bool get webVideoEnabled => webVideoUrl != null;
 
@@ -98,6 +100,7 @@ abstract class _PlayerPlaybackController with Store {
     webVideoOffset = offset;
     webVideoKey = GlobalKey<ChromiumVideoPlayerState>();
     _webVideoReady = Completer<void>();
+    webVideoReady = false;
     loading = true;
     isBuffering = true;
   }
@@ -110,6 +113,7 @@ abstract class _PlayerPlaybackController with Store {
 
   void onWebVideoReady(int generation) {
     if (generation != webVideoGeneration || !webVideoEnabled) return;
+    webVideoReady = true;
     loading = false;
     isBuffering = false;
     final ready = _webVideoReady;
@@ -123,6 +127,10 @@ abstract class _PlayerPlaybackController with Store {
     final current = (state['currentTime'] as num?)?.toDouble() ?? 0;
     final total = (state['duration'] as num?)?.toDouble() ?? 0;
     final buffered = (state['buffered'] as num?)?.toDouble() ?? 0;
+    final width = (state['videoWidth'] as num?)?.toInt() ?? 0;
+    final height = (state['videoHeight'] as num?)?.toInt() ?? 0;
+    if (width > 0) debug.playerWidth = width;
+    if (height > 0) debug.playerHeight = height;
     currentPosition = Duration(milliseconds: (current * 1000).round());
     duration = Duration(milliseconds: (total * 1000).round());
     buffer = Duration(milliseconds: (buffered * 1000).round());
@@ -142,6 +150,43 @@ abstract class _PlayerPlaybackController with Store {
     } else if (type == 'error') {
       playing = false;
       isBuffering = false;
+      final code = (state['errorCode'] as num?)?.toInt() ?? 0;
+      final message = state['errorMessage']?.toString().trim();
+      final detail = code > 0 ? 'code=$code' : '媒体错误';
+      VideoLog.instance.add(
+        'WebView 媒体错误 · $detail${message?.isNotEmpty == true ? ' · $message' : ''}',
+        level: NetworkLogLevel.error,
+      );
+      final ready = _webVideoReady;
+      if (ready != null && !ready.isCompleted) {
+        ready.completeError(StateError('WebView media error $detail'));
+      }
+    } else if (type == 'httpError') {
+      playing = false;
+      isBuffering = false;
+      final status = (state['statusCode'] as num?)?.toInt() ?? 0;
+      VideoLog.instance.add(
+        'WebView 片源请求失败 · HTTP $status',
+        level: NetworkLogLevel.error,
+      );
+      final ready = _webVideoReady;
+      if (ready != null && !ready.isCompleted) {
+        ready.completeError(StateError('WebView HTTP $status'));
+      }
+    } else if (type == 'playError') {
+      final message = state['playError']?.toString().trim();
+      VideoLog.instance.add(
+        'WebView 自动播放失败${message?.isNotEmpty == true ? ' · $message' : ''}',
+        level: NetworkLogLevel.warning,
+      );
+    } else if (type == 'consoleError') {
+      final message = state['errorMessage']?.toString().trim();
+      if (message?.isNotEmpty == true) {
+        VideoLog.instance.add(
+          'WebView 控制台错误 · $message',
+          level: NetworkLogLevel.warning,
+        );
+      }
     } else if (state['paused'] is bool) {
       playing = state['paused'] != true;
     }
@@ -808,6 +853,7 @@ abstract class _PlayerPlaybackController with Store {
     webVideoUrl = null;
     webVideoKey = null;
     _webVideoReady = null;
+    webVideoReady = false;
     webVideoGeneration++;
     playing = false;
     loading = true;

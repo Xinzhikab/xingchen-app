@@ -364,7 +364,8 @@ class PlayerController implements Disposable {
   Future<void> seek(Duration duration, {bool enableSync = true}) {
     // Ignore drag events while the native player is being replaced.
     if (playback.loading ||
-        (playback.mediaPlayer == null && !playback.webVideoEnabled)) {
+        (playback.mediaPlayer == null && !playback.webVideoEnabled) ||
+        (playback.webVideoEnabled && !playback.webVideoReady)) {
       return Future.value();
     }
     return enableSync && roomCommand != null
@@ -396,6 +397,7 @@ class PlayerController implements Disposable {
       return roomCommand!('pause', null, null);
     final player = playback.mediaPlayer;
     if (player == null && !playback.webVideoEnabled) return;
+    if (player == null && !playback.webVideoReady) return;
     danmaku.canvasController.pause();
     try {
       if (player != null) {
@@ -420,6 +422,7 @@ class PlayerController implements Disposable {
       return roomCommand!('play', null, null);
     final player = playback.mediaPlayer;
     if (player == null && !playback.webVideoEnabled) return;
+    if (player == null && !playback.webVideoReady) return;
     danmaku.canvasController.resume();
     try {
       if (player != null) {

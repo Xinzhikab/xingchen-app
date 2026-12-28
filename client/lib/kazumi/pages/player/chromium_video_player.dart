@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:xingchen/kazumi/utils/http_headers.dart';
 
 typedef ChromiumVideoStateCallback = void Function(Map<String, dynamic> state);
 
@@ -40,29 +41,32 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
     final encodedUrl = jsonEncode(widget.url);
     final offset = widget.offset.clamp(0, 2592000);
     final rate = widget.initialRate.clamp(0.25, 4.0);
-    final autoplay = widget.autoPlay ? 'true' : 'false';
+    final autoplay = widget.autoPlay ? ' autoplay' : '';
     return '''<!doctype html>
-<html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta name="referrer" content="no-referrer">
 <style>html,body{margin:0;padding:0;background:#000;width:100%;height:100%;overflow:hidden}video{display:block;width:100%;height:100%;background:#000;object-fit:contain}</style>
-</head><body><video id="video" playsinline webkit-playsinline preload="auto" autoplay="$autoplay"></video>
+</head><body><video id="video" playsinline webkit-playsinline referrerpolicy="no-referrer" preload="auto"$autoplay></video>
 <script>
 (function(){
   const video=document.getElementById('video');
   const url=$encodedUrl;
   const startOffset=$offset;
   const initialRate=$rate;
-  let started=false;
+  function safeMessage(value){return String(value||'').replace(/https?:\\/\\/\\S+/g,'<url>').slice(0,180);}
   function send(type){
     const buffered=video.buffered.length ? video.buffered.end(video.buffered.length-1) : 0;
-    const state={type:type,currentTime:Number(video.currentTime||0),duration:Number(video.duration||0),buffered:Number(buffered||0),paused:!!video.paused,ended:!!video.ended,readyState:video.readyState,videoWidth:video.videoWidth||0,videoHeight:video.videoHeight||0};
+    const mediaError=video.error;
+    const state={type:type,currentTime:Number(video.currentTime||0),duration:Number(video.duration||0),buffered:Number(buffered||0),paused:!!video.paused,ended:!!video.ended,readyState:video.readyState,networkState:video.networkState,errorCode:mediaError?.code||0,errorMessage:safeMessage(mediaError?.message),videoWidth:video.videoWidth||0,videoHeight:video.videoHeight||0};
     try{window.flutter_inappwebview.callHandler('state',state);}catch(e){}
   }
-  ['loadedmetadata','durationchange','canplay','playing','pause','waiting','stalled','timeupdate','ended','error','progress'].forEach(function(name){video.addEventListener(name,function(){send(name);});});
+  ['loadstart','loadedmetadata','loadeddata','durationchange','canplay','playing','pause','waiting','stalled','timeupdate','ended','error','progress','abort','emptied'].forEach(function(name){video.addEventListener(name,function(){send(name);});});
   video.addEventListener('loadedmetadata',function(){
     video.playbackRate=initialRate;
     if(startOffset>0 && Number.isFinite(video.duration) && startOffset<video.duration) video.currentTime=startOffset;
     send('ready');
-    if($autoplay) video.play().catch(function(){});
+    if(${widget.autoPlay}) video.play().catch(function(error){
+      try{window.flutter_inappwebview.callHandler('state',{type:'playError',playError:String(error?.name||'unknown')});}catch(e){}
+    });
   });
   video.src=url;
   video.load();
@@ -99,10 +103,6 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
   @override
   Widget build(BuildContext context) {
     return InAppWebView(
-      initialData: InAppWebViewInitialData(
-        data: _html,
-        baseUrl: WebUri('https://player.xingchen.invalid/'),
-      ),
       initialSettings: InAppWebViewSettings(
         javaScriptEnabled: true,
         domStorageEnabled: true,
@@ -110,7 +110,13 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
         allowsInlineMediaPlayback: true,
         allowsPictureInPictureMediaPlayback: true,
         useHybridComposition: true,
-        hardwareAcceleration: true,
+        // Avoid an extra hardware FBO on vivo/OriginOS. The Activity remains
+        // hardware accelerated, while the WebView video surface is composed
+        // directly by the hybrid platform view.
+        hardwareAcceleration: false,
+        mixedContentMode: MixedContentMode.MIXED_CONTENT_COMPATIBILITY_MODE,
+        upgradeKnownHostsToHTTPS: false,
+        userAgent: getRandomUA(),
         transparentBackground: false,
         disableVerticalScroll: true,
         disableHorizontalScroll: true,
@@ -126,13 +132,18 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
             if (args.isEmpty || args.first is! Map) return null;
             final state = Map<String, dynamic>.from(args.first as Map);
             widget.onState(state);
-            if (state['type'] == 'ready' ||
-                state['type'] == 'loadedmetadata' ||
-                state['type'] == 'canplay') {
+            if (state['type'] == 'canplay' || state['type'] == 'playing') {
               widget.onReady?.call();
             }
             return null;
           },
+        );
+        // Register the bridge before loading the HTML. With initialData the
+        // inline script could emit an error or metadata event before the
+        // handler existed, leaving Dart stuck at duration 0 forever.
+        controller.loadData(
+          data: _html,
+          baseUrl: WebUri('https://player.xingchen.invalid/'),
         );
       },
       onLoadStop: (controller, url) {
@@ -141,9 +152,36 @@ class ChromiumVideoPlayerState extends State<ChromiumVideoPlayer> {
       onReceivedError: (controller, request, error) {
         widget.onState(<String, dynamic>{
           'type': 'error',
-          'description': error.description,
+          'errorMessage': _sanitizeMessage(error.description),
         });
       },
+      onReceivedHttpError: (controller, request, response) {
+        final status = response.statusCode ?? 0;
+        if (status >= 400) {
+          widget.onState(<String, dynamic>{
+            'type': 'httpError',
+            'statusCode': status,
+          });
+        }
+      },
+      onConsoleMessage: (controller, message) {
+        if (message.messageLevel == ConsoleMessageLevel.ERROR) {
+          widget.onState(<String, dynamic>{
+            'type': 'consoleError',
+            'errorMessage': _sanitizeMessage(message.message),
+          });
+        }
+      },
     );
+  }
+
+  static String _sanitizeMessage(Object? value) {
+    final message =
+        value
+            ?.toString()
+            .replaceAll(RegExp(r'https?://[^\s]+'), '<url>')
+            .trim() ??
+        '';
+    return message.length <= 180 ? message : message.substring(0, 180);
   }
 }
