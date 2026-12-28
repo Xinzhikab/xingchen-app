@@ -20,6 +20,7 @@ class PlaybackInitParams {
   final int currentRoad;
   final String? coverUrl;
   final String? bangumiName;
+  final bool useWebView;
 
   const PlaybackInitParams({
     required this.videoUrl,
@@ -39,6 +40,7 @@ class PlaybackInitParams {
     this.sortNumber,
     this.coverUrl,
     this.bangumiName,
+    this.useWebView = false,
   });
 }
 

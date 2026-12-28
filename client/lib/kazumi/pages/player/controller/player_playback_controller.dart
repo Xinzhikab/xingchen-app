@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_debug_controller.dart';
@@ -25,6 +26,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:mobx/mobx.dart';
 import 'package:xingchen/kazumi/utils/device.dart';
 import 'package:xingchen/kazumi/utils/media.dart';
+import 'package:xingchen/kazumi/pages/player/chromium_video_player.dart';
 
 part 'player_playback_controller.g.dart';
 
@@ -77,6 +79,78 @@ abstract class _PlayerPlaybackController with Store {
   _OwnedPlayer? _ownedPlayer;
   Player? get mediaPlayer => _ownedPlayer?.player;
   VideoController? videoController;
+  GlobalKey<ChromiumVideoPlayerState>? webVideoKey;
+  String? webVideoUrl;
+  int webVideoOffset = 0;
+  int webVideoGeneration = 0;
+  Completer<void>? _webVideoReady;
+
+  bool get webVideoEnabled => webVideoUrl != null;
+
+  Future<void> configureWebView({
+    required String url,
+    required int offset,
+  }) async {
+    autoPlay = GStorage.getSetting(SettingsKeys.autoPlay);
+    startOffset = offset;
+    webVideoGeneration++;
+    webVideoUrl = url;
+    webVideoOffset = offset;
+    webVideoKey = GlobalKey<ChromiumVideoPlayerState>();
+    _webVideoReady = Completer<void>();
+    loading = true;
+    isBuffering = true;
+  }
+
+  Future<void> waitForWebVideoReady() async {
+    final ready = _webVideoReady;
+    if (ready == null) return;
+    await ready.future.timeout(const Duration(seconds: 20));
+  }
+
+  void onWebVideoReady(int generation) {
+    if (generation != webVideoGeneration || !webVideoEnabled) return;
+    loading = false;
+    isBuffering = false;
+    final ready = _webVideoReady;
+    if (ready != null && !ready.isCompleted) ready.complete();
+  }
+
+  void onWebVideoState(Map<String, dynamic> state, {required int generation}) {
+    if (generation != webVideoGeneration) return;
+    if (!webVideoEnabled) return;
+    final type = state['type']?.toString() ?? '';
+    final current = (state['currentTime'] as num?)?.toDouble() ?? 0;
+    final total = (state['duration'] as num?)?.toDouble() ?? 0;
+    final buffered = (state['buffered'] as num?)?.toDouble() ?? 0;
+    currentPosition = Duration(milliseconds: (current * 1000).round());
+    duration = Duration(milliseconds: (total * 1000).round());
+    buffer = Duration(milliseconds: (buffered * 1000).round());
+    if (type == 'ended') {
+      playing = false;
+      completed = true;
+      isBuffering = false;
+    } else if (type == 'waiting' || type == 'stalled') {
+      isBuffering = true;
+    } else if (type == 'playing' || type == 'canplay' || type == 'timeupdate') {
+      playing = state['paused'] != true;
+      isBuffering = false;
+      completed = false;
+    } else if (type == 'pause') {
+      playing = false;
+      isBuffering = false;
+    } else if (type == 'error') {
+      playing = false;
+      isBuffering = false;
+    } else if (state['paused'] is bool) {
+      playing = state['paused'] != true;
+    }
+    _positions.add(currentPosition);
+  }
+
+  bool isCurrentPlayback(Player? player) {
+    return webVideoEnabled ? player == null : isCurrentPlayer(player!);
+  }
 
   final StreamController<Duration> _positions =
       StreamController<Duration>.broadcast();
@@ -169,6 +243,11 @@ abstract class _PlayerPlaybackController with Store {
   Future<void> restartFromBeginning() async {
     final player = mediaPlayer;
     if (player == null) {
+      if (webVideoEnabled) {
+        await webVideoKey?.currentState?.seek(Duration.zero);
+        await webVideoKey?.currentState?.play();
+        startOffset = 0;
+      }
       return;
     }
     try {
@@ -187,6 +266,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   bool get playerPlaying {
+    if (webVideoEnabled) return playing;
     try {
       return mediaPlayer?.state.playing ?? false;
     } catch (_) {
@@ -195,6 +275,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   bool get playerBuffering {
+    if (webVideoEnabled) return isBuffering;
     try {
       return mediaPlayer?.state.buffering ?? false;
     } catch (_) {
@@ -203,6 +284,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   bool get playerCompleted {
+    if (webVideoEnabled) return completed;
     try {
       return mediaPlayer?.state.completed ?? false;
     } catch (_) {
@@ -211,6 +293,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   double get playerVolume {
+    if (webVideoEnabled) return volume;
     try {
       return mediaPlayer?.state.volume ?? volume;
     } catch (_) {
@@ -219,6 +302,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Duration get playerPosition {
+    if (webVideoEnabled) return currentPosition;
     try {
       return mediaPlayer?.state.position ?? currentPosition;
     } catch (_) {
@@ -227,6 +311,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Duration get playerBuffer {
+    if (webVideoEnabled) return buffer;
     try {
       return mediaPlayer?.state.buffer ?? buffer;
     } catch (_) {
@@ -235,6 +320,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Duration get playerDuration {
+    if (webVideoEnabled) return duration;
     try {
       return mediaPlayer?.state.duration ?? duration;
     } catch (_) {
@@ -616,6 +702,10 @@ abstract class _PlayerPlaybackController with Store {
 
   Future<void> setPlaybackSpeed(double playerSpeed) async {
     this.playerSpeed = playerSpeed;
+    if (webVideoEnabled) {
+      await webVideoKey?.currentState?.setRate(playerSpeed);
+      return;
+    }
     try {
       mediaPlayer!.setRate(playerSpeed);
     } catch (e) {
@@ -628,6 +718,9 @@ abstract class _PlayerPlaybackController with Store {
 
   Future<void> setVolume(double value) async {
     updateVolume(value);
+    if (webVideoEnabled) {
+      await webVideoKey?.currentState?.setVolume(value);
+    }
     await syncVolumeToDevice(preciseVolume >= 0 ? preciseVolume : volume);
   }
 
@@ -666,6 +759,7 @@ abstract class _PlayerPlaybackController with Store {
 
   @action
   void syncPlaybackState() {
+    if (webVideoEnabled) return;
     final player = mediaPlayer;
     if (player == null) return;
 
@@ -711,6 +805,10 @@ abstract class _PlayerPlaybackController with Store {
     final ownedPlayer = _ownedPlayer;
     _ownedPlayer = null;
     videoController = null;
+    webVideoUrl = null;
+    webVideoKey = null;
+    _webVideoReady = null;
+    webVideoGeneration++;
     playing = false;
     loading = true;
     // media_kit stops playback as part of disposal before releasing native

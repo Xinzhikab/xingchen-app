@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:flutter_modular/flutter_modular.dart';
@@ -37,8 +38,8 @@ class PlayerController implements Disposable {
     );
   }
 
-  Future<void> Function(String,double?,double?)? roomCommand;
-  Future<void> Function(String,{required bool chat})? roomSend;
+  Future<void> Function(String, double?, double?)? roomCommand;
+  Future<void> Function(String, {required bool chat})? roomSend;
   final ShaderAssetService shaderAssetService;
   final AudioController audioController;
   final AsyncSessionOwner _initializations = AsyncSessionOwner();
@@ -75,9 +76,9 @@ class PlayerController implements Disposable {
   );
   late final ExternalPlaybackLauncher externalPlayback =
       ExternalPlaybackLauncher(
-    videoUrl: () => videoUrl,
-    referer: () => referer,
-  );
+        videoUrl: () => videoUrl,
+        referer: () => referer,
+      );
 
   late int bangumiId;
   late int currentEpisode;
@@ -169,8 +170,9 @@ class PlayerController implements Disposable {
 
   /// Describes [videoUrl], not the episode the page may still be resolving.
   String get mediaTitle {
-    final episode =
-        _episodeTitle.isNotEmpty ? _episodeTitle : '第 $currentEpisode 集';
+    final episode = _episodeTitle.isNotEmpty
+        ? _episodeTitle
+        : '第 $currentEpisode 集';
     return _bangumiName.isEmpty ? episode : '$_bangumiName · $episode';
   }
 
@@ -191,7 +193,8 @@ class PlayerController implements Disposable {
     referer = params.referer;
 
     KazumiLogger().i(
-        'PlayerController: ${params.isLocalPlayback ? "local" : "online"} playback, source resolved');
+      'PlayerController: ${params.isLocalPlayback ? "local" : "online"} playback, source resolved',
+    );
 
     playback.resetForInit();
     debug.playerLogLevel = GStorage.getSetting(SettingsKeys.playerLogLevel);
@@ -201,8 +204,9 @@ class PlayerController implements Disposable {
     );
 
     playback.buttonSkipTime = GStorage.getSetting(SettingsKeys.buttonSkipTime);
-    playback.arrowKeySkipTime =
-        GStorage.getSetting(SettingsKeys.arrowKeySkipTime);
+    playback.arrowKeySkipTime = GStorage.getSetting(
+      SettingsKeys.arrowKeySkipTime,
+    );
     try {
       await _releasePlaybackResources();
     } catch (_) {}
@@ -210,25 +214,36 @@ class PlayerController implements Disposable {
       return false;
     }
 
-    final Player? player;
+    final useWebView = params.useWebView && Platform.isAndroid;
+    Player? player;
     try {
-      player = await playback.createVideoController(
-        params.httpHeaders,
-        params.adBlockerEnabled,
-        canInstall: () => initialization.isActive,
-        offset: params.offset,
-        videoSourceFormat: params.videoSourceFormat,
-      );
+      if (useWebView) {
+        await playback.configureWebView(
+          url: params.videoUrl,
+          offset: params.offset,
+        );
+      } else {
+        player = await playback.createVideoController(
+          params.httpHeaders,
+          params.adBlockerEnabled,
+          canInstall: () => initialization.isActive,
+          offset: params.offset,
+          videoSourceFormat: params.videoSourceFormat,
+        );
+      }
     } catch (e) {
       if (initialization.isStale) {
         return false;
       }
       playback.loading = false;
-      KazumiLogger()
-          .e('PlayerController: failed to initialize video', error: e);
+      KazumiLogger().e(
+        'PlayerController: failed to initialize video',
+        error: e,
+      );
       return false;
     }
-    if (player == null || !_ownsInitialization(initialization, player)) {
+    if (!useWebView &&
+        (player == null || !_ownsInitialization(initialization, player))) {
       return false;
     }
 
@@ -241,46 +256,57 @@ class PlayerController implements Disposable {
         playback.volume = muted ? 0 : remembered;
       }
       await setVolume(playback.volume);
-      if (!_ownsInitialization(initialization, player)) {
+      if (!useWebView &&
+          (player == null || !_ownsInitialization(initialization, player))) {
         return false;
       }
     } else {
       await FlutterVolumeController.getVolume().then((value) {
         playback.volume = (value ?? 0.0) * 100;
       });
-      if (!_ownsInitialization(initialization, player)) {
+      if (!useWebView &&
+          (player == null || !_ownsInitialization(initialization, player))) {
         return false;
       }
 
       await FlutterVolumeController.updateShowSystemUI(false);
-      if (!_ownsInitialization(initialization, player)) {
+      if (!useWebView &&
+          (player == null || !_ownsInitialization(initialization, player))) {
         await FlutterVolumeController.updateShowSystemUI(true);
         return false;
       }
 
-      FlutterVolumeController.addListener((volume) {
-        if (player == null || !_ownsInitialization(initialization, player)) {
-          return;
-        }
-        if (panel.volumeSeeking) {
-          return;
-        }
-        playback.applyExternalVolume(volume * 100);
-        if (!Platform.isAndroid && !panel.volumeSeeking) {
-          panel.showVolume = true;
-          hideVolumeUITimer?.cancel();
-          hideVolumeUITimer = Timer(const Duration(seconds: 1), () {
-            panel.showVolume = false;
-            hideVolumeUITimer = null;
-          });
-        }
-      }, category: AudioSessionCategory.playback, emitOnStart: false);
-      if (!_ownsInitialization(initialization, player)) {
+      FlutterVolumeController.addListener(
+        (volume) {
+          if (!useWebView &&
+              (player == null ||
+                  !_ownsInitialization(initialization, player))) {
+            return;
+          }
+          if (panel.volumeSeeking) {
+            return;
+          }
+          playback.applyExternalVolume(volume * 100);
+          if (!Platform.isAndroid && !panel.volumeSeeking) {
+            panel.showVolume = true;
+            hideVolumeUITimer?.cancel();
+            hideVolumeUITimer = Timer(const Duration(seconds: 1), () {
+              panel.showVolume = false;
+              hideVolumeUITimer = null;
+            });
+          }
+        },
+        category: AudioSessionCategory.playback,
+        emitOnStart: false,
+      );
+      if (!useWebView &&
+          (player == null || !_ownsInitialization(initialization, player))) {
         return false;
       }
     }
     await setPlaybackSpeed(playback.playerSpeed);
-    if (!_ownsInitialization(initialization, player)) {
+    if (!useWebView &&
+        (player == null || !_ownsInitialization(initialization, player))) {
       return false;
     }
     KazumiLogger().i('PlayerController: video initialized');
@@ -292,21 +318,22 @@ class PlayerController implements Disposable {
       if (syncplay.syncplayController!.currentFileName !=
           "$bangumiId[$currentEpisode]") {
         setSyncPlayPlayingBangumi(
-            forceSyncPlaying: true, forceSyncPosition: 0.0);
+          forceSyncPlaying: true,
+          forceSyncPosition: 0.0,
+        );
       }
     }
     return true;
   }
 
-  bool _ownsInitialization(AsyncSession initialization, Player player) {
-    return initialization.isActive && playback.isCurrentPlayer(player);
+  bool _ownsInitialization(AsyncSession initialization, Player? player) {
+    return player != null &&
+        initialization.isActive &&
+        playback.isCurrentPlayer(player);
   }
 
   Future<void> setShader(SuperResolutionMode mode, {Player? player}) async {
-    await playback.setShader(
-      mode,
-      player: player,
-    );
+    await playback.setShader(mode, player: player);
   }
 
   Future<void> setPlaybackSpeed(double playerSpeed) async {
@@ -336,7 +363,10 @@ class PlayerController implements Disposable {
 
   Future<void> seek(Duration duration, {bool enableSync = true}) {
     // Ignore drag events while the native player is being replaced.
-    if (playback.loading || playback.mediaPlayer == null) return Future.value();
+    if (playback.loading ||
+        (playback.mediaPlayer == null && !playback.webVideoEnabled)) {
+      return Future.value();
+    }
     return enableSync && roomCommand != null
         ? roomCommand!('seek', duration.inMilliseconds / 1000, null)
         : seeking.seekTo(duration, enableSync: enableSync);
@@ -347,7 +377,11 @@ class PlayerController implements Disposable {
 
   Future<void> _onSeekCompleted(bool enableSync) async {
     if (enableSync && roomCommand != null) {
-      return roomCommand!('seek', playback.currentPosition.inMilliseconds / 1000, null);
+      return roomCommand!(
+        'seek',
+        playback.currentPosition.inMilliseconds / 1000,
+        null,
+      );
     }
     if (syncplay.hasSession) {
       setSyncPlayCurrentPosition();
@@ -358,12 +392,17 @@ class PlayerController implements Disposable {
   }
 
   Future<void> pause({bool enableSync = true}) async {
-    if (enableSync && roomCommand != null) return roomCommand!('pause',null,null);
+    if (enableSync && roomCommand != null)
+      return roomCommand!('pause', null, null);
     final player = playback.mediaPlayer;
-    if (player == null) return;
+    if (player == null && !playback.webVideoEnabled) return;
     danmaku.canvasController.pause();
     try {
-      await player.pause();
+      if (player != null) {
+        await player.pause();
+      } else {
+        await playback.webVideoKey?.currentState?.pause();
+      }
     } catch (_) {
       return;
     }
@@ -377,12 +416,17 @@ class PlayerController implements Disposable {
   }
 
   Future<void> play({bool enableSync = true}) async {
-    if (enableSync && roomCommand != null) return roomCommand!('play',null,null);
+    if (enableSync && roomCommand != null)
+      return roomCommand!('play', null, null);
     final player = playback.mediaPlayer;
-    if (player == null) return;
+    if (player == null && !playback.webVideoEnabled) return;
     danmaku.canvasController.resume();
     try {
-      await player.play();
+      if (player != null) {
+        await player.play();
+      } else {
+        await playback.webVideoKey?.currentState?.play();
+      }
     } catch (_) {
       return;
     }
@@ -425,10 +469,7 @@ class PlayerController implements Disposable {
   }
 
   Future<void> _shutdownResources() async {
-    await Future.wait([
-      _releasePlaybackResources(),
-      syncplay.dispose(),
-    ]);
+    await Future.wait([_releasePlaybackResources(), syncplay.dispose()]);
   }
 
   Future<void> _releasePlaybackResources() async {
@@ -476,27 +517,28 @@ class PlayerController implements Disposable {
   }
 
   Future<void> createSyncPlayRoom(
-      String room,
-      String username,
-      Future<void> Function(int episode, {int currentRoad, int offset})
-          changeEpisode) async {
-    await syncplay.createRoom(
-      room,
-      username,
-      changeEpisode,
-    );
+    String room,
+    String username,
+    Future<void> Function(int episode, {int currentRoad, int offset})
+    changeEpisode,
+  ) async {
+    await syncplay.createRoom(room, username, changeEpisode);
   }
 
-  void setSyncPlayCurrentPosition(
-      {bool? forceSyncPlaying, double? forceSyncPosition}) {
+  void setSyncPlayCurrentPosition({
+    bool? forceSyncPlaying,
+    double? forceSyncPosition,
+  }) {
     syncplay.setCurrentPosition(
       forceSyncPlaying: forceSyncPlaying,
       forceSyncPosition: forceSyncPosition,
     );
   }
 
-  Future<void> setSyncPlayPlayingBangumi(
-      {bool? forceSyncPlaying, double? forceSyncPosition}) async {
+  Future<void> setSyncPlayPlayingBangumi({
+    bool? forceSyncPlaying,
+    double? forceSyncPosition,
+  }) async {
     await syncplay.setPlayingBangumi(
       forceSyncPlaying: forceSyncPlaying,
       forceSyncPosition: forceSyncPosition,

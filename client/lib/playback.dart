@@ -343,22 +343,35 @@ class _SessionState extends State<_Session> {
         if (!active()) return;
         if (!ready) throw StateError('初始化失败');
         final output = player.playback.videoController;
-        if (output == null) throw StateError('无画面输出');
+        if (!player.playback.webVideoEnabled && output == null) {
+          throw StateError('无画面输出');
+        }
         unawaited(_loadRoomDanmaku(widget.host.room, index));
-        log.add('MPV 初始化完成 · 等待首帧');
-        unawaited(
-          output.waitUntilFirstFrameRendered
-              .then((_) {
-                if (active())
-                  log.add(
-                    '首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
-                    level: NetworkLogLevel.success,
-                  );
-              })
-              .catchError((Object _) {
-                if (active()) log.add('首帧输出失败', level: NetworkLogLevel.error);
-              }),
-        );
+        if (player.playback.webVideoEnabled) {
+          log.add('WebView 初始化完成 · 等待浏览器首帧');
+          await player.playback.waitForWebVideoReady();
+          if (active()) {
+            log.add(
+              'WebView 首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
+              level: NetworkLogLevel.success,
+            );
+          }
+        } else {
+          log.add('MPV 初始化完成 · 等待首帧');
+          unawaited(
+            output!.waitUntilFirstFrameRendered
+                .then((_) {
+                  if (active())
+                    log.add(
+                      '首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
+                      level: NetworkLogLevel.success,
+                    );
+                })
+                .catchError((Object _) {
+                  if (active()) log.add('首帧输出失败', level: NetworkLogLevel.error);
+                }),
+          );
+        }
       } catch (error) {
         if (!active()) return;
         log.add(
@@ -370,11 +383,13 @@ class _SessionState extends State<_Session> {
       }
       await buffering?.cancel();
       if (!mounted) return;
-      buffering = player.playback.mediaPlayer?.stream.buffering
-          .distinct()
-          .listen((value) {
-            if (!value && mounted) reconnect();
-          });
+      if (!player.playback.webVideoEnabled) {
+        buffering = player.playback.mediaPlayer?.stream.buffering
+            .distinct()
+            .listen((value) {
+              if (!value && mounted) reconnect();
+            });
+      }
       // Opening a room is an explicit play action. Do not wait for the first
       // room-state tick, which may still describe the previous paused state.
       if (!widget.host.room.isPlaying &&
@@ -387,8 +402,20 @@ class _SessionState extends State<_Session> {
       _openingKey = null;
       progressTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         final media = player.playback.mediaPlayer;
-        if (media == null || link.service.recovering.value) return;
-        if (progress.sample(media.state, playing: widget.host.room.isPlaying)) {
+        if (link.service.recovering.value) return;
+        final stalled = player.playback.webVideoEnabled
+            ? progress.sampleWeb(
+                position: player.playback.currentPosition,
+                buffer: player.playback.buffer,
+                completed: player.playback.completed,
+                playing: widget.host.room.isPlaying,
+              )
+            : media != null &&
+                  progress.sample(
+                    media.state,
+                    playing: widget.host.room.isPlaying,
+                  );
+        if (stalled) {
           progressTimer?.cancel();
           unawaited(page.changeEpisode(index, playerController: player));
         }
@@ -529,7 +556,21 @@ class _SessionState extends State<_Session> {
   StreamSubscription<bool>? buffering;
   Future<void> sync() async {
     final media = player.playback.mediaPlayer;
-    if (!mounted || media == null || player.playback.loading) return;
+    if (!mounted || player.playback.loading) return;
+    if (player.playback.webVideoEnabled) {
+      if (_protectsLocalPlaybackIntent()) return;
+      await timeline.applyWeb(
+        position: player.playback.currentPosition,
+        isPlaying: player.playback.playerPlaying,
+        currentRate: player.playback.playerSpeed,
+        seek: (target) => player.seek(target, enableSync: false),
+        rate: player.setPlaybackSpeed,
+        play: () => player.play(enableSync: false),
+        pause: () => player.pause(enableSync: false),
+      );
+      return;
+    }
+    if (media == null) return;
     final output = player.playback.videoController;
     if (output != null) {
       try {

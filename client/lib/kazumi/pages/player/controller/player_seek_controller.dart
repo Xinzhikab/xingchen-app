@@ -27,11 +27,11 @@ class PlayerSeekController {
     required Future<void> Function({bool enableSync}) pause,
     required Future<void> Function({bool enableSync}) play,
     required Future<void> Function(bool enableSync) onSeekCompleted,
-  })  : _playback = playback,
-        _danmaku = danmaku,
-        _pause = pause,
-        _play = play,
-        _onSeekCompleted = onSeekCompleted;
+  }) : _playback = playback,
+       _danmaku = danmaku,
+       _pause = pause,
+       _play = play,
+       _onSeekCompleted = onSeekCompleted;
 
   final PlayerPlaybackController _playback;
   final PlayerDanmakuController _danmaku;
@@ -44,12 +44,9 @@ class PlayerSeekController {
 
   bool get hasActiveInteractiveSeek => _interactiveSession != null;
 
-  Future<void> seekTo(
-    Duration target, {
-    bool enableSync = true,
-  }) {
+  Future<void> seekTo(Duration target, {bool enableSync = true}) {
     final player = _playback.mediaPlayer;
-    if (player == null) {
+    if (player == null && !_playback.webVideoEnabled) {
       return Future<void>.value();
     }
 
@@ -58,35 +55,35 @@ class PlayerSeekController {
     _danmaku.canvasController.clear();
 
     return _seekQueue.run(() async {
-      if (!_playback.isCurrentPlayer(player)) {
+      if (!_playback.isCurrentPlayback(player)) {
         return;
       }
       try {
-        await player.seek(normalizedTarget);
+        if (player != null) {
+          await player.seek(normalizedTarget);
+        } else {
+          await _playback.webVideoKey?.currentState?.seek(normalizedTarget);
+        }
       } catch (_) {
         return;
       }
-      if (!_playback.isCurrentPlayer(player)) {
+      if (!_playback.isCurrentPlayback(player)) {
         return;
       }
       try {
         await _onSeekCompleted(enableSync);
       } catch (e) {
         // Callers often drop this future; it must not complete with an error.
-        KazumiLogger()
-            .w('PlayerSeekController: seek completion failed', error: e);
+        KazumiLogger().w(
+          'PlayerSeekController: seek completion failed',
+          error: e,
+        );
       }
     });
   }
 
-  Future<void> seekBy(
-    Duration offset, {
-    bool enableSync = true,
-  }) =>
-      seekTo(
-        _playback.currentPosition + offset,
-        enableSync: enableSync,
-      );
+  Future<void> seekBy(Duration offset, {bool enableSync = true}) =>
+      seekTo(_playback.currentPosition + offset, enableSync: enableSync);
 
   void beginInteractiveSeek() {
     final initialPosition = _playback.currentPosition;
@@ -119,8 +116,10 @@ class PlayerSeekController {
     if (session == null) {
       return Future<bool>.value(false);
     }
-    return session.completion ??=
-        _finishInteractiveSeek(session, cancelled: cancelled);
+    return session.completion ??= _finishInteractiveSeek(
+      session,
+      cancelled: cancelled,
+    );
   }
 
   void invalidateInteractiveSeek() {
@@ -174,5 +173,5 @@ class PlayerSeekController {
 
   bool _isCurrent(_InteractiveSeekSession session) =>
       identical(_interactiveSession, session) &&
-      identical(_playback.mediaPlayer, session.player);
+      _playback.isCurrentPlayback(session.player);
 }

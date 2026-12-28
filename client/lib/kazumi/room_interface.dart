@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import '../auth_service.dart';
 import '../room.dart';
 import 'pages/player/controller/player_models.dart';
@@ -114,6 +116,7 @@ class RoomInterface {
       episodeTitle: r.title,
       referer: '',
       currentRoad: 0,
+      useWebView: Platform.isAndroid && !local,
     );
   }
 }

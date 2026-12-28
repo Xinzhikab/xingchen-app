@@ -166,7 +166,8 @@ class _PlayerItemState extends State<PlayerItem>
     if (state == AppLifecycleState.paused && !backgroundPlayback) {
       // Suspend before awaiting pause so a later resume wins; pause alone keeps prefetching.
       final suspend = playerController.playback.setPrefetchSuspended(true);
-      if (playerController.playback.mediaPlayer != null &&
+      if ((playerController.playback.mediaPlayer != null ||
+              playerController.playback.webVideoEnabled) &&
           playerController.playback.playerPlaying) {
         try {
           await playerController.pause(enableSync: false);
