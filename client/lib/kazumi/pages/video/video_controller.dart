@@ -438,10 +438,10 @@ abstract class _VideoPageController with Store implements Disposable {
     _failLoading('MPV $stage${timedOut ? '超时' : '失败'}，请点击刷新重试');
   }
 
-  void failRoomWebView(int sessionId, String reason) {
+  void failRoomMedia3(int sessionId, String reason) {
     if (!isPlaybackSessionActive(sessionId)) return;
     final detail = reason.trim();
-    _failLoading('WebView 播放失败${detail.isEmpty ? '' : '：$detail'}，请点击刷新重试');
+    _failLoading('Media3 播放失败${detail.isEmpty ? '' : '：$detail'}，请点击刷新重试');
   }
 
   Future<void> _openRoomEpisode(
@@ -467,7 +467,13 @@ abstract class _VideoPageController with Store implements Disposable {
     playerController.playback.loading = true;
     try {
       await roomOpen!(target.episode, target.road);
-      if (session.isActive) _finishLoading();
+      if (session.isActive) {
+        if (playerController.playback.usingMedia3) {
+          playerController.playback.loading = false;
+          playerController.playback.media3?.expectSurface();
+        }
+        _finishLoading();
+      }
     } catch (_) {
       if (session.isStale) return;
       playerController.playback.loading = true;

@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:xingchen/kazumi/pages/player/player_controller.dart';
-import 'package:xingchen/kazumi/pages/player/chromium_video_player.dart';
+import 'package:xingchen/kazumi/pages/player/media3_video_surface.dart';
 
 class PlayerItemSurface extends StatefulWidget {
   const PlayerItemSurface({super.key, required this.playerController});
@@ -19,11 +19,10 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
     final playerController = widget.playerController;
     return Observer(
       builder: (context) {
-        final webPlayback = playerController.playback.webVideoEnabled;
+        final native = playerController.playback.media3;
         if (playerController.playback.loading ||
-            (!webPlayback &&
-                playerController.playback.videoController == null) ||
-            (webPlayback && playerController.playback.webVideoKey == null)) {
+            (native == null &&
+                playerController.playback.videoController == null)) {
           return Container(
             color: Colors.black,
             child: const Center(child: CircularProgressIndicator()),
@@ -31,22 +30,11 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
         }
 
         final aspectRatioMode = playerController.panel.aspectRatioMode;
-        final webGeneration = playerController.playback.webVideoGeneration;
-        final video = webPlayback
-            ? ChromiumVideoPlayer(
-                key: playerController.playback.webVideoKey,
-                url: playerController.playback.webVideoUrl!,
-                pageUrl: playerController.playback.webVideoPageUrl,
-                generation: webGeneration,
-                offset: playerController.playback.webVideoOffset,
-                initialRate: playerController.playback.playerSpeed,
-                autoPlay: playerController.playback.autoPlay,
-                onState: (state) => playerController.playback.onWebVideoState(
-                  state,
-                  generation: webGeneration,
-                ),
-                onReady: () =>
-                    playerController.playback.onWebVideoReady(webGeneration),
+        final video = native != null
+            ? Media3VideoSurface(
+                key: ObjectKey(native),
+                bridge: native,
+                fit: aspectRatioMode.fit,
               )
             : Video(
                 controller: playerController.playback.videoController!,

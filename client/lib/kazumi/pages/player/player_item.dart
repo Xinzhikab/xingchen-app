@@ -67,6 +67,11 @@ class PlayerItem extends StatefulWidget {
   final bool disableAnimations;
   final VoidCallback pauseForTimedShutdown;
 
+  // Media3 room playback waits for a room command at EOF, even on late joins.
+  static bool shouldHandleLocalCompletion(PlayerController player) =>
+      player.playback.completed &&
+      !(player.playback.usingMedia3 && player.roomCommand != null);
+
   @override
   State<PlayerItem> createState() => _PlayerItemState();
 }
@@ -163,11 +168,23 @@ class _PlayerItemState extends State<PlayerItem>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) async {
     super.didChangeAppLifecycleState(state);
+    final native = playerController.playback.media3;
+    if (native != null) {
+      if (state == AppLifecycleState.paused && !backgroundPlayback) {
+        playerController.playback.playing = false;
+        if (playerController.danmaku.roomCanvasReady) {
+          playerController.danmaku.canvasController.pause();
+        }
+        await native.setSuspended(true);
+      } else if (state == AppLifecycleState.resumed) {
+        await native.setSuspended(false);
+      }
+      return;
+    }
     if (state == AppLifecycleState.paused && !backgroundPlayback) {
       // Suspend before awaiting pause so a later resume wins; pause alone keeps prefetching.
       final suspend = playerController.playback.setPrefetchSuspended(true);
-      if ((playerController.playback.mediaPlayer != null ||
-              playerController.playback.webVideoEnabled) &&
+      if (playerController.playback.mediaPlayer != null &&
           playerController.playback.playerPlaying) {
         try {
           await playerController.pause(enableSync: false);
@@ -643,6 +660,7 @@ class _PlayerItemState extends State<PlayerItem>
   }
 
   void _syncAudioServiceState() {
+    if (playerController.playback.usingMedia3) return;
     try {
       final selection = videoPageController.playbackEpisode;
       final currentRoad = selection.road;
@@ -1116,6 +1134,7 @@ class _PlayerItemState extends State<PlayerItem>
   static const _maxPlaybackStep = Duration(milliseconds: 1500);
 
   void _emitDanmakusPlayedTo(Duration position) {
+    if (!mounted || !playerController.danmaku.roomCanvasReady) return;
     final previous = _lastDanmakuPosition;
     final step = position - previous;
     if (step.abs() > _maxPlaybackStep * playerController.playback.playerSpeed) {
@@ -1180,10 +1199,11 @@ class _PlayerItemState extends State<PlayerItem>
           duration: playerController.playback.playerDuration,
         );
       }
-      final playingSelection = videoPageController.playbackEpisode;
-      final playingRoadData =
-          videoPageController.roadList[playingSelection.road];
-      if (playerController.playback.completed && !videoPageController.loading) {
+      if (!videoPageController.loading &&
+          PlayerItem.shouldHandleLocalCompletion(playerController)) {
+        final playingSelection = videoPageController.playbackEpisode;
+        final playingRoadData =
+            videoPageController.roadList[playingSelection.road];
         if (playerController.playback.resumedNearEnd) {
           // Replay stale near-end resumes instead of advancing to the next episode.
           unawaited(playerController.playback.restartFromBeginning());
@@ -1336,7 +1356,13 @@ class _PlayerItemState extends State<PlayerItem>
     longPressPlaySpeed = GStorage.getSetting(
       SettingsKeys.defaultShortcutForwardPlaySpeed,
     );
-    unawaited(_bindAudioService());
+    // ExoPlayer owns focus and handles noisy output on Android room sessions.
+    if (!playerController.playback.usingMedia3) {
+      unawaited(_bindAudioService());
+    } else if (!backgroundPlayback &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) {
+      unawaited(playerController.playback.media3?.setSuspended(true));
+    }
     playerTimer = getPlayerTimer();
     _lastDanmakuPosition = playerController.playback.playerPosition;
     _danmakuPositionSubscription = playerController.playback.positionStream
@@ -1424,7 +1450,7 @@ class _PlayerItemState extends State<PlayerItem>
                           playerController: playerController,
                         ),
                       ),
-                      // MPV can keep reporting buffering briefly after the
+                      // A decoder can report buffering briefly after the
                       // first 4K frame is already on screen. Once dimensions
                       // are known, keep the video visible instead of leaving
                       // a permanent spinner over a playable frame.

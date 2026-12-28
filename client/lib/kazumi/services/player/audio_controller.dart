@@ -28,6 +28,8 @@ class AudioController {
   bool _artworkPending = false;
   Uri? _artworkUri;
 
+  bool get hasSession => _initFuture != null;
+
   Future<void> ensureInitialized() {
     _initFuture ??= _initialize();
     return _initFuture!;
@@ -320,7 +322,13 @@ class AudioController {
     AsyncSession deactivation,
     Future<void> initialization,
   ) async {
-    await initialization;
+    try {
+      await initialization;
+    } catch (_) {
+      // No session was bound. A later bind must not reuse a failed future.
+      if (identical(_initFuture, initialization)) _initFuture = null;
+      return;
+    }
     if (deactivation.isStale) return;
     _lastMediaItemCacheKey = null;
     _lastAudioSessionActive = null;

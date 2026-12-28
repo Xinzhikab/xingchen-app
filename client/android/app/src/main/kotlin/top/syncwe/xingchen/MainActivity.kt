@@ -10,8 +10,12 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        if (!flutterEngine.plugins.has(Media3Plugin::class.java)) {
+            flutterEngine.plugins.add(Media3Plugin())
+        }
         SessionVault.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xingchen/room")
             .setMethodCallHandler { call, result ->

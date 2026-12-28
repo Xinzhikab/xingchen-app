@@ -41,7 +41,8 @@ class PlayerController implements Disposable {
 
   Future<void> Function(String, double?, double?)? roomCommand;
   Future<void> Function(String, {required bool chat})? roomSend;
-  Future<void> Function(String reason)? onWebViewFailure;
+  void Function(String reason)? onMedia3Failure;
+  void Function()? onMedia3Sync;
   final ShaderAssetService shaderAssetService;
   final AudioController audioController;
   final AsyncSessionOwner _initializations = AsyncSessionOwner();
@@ -220,17 +221,30 @@ class PlayerController implements Disposable {
       return false;
     }
 
-    final useWebView = params.useWebView && Platform.isAndroid;
+    final useMedia3 = params.useMedia3 && Platform.isAndroid;
     Player? player;
     try {
-      if (useWebView) {
-        await playback.configureWebView(
-          url: params.videoUrl,
-          offset: params.offset,
-          pageUrl: params.pageUrl,
-          onFailure: (reason) async {
-            final handler = onWebViewFailure;
-            if (handler != null) await handler(reason);
+      if (useMedia3) {
+        playback.configureMedia3(
+          params,
+          onFailure: (reason) {
+            if (_isInitializationCurrent(initialization)) {
+              onMedia3Failure?.call(reason);
+            }
+          },
+          onSync: () {
+            if (_isInitializationCurrent(initialization)) onMedia3Sync?.call();
+          },
+          onPlaying: (playing) {
+            if (!_isInitializationCurrent(initialization) ||
+                !danmaku.roomCanvasReady) {
+              return;
+            }
+            if (playing) {
+              danmaku.canvasController.resume();
+            } else {
+              danmaku.canvasController.pause();
+            }
           },
         );
         if (!_isInitializationCurrent(initialization)) return false;
@@ -250,11 +264,11 @@ class PlayerController implements Disposable {
       playback.loading = false;
       KazumiLogger().e(
         'PlayerController: failed to initialize video',
-        error: e,
+        error: useMedia3 ? null : e,
       );
       return false;
     }
-    if (!useWebView &&
+    if (!useMedia3 &&
         (player == null || !_ownsInitialization(initialization, player))) {
       return false;
     }
@@ -276,9 +290,10 @@ class PlayerController implements Disposable {
         return false;
       playback.volume = (currentVolume ?? 0.0) * 100;
 
+      _volumeSession = _volumeOwner = initialization;
       await FlutterVolumeController.updateShowSystemUI(false);
       if (!_isInitializationCurrent(initialization, player: player)) {
-        await FlutterVolumeController.updateShowSystemUI(true);
+        await _restoreSystemVolumeUi(initialization);
         return false;
       }
 
@@ -313,7 +328,8 @@ class PlayerController implements Disposable {
     }
     KazumiLogger().i('PlayerController: video initialized');
     if (!_isInitializationCurrent(initialization, player: player)) return false;
-    playback.loading = false;
+    // A room's native output must not mount until roomOpen has returned.
+    if (!useMedia3) playback.loading = false;
 
     if (!_isInitializationCurrent(initialization, player: player)) return false;
     coverUrl = params.coverUrl;
@@ -375,9 +391,7 @@ class PlayerController implements Disposable {
 
   Future<void> seek(Duration duration, {bool enableSync = true}) {
     // Ignore drag events while the native player is being replaced.
-    if (playback.loading ||
-        (playback.mediaPlayer == null && !playback.webVideoEnabled) ||
-        (playback.webVideoEnabled && !playback.webVideoReady)) {
+    if (playback.loading || !playback.canSeek) {
       return Future.value();
     }
     return enableSync && roomCommand != null
@@ -407,19 +421,20 @@ class PlayerController implements Disposable {
   Future<void> pause({bool enableSync = true}) async {
     if (enableSync && roomCommand != null)
       return roomCommand!('pause', null, null);
+    final native = playback.media3;
+    if (native != null) {
+      await native.pause();
+      return;
+    }
     final player = playback.mediaPlayer;
-    if (player == null && !playback.webVideoEnabled) return;
-    if (player == null && !playback.webVideoReady) return;
+    if (player == null) return;
     danmaku.canvasController.pause();
     try {
-      if (player != null) {
-        await player.pause();
-      } else {
-        await playback.webVideoKey?.currentState?.pause();
-      }
+      await player.pause();
     } catch (_) {
       return;
     }
+    if (!playback.isCurrentPlayer(player)) return;
     playback.playing = false;
     if (syncplay.hasSession) {
       setSyncPlayCurrentPosition();
@@ -432,19 +447,20 @@ class PlayerController implements Disposable {
   Future<void> play({bool enableSync = true}) async {
     if (enableSync && roomCommand != null)
       return roomCommand!('play', null, null);
+    final native = playback.media3;
+    if (native != null) {
+      await native.play();
+      return;
+    }
     final player = playback.mediaPlayer;
-    if (player == null && !playback.webVideoEnabled) return;
-    if (player == null && !playback.webVideoReady) return;
+    if (player == null) return;
     danmaku.canvasController.resume();
     try {
-      if (player != null) {
-        await player.play();
-      } else {
-        await playback.webVideoKey?.currentState?.play();
-      }
+      await player.play();
     } catch (_) {
       return;
     }
+    if (!playback.isCurrentPlayer(player)) return;
     playback.playing = true;
     if (syncplay.hasSession) {
       setSyncPlayCurrentPosition();
@@ -466,7 +482,8 @@ class PlayerController implements Disposable {
   /// method returns.
   void beginShutdown() {
     _initializations.close();
-    onWebViewFailure = null;
+    onMedia3Failure = null;
+    onMedia3Sync = null;
     if (_shutdownFuture != null) {
       return;
     }
@@ -488,24 +505,34 @@ class PlayerController implements Disposable {
     await Future.wait([_releasePlaybackResources(), syncplay.dispose()]);
   }
 
-  Future<void> _releasePlaybackResources() =>
-      _releaseQueue.run(_releasePlaybackResourcesNow);
+  static AsyncSession? _volumeOwner;
+  AsyncSession? _volumeSession;
 
-  Future<void> _releasePlaybackResourcesNow() async {
+  Future<void> _releasePlaybackResources() {
+    // Invalidate synchronously. Queued cleanup must not look up a new player's identity.
+    seeking.invalidateInteractiveSeek();
+    final release = playback.detachMedia3();
     hideVolumeUITimer?.cancel();
     _volumeGestureSyncTimer?.cancel();
+    _pendingGestureVolume = null;
+    final volumeSession = _volumeSession;
+    _volumeSession = null;
     final volumeSubscription = _volumeSubscription;
     _volumeSubscription = null;
-    await volumeSubscription?.cancel();
-    FlutterVolumeController.removeListener();
-    await Future.wait([
-      audioController.deactivate(),
-      playback.stop(),
-      _restoreSystemVolumeUi(),
-    ]);
+    return _releaseQueue.run(() async {
+      await Future.wait([
+        release,
+        if (volumeSubscription != null) volumeSubscription.cancel(),
+        if (audioController.hasSession) audioController.deactivate(),
+        playback.stop(),
+        if (volumeSession != null) _restoreSystemVolumeUi(volumeSession),
+      ]);
+    });
   }
 
-  Future<void> _restoreSystemVolumeUi() async {
+  Future<void> _restoreSystemVolumeUi(AsyncSession session) async {
+    if (!identical(_volumeOwner, session)) return;
+    _volumeOwner = null;
     try {
       await FlutterVolumeController.updateShowSystemUI(true);
     } catch (error, stackTrace) {
@@ -519,8 +546,8 @@ class PlayerController implements Disposable {
 
   Future<void> stop() async {
     _initializations.cancel();
-    onWebViewFailure = null;
-    playback.invalidateWebVideo();
+    onMedia3Failure = null;
+    onMedia3Sync = null;
     await _releasePlaybackResources();
   }
 

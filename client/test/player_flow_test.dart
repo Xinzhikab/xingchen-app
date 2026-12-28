@@ -1,7 +1,12 @@
 import 'package:xingchen/kazumi/room_interface.dart';
 import 'package:xingchen/kazumi/room_timeline.dart';
 import 'package:xingchen/kazumi/pages/player/player_gesture_detector.dart';
-import 'package:xingchen/kazumi/pages/player/controller/player_models.dart';
+import 'package:xingchen/kazumi/pages/download/download_controller.dart';
+import 'package:xingchen/kazumi/pages/player/media3_bridge.dart';
+import 'package:xingchen/kazumi/pages/player/player_controller.dart';
+import 'package:xingchen/kazumi/pages/player/player_item.dart';
+import 'package:xingchen/kazumi/services/player/audio_controller.dart';
+import 'package:xingchen/kazumi/services/shaders/shader_asset_service.dart';
 import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
 import 'package:media_kit/media_kit.dart' show Player, PlayerState;
 
@@ -17,6 +22,13 @@ import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/playback.dart';
+
+class _Downloads extends Fake implements DownloadController {}
+
+class _Clock extends Fake implements Stopwatch {
+  @override
+  int elapsedMilliseconds = 0;
+}
 
 class _RoomService extends Fake implements AuthService {
   @override
@@ -81,6 +93,8 @@ class _RoomService extends Fake implements AuthService {
   }
 
   bool owner = true;
+  @override
+  String? sessionToken = "fixture";
   String? mode;
   final failures = <String>[];
   var resolveCount = 0;
@@ -285,6 +299,342 @@ void main() {
     expect(t.element(screen), same(element));
     expect(find.text('选集'), findsNothing);
   });
+  test('同源地址保留鉴权和毫秒起点，直播不沿用旧进度', () async {
+    auth.mode = 'same-origin';
+    update({'currentTime': 6.125, 'isPlaying': false});
+    final params = await link.resolve(bangumiId: 0);
+    expect(params.httpHeaders['Authorization'], 'Bearer fixture');
+    expect(params.pageUrl, 'https://fixture.invalid');
+    expect(params.startPositionMs, 6125);
+    expect(params.autoPlay, isFalse);
+    update({'isLive': true});
+    expect((await link.resolve(bangumiId: 0)).startPositionMs, 0);
+  });
+  group('Media3 房间同步', () {
+    final messenger =
+        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    late PlayerController player;
+    late Media3Bridge native;
+    late _Clock clock;
+    late Future<void> synced;
+    late int seq;
+    late int syncCount;
+    final calls = <String>[];
+
+    setUp(() async {
+      auth.owner = false;
+      seq = 0;
+      syncCount = 0;
+      calls.clear();
+      clock = _Clock();
+      timeline = RoomTimeline(link, clock: clock)
+        ..observePlayback(link.current().playback);
+      synced = Future.value();
+      messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+        if (call.method == 'seek') {
+          calls.add('seek ${call.arguments['positionMs']}');
+        } else if (call.method != 'open') {
+          calls.add(call.method);
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(
+        MethodChannel(Media3Bridge.events.name),
+        (_) async => null,
+      );
+      player = PlayerController(
+        ShaderAssetService(),
+        _Downloads(),
+        AudioController(),
+      );
+      player.roomCommand = (action, seconds, rate) =>
+          timeline.handlePlayerCommand(
+            player,
+            action,
+            seconds,
+            rate,
+            () => fail('成员不应改变房间意图'),
+          );
+      player.playback.configureMedia3(
+        (await link.resolve(bangumiId: 1)).copyWith(useMedia3: true),
+        onFailure: fail,
+        onSync: () {
+          syncCount++;
+          timeline.media3Ready();
+          synced = timeline.syncMedia3Player(player);
+        },
+        onPlaying: (_) {},
+      );
+      player.playback.loading = false;
+      native = player.playback.media3!;
+      await native.attach(1, 'contain');
+    });
+    tearDown(() async {
+      await player.stop();
+      player.dispose();
+      messenger.setMockMethodCallHandler(Media3Bridge.methods, null);
+      messenger.setMockMethodCallHandler(
+        MethodChannel(Media3Bridge.events.name),
+        null,
+      );
+    });
+
+    Future<void> emit(
+      String type,
+      int position, {
+      int view = 1,
+      bool interrupted = false,
+      bool seekable = true,
+    }) async {
+      final ready = type != 'buffering' && type != 'completed';
+      await messenger.handlePlatformMessage(
+        Media3Bridge.events.name,
+        const StandardMethodCodec().encodeSuccessEnvelope({
+          ...native.identity,
+          'viewId': view,
+          'seq': ++seq,
+          'type': type,
+          'positionMs': position,
+          'durationMs': 90000,
+          'bufferedMs': position + 500,
+          'width': 1920,
+          'height': 1080,
+          'hasVideo': true,
+          'playWhenReady': !interrupted,
+          'interrupted': interrupted,
+          'ready': ready,
+          'playing': !interrupted && ready,
+          'seekable': seekable,
+          'completed': type == 'completed',
+          'buffering': type == 'buffering',
+        }),
+        null,
+      );
+      await Future<void>.delayed(Duration.zero);
+      await synced;
+    }
+
+    test('慢速纠偏从 READY 起冷却，同一指令最多两次，新指令与手动跳转不受限', () async {
+      await emit('ready', 0);
+      await emit('buffering', 12000);
+      clock.elapsedMilliseconds = 8000;
+      await emit('ready', 12000);
+      clock.elapsedMilliseconds += 4000;
+      await emit('position', 16000);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 12000']);
+      clock.elapsedMilliseconds += 2000;
+      await emit('position', 18000);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 12000', 'seek 26000']);
+      await emit('buffering', 26000);
+      clock.elapsedMilliseconds += 9000;
+      await emit('ready', 26000);
+      clock.elapsedMilliseconds += 10000;
+      update({'currentTime': 45});
+      timeline.observePlayback(link.current().playback);
+      await timeline.syncMedia3Player(player);
+      expect(calls, hasLength(2));
+      await player.seek(const Duration(seconds: 7), enableSync: false);
+      update({'revision': 1, 'currentTime': 50});
+      await timeline.syncMedia3Player(player);
+      await emit('buffering', 50000);
+      update({'revision': 2, 'currentTime': 8});
+      await emit('ready', 50000);
+      expect(calls.skip(2), ['seek 7000', 'seek 50000', 'seek 8000']);
+    });
+
+    test('重绑时丢失旧 READY，新快照恢复状态与同步，仍须新视图首帧', () async {
+      await native.attach(2, 'contain');
+      await emit('ready', 0);
+      expect(native.ready, isFalse);
+      await emit('snapshot', 12000, view: 2);
+      expect(syncCount, 1);
+      expect(native.ready && native.seekable && native.wantsPlay, isTrue);
+      expect(player.playback.playing, isTrue);
+      expect(player.playback.isBuffering, isFalse);
+      expect(player.playback.currentPosition.inMilliseconds, 12000);
+      expect(player.playback.buffer.inMilliseconds, 12500);
+      expect(player.playback.duration.inMilliseconds, 90000);
+      expect(
+        (player.debug.playerWidth, player.debug.playerHeight),
+        (1920, 1080),
+      );
+      await emit('firstFrame', 0);
+      expect(native.firstFrame, isFalse);
+      await emit('firstFrame', 12000, view: 2);
+      expect(native.firstFrame, isTrue);
+      expect(calls, ['attach', 'fit']);
+    });
+
+    for (final playing in [true, false]) {
+      test('成员音频中断点击播放仅在本机追齐，房间播放状态 $playing', () async {
+        await emit('ready', 2000, interrupted: true);
+        expect(native.blocked, isTrue);
+        expect(calls, isEmpty);
+        update({'isPlaying': playing, 'currentTime': 21});
+        timeline.observePlayback(link.current().playback);
+        clock.elapsedMilliseconds += 3000;
+        await player.playOrPause();
+        expect(native.interrupted, isFalse);
+        expect(calls, [
+          'clearInterruption',
+          playing ? 'seek 24000' : 'seek 21000',
+          if (playing) 'play',
+        ]);
+        await expectLater(player.play(), throwsStateError);
+        await expectLater(player.pause(), throwsStateError);
+        expect(auth.requests, isEmpty);
+      });
+
+      test('播完后先回退再按房间意图处理，房间播放状态 $playing', () async {
+        update({'currentTime': 90});
+        await emit('completed', 90000);
+        await timeline.syncMedia3Player(player);
+        expect(calls, isEmpty);
+        expect(player.playback.completed, isTrue);
+        update({
+          'revision': 1,
+          'isPlaying': playing,
+          'currentTime': playing ? 0 : 30,
+        });
+        await timeline.syncMedia3Player(player);
+        expect(calls, playing ? ['seek 0', 'play'] : ['seek 30000', 'pause']);
+        expect(player.playback.completed, isFalse);
+        expect(auth.requests, isEmpty);
+      });
+    }
+    test('播完后成员列表更新不会重播，房主点击播放等房间确认后从零开始', () async {
+      await emit('ready', 12000);
+      await emit('completed', 90000);
+      auth.room.value = link.current().apply('users-list', [], envelope: false);
+      await timeline.syncMedia3Player(player);
+      expect(calls, isEmpty);
+      auth.owner = true;
+      await player.playOrPause();
+      expect(auth.requests.single.$2['currentTime'], 0);
+      expect(calls, isEmpty);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 0', 'play']);
+    });
+
+    test('片尾忽略重复反序列化的旧快照，新版本仍可重播', () async {
+      update({'revision': 4, 'serverTime': 1000});
+      final original = link.current().playback;
+      timeline.observePlayback(original);
+      await emit('ready', 12000);
+      await emit('completed', 90000);
+      update({});
+      expect(link.current().playback, isNot(same(original)));
+      timeline.observePlayback(link.current().playback);
+      await timeline.syncMedia3Player(player);
+      expect(calls, isEmpty);
+      expect(player.playback.completed, isTrue);
+      update({'revision': 5, 'currentTime': 0});
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 0', 'play']);
+    });
+
+    test('最后五秒入房播完不触发本机重播，无时间戳的重复快照也不重播', () async {
+      update({'currentTime': 86});
+      player.playback.startOffset = 86;
+      await emit('ready', 86000);
+      await emit('completed', 90000);
+      expect(player.playback.resumedNearEnd, isTrue);
+      expect(PlayerItem.shouldHandleLocalCompletion(player), isFalse);
+      update({});
+      await timeline.syncMedia3Player(player);
+      expect(calls, isEmpty);
+      expect(auth.requests, isEmpty);
+      player.roomCommand = null;
+      expect(PlayerItem.shouldHandleLocalCompletion(player), isTrue);
+    });
+
+    test('已结束时忽略缺失时间、越界、直播和不可跳转的目标', () async {
+      await emit('completed', 90000);
+      for (final value in [null, -1, 91]) {
+        update({'currentTime': value});
+        await timeline.syncMedia3Player(player);
+      }
+      update({'isLive': false, 'currentTime': 0});
+      await emit('completed', 90000, seekable: false);
+      await timeline.syncMedia3Player(player);
+      await emit('completed', 90000);
+      update({'isLive': true});
+      await timeline.syncMedia3Player(player);
+      expect(calls, isEmpty);
+      expect(player.playback.completed, isTrue);
+    });
+  });
+  test('Media3 播放中纠偏，缓冲时不 seek，暂停时采用 150 ms 阈值', () async {
+    final seeks = <Duration>[];
+    var pauses = 0;
+    Future<void> apply(int ms, {bool buffering = false}) =>
+        timeline.applyMedia3(
+          position: Duration(milliseconds: ms),
+          wantsPlay: true,
+          buffering: buffering,
+          seekable: true,
+          currentRate: 1,
+          seek: (target) async => seeks.add(target),
+          rate: (_) async {},
+          play: () async {},
+          pause: () async {
+            pauses++;
+          },
+        );
+    await apply(10800);
+    await apply(0, buffering: true);
+    expect(seeks, isEmpty);
+    await apply(10799);
+    expect(seeks, [const Duration(seconds: 12)]);
+    update({'isPlaying': false});
+    await apply(11850);
+    await apply(11849);
+    expect(seeks.length, 2);
+    expect(pauses, 2);
+  });
+  test('Media3 切集后旧 seek 完成不得改倍速或恢复播放', () async {
+    update({'playbackRate': 2.0});
+    final done = Completer<void>();
+    final pending = timeline.applyMedia3(
+      position: Duration.zero,
+      wantsPlay: false,
+      buffering: false,
+      seekable: true,
+      currentRate: 1,
+      seek: (_) => done.future,
+      rate: (_) async => fail('旧倍速'),
+      play: () async => fail('旧播放'),
+      pause: () async => fail('旧暂停'),
+    );
+    timeline.invalidate();
+    done.complete();
+    await pending;
+  });
+  test('Media3 缓冲结束按房间倍速推进时钟，暂停不外推', () async {
+    final seeks = <Duration>[];
+    update({'playbackRate': 1.5});
+    Future<void> apply() => timeline.applyMedia3(
+      position: Duration.zero,
+      wantsPlay: true,
+      buffering: false,
+      seekable: true,
+      elapsedMs: 3000,
+      currentRate: 1.5,
+      seek: (target) async => seeks.add(target),
+      rate: (_) async {},
+      play: () async {},
+      pause: () async {},
+    );
+    await apply();
+    update({'isPlaying': false});
+    await apply();
+    expect(seeks, [
+      const Duration(milliseconds: 16500),
+      const Duration(seconds: 12),
+    ]);
+  });
   test('缓冲时忽略跳转，恢复时对齐最新时钟', () async {
     media.state = media.state.copyWith(buffering: true);
     await sync();
@@ -478,9 +828,9 @@ void main() {
     }
   });
 
-  test('WebView 页面 Origin 随播放参数保留且不会丢失同源鉴权头', () {
+  test('Media3 片源 Origin 随播放参数保留且不会丢失同源鉴权头', () {
     const params = PlaybackInitParams(
-      videoUrl: 'https://media.invalid/episode.mp4',
+      videoUrl: 'https://xingchen.example/episode.mp4',
       offset: 3,
       isLocalPlayback: false,
       bangumiId: 1,
@@ -493,9 +843,9 @@ void main() {
       referer: '',
       currentRoad: 0,
       pageUrl: 'https://xingchen.example/room/1',
-      useWebView: true,
+      useMedia3: true,
     );
-    final copied = params.copyWith(useWebView: true);
+    final copied = params.copyWith(useMedia3: true);
     expect(copied.pageUrl, 'https://xingchen.example/room/1');
     expect(copied.httpHeaders['Authorization'], 'Bearer redacted');
   });

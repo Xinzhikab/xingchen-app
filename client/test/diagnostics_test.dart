@@ -61,6 +61,20 @@ void main() {
     await t.pumpAndSettle();
     expect(chip.hitTestable(), findsOneWidget);
   });
+  test('Media3 仅输出受控错误和解码器名称', () {
+    const raw = 'https://example.invalid/video?signature=hidden';
+    expect(VideoLog.media3Issue({'http': 403, 'message': raw}), 'HTTP 403');
+    expect(
+      VideoLog.media3Issue({'category': raw, 'code': 4003}),
+      '播放异常 · Media3 4003',
+    );
+    expect(VideoLog.media3Issue({'category': 'RANGE'}), contains('范围'));
+    expect(VideoLog.decoderName(raw), 'unknown');
+    expect(
+      VideoLog.decoderName('c2.vendor.hevc.decoder'),
+      'c2.vendor.hevc.decoder',
+    );
+  });
   test('仅输出可识别的安全错误类别', () {
     expect(
       VideoLog.issue('HTTP error 403 Forbidden https://example.invalid?a=b'),

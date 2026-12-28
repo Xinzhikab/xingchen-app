@@ -2,12 +2,65 @@ import 'package:media_kit/media_kit.dart';
 
 import 'room_interface.dart';
 
+// A reconnect may deserialize the same clock sample into a fresh map.
+typedef _PlaybackStamp = ({Object? revision, Object? sample});
+
+_PlaybackStamp _stamp(Map playback) => (
+  revision: playback['revision'],
+  sample:
+      playback['serverTime'] ??
+      (
+        playback['currentTime'],
+        playback['isPlaying'] ?? playback['playing'],
+        playback['playbackRate'] ?? 1,
+      ),
+);
+
 /// Keeps clock corrections out of native buffering and invalidates old seeks.
 class RoomTimeline {
-  RoomTimeline(this.link);
+  RoomTimeline(this.link, {Stopwatch? clock})
+    : _clock = clock ?? (Stopwatch()..start());
   final RoomInterface link;
+  final Stopwatch _clock;
+  _PlaybackStamp? _anchor;
+  int _anchorAt = 0;
+
+  // A users-list or queue update can reuse the same playback snapshot. Do not
+  // rewind a running video to its last server sample when an overlay changes.
+  void observePlayback(Map playback) {
+    final stamp = _stamp(playback);
+    if (_anchor == stamp) return;
+    _anchor = stamp;
+    _anchorAt = _clock.elapsedMilliseconds;
+  }
+
   int _generation = 0;
-  void invalidate() => _generation++;
+  void invalidate() {
+    _generation++;
+    _appliedPlayback = null;
+    _resetCorrections();
+  }
+
+  static const _cooldownMs = 5000;
+  static const _maxCorrections = 2;
+  (Object?, bool, double)? _lastCommand;
+  _PlaybackStamp? _appliedPlayback;
+  int _corrections = 0;
+  int? _correctedAt;
+  bool _awaitingReady = false;
+
+  void _resetCorrections() {
+    _corrections = 0;
+    _correctedAt = null;
+    _awaitingReady = false;
+  }
+
+  // MethodChannel acknowledges seekTo before ExoPlayer has finished buffering.
+  void media3Ready() {
+    if (!_awaitingReady) return;
+    _awaitingReady = false;
+    _correctedAt = _clock.elapsedMilliseconds;
+  }
 
   Future<void> apply(Player media, Future<void> Function(double) rate) async {
     final ticket = ++_generation;
@@ -39,9 +92,15 @@ class RoomTimeline {
     }
   }
 
-  Future<void> applyWeb({
+  Future<void> applyMedia3({
     required Duration position,
-    required bool isPlaying,
+    required bool wantsPlay,
+    required bool buffering,
+    required bool seekable,
+    bool completed = false,
+    Duration duration = Duration.zero,
+    bool Function()? isCurrent,
+    int? elapsedMs,
     required double currentRate,
     required Future<void> Function(Duration) seek,
     required Future<void> Function(double) rate,
@@ -53,25 +112,65 @@ class RoomTimeline {
     final room = link.current(), playback = room.playback;
     bool active() =>
         ticket == _generation &&
+        (isCurrent?.call() ?? true) &&
         !link.service.recovering.value &&
         identical(room, link.service.room.value);
-    if (playback['isLive'] != true && room.currentFile?['isLive'] != true) {
+    final live =
+        playback['isLive'] == true || room.currentFile?['isLive'] == true;
+    final seconds = playback['currentTime'];
+    final stamp = _stamp(playback);
+    // A users-list update after EOF can still carry the pre-EOF clock sample.
+    if (completed &&
+        (_appliedPlayback == stamp ||
+            live ||
+            !seekable ||
+            buffering ||
+            seconds is! num ||
+            !seconds.isFinite ||
+            seconds < 0)) {
+      return;
+    }
+    if (!live) {
+      final expectedRate = (playback['playbackRate'] as num?)?.toDouble() ?? 1;
+      // Periodic clock samples share a revision. A new command takes priority
+      // even if it arrived during the previous seek's buffering interval.
+      final command = (playback['revision'], room.isPlaying, expectedRate);
+      if (_lastCommand != command) {
+        _resetCorrections();
+        _lastCommand = command;
+      }
+      final age =
+          elapsedMs ??
+          (_anchor == stamp ? _clock.elapsedMilliseconds - _anchorAt : 0);
       final milliseconds =
-          (((playback['currentTime'] as num?) ?? 0) * 1000).round() +
-          link.delayMs;
+          (((seconds as num?) ?? 0) * 1000).round() +
+          link.delayMs +
+          (room.isPlaying ? (age * expectedRate).round() : 0);
       final target = Duration(
         milliseconds: milliseconds < 0 ? 0 : milliseconds,
       );
-      if ((!room.isPlaying || !isPlaying) &&
-          (position - target).inMilliseconds.abs() >
-              (room.isPlaying ? 1200 : 150)) {
+      final end = duration > Duration.zero ? duration : position;
+      if (completed && target >= end) return;
+      if (!buffering) _appliedPlayback = stamp;
+      final drift = (position - target).inMilliseconds.abs();
+      final needsSeek = completed || drift > (room.isPlaying ? 1200 : 150);
+      final now = _clock.elapsedMilliseconds;
+      final cooling = _correctedAt != null && now - _correctedAt! < _cooldownMs;
+      if (!buffering && !needsSeek && !cooling) _resetCorrections();
+      if (seekable &&
+          !buffering &&
+          needsSeek &&
+          (completed || (!cooling && _corrections < _maxCorrections))) {
+        _corrections++;
+        _awaitingReady = true;
+        _correctedAt = now; // Also cover seeks that stay READY throughout.
         await seek(target);
       }
       if (!active()) return;
-      final expectedRate = (playback['playbackRate'] as num?)?.toDouble() ?? 1;
       if ((currentRate - expectedRate).abs() > 0.01) await rate(expectedRate);
     }
-    if (active() && room.isPlaying != isPlaying) {
+    if (active() &&
+        (room.isPlaying != wantsPlay || (completed && room.isPlaying))) {
       await (room.isPlaying ? play() : pause());
     }
   }
@@ -89,25 +188,14 @@ class RoomProgress {
     position = buffer = null;
   }
 
-  bool sample(PlayerState state, {required bool playing}) {
-    if (!playing ||
-        state.completed ||
-        (position != null && state.position != position)) {
-      stalled = unchanged = 0;
-      if (position != null && state.position > position!) retried = false;
-    } else {
-      stalled++;
-      unchanged = buffer != null && state.buffer > buffer! ? 0 : unchanged + 1;
-    }
-    position = state.position;
-    buffer = state.buffer;
-    if (retried || (unchanged < 24 && stalled < 90)) return false;
-    retried = true;
-    stalled = unchanged = 0;
-    return true;
-  }
+  bool sample(PlayerState state, {required bool playing}) => sampleMedia3(
+    position: state.position,
+    buffer: state.buffer,
+    completed: state.completed,
+    playing: playing,
+  );
 
-  bool sampleWeb({
+  bool sampleMedia3({
     required Duration position,
     required Duration buffer,
     required bool completed,

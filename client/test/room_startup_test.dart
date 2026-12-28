@@ -12,6 +12,8 @@ import 'package:xingchen/kazumi/services/player/audio_controller.dart';
 import 'package:xingchen/kazumi/services/shaders/shader_asset_service.dart';
 import 'package:xingchen/kazumi/repositories/download_repository.dart';
 import 'package:xingchen/video_log.dart';
+import 'package:xingchen/playback.dart';
+import 'package:xingchen/kazumi/room_timeline.dart';
 
 class _Downloads extends Fake implements DownloadController {}
 
@@ -26,6 +28,93 @@ void main() {
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
   const channel = MethodChannel('xingchen/room');
   tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  test('解析失败连续刷新，未创建的播放器不发释放命令或清理告警', () async {
+    final page = VideoPageController(_History(), _Repo(), _Manager());
+    final player = PlayerController(
+      ShaderAssetService(),
+      _Downloads(),
+      AudioController(),
+    );
+    final progress = RoomProgress();
+    RoomPlaybackAttempt? previous;
+    VideoLog.instance.clear();
+    const methods = MethodChannel('xingchen/media3/methods');
+    var calls = 0;
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      calls++;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(methods, null));
+    page.roomOpen = (_, _) async {
+      final attempt = RoomPlaybackAttempt(
+        previous: previous,
+        page: page,
+        player: player,
+        progress: progress,
+        isMounted: () => true,
+        onTick: (_) {},
+      );
+      previous = attempt;
+      attempt.stopPlayer();
+      attempt.stopPlayer();
+      throw StateError('解析失败');
+    };
+    for (var i = 0; i < 3; i++) {
+      await page.changeEpisode(1, playerController: player);
+      expect(page.errorMessage, isNotNull);
+    }
+    await player.stop();
+    await player.stop();
+    expect(calls, 0);
+    expect(VideoLog.instance.entries, isEmpty);
+    player.dispose();
+    page.dispose();
+  });
+  test('roomOpen 先结束再显示 Media3，不依赖 ready 或首帧回调', () async {
+    final page = VideoPageController(_History(), _Repo(), _Manager());
+    final player = PlayerController(
+      ShaderAssetService(),
+      _Downloads(),
+      AudioController(),
+    );
+    final done = Completer<void>();
+    final configured = Completer<void>();
+    page.roomOpen = (_, _) async {
+      player.playback.configureMedia3(
+        const PlaybackInitParams(
+          videoUrl: 'https://media.invalid/movie.mkv',
+          offset: 0,
+          isLocalPlayback: false,
+          bangumiId: 1,
+          pluginName: '星辰',
+          episode: 1,
+          danmakuEpisodeNumber: 1,
+          httpHeaders: {},
+          adBlockerEnabled: false,
+          episodeTitle: '',
+          referer: '',
+          currentRoad: 0,
+          useMedia3: true,
+        ),
+        onFailure: fail,
+        onSync: () {},
+        onPlaying: (_) {},
+      );
+      configured.complete();
+      await done.future;
+    };
+    final opening = page.changeEpisode(1, playerController: player);
+    await configured.future;
+    expect(player.playback.loading, isTrue);
+    done.complete();
+    await opening;
+    expect(player.playback.loading, isFalse);
+    expect(page.loading, isFalse);
+    expect(player.playback.media3!.ready, isFalse);
+    await player.stop();
+    player.dispose();
+    page.dispose();
+  });
   test('通过星辰原生通道读取 Android 版本', () async {
     messenger.setMockMethodCallHandler(channel, (call) async {
       expect(call.method, 'getAndroidSdkVersion');
@@ -62,8 +151,8 @@ void main() {
     expect(page.errorMessage, isNull);
     expect(page.loading, false);
     expect(player.playback.loading, false);
-    page.failRoomWebView(page.playbackSessionId, 'HTTP 403');
-    expect(page.errorMessage, contains('WebView 播放失败'));
+    page.failRoomMedia3(page.playbackSessionId, 'HTTP 403');
+    expect(page.errorMessage, contains('Media3 播放失败'));
     expect(page.errorMessage, contains('刷新重试'));
     expect(
       VideoLog.issue('HTTP 403 https://fixture.invalid/video'),

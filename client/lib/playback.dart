@@ -60,6 +60,93 @@ Future<void> command(
   });
 }
 
+extension RoomPlayerSync on RoomTimeline {
+  Future<void> handlePlayerCommand(
+    PlayerController player,
+    String action,
+    double? seconds,
+    double? rate,
+    VoidCallback markIntent,
+  ) async {
+    final native = player.playback.media3;
+    if (action == 'play' &&
+        native != null &&
+        native.interrupted &&
+        !link.service.canControl(link.current())) {
+      // Accept the local audio interruption without changing the room's intent.
+      invalidate();
+      await native.clearInterruption();
+      if (identical(native, player.playback.media3)) {
+        await syncMedia3Player(player);
+      }
+      return;
+    }
+    final r = link.current(control: true);
+    if (action == 'pause') {
+      markIntent();
+      unawaited(player.pause(enableSync: false));
+    } else if (action == 'play') {
+      if (native != null &&
+          player.playback.completed &&
+          native.seekable &&
+          !native.params.isLive) {
+        // Let the room's reply drive seek + play, including on the host.
+        seconds = 0;
+      } else {
+        markIntent();
+        unawaited(player.play(enableSync: false));
+      }
+    }
+    if ((r.playback['isLive'] == true || r.currentFile?['isLive'] == true) &&
+        (action == 'seek' || rate != null)) {
+      return;
+    }
+    await command(
+      link.service,
+      r,
+      action,
+      seconds: seconds == null
+          ? null
+          : (seconds - link.delayMs / 1000).clamp(0.0, double.infinity),
+      rate: rate,
+    );
+  }
+
+  Future<void> syncMedia3Player(PlayerController player) async {
+    final state = player.playback;
+    final native = state.media3;
+    if (native == null ||
+        state.loading ||
+        !native.prepared ||
+        native.blocked ||
+        player.seeking.hasActiveInteractiveSeek) {
+      return;
+    }
+    final completed = state.completed;
+    bool current() =>
+        identical(native, state.media3) &&
+        !native.blocked &&
+        !player.seeking.hasActiveInteractiveSeek;
+    await applyMedia3(
+      position: state.currentPosition,
+      wantsPlay: native.wantsPlay,
+      buffering: state.isBuffering,
+      seekable: state.canSeek,
+      completed: completed,
+      duration: state.duration,
+      isCurrent: current,
+      currentRate: state.playerSpeed,
+      seek: (target) async {
+        await player.seek(target, enableSync: false);
+        if (completed && current()) state.completed = false;
+      },
+      rate: player.setPlaybackSpeed,
+      play: () => player.play(enableSync: false),
+      pause: () => player.pause(enableSync: false),
+    );
+  }
+}
+
 // Selection is a proposal. Its ACK can still describe the previous file.
 Future<void> playFile(Room r, Map file, {AuthService? service}) async {
   final auth = service ?? AuthService.instance;
@@ -158,7 +245,7 @@ class RoomVideo extends StatefulWidget {
 class _RoomVideoState extends State<RoomVideo> {
   static Future<ShaderAssetService>? boot;
   static Future<ShaderAssetService> setup() async {
-    MediaKit.ensureInitialized();
+    if (!Platform.isAndroid) MediaKit.ensureInitialized();
     Hive.init((await getApplicationSupportDirectory()).path + '/hive');
     await GStorage.init();
     final auth = AuthService.instance;
@@ -185,7 +272,7 @@ class _RoomVideoState extends State<RoomVideo> {
       ),
     ]);
     final shaders = ShaderAssetService();
-    await shaders.copyShadersToExternalDirectory();
+    if (!Platform.isAndroid) await shaders.copyShadersToExternalDirectory();
     return shaders;
   }
 
@@ -238,7 +325,7 @@ class _RoomVideoState extends State<RoomVideo> {
   }
 }
 
-/// One room open owns its progress timer through the WebView to MPV handoff.
+/// Only an attempt that started initialization can own playback resources.
 class RoomPlaybackAttempt {
   RoomPlaybackAttempt({
     required this.page,
@@ -254,7 +341,8 @@ class RoomPlaybackAttempt {
     // selection share their original future in VideoPageController.
     if (previous != null) {
       previous.cancel();
-      stopPlayer();
+      previous.stopPlayer();
+      progress.resetSamples();
     }
   }
 
@@ -269,6 +357,7 @@ class RoomPlaybackAttempt {
   Timer? _firstFrameTimer;
   Timer? _timer;
   bool _cancelled = false;
+  bool _ownsResources = false;
 
   bool get active =>
       !_cancelled &&
@@ -299,12 +388,13 @@ class RoomPlaybackAttempt {
   }
 
   Future<void> initialize(PlaybackInitParams params) async {
+    _ownsResources = true;
     final ready = await player
         .init(params)
         .timeout(const Duration(seconds: 35));
     if (!active) return;
     if (!ready) throw StateError('初始化失败');
-    if (player.playback.webVideoEnabled) return;
+    if (player.playback.usingMedia3) return;
     final output = player.playback.videoController;
     if (output == null) throw StateError('无画面输出');
     if (!requireFirstFrame) return;
@@ -352,25 +442,27 @@ class RoomPlaybackAttempt {
   }
 
   void stopPlayer() {
+    if (!_ownsResources) return;
+    _ownsResources = false;
     // stop invalidates the initialization synchronously. Native cleanup can
     // continue in the release queue while the retry button is already usable.
     unawaited(
       player.stop().catchError((Object _) {
         if (active) {
-          VideoLog.instance.add('播放器清理失败', level: NetworkLogLevel.warning);
+          VideoLog.instance.add('播放资源释放异常', level: NetworkLogLevel.warning);
         }
       }),
     );
   }
 
-  void failWebView(String reason) {
+  void failMedia3(String reason) {
     if (!active) return;
     cancel();
     player.playback.loading = true;
     stopPlayer();
-    page.failRoomWebView(sessionId, reason);
+    page.failRoomMedia3(sessionId, reason);
     VideoLog.instance.add(
-      'WebView 播放失败 · $reason · 等待手动刷新',
+      'Media3 播放失败 · $reason · 等待手动刷新',
       level: NetworkLogLevel.error,
     );
   }
@@ -420,6 +512,7 @@ class _SessionState extends State<_Session> {
         )
         .toList();
     link = RoomInterface(widget.host.service ?? AuthService.instance, r, items);
+    if (Platform.isAndroid) timeline.observePlayback(r.playback);
     _lastDanmakuSequence = link.service.danmaku.value.fold<int>(0, (
       max,
       event,
@@ -454,6 +547,7 @@ class _SessionState extends State<_Session> {
         );
         return;
       }
+      final initialOpen = currentAttempt == null;
       final attempt = RoomPlaybackAttempt(
         previous: currentAttempt,
         page: page,
@@ -463,8 +557,18 @@ class _SessionState extends State<_Session> {
         onTick: (timer) {
           final media = player.playback.mediaPlayer;
           if (link.service.recovering.value) return;
-          final stalled = player.playback.webVideoEnabled
-              ? progress.sampleWeb(
+          final native = player.playback.media3;
+          if (native != null &&
+              (!native.prepared ||
+                  native.blocked ||
+                  !native.firstFrame ||
+                  player.seeking.hasActiveInteractiveSeek ||
+                  !native.wantsPlay)) {
+            progress.resetSamples();
+            return;
+          }
+          final stalled = native != null
+              ? progress.sampleMedia3(
                   position: player.playback.currentPosition,
                   buffer: player.playback.buffer,
                   completed: player.playback.completed,
@@ -482,7 +586,10 @@ class _SessionState extends State<_Session> {
         },
       );
       currentAttempt = attempt;
-      player.onWebViewFailure = null;
+      player.onMedia3Failure = null;
+      player.onMedia3Sync = null;
+      _intentTimer?.cancel();
+      _playbackIntentAt = null;
       timeline.invalidate();
       final log = VideoLog.instance;
       final elapsed = attempt._elapsed;
@@ -495,57 +602,41 @@ class _SessionState extends State<_Session> {
             .resolve(bangumiId: 0)
             .timeout(const Duration(seconds: 25));
         if (!active()) return;
-        final webViewPlayback = params.useWebView && Platform.isAndroid;
-        stage = webViewPlayback ? 'WebView 初始化' : 'MPV 初始化';
-        if (params.playbackRouteReason != null) {
-          log.add(params.playbackRouteReason!);
-        }
-        log.add(
-          '解析成功 · ${elapsed.elapsedMilliseconds} ms · '
-          '${webViewPlayback ? '初始化 WebView' : '初始化 MPV'}',
-        );
-        if (webViewPlayback) {
-          player.onWebViewFailure = (reason) async {
+        final native = params.useMedia3 && Platform.isAndroid;
+        stage = native ? 'Media3 初始化' : 'MPV 初始化';
+        log.add('解析成功 · ${elapsed.elapsedMilliseconds} ms · $stage');
+        if (native) {
+          player.onMedia3Failure = (reason) {
             if (!active()) return;
             timeline.invalidate();
-            attempt.failWebView(reason);
+            attempt.failMedia3(reason);
+          };
+          player.onMedia3Sync = () {
+            if (!active()) return;
+            timeline.media3Ready();
+            reconnect();
           };
         }
-        await attempt.initialize(params);
+        final requestPlay =
+            (initialOpen || !native) &&
+            !params.autoPlay &&
+            link.service.canControl(link.current());
+        await attempt.initialize(
+          requestPlay ? params.copyWith(autoPlay: true) : params,
+        );
         if (!active()) return;
-        unawaited(_loadRoomDanmaku(widget.host.room, index));
-        if (player.playback.webVideoEnabled) {
-          // The room page only mounts PlayerItem after roomOpen returns. Do
-          // not await the browser frame here or the WebView would deadlock
-          // behind VideoPageController.loading and time out before mounting.
-          log.add('WebView 初始化完成 · 浏览器加载中');
-          unawaited(
-            player.playback
-                .waitForWebVideoReady()
-                .then((_) {
-                  if (active() && player.playback.webVideoEnabled) {
-                    log.add(
-                      'WebView 首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
-                      level: NetworkLogLevel.success,
-                    );
-                    unawaited(sync().catchError((Object _) {}));
-                  }
-                })
-                .catchError((Object error) {
-                  if (active() && player.playback.webVideoEnabled) {
-                    if (error is TimeoutException) {
-                      player.playback.reportWebVideoFailure(
-                        generation: player.playback.webVideoGeneration,
-                        reason: '首帧等待超时',
-                      );
-                    }
-                    log.add(
-                      'WebView 首帧等待失败 · ${error is TimeoutException ? '超时' : VideoLog.issue(error)}',
-                      level: NetworkLogLevel.error,
-                    );
-                  }
-                }),
-          );
+        unawaited(_loadRoomDanmaku(widget.host.room, index, attempt));
+        if (requestPlay && !link.current().isPlaying) {
+          _markPlaybackIntent();
+          await command(link.service, link.current(control: true), 'play');
+          if (!active()) return;
+        }
+        if (native) {
+          // VideoPage mounts the platform view only after roomOpen returns.
+          // prepare/open starts from onPlatformViewCreated, never await it here.
+          log.add('Media3 初始化完成 · 等待画面挂载');
+          attempt.startMonitoring();
+          return;
         }
       } catch (error) {
         if (!active()) return;
@@ -553,26 +644,17 @@ class _SessionState extends State<_Session> {
           '${stage}失败 · ${error is TimeoutException ? "超时" : VideoLog.issue(error)}',
           level: NetworkLogLevel.error,
         );
+        attempt.cancel();
         attempt.stopPlayer();
         rethrow;
       }
       await buffering?.cancel();
       if (!active()) return;
-      if (!player.playback.webVideoEnabled) {
-        buffering = player.playback.mediaPlayer?.stream.buffering
-            .distinct()
-            .listen((value) {
-              if (!value && attempt.active) reconnect();
-            });
-      }
-      // Opening a room is an explicit play action. Do not wait for the first
-      // room-state tick, which may still describe the previous paused state.
-      if (!widget.host.room.isPlaying &&
-          link.service.canControl(link.current())) {
-        _markPlaybackIntent();
-        await command(link.service, link.current(control: true), 'play');
-        if (!active()) return;
-      }
+      buffering = player.playback.mediaPlayer?.stream.buffering
+          .distinct()
+          .listen((value) {
+            if (!value && attempt.active) reconnect();
+          });
       await sync();
       attempt.startMonitoring();
     };
@@ -584,27 +666,18 @@ class _SessionState extends State<_Session> {
     player.roomCommand = (action, seconds, rate) async {
       if (!mounted) return;
       try {
-        if (action == 'pause') {
-          _markPlaybackIntent();
-          unawaited(player.pause(enableSync: false));
-        } else if (action == 'play') {
-          _markPlaybackIntent();
-          unawaited(player.play(enableSync: false));
-        }
-        final r = link.current(control: true);
-        if (r.playback['isLive'] == true && (action == 'seek' || rate != null))
-          return;
-        await command(
-          link.service,
-          r,
+        await timeline.handlePlayerCommand(
+          player,
           action,
-          seconds: seconds == null
-              ? null
-              : (seconds - link.delayMs / 1000).clamp(0.0, double.infinity),
-          rate: rate,
+          seconds,
+          rate,
+          _markPlaybackIntent,
         );
       } catch (_) {
-        if (mounted) await sync();
+        if (mounted) {
+          _playbackIntentAt = null;
+          reconnect();
+        }
       }
     };
 
@@ -613,12 +686,16 @@ class _SessionState extends State<_Session> {
     player.roomSend = link.send;
   }
 
-  Future<void> _loadRoomDanmaku(Room room, int episode) async {
+  Future<void> _loadRoomDanmaku(
+    Room room,
+    int episode,
+    RoomPlaybackAttempt attempt,
+  ) async {
     final title = room.title.trim();
     if (title.isEmpty) return;
     try {
       final found = await DanmakuApi.searchAnimes(title);
-      if (found.animes.isEmpty || !mounted) return;
+      if (found.animes.isEmpty || !attempt.active) return;
       final normalized = title.toLowerCase().replaceAll(RegExp(r'\s+'), '');
       final anime = found.animes.firstWhere(
         (item) =>
@@ -629,12 +706,12 @@ class _SessionState extends State<_Session> {
       final episodes = await DanmakuApi.getDanDanEpisodesByDanDanBangumiID(
         anime.animeId,
       );
-      if (!mounted || episodes.episodes.isEmpty) return;
+      if (!attempt.active || episodes.episodes.isEmpty) return;
       final target = (episode - 1).clamp(0, episodes.episodes.length - 1);
       final entries = await DanmakuApi.getDanDanmakuByEpisodeID(
         episodes.episodes[target].episodeId,
       );
-      if (!mounted || entries.isEmpty) return;
+      if (!attempt.active || entries.isEmpty) return;
       player.danmaku.applyDanmakuLoad(
         DanmakuLoadResult.success(danmakus: entries, bangumiID: anime.animeId),
         enableDanmaku: GStorage.getSetting(
@@ -691,7 +768,10 @@ class _SessionState extends State<_Session> {
   }
 
   void _markPlaybackIntent() {
+    timeline.invalidate();
     _playbackIntentAt = DateTime.now();
+    _intentTimer?.cancel();
+    _intentTimer = Timer(const Duration(milliseconds: 1401), reconnect);
   }
 
   bool _protectsLocalPlaybackIntent() {
@@ -701,7 +781,7 @@ class _SessionState extends State<_Session> {
   }
 
   RoomPlaybackAttempt? currentAttempt;
-  Timer? _surfaceRetryTimer;
+  Timer? _intentTimer;
   final progress = RoomProgress();
   DateTime? _playbackIntentAt;
   late final timeline = RoomTimeline(link);
@@ -709,21 +789,10 @@ class _SessionState extends State<_Session> {
   Future<void> sync() async {
     final media = player.playback.mediaPlayer;
     if (!mounted || player.playback.loading) return;
-    if (player.playback.webVideoEnabled) {
-      // Do not copy the room clock into Dart before Chromium has metadata.
-      // The WebView command would be dropped while the platform view is still
-      // mounting, leaving a fake position and playing state in the controls.
-      if (!player.playback.webVideoReady) return;
-      if (_protectsLocalPlaybackIntent()) return;
-      await timeline.applyWeb(
-        position: player.playback.currentPosition,
-        isPlaying: player.playback.playerPlaying,
-        currentRate: player.playback.playerSpeed,
-        seek: (target) => player.seek(target, enableSync: false),
-        rate: player.setPlaybackSpeed,
-        play: () => player.play(enableSync: false),
-        pause: () => player.pause(enableSync: false),
-      );
+    if (player.playback.usingMedia3) {
+      if (!_protectsLocalPlaybackIntent()) {
+        await timeline.syncMedia3Player(player);
+      }
       return;
     }
     if (media == null) return;
@@ -731,18 +800,6 @@ class _SessionState extends State<_Session> {
     if (output != null) {
       try {
         await output.platform.future.timeout(const Duration(seconds: 3));
-        if (Platform.isAndroid) {
-          await WidgetsBinding.instance.endOfFrame;
-          await WidgetsBinding.instance.endOfFrame;
-          final state = media.state;
-          if ((state.width ?? 0) <= 0 || (state.height ?? 0) <= 0) {
-            _surfaceRetryTimer?.cancel();
-            _surfaceRetryTimer = Timer(const Duration(milliseconds: 180), () {
-              if (mounted) unawaited(sync().catchError((Object _) {}));
-            });
-            return;
-          }
-        }
       } catch (_) {
         return;
       }
@@ -754,8 +811,11 @@ class _SessionState extends State<_Session> {
   @override
   void didUpdateWidget(_Session old) {
     super.didUpdateWidget(old);
-    if (widget.host.room != old.host.room)
-      unawaited(sync().catchError((Object e) {}));
+    if (widget.host.room != old.host.room) {
+      if (Platform.isAndroid)
+        timeline.observePlayback(widget.host.room.playback);
+      reconnect();
+    }
   }
 
   @override
@@ -764,7 +824,7 @@ class _SessionState extends State<_Session> {
     link.service.danmaku.removeListener(receive);
     link.service.recovering.removeListener(reconnect);
     timeline.invalidate();
-    _surfaceRetryTimer?.cancel();
+    _intentTimer?.cancel();
     unawaited(buffering?.cancel());
     currentAttempt?.cancel();
     page.dispose();

@@ -20,7 +20,11 @@ class PlaybackInitParams {
   final int currentRoad;
   final String? coverUrl;
   final String? bangumiName;
-  final bool useWebView;
+  final bool useMedia3;
+  final int? startPositionMs;
+  final bool autoPlay;
+  final bool isLive;
+  final double? roomSpeed;
   final String? playbackRouteReason;
 
   const PlaybackInitParams({
@@ -41,12 +45,17 @@ class PlaybackInitParams {
     this.sortNumber,
     this.coverUrl,
     this.bangumiName,
-    this.useWebView = false,
+    this.useMedia3 = false,
+    this.startPositionMs,
+    this.autoPlay = true,
+    this.isLive = false,
+    this.roomSpeed,
     this.playbackRouteReason,
   });
 
   PlaybackInitParams copyWith({
-    bool? useWebView,
+    bool? useMedia3,
+    bool? autoPlay,
     String? playbackRouteReason,
   }) => PlaybackInitParams(
     videoUrl: videoUrl,
@@ -66,7 +75,11 @@ class PlaybackInitParams {
     currentRoad: currentRoad,
     coverUrl: coverUrl,
     bangumiName: bangumiName,
-    useWebView: useWebView ?? this.useWebView,
+    useMedia3: useMedia3 ?? this.useMedia3,
+    startPositionMs: startPositionMs,
+    isLive: isLive,
+    roomSpeed: roomSpeed,
+    autoPlay: autoPlay ?? this.autoPlay,
     playbackRouteReason: playbackRouteReason ?? this.playbackRouteReason,
   );
 }

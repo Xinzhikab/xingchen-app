@@ -1,12 +1,10 @@
 import 'package:xingchen/video_log.dart';
-import 'package:xingchen/auth_service.dart' show NetworkLogLevel;
 // ignore_for_file: library_private_types_in_public_api
 
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_debug_controller.dart';
@@ -26,7 +24,9 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:mobx/mobx.dart';
 import 'package:xingchen/kazumi/utils/device.dart';
 import 'package:xingchen/kazumi/utils/media.dart';
-import 'package:xingchen/kazumi/pages/player/chromium_video_player.dart';
+
+import '../media3_bridge.dart';
+import 'player_models.dart';
 
 part 'player_playback_controller.g.dart';
 
@@ -59,8 +59,6 @@ final class _OwnedPlayer {
   }
 }
 
-typedef WebVideoFailureCallback = FutureOr<void> Function(String reason);
-
 abstract class _PlayerPlaybackController with Store {
   _PlayerPlaybackController({
     required this.shaderAssetService,
@@ -81,236 +79,102 @@ abstract class _PlayerPlaybackController with Store {
   _OwnedPlayer? _ownedPlayer;
   Player? get mediaPlayer => _ownedPlayer?.player;
   VideoController? videoController;
-  GlobalKey<ChromiumVideoPlayerState>? webVideoKey;
-  String? webVideoUrl;
-  String? webVideoPageUrl;
-  int webVideoOffset = 0;
-  int webVideoGeneration = 0;
-  Completer<void>? _webVideoReady;
-  bool webVideoReady = false;
-  WebVideoFailureCallback? onWebVideoFailure;
-  bool _webVideoFailureReported = false;
-
-  bool get webVideoEnabled => webVideoUrl != null;
-
-  Future<void> configureWebView({
-    required String url,
-    required int offset,
-    String? pageUrl,
-    WebVideoFailureCallback? onFailure,
-  }) async {
-    _cancelWebVideoDom();
-    autoPlay = GStorage.getSetting(SettingsKeys.autoPlay);
-    startOffset = offset;
-    webVideoGeneration++;
-    webVideoUrl = url;
-    webVideoPageUrl = pageUrl;
-    webVideoOffset = offset;
-    webVideoKey = GlobalKey<ChromiumVideoPlayerState>();
-    _webVideoReady = Completer<void>();
-    webVideoReady = false;
-    _webVideoFailureReported = false;
-    onWebVideoFailure = onFailure;
-    loading = true;
-    isBuffering = true;
+  final _ownerId = Media3Bridge.newOwner();
+  int _generation = 0;
+  Media3Bridge? media3;
+  Object? get playbackIdentity => media3 ?? mediaPlayer;
+  bool get usingMedia3 => media3 != null;
+  bool get canSeek {
+    final session = media3;
+    if (session == null) return mediaPlayer != null;
+    return session.prepared &&
+        session.active &&
+        session.seekable &&
+        !session.params.isLive &&
+        !session.suspended;
   }
 
-  Future<void> waitForWebVideoReady() async {
-    final ready = _webVideoReady;
-    if (ready == null) return;
-    await ready.future.timeout(const Duration(seconds: 20));
-  }
+  bool previewingSeek = false;
 
-  void onWebVideoReady(int generation) {
-    if (generation != webVideoGeneration || !webVideoEnabled) return;
-    webVideoReady = true;
-    loading = false;
-    isBuffering = false;
-    final ready = _webVideoReady;
-    if (ready != null && !ready.isCompleted) ready.complete();
-  }
-
-  void onWebVideoState(Map<String, dynamic> state, {required int generation}) {
-    if (generation != webVideoGeneration) return;
-    if (!webVideoEnabled) return;
-    final type = state['type']?.toString() ?? '';
-    final current = (state['currentTime'] as num?)?.toDouble() ?? 0;
-    final total = (state['duration'] as num?)?.toDouble() ?? 0;
-    final buffered = (state['buffered'] as num?)?.toDouble() ?? 0;
-    final width = (state['videoWidth'] as num?)?.toInt() ?? 0;
-    final height = (state['videoHeight'] as num?)?.toInt() ?? 0;
-    if (width > 0) debug.playerWidth = width;
-    if (height > 0) debug.playerHeight = height;
-    currentPosition = Duration(milliseconds: (current * 1000).round());
-    duration = Duration(milliseconds: (total * 1000).round());
-    buffer = Duration(milliseconds: (buffered * 1000).round());
-    if (type == 'ended') {
-      playing = false;
-      completed = true;
-      isBuffering = false;
-    } else if (type == 'waiting' || type == 'stalled') {
-      isBuffering = true;
-    } else if (type == 'playing' || type == 'canplay' || type == 'timeupdate') {
-      playing = state['paused'] != true;
-      isBuffering = false;
-      completed = false;
-    } else if (type == 'pause') {
-      playing = false;
-      isBuffering = false;
-    } else if (type == 'error') {
-      playing = false;
-      isBuffering = false;
-      final code = (state['errorCode'] as num?)?.toInt() ?? 0;
-      final message = state['errorMessage']?.toString().trim();
-      final netCode = state['nativeErrorCode']?.toString().trim();
-      final nativeType = state['nativeErrorType']?.toString().trim();
-      final detail = _webErrorDetail(
-        jsCode: code,
-        netCode: netCode,
-        nativeType: nativeType,
-        networkState: state['networkState'],
-        readyState: state['readyState'],
-        canPlayType: state['canPlayType'],
-      );
-      final messageSuffix = message?.isNotEmpty == true && message != detail
-          ? ' · $message'
-          : '';
-      VideoLog.instance.add(
-        'WebView 媒体错误 · $detail$messageSuffix',
-        level: NetworkLogLevel.error,
-      );
-      reportWebVideoFailure(generation: generation, reason: detail);
-      final ready = _webVideoReady;
-      if (ready != null && !ready.isCompleted) {
-        ready.completeError(StateError('WebView media error $detail'));
-      }
-    } else if (type == 'networkRetry') {
-      final retryCount = (state['retryCount'] as num?)?.toInt() ?? 0;
-      final retryDelay = (state['retryDelayMs'] as num?)?.toInt() ?? 0;
-      VideoLog.instance.add(
-        'WebView 网络抖动，${retryDelay}ms 后重试（第 $retryCount 次）',
-        level: NetworkLogLevel.warning,
-      );
-    } else if (type == 'networkError') {
-      final code = state['nativeErrorCode']?.toString().trim();
-      final detail = _webErrorDetail(
-        jsCode: (state['errorCode'] as num?)?.toInt() ?? 2,
-        netCode: code,
-        nativeType: state['nativeErrorType'],
-        networkState: state['networkState'],
-        readyState: state['readyState'],
-        canPlayType: state['canPlayType'],
-      );
-      VideoLog.instance.add(
-        'WebView 网络错误 · $detail',
-        level: NetworkLogLevel.warning,
-      );
-    } else if (type == 'renderProcessGone') {
-      playing = false;
-      isBuffering = false;
-      final crashed = state['didCrash'] == true;
-      final detail = crashed ? '渲染进程崩溃' : '渲染进程被系统回收';
-      VideoLog.instance.add('WebView $detail', level: NetworkLogLevel.error);
-      reportWebVideoFailure(generation: generation, reason: detail);
-      final ready = _webVideoReady;
-      if (ready != null && !ready.isCompleted)
-        ready.completeError(StateError(detail));
-    } else if (type == 'httpError') {
-      playing = false;
-      isBuffering = false;
-      final status = (state['statusCode'] as num?)?.toInt() ?? 0;
-      VideoLog.instance.add(
-        'WebView 片源请求失败 · HTTP $status',
-        level: NetworkLogLevel.error,
-      );
-      reportWebVideoFailure(generation: generation, reason: 'HTTP $status');
-      final ready = _webVideoReady;
-      if (ready != null && !ready.isCompleted) {
-        ready.completeError(StateError('WebView HTTP $status'));
-      }
-    } else if (type == 'subresourceError' || type == 'subresourceHttpError') {
-      final status = (state['statusCode'] as num?)?.toInt();
-      final code = state['nativeErrorCode']?.toString().trim();
-      final detail = status != null && status > 0
-          ? 'HTTP $status'
-          : (code?.isNotEmpty == true ? code : '资源错误');
-      VideoLog.instance.add(
-        'WebView 子资源错误 · $detail',
-        level: NetworkLogLevel.warning,
-      );
-    } else if (type == 'playError') {
-      final message = state['playError']?.toString().trim();
-      VideoLog.instance.add(
-        'WebView 自动播放失败${message?.isNotEmpty == true ? ' · $message' : ''}',
-        level: NetworkLogLevel.warning,
-      );
-    } else if (type == 'consoleError') {
-      final message = state['errorMessage']?.toString().trim();
-      if (message?.isNotEmpty == true) {
-        VideoLog.instance.add(
-          'WebView 控制台错误 · $message',
-          level: NetworkLogLevel.warning,
-        );
-      }
-    } else if (state['paused'] is bool) {
-      playing = state['paused'] != true;
-    }
-    _positions.add(currentPosition);
-  }
-
-  static String _webErrorDetail({
-    required int jsCode,
-    String? netCode,
-    String? nativeType,
-    Object? networkState,
-    Object? readyState,
-    Object? canPlayType,
+  void configureMedia3(
+    PlaybackInitParams params, {
+    required void Function(String) onFailure,
+    required void Function() onSync,
+    required void Function(bool) onPlaying,
   }) {
-    if (netCode != null && netCode.isNotEmpty) {
-      final suffix = [
-        if (networkState is num) 'networkState=${networkState.toInt()}',
-        if (readyState is num) 'readyState=${readyState.toInt()}',
-        if (canPlayType is String) 'canPlayType=$canPlayType',
-      ];
-      return '$netCode${suffix.isEmpty ? '' : ' (${suffix.join(', ')})'}';
-    }
-    if (jsCode > 0) {
-      final category = switch (jsCode) {
-        2 => '媒体网络错误',
-        3 => '浏览器解码失败',
-        4 => '浏览器不支持当前视频容器或编码',
-        _ => '浏览器媒体错误',
-      };
-      final suffix = [
-        'MediaError.code=$jsCode',
-        if (networkState is num) 'networkState=${networkState.toInt()}',
-        if (readyState is num) 'readyState=${readyState.toInt()}',
-        if (canPlayType is String) 'canPlayType=$canPlayType',
-      ];
-      return '$category（${suffix.join(', ')}）';
-    }
-    if (nativeType != null && nativeType.isNotEmpty) return nativeType;
-    return '媒体错误';
+    unawaited(detachMedia3());
+    debug.playerWidth = debug.playerHeight = 0;
+    startOffset = params.offset;
+    autoPlay = params.autoPlay;
+    playerSpeed = params.roomSpeed ?? playerSpeed;
+    final elapsed = Stopwatch()..start();
+    late final Media3Bridge session;
+    session = Media3Bridge(
+      ownerId: _ownerId,
+      generation: ++_generation,
+      params: params,
+      speed: playerSpeed,
+      onFailure: (reason) {
+        if (!identical(session, media3)) return;
+        playing = isBuffering = false;
+        onFailure(reason);
+      },
+      onEvent: (event) {
+        if (!identical(session, media3)) return;
+        final type = event['type'];
+        if (type == 'decoder') {
+          final kind = event['kind'] == 'video' ? '视频' : '音频';
+          VideoLog.instance.add(
+            'Media3 $kind解码器 · ${VideoLog.decoderName(event['decoder'])}',
+          );
+          return;
+        }
+        final previousPlaying = playing;
+        final oldSize = (debug.playerWidth, debug.playerHeight);
+        final width = event['width'], height = event['height'];
+        if (width is int &&
+            height is int &&
+            width > 0 &&
+            height > 0 &&
+            oldSize != (width, height)) {
+          debug.playerWidth = width;
+          debug.playerHeight = height;
+          VideoLog.instance.add('Media3 视频尺寸 · $width×$height');
+        }
+        if (event['playing'] is bool) playing = event['playing'] == true;
+        if (event['buffering'] is bool) {
+          isBuffering = event['buffering'] == true;
+        }
+        if (event['completed'] is bool) completed = event['completed'] == true;
+        if (type == 'snapshot' && event['speed'] is num) {
+          playerSpeed = (event['speed'] as num).toDouble();
+        }
+        if (event['durationMs'] case final int ms) {
+          duration = Duration(milliseconds: ms);
+        }
+        if (event['bufferedMs'] case final int ms) {
+          buffer = Duration(milliseconds: ms);
+        }
+        if (!previewingSeek && event['positionMs'] is int) {
+          currentPosition = Duration(milliseconds: event['positionMs'] as int);
+          _positions.add(currentPosition);
+        }
+        if (previousPlaying != playing) onPlaying(playing);
+        if (type == 'firstFrame') {
+          VideoLog.instance.add(
+            'Media3 首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
+          );
+        }
+        if (session.ready && (type == 'ready' || type == 'snapshot')) onSync();
+      },
+    );
+    media3 = session;
   }
 
-  void reportWebVideoFailure({
-    required int generation,
-    required String reason,
-  }) {
-    if (generation != webVideoGeneration ||
-        !webVideoEnabled ||
-        _webVideoFailureReported) {
-      return;
-    }
-    _webVideoFailureReported = true;
-    final callback = onWebVideoFailure;
-    if (callback != null) {
-      unawaited(Future<void>.microtask(() => callback(reason)));
-    }
-  }
-
-  bool isCurrentPlayback(Player? player) {
-    return webVideoEnabled ? player == null : isCurrentPlayer(player!);
+  Future<void> detachMedia3() {
+    final session = media3;
+    media3 = null;
+    return session?.dispose() ?? Future<void>.value();
   }
 
   final StreamController<Duration> _positions =
@@ -404,9 +268,12 @@ abstract class _PlayerPlaybackController with Store {
   Future<void> restartFromBeginning() async {
     final player = mediaPlayer;
     if (player == null) {
-      if (webVideoEnabled) {
-        await webVideoKey?.currentState?.seek(Duration.zero);
-        await webVideoKey?.currentState?.play();
+      if (usingMedia3) {
+        final session = media3!;
+        await session.seek(Duration.zero);
+        if (!identical(session, media3)) return;
+        await session.play();
+        if (!identical(session, media3)) return;
         startOffset = 0;
       }
       return;
@@ -427,7 +294,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   bool get playerPlaying {
-    if (webVideoEnabled) return playing;
+    if (usingMedia3) return playing;
     try {
       return mediaPlayer?.state.playing ?? false;
     } catch (_) {
@@ -436,7 +303,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   bool get playerBuffering {
-    if (webVideoEnabled) return isBuffering;
+    if (usingMedia3) return isBuffering;
     try {
       return mediaPlayer?.state.buffering ?? false;
     } catch (_) {
@@ -445,7 +312,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   bool get playerCompleted {
-    if (webVideoEnabled) return completed;
+    if (usingMedia3) return completed;
     try {
       return mediaPlayer?.state.completed ?? false;
     } catch (_) {
@@ -454,7 +321,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   double get playerVolume {
-    if (webVideoEnabled) return volume;
+    if (usingMedia3) return volume;
     try {
       return mediaPlayer?.state.volume ?? volume;
     } catch (_) {
@@ -463,7 +330,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Duration get playerPosition {
-    if (webVideoEnabled) return currentPosition;
+    if (usingMedia3) return currentPosition;
     try {
       return mediaPlayer?.state.position ?? currentPosition;
     } catch (_) {
@@ -472,7 +339,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Duration get playerBuffer {
-    if (webVideoEnabled) return buffer;
+    if (usingMedia3) return buffer;
     try {
       return mediaPlayer?.state.buffer ?? buffer;
     } catch (_) {
@@ -481,7 +348,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Duration get playerDuration {
-    if (webVideoEnabled) return duration;
+    if (usingMedia3) return duration;
     try {
       return mediaPlayer?.state.duration ?? duration;
     } catch (_) {
@@ -869,8 +736,8 @@ abstract class _PlayerPlaybackController with Store {
 
   Future<void> setPlaybackSpeed(double playerSpeed) async {
     this.playerSpeed = playerSpeed;
-    if (webVideoEnabled) {
-      await webVideoKey?.currentState?.setRate(playerSpeed);
+    if (usingMedia3) {
+      await media3?.setSpeed(playerSpeed);
       return;
     }
     try {
@@ -885,9 +752,7 @@ abstract class _PlayerPlaybackController with Store {
 
   Future<void> setVolume(double value) async {
     updateVolume(value);
-    if (webVideoEnabled) {
-      await webVideoKey?.currentState?.setVolume(value);
-    }
+    // Mobile gestures control system volume. Keep native gain at unity.
     await syncVolumeToDevice(preciseVolume >= 0 ? preciseVolume : volume);
   }
 
@@ -926,7 +791,7 @@ abstract class _PlayerPlaybackController with Store {
 
   @action
   void syncPlaybackState() {
-    if (webVideoEnabled) return;
+    if (usingMedia3) return;
     final player = mediaPlayer;
     if (player == null) return;
 
@@ -960,34 +825,14 @@ abstract class _PlayerPlaybackController with Store {
     required Future<void> Function() pause,
     required Future<void> Function() play,
   }) async {
-    if (playerPlaying) {
+    final native = media3;
+    if (native == null
+        ? playerPlaying
+        : native.wantsPlay && !native.interrupted && !completed) {
       await pause();
     } else {
       await play();
     }
-  }
-
-  void invalidateWebVideo() {
-    if (!webVideoEnabled &&
-        _webVideoReady == null &&
-        onWebVideoFailure == null) {
-      return;
-    }
-    _cancelWebVideoDom();
-    final ready = _webVideoReady;
-    if (ready != null && !ready.isCompleted) ready.complete();
-    webVideoUrl = null;
-    webVideoPageUrl = null;
-    webVideoKey = null;
-    _webVideoReady = null;
-    webVideoReady = false;
-    onWebVideoFailure = null;
-    _webVideoFailureReported = false;
-    webVideoGeneration++;
-  }
-
-  void _cancelWebVideoDom() {
-    unawaited(webVideoKey?.currentState?.cancelMediaSession());
   }
 
   Future<void> stop() async {
@@ -995,13 +840,14 @@ abstract class _PlayerPlaybackController with Store {
     final ownedPlayer = _ownedPlayer;
     _ownedPlayer = null;
     videoController = null;
-    invalidateWebVideo();
+    final release = detachMedia3();
     playing = false;
     loading = true;
     // media_kit stops playback as part of disposal before releasing native
     // resources. Debug subscriptions can be cancelled concurrently.
     await Future.wait([
-      ownedPlayer?.dispose() ?? Future<void>.value(),
+      release,
+      if (ownedPlayer != null) ownedPlayer.dispose(),
       _cancelDebugInfo(),
     ]);
   }

@@ -25,6 +25,28 @@ class VideoLog extends ChangeNotifier {
     }
   }
 
+  static String media3Issue(Map<Object?, Object?> event) {
+    final http = event['http'];
+    if (http is int && http >= 400 && http <= 599) return 'HTTP $http';
+    final category = switch (event['category']) {
+      'AUDIO' => '音频轨道不支持',
+      'VIDEO' => '设备不支持该视频硬解',
+      'RANGE' => '片源不支持此范围请求',
+      'NOT_MEDIA' => '片源返回非媒体内容',
+      'HTTPS' => '片源地址不安全',
+      _ => '播放异常',
+    };
+    final code = event['code'];
+    return code is int ? '$category · Media3 $code' : category;
+  }
+
+  static String decoderName(Object? value) {
+    if (value is String && RegExp(r'^[a-zA-Z0-9._+-]{1,96}$').hasMatch(value)) {
+      return value;
+    }
+    return 'unknown';
+  }
+
   static String issue(Object? error) {
     if (error is SourceFailure) {
       return switch (error.code) {

@@ -7,15 +7,11 @@ import 'modules/roads/road_module.dart';
 
 /// A selection-scoped link. Never reuse a resolved URL across room changes.
 class RoomInterface {
-  /// Android direct links use Chromium regardless of the filename extension.
-  /// Same-origin protected media keeps the MPV path because its Bearer header
-  /// cannot be attached to an HTMLMediaElement request by WebView.
-  static bool shouldUseWebViewForUri(
-    Uri uri, {
-    required bool isAndroid,
-    required bool isLocal,
-    Map? file,
-  }) => isAndroid && !isLocal;
+  static bool shouldUseMedia3(Uri uri, {required bool isAndroid}) =>
+      isAndroid &&
+      uri.scheme == 'https' &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty;
 
   RoomInterface(this.service, this.snapshot, Iterable<Map> files)
     : files = List.unmodifiable(files),
@@ -109,35 +105,40 @@ class RoomInterface {
         uri.userInfo.isNotEmpty ||
         (local && uri.origin != origin.origin))
       throw const FormatException();
+    final token = local ? service.sessionToken : null;
+    if (local && (token == null || token.isEmpty)) {
+      throw StateError('登录状态已失效');
+    }
     final episode = files.indexWhere(r.isCurrent) + 1;
     if (episode == 0) throw StateError('当前影片不在播放列表');
     delayMs = (response['delayMs'] as num?)?.round() ?? 0;
     final seconds =
         ((r.playback['currentTime'] as num?) ?? 0) +
         ((response['delayMs'] as num?) ?? 0) / 1000;
-    final useWebView = shouldUseWebViewForUri(
-      uri,
-      isAndroid: Platform.isAndroid,
-      isLocal: local,
-      file: r.currentFile,
-    );
+    final isLive =
+        r.playback['isLive'] == true || r.currentFile?['isLive'] == true;
+    final startMs = isLive || seconds < 0 ? 0 : (seconds * 1000).round();
     return PlaybackInitParams(
       videoUrl: uri.toString(),
-      offset: r.playback['isLive'] == true || seconds < 0 ? 0 : seconds.floor(),
+      offset: startMs ~/ 1000,
+      startPositionMs: startMs,
+      autoPlay: r.isPlaying,
+      isLive: isLive,
+      roomSpeed: isLive
+          ? 1
+          : (r.playback['playbackRate'] as num?)?.toDouble() ?? 1,
       isLocalPlayback: false,
       bangumiId: bangumiId,
       pluginName: '星辰',
       episode: episode,
       danmakuEpisodeNumber: episode,
-      httpHeaders: {
-        if (local) 'Authorization': 'Bearer ${service.sessionToken}',
-      },
+      httpHeaders: {if (token != null) 'Authorization': 'Bearer $token'},
       adBlockerEnabled: false,
       episodeTitle: r.title,
       referer: '',
       currentRoad: 0,
-      pageUrl: origin.toString(),
-      useWebView: useWebView,
+      pageUrl: origin.origin,
+      useMedia3: shouldUseMedia3(uri, isAndroid: Platform.isAndroid),
     );
   }
 
