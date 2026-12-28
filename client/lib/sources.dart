@@ -1205,7 +1205,9 @@ class _SourceTabState extends State<SourceTab> {
                 right: i == categories.length - 1 ? 0 : 5,
               ),
               child: Material(
-                color: i == category ? blue : Colors.white,
+                color: i == category
+                    ? blue
+                    : Theme.of(context).colorScheme.surfaceContainer,
                 borderRadius: BorderRadius.circular(14),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(14),
@@ -1218,7 +1220,9 @@ class _SourceTabState extends State<SourceTab> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: i == category ? Colors.white : muted,
+                          color: i == category
+                              ? Colors.white
+                              : Theme.of(context).colorScheme.onSurfaceVariant,
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
                         ),
@@ -1859,8 +1863,12 @@ class _SourceTabState extends State<SourceTab> {
                           IconButton.filled(
                             tooltip: '我的收藏',
                             style: IconButton.styleFrom(
-                              backgroundColor: Colors.white,
-                              foregroundColor: blue,
+                              backgroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .secondaryContainer,
+                              foregroundColor: Theme.of(context)
+                                  .colorScheme
+                                  .onSecondaryContainer,
                             ),
                             onPressed: () {
                               favoritesOnly = !favoritesOnly;

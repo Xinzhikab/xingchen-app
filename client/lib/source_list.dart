@@ -1,9 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 const _blue = Color(0xff3163ce);
-const _muted = Color(0xff526783);
 Widget box(List<Widget> rows) => Material(
-  color: Colors.white,
   borderRadius: BorderRadius.circular(21),
   clipBehavior: Clip.antiAlias,
   child: Column(children: rows),
@@ -37,30 +35,35 @@ Widget sourceRow(
   String caption,
   String status,
   VoidCallback open,
-) => ListTile(
-  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-  leading: icon,
-  title: Text(
-    name,
-    maxLines: 1,
-    overflow: TextOverflow.ellipsis,
-    style: const TextStyle(fontWeight: FontWeight.w600),
-  ),
-  subtitle: Text(caption, style: const TextStyle(fontSize: 12, color: _muted)),
-  trailing: Row(
-    mainAxisSize: MainAxisSize.min,
-    children: [
-      Text(
-        status,
-        style: TextStyle(
-          fontSize: 12,
-          color: status == '已停用' ? _muted : const Color(0xff087762),
-        ),
+) => Builder(
+  builder: (context) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      leading: icon,
+      title: Text(
+        name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w600),
       ),
-      const Icon(Icons.chevron_right, color: _muted, size: 20),
-    ],
-  ),
-  onTap: open,
+      subtitle: Text(caption, style: TextStyle(fontSize: 12, color: muted)),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            status,
+            style: TextStyle(
+              fontSize: 12,
+              color: status == '已停用' ? muted : const Color(0xff087762),
+            ),
+          ),
+          Icon(Icons.chevron_right, color: muted, size: 20),
+        ],
+      ),
+      onTap: open,
+    );
+  },
 );
 
 Widget sourceIcon(String s) => switch (s) {

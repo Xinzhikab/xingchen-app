@@ -635,7 +635,7 @@ class _RoomToolbar extends StatelessWidget {
               child: TextButton.icon(
                 onPressed: onRoomTap,
                 style: TextButton.styleFrom(
-                  foregroundColor: const Color(0xFF101835),
+                  foregroundColor: Theme.of(context).colorScheme.onSurface,
                   padding: const EdgeInsets.symmetric(horizontal: 4),
                   textStyle: const TextStyle(
                     fontSize: 21,
