@@ -1,11 +1,12 @@
-# 当前任务卡：修复 Android 播放链路
+# 当前任务卡：接入 Android Chromium WebView 播放
 
 - **分支**：`feature/source-picker`
-- **范围**：对齐 Kazumi Android 播放配置，修复 4K HEVC 初始化 Surface、恢复进度 seek 竞态和首帧后卡住的缓冲转圈。
-- **实现**：自动渲染器按 Android SDK 选择 `gpu-next` 或 `gpu`，保留 `mediacodec-copy`，关闭 SurfaceProducer 延后挂载路径，Android 恢复进度改为预先监听有效视频尺寸，播放器和视频控制器初始化后再 seek，seek 失败时从起点继续播放。
-- **代码提交**：`e44d50f`、`1a5f669`、`e01aa14`；发布构建提交 `e6f7268`。
-- **发布**：`v1.1.15`，versionCode 121，下载地址 https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.15
-- **测试**：定向测试通过，全量 126 项通过、3 项跳过，静态分析仅保留项目既有 info。
-- **验包**：ARM64、正式签名、包名、权限和回下载逐字节校验均通过。
-- **SHA-256**：`aabb7e7cd2dbcf1e53c3f6e36da7e5abd91ae29c4211eb1e3a9c25847a158349`
-- **验收状态**：未做真机验证，等待 vivo 新播放日志确认黑屏和首帧恢复情况。
+- **范围**：解决 vivo 上 MPV 4K HEVC 黑屏，按 SyncWatch 的 Android WebView `<video>` 链路播放在线直链，保留 MPV 作为本地和非 Android 回退。
+- **实现**：新增可见 `flutter_inappwebview` 播放组件，使用 Chromium `<video>` 直接加载在线地址，监听 metadata、缓冲、播放、暂停、进度、结束和错误事件。播放、暂停、seek、倍速、音量与房间同步均桥接到 WebView。用 generation token 隔离切集后的旧 WebView 回调。
+- **路由规则**：Android 在线片源 `PlaybackInitParams.useWebView=true`，本地片源、桌面平台和同源授权片源继续走 MPV。
+- **代码提交**：`d3fad87`（WebView 播放链路）、`455c2cc`（v1.1.16 构建版本）。
+- **发布**：`v1.1.16`，versionCode 122，下载地址 https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.16
+- **测试**：定向播放器测试通过，全量 126 项通过、3 项跳过。`flutter analyze --no-pub --no-fatal-infos` 仅保留项目既有 info。
+- **验包**：ARM64、正式签名、包名、权限和回下载校验由 `scripts/release_android.sh --release` 完成。
+- **SHA-256**：`da6b625fd0115b96bd3ca2f50e89bf574e9cc72ef23a417691c783833e0d7fc1`
+- **验收状态**：未做真机验证，等待 vivo 安装后确认 4K 首帧、拖动和房间同步表现。
