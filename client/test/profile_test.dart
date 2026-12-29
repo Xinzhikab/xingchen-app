@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/profile_page.dart';
 import 'package:xingchen/settings_page.dart';
+import 'package:xingchen/ui/liquid_glass/controls.dart';
 
 void main() {
   test('清除仅影响当前账号房间的两种角色列表', () async {
@@ -51,7 +52,9 @@ void main() {
     expect(await PlaybackPreferences('a').read(), false);
     expect(await PlaybackPreferences('b').read(), true);
   });
-  testWidgets('窄屏我的和设置往返', (t) async {
+  testWidgets('窄屏我的页与完整设置往返，偏好开关只在设置页出现', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    await PlaybackPreferences('profile-test').save(false);
     await t.binding.setSurfaceSize(const Size(320, 568));
     addTearDown(() => t.binding.setSurfaceSize(null));
     await t.pumpWidget(
@@ -61,6 +64,14 @@ void main() {
         ),
       ),
     );
+    expect(find.byType(LiquidSwitchTile), findsNothing);
+    await t.tap(find.byTooltip('设置'));
+    await t.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.byType(ProfilePage), findsOneWidget);
+
     await t.scrollUntilVisible(find.text('完整设置'), 220);
     await Scrollable.ensureVisible(
       t.element(find.text('完整设置')),
@@ -77,5 +88,11 @@ void main() {
     );
     expect(find.text('网络诊断'), findsOneWidget);
     expect(find.text('清除当前房间片源缓存'), findsNothing);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.byType(ProfilePage), findsOneWidget);
+    expect(find.byType(LiquidSwitchTile), findsNothing);
+    expect(await PlaybackPreferences('profile-test').read(), isFalse);
+    expect(t.takeException(), isNull);
   });
 }

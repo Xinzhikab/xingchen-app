@@ -96,19 +96,6 @@ class UserProfile {
   }
 }
 
-class ProfileStats {
-  const ProfileStats({this.members, this.favorites, this.sources});
-
-  ProfileStats.fromRoom(Room? room, {this.favorites})
-    : members = room?.members.length,
-      sources = room?.files.length;
-
-  /// Null means not available. Zero represents an actual empty count.
-  final int? members;
-  final int? favorites;
-  final int? sources;
-}
-
 abstract interface class ProfileRepository {
   /// [scope] is the local account boundary, never sent to a server.
   /// A missing record leaves the caller free to use account defaults.
@@ -116,8 +103,9 @@ abstract interface class ProfileRepository {
 
   Future<void> save(String scope, UserProfile profile);
 
-  /// Room stats use the caller's current room snapshot. Favorites are local.
-  Future<ProfileStats> loadStats(String? scope, Room? room);
+  /// Counts local favorites for the current account and room.
+  /// Null means unavailable. Zero represents a known empty collection.
+  Future<int?> loadFavoriteCount(String? scope, Room room);
 }
 
 class LocalProfileRepository implements ProfileRepository {
@@ -161,20 +149,16 @@ class LocalProfileRepository implements ProfileRepository {
   }
 
   @override
-  Future<ProfileStats> loadStats(String? scope, Room? room) async {
-    if (room == null) return const ProfileStats();
+  Future<int?> loadFavoriteCount(String? scope, Room room) async {
     final cacheScope = scope != null && scope == _auth.accountScope
         ? _auth.cacheScope(room)
         : null;
-    if (cacheScope == null) return ProfileStats.fromRoom(room);
+    if (cacheScope == null) return null;
     final prefs = await SharedPreferences.getInstance();
     if (scope != _auth.accountScope || cacheScope != _auth.cacheScope(room)) {
-      return ProfileStats.fromRoom(room);
+      return null;
     }
     final favorites = prefs.getStringList('library.local.$cacheScope');
-    return ProfileStats.fromRoom(
-      room,
-      favorites: favorites?.toSet().length ?? 0,
-    );
+    return favorites?.toSet().length ?? 0;
   }
 }

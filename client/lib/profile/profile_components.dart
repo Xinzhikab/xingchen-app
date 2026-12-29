@@ -1,34 +1,23 @@
 import 'package:material_ui/material_ui.dart';
 
+Color profileCardColor(ColorScheme colors) => Color.alphaBlend(
+  colors.primary.withValues(alpha: .04),
+  colors.brightness == Brightness.dark
+      ? colors.surfaceContainer
+      : colors.surface,
+);
+
 class ProfileCard extends StatelessWidget {
-  const ProfileCard({super.key, required this.child, this.gradient});
+  const ProfileCard({super.key, required this.child});
   final Widget child;
-  final Gradient? gradient;
 
   @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final contrast = MediaQuery.highContrastOf(context);
-    return Material(
-      color: colors.brightness == Brightness.dark
-          ? colors.surfaceContainer
-          : colors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(gradient != null ? 24 : 20),
-        side: BorderSide(
-          color: colors.outlineVariant.withValues(alpha: contrast ? 1 : .65),
-          width: .5,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: gradient != null && !contrast
-          ? Ink(
-              decoration: BoxDecoration(gradient: gradient),
-              child: child,
-            )
-          : child,
-    );
-  }
+  Widget build(BuildContext context) => Material(
+    color: profileCardColor(Theme.of(context).colorScheme),
+    borderRadius: BorderRadius.circular(20),
+    clipBehavior: Clip.antiAlias,
+    child: child,
+  );
 }
 
 class ProfileSection extends StatelessWidget {
@@ -116,12 +105,14 @@ class ProfileLink extends StatelessWidget {
     required this.title,
     required this.onTap,
     this.detail,
+    this.highlightDetail = false,
     this.trailing = Icons.chevron_right_rounded,
   });
 
   final IconData icon;
   final String title;
   final String? detail;
+  final bool highlightDetail;
   final VoidCallback? onTap;
   final IconData trailing;
 
@@ -129,60 +120,44 @@ class ProfileLink extends StatelessWidget {
   Widget build(BuildContext context) => ListTile(
     leading: Icon(icon),
     title: Text(title),
-    subtitle: detail == null ? null : Text(detail!),
+    subtitle: switch (detail) {
+      null => null,
+      final label when highlightDetail => _ProfileLinkBadge(label: label),
+      final label => Text(label),
+    },
     trailing: onTap == null ? null : Icon(trailing, size: 20),
     enabled: onTap != null,
     onTap: onTap,
   );
 }
 
-class ProfileBadge extends StatelessWidget {
-  const ProfileBadge({
-    super.key,
-    required this.label,
-    this.color,
-    this.icon,
-    this.dot = false,
-  });
+class _ProfileLinkBadge extends StatelessWidget {
+  const _ProfileLinkBadge({required this.label});
 
   final String label;
-  final Color? color;
-  final IconData? icon;
-  final bool dot;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final foreground = color ?? colors.onSurfaceVariant;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        color: Color.alphaBlend(
-          foreground.withValues(alpha: .09),
-          colors.surfaceContainerLow,
-        ),
-      ),
+    final colors = Theme.of(context).colorScheme;
+    return Align(
+      alignment: AlignmentDirectional.centerStart,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (dot) ...[
-              Icon(Icons.circle, size: 7, color: foreground),
-              const SizedBox(width: 6),
-            ],
-            if (icon case final glyph?) ...[
-              Icon(glyph, size: 14, color: foreground),
-              const SizedBox(width: 5),
-            ],
-            Flexible(
-              child: Text(
-                label,
-                style: theme.textTheme.labelMedium?.copyWith(color: foreground),
+        padding: const EdgeInsets.only(top: 3),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: colors.primary.withValues(alpha: .09),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: colors.primary,
+                fontWeight: FontWeight.w600,
               ),
             ),
-          ],
+          ),
         ),
       ),
     );

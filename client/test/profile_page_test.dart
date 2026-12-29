@@ -9,17 +9,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 // The platform fake exercises a real SharedPreferences.remove false result.
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:xingchen/app_update.dart';
+import 'package:xingchen/app_update_dialog.dart';
+import 'package:xingchen/artwork_log.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/drive_cache.dart';
 import 'package:xingchen/profile/profile_components.dart';
+import 'package:xingchen/profile/profile_overview.dart';
 import 'package:xingchen/profile/profile_sheets.dart';
 import 'package:xingchen/profile_page.dart';
 import 'package:xingchen/profile_store.dart';
+import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/settings_page.dart';
-import 'package:xingchen/ui/liquid_glass/controls.dart';
 import 'package:xingchen/ui/liquid_glass/dock.dart';
 import 'package:xingchen/ui/liquid_glass/surfaces.dart';
+import 'package:xingchen/video_log.dart';
 
 class _Auth extends AuthService {
   _Auth() : super.forTest(const MethodChannel('xingchen/profile_test')) {
@@ -78,8 +83,8 @@ class _DelayedProfileRepository implements ProfileRepository {
       local.save(scope, profile);
 
   @override
-  Future<ProfileStats> loadStats(String? scope, Room? room) =>
-      local.loadStats(scope, room);
+  Future<int?> loadFavoriteCount(String? scope, Room room) =>
+      local.loadFavoriteCount(scope, room);
 }
 
 class _FailingRemovalStore extends InMemorySharedPreferencesStore {
@@ -116,7 +121,37 @@ Room _room({
   },
 })!;
 
-Finder _stat(String name) => find.byKey(ValueKey('profile.stat.$name'));
+Finder _shortcut(String name) => find.byKey(ValueKey('profile.shortcut.$name'));
+Finder _detail(String name) =>
+    find.byKey(ValueKey('profile.shortcut.$name.detail'));
+final _logout = find.widgetWithIcon(FilledButton, Icons.logout_rounded);
+
+class _UpdateMetadata implements UpdateHttp {
+  final requests = <Uri>[];
+
+  @override
+  Future<UpdateHttpResponse> get(Uri uri) async {
+    requests.add(uri);
+    final bytes = utf8.encode(
+      jsonEncode({
+        'version': '1.1.22',
+        'buildNumber': 138,
+        'tag': 'client-release-20261229-v1.1.22',
+        'apkName': 'xingchen-v1.1.22-arm64-v8a.apk',
+        'apkSize': 100,
+        'sha256': 'a' * 64,
+        'downloadUrl':
+            'https://github.com/Xinzhikab/xingchen-app/releases/download/'
+            'client-release-20261229-v1.1.22/xingchen-v1.1.22-arm64-v8a.apk',
+      }),
+    );
+    return UpdateHttpResponse(bytes.length, Stream.value(bytes));
+  }
+
+  @override
+  void close() {}
+}
+
 final _page = find.byKey(const PageStorageKey('profile.scroll'));
 final _sheet = find.byKey(const ValueKey('profile.sheet.scroll'));
 final _dock = find.byType(OriginLiquidDock);
@@ -164,8 +199,8 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: '星辰',
       packageName: 'top.syncwe.xingchen',
-      version: '1.1.19',
-      buildNumber: '135',
+      version: '1.1.21',
+      buildNumber: '137',
       buildSignature: '',
     );
     NetworkLogController.instance.setConnected(false);
@@ -182,8 +217,21 @@ void main() {
     bool dock = false,
     bool routeToRoom = true,
     double textScale = 1,
+    int? historyCount,
+    int? albumCount,
+    VoidCallback? openHistory,
+    VoidCallback? openAlbum,
+    AppUpdate? appUpdate,
   }) => MaterialApp(
-    theme: ThemeData(brightness: brightness),
+    theme: ThemeData(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xFF356AE6),
+        brightness: brightness,
+      ),
+      scaffoldBackgroundColor: brightness == Brightness.light
+          ? const Color(0xFFF7F8FC)
+          : null,
+    ),
     builder: (context, child) => MediaQuery(
       data: MediaQuery.of(context)
           .copyWith(textScaler: TextScaler.linear(textScale)),
@@ -221,6 +269,11 @@ void main() {
           join: () => joins++,
           openRoom: routeToRoom ? () => opened++ : null,
           activity: activities.add,
+          openHistory: openHistory,
+          openAlbum: openAlbum,
+          historyCount: historyCount,
+          albumCount: albumCount,
+          appUpdate: appUpdate,
         ),
       ),
     ),
@@ -239,36 +292,123 @@ void main() {
     );
   }
 
-  testWidgets('未入房统计留空，加入与连接恢复入口可用', (tester) async {
+  testWidgets('星海主卡、2×2 无边框磁贴和连接恢复入口', (tester) async {
     await tester.pumpWidget(app());
     await tester.pumpAndSettle();
 
-    expect(find.text('alice'), findsOneWidget);
-    expect(find.text('@alice'), findsOneWidget);
-    expect(find.text('watch.example.test'), findsOneWidget);
-    expect(find.text('尚未加入放映室'), findsOneWidget);
-    for (final metric in ['members', 'favorites', 'sources']) {
-      expect(tester.widget<Text>(_stat(metric)).data, '—');
+    final pageContext = tester.element(_page);
+    final theme = Theme.of(tester.element(find.byType(ProfilePage)));
+    expect(theme.colorScheme.surface, isNot(theme.scaffoldBackgroundColor));
+    expect(
+      pageContext.findAncestorWidgetOfExactType<ColoredBox>()?.color,
+      theme.colorScheme.surface,
+    );
+    final hero = find.byType(ProfileHero);
+    final decorations = tester
+        .widgetList<DecoratedBox>(
+          find.descendant(of: hero, matching: find.byType(DecoratedBox)),
+        )
+        .map((box) => box.decoration)
+        .whereType<BoxDecoration>()
+        .toList();
+    final card = decorations.singleWhere(
+      (decoration) => decoration.borderRadius == BorderRadius.circular(24),
+    );
+    expect((card.gradient! as LinearGradient).colors, const [
+      Color(0xFF172D68),
+      Color(0xFF0B1029),
+    ]);
+    expect(card.borderRadius, BorderRadius.circular(24));
+    expect(card.boxShadow!.single.blurRadius, 18);
+    expect(card.boxShadow!.single.color, const Color(0x1A041133));
+    expect(decorations.any((d) => d.gradient is RadialGradient), isTrue);
+    for (final label in [
+      'alice',
+      '@alice',
+      'watch.example.test',
+      '个人账号',
+      '编辑',
+      '尚未设置签名',
+      '随时开播',
+    ]) {
+      expect(
+        find.descendant(of: hero, matching: find.text(label)),
+        findsOneWidget,
+      );
     }
+    expect(find.byTooltip('设置'), findsOneWidget);
     expect(find.text('本机已保存 · 待云端同步'), findsNothing);
     expect(find.text('未连接'), findsOneWidget);
+
+    final rects = [
+      for (final id in ['history', 'album', 'favorites', 'room'])
+        tester.getRect(_shortcut(id)),
+    ];
+    expect(rects.map((rect) => rect.width).toSet(), hasLength(1));
+    expect(rects[0].top, rects[1].top);
+    expect(rects[2].top, rects[3].top);
+    expect(rects[0].left, rects[2].left);
+    expect(rects[1].left, rects[3].left);
+    expect(rects[0].bottom, lessThan(rects[2].top));
+    for (final id in ['history', 'album', 'favorites', 'room']) {
+      expect(tester.widget<Material>(_shortcut(id)).shape, isNull);
+    }
+    for (final (id, label) in [
+      ('history', '查看记录'),
+      ('album', '暂未开放'),
+      ('favorites', '入房后查看'),
+      ('room', '加入房间'),
+    ]) {
+      expect(tester.widget<Text>(_detail(id)).data, label);
+    }
 
     NetworkLogController.instance.setConnected(true);
     await tester.pumpAndSettle();
     expect(find.text('已连接'), findsOneWidget);
+    final dot = find.byKey(const ValueKey('profile.connection.dot'));
+    expect(tester.widget<Icon>(dot).color, const Color(0xFF70F6CA));
     auth.recovering.value = true;
     await tester.pumpAndSettle();
-    expect(find.text('恢复中'), findsOneWidget);
+    expect(tester.widget<Icon>(dot).color, const Color(0xFFBAC4D8));
     await _tap(tester, find.text('恢复中'));
     expect(auth.retries, 1);
 
-    await _tap(tester, find.text('在线成员'));
-    await _tap(tester, find.text('加入或创建房间'));
-    expect(joins, 2);
+    await _tap(tester, find.text('观影相册'));
+    expect(find.text('观影相册暂未开放'), findsOneWidget);
+    await _tap(tester, find.text('观影历史'));
+    await _tap(tester, find.text('我的收藏'));
+    await _tap(tester, find.text('加入房间'));
+    expect(joins, 3);
+    expect(activities, isEmpty);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('房间号、片名、成员、片源和去重收藏来自真实房间及本机数据', (tester) async {
+  testWidgets('历史与相册可独立打开，真实数量含零并随父组件更新', (tester) async {
+    var historyOpens = 0;
+    var albumOpens = 0;
+    Widget withCounts(int history, int album) => app(
+      historyCount: history,
+      albumCount: album,
+      openHistory: () => historyOpens++,
+      openAlbum: () => albumOpens++,
+    );
+    await tester.pumpWidget(withCounts(12, 0));
+    expect(tester.widget<Text>(_detail('history')).data, '12 条记录');
+    expect(tester.widget<Text>(_detail('album')).data, '0 张照片');
+    expect(tester.widget<Text>(_detail('history')).style!.fontFeatures, const [
+      FontFeature.tabularFigures(),
+    ]);
+    await _tap(tester, find.text('观影历史'));
+    await _tap(tester, find.text('观影相册'));
+    expect((historyOpens, albumOpens, joins), (1, 1, 0));
+    expect(activities, isEmpty);
+
+    await tester.pumpWidget(withCounts(0, 7));
+    expect(tester.widget<Text>(_detail('history')).data, '0 条记录');
+    expect(tester.widget<Text>(_detail('album')).data, '7 张照片');
+  });
+
+  testWidgets('房号、在线人数与去重收藏使用真实数据，磁贴可复制和管理', (tester) async {
     mockClipboard(tester);
     auth.room.value = _room();
     auth.ownedRoomId = 'CINEMA7';
@@ -280,35 +420,33 @@ void main() {
     await tester.pumpWidget(app());
     await tester.pumpAndSettle();
 
-    for (final text in ['CINEMA7', '房主', '自建房', '月面放映', '房间正在播放', '+2']) {
-      expect(find.text(text), findsOneWidget);
-    }
-    for (final (metric, value) in [
-      ('members', '6'),
-      ('favorites', '2'),
-      ('sources', '5'),
-    ]) {
-      expect(tester.widget<Text>(_stat(metric)).data, value);
-    }
-    await _tap(tester, _stat('favorites'));
-    await _tap(tester, _stat('sources'));
+    expect(find.text('房主'), findsOneWidget);
+    expect(find.text('CINEMA7 · 6 人在线'), findsOneWidget);
+    expect(find.text('2 部收藏'), findsOneWidget);
+    await _tap(tester, find.text('我的收藏'));
+    await _tap(tester, find.text('观影历史'));
     expect(activities, ['我的收藏', '观看历史']);
     await _tap(tester, find.byTooltip('复制房号'));
     expect(clipboard, 'CINEMA7');
     expect(find.text('房号已复制'), findsOneWidget);
-    await _tap(tester, find.text('进入放映室'));
+
+    await _tap(tester, find.text('我的放映室'));
+    expect(find.text('月面放映'), findsOneWidget);
+    await _tap(tester, find.text('进入放映室'), sheet: true);
     expect(opened, 1);
-    await _tap(tester, find.widgetWithText(OutlinedButton, '切换房间'));
+    await _tap(tester, find.text('我的放映室'));
+    await _tap(tester, find.text('切换房间'), sheet: true);
     expect(joins, 1);
 
     auth.room.value = _room(id: 'OTHER2', files: []);
     await tester.pumpAndSettle();
-    expect(tester.widget<Text>(_stat('favorites')).data, '0');
-    expect(tester.widget<Text>(_stat('sources')).data, '0');
-    expect(find.text('CINEMA7'), findsNothing);
+    expect(find.text('0 部收藏'), findsOneWidget);
+    expect(find.textContaining('CINEMA7'), findsNothing);
+    expect(find.text('OTHER2 · 6 人在线'), findsOneWidget);
 
     await tester.pumpWidget(app(routeToRoom: false));
-    await _tap(tester, find.text('进入放映室'));
+    await _tap(tester, find.text('我的放映室'));
+    await _tap(tester, find.text('进入放映室'), sheet: true);
     expect(joins, 2);
   });
 
@@ -333,13 +471,17 @@ void main() {
     ]) {
       auth.room.value = _room(title: title);
       await tester.pumpAndSettle();
+      await _tap(tester, find.text('我的放映室'));
       expect(find.text('房间 CINEMA7'), findsOneWidget);
-      expect(find.text(title), findsNothing);
+      expect(find.text(title, skipOffstage: false), findsNothing);
+      await _tap(tester, find.byTooltip('关闭'), sheet: true);
     }
     for (final title in ['谁在月球？', '#Alive', 'What?Ever', '电影 #重映']) {
       auth.room.value = _room(title: title);
       await tester.pumpAndSettle();
+      await _tap(tester, find.text('我的放映室'));
       expect(find.text(title), findsOneWidget);
+      await _tap(tester, find.byTooltip('关闭'), sheet: true);
     }
   });
 
@@ -347,7 +489,7 @@ void main() {
     auth.adminPage = null;
     auth.ownedRoomId = 'HTTP-OLD-ROOM';
     await tester.pumpWidget(app());
-    final manage = find.text('我的房间管理');
+    final manage = find.byTooltip('我的房间管理');
     await _show(tester, manage);
     await tester.tap(manage.hitTestable());
     // Only the username changes before the first sheet build.
@@ -381,7 +523,7 @@ void main() {
     await tester.pumpWidget(app(repository: repository));
     await tester.pumpAndSettle();
 
-    final edit = find.widgetWithIcon(IconButton, Icons.edit_outlined);
+    final edit = find.byTooltip('编辑资料');
     await _show(tester, edit);
     await tester.tap(edit);
     // No pump between pushing the route and changing the account.
@@ -394,7 +536,7 @@ void main() {
     expect(_sheet, findsNothing);
     expect(find.text('bob'), findsOneWidget);
 
-    final manage = find.text('我的房间管理');
+    final manage = find.byTooltip('我的房间管理');
     await _show(tester, manage);
     await tester.tap(manage);
     auth.adminPage = Uri.https('other.example.test', '/admin');
@@ -504,38 +646,27 @@ void main() {
     expect(await local.load(auth.accountScope!), isNull);
   });
 
-  testWidgets('主题三段切换、弹幕和账号续播偏好持久化', (tester) async {
-    await tester.pumpWidget(app());
+  testWidgets('检查更新使用同一服务，收到新版本后实时更新提示', (tester) async {
+    final metadata = _UpdateMetadata();
+    final update = AppUpdate(http: () => metadata);
+    addTearDown(update.available.dispose);
+    await tester.pumpWidget(app(appUpdate: update));
+    final row = find.descendant(of: _page, matching: find.text('检查更新'));
+    await _show(tester, row);
+    expect(find.textContaining('发现新版'), findsNothing);
+    expect(metadata.requests, isEmpty);
+
+    await _tap(tester, row);
+    final dialog = tester.widget<AppUpdateDialog>(find.byType(AppUpdateDialog));
+    expect(dialog.service, same(update));
+    expect(metadata.requests, [AppUpdate.metadataSources.first]);
+    expect(find.text('v1.1.21 (+137) → v1.1.22 (+138)'), findsOneWidget);
+    expect(find.text('下载更新'), findsOneWidget);
+    await _tap(tester, find.text('稍后再说'));
+    expect(find.text('发现新版 v1.1.22 (+138)'), findsOneWidget);
+    update.available.value = null;
     await tester.pumpAndSettle();
-
-    for (final (label, mode) in [
-      ('浅色', ThemeMode.light),
-      ('深色', ThemeMode.dark),
-      ('跟随系统', ThemeMode.system),
-    ]) {
-      await _tap(tester, find.text(label));
-      expect(auth.themeMode.value, mode);
-      expect(
-        (await SharedPreferences.getInstance()).getString('themeMode'),
-        mode.name,
-      );
-    }
-
-    final danmaku = find.widgetWithText(LiquidSwitchTile, '视频弹幕');
-    final resume = find.widgetWithText(LiquidSwitchTile, '自动续播');
-    expect(tester.widget<LiquidSwitchTile>(danmaku).value, isTrue);
-    expect(tester.widget<LiquidSwitchTile>(resume).value, isTrue);
-    await _tap(tester, find.text('视频弹幕'));
-    await _tap(tester, find.text('自动续播'));
-    expect(auth.danmakuEnabled.value, isFalse);
-    expect(tester.widget<LiquidSwitchTile>(resume).value, isFalse);
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.reload();
-    expect(prefs.getBool('danmakuEnabled'), isFalse);
-    expect(await PlaybackPreferences(auth.accountScope!).read(), isFalse);
-    final otherScope = jsonEncode([auth.adminPage!.origin, 'bob']);
-    expect(await PlaybackPreferences(otherScope).read(), isTrue);
+    expect(find.textContaining('发现新版'), findsNothing);
   });
 
   testWidgets('帮助与关于显示完整内容，关于未跳转到设置', (tester) async {
@@ -551,12 +682,14 @@ void main() {
     ]) {
       expect(find.text(entry), findsOneWidget);
     }
+    expect(find.textContaining('「我的」页右上角的设置'), findsOneWidget);
+    expect(find.textContaining('快捷偏好'), findsNothing);
     await _tap(tester, find.byTooltip('关闭'), sheet: true);
     await _tap(tester, find.text('关于星辰'));
     expect(find.byType(ProfileAbout), findsOneWidget);
     expect(find.byType(SettingsPage), findsNothing);
-    expect(find.textContaining('版本 1.1.19'), findsOneWidget);
-    expect(find.textContaining('构建号 135'), findsOneWidget);
+    expect(find.textContaining('版本 1.1.21'), findsOneWidget);
+    expect(find.textContaining('构建号 137'), findsOneWidget);
     expect(find.text('Android 原生 Media3 播放引擎'), findsOneWidget);
     expect(find.textContaining('按服务器和账号隔离保存在本机'), findsOneWidget);
   });
@@ -640,11 +773,14 @@ void main() {
 
   testWidgets('退出登录的玻璃确认支持取消且确认只退出一次', (tester) async {
     await tester.pumpWidget(app());
-    final logout = find.widgetWithText(OutlinedButton, '退出登录');
+    final logout = _logout;
     await _tap(tester, logout);
     expect(find.text('退出登录？'), findsOneWidget);
     expect(find.byType(GlassSurface), findsOneWidget);
-    final confirm = find.widgetWithText(FilledButton, '退出登录');
+    final confirm = find.descendant(
+      of: find.byType(GlassSurface),
+      matching: find.widgetWithText(FilledButton, '退出登录'),
+    );
     final context = tester.element(confirm);
     final backgroundColor = tester
         .widget<FilledButton>(confirm)
@@ -657,6 +793,67 @@ void main() {
     await _tap(tester, logout);
     await _tap(tester, confirm);
     expect(auth.logouts, 1);
+  });
+
+  testWidgets('从我的页确认退出会清空实际会话的三类诊断记录', (tester) async {
+    const vault = MethodChannel('test/profile-logout');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(vault, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(vault, null));
+    final session = AuthService.forTest(vault)..signedIn.value = true;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProfilePage(
+            room: null,
+            auth: session,
+            join: () {},
+            activity: (_) {},
+          ),
+        ),
+      ),
+    );
+    NetworkLogController.instance.add('previous account network');
+    VideoLog.instance.add('previous account playback');
+    ArtworkLog.instance.add('previous account artwork');
+    final revision = RemoteDiagnostics.sessionRevision;
+
+    await _tap(tester, _logout);
+    expect(RemoteDiagnostics.sessionRevision, revision);
+    await _tap(tester, find.text('取消'));
+    expect(RemoteDiagnostics.encode(), contains('previous account'));
+
+    await _tap(tester, _logout);
+    final confirm = find.widgetWithText(FilledButton, '退出登录').hitTestable();
+    await _tap(tester, confirm);
+    expect(session.signedIn.value, isFalse);
+    expect(RemoteDiagnostics.sessionRevision, revision + 1);
+    final report = RemoteDiagnostics.build();
+    for (final category in ['network', 'playback', 'artwork']) {
+      expect(report[category], isEmpty);
+    }
+  });
+
+  testWidgets('房间管理展开前或展开后切房，旧房间片名不会保留', (tester) async {
+    auth.room.value = _room(title: '旧房间影片');
+    await tester.pumpWidget(app());
+    final tile = find.text('我的放映室');
+    await _show(tester, tile);
+    await tester.tap(tile.hitTestable());
+    auth.room.value = _room(id: 'OTHER2', title: '第二房间影片');
+    await tester.pump();
+    expect(find.text('旧房间影片', skipOffstage: false), findsNothing);
+    await tester.pumpAndSettle();
+    expect(_sheet, findsNothing);
+
+    await _tap(tester, tile);
+    expect(find.text('第二房间影片'), findsOneWidget);
+    auth.room.value = _room(id: 'THIRD3', title: '第三房间影片');
+    await tester.pumpAndSettle();
+    expect(find.text('第二房间影片', skipOffstage: false), findsNothing);
+    expect(_sheet, findsNothing);
+    await _tap(tester, tile);
+    expect(find.text('第三房间影片'), findsOneWidget);
   });
 
   for (final brightness in Brightness.values) {
@@ -694,12 +891,12 @@ void main() {
         tester.view.resetViewInsets();
         await _tap(tester, find.byTooltip('关闭'), sheet: true);
 
-        for (final (label, lastItem) in [
-          ('我的房间管理', '打开服务器管理页'),
-          ('使用帮助', '远程诊断码有什么用？'),
-          ('关于星辰', '账号与隐私'),
+        for (final (entry, lastItem) in [
+          (joined ? find.text('我的放映室') : find.byTooltip('我的房间管理'), '打开服务器管理页'),
+          (find.text('使用帮助'), '远程诊断码有什么用？'),
+          (find.text('关于星辰'), '账号与隐私'),
         ]) {
-          await _tap(tester, find.text(label));
+          await _tap(tester, entry);
           expect(find.byType(BottomSheet), findsOneWidget);
           await _show(tester, find.text(lastItem), sheet: true);
           expect(tester.takeException(), isNull);
@@ -714,7 +911,7 @@ void main() {
           await _tap(tester, find.text('取消'));
         }
 
-        final logout = find.widgetWithText(OutlinedButton, '退出登录');
+        final logout = _logout;
         await _show(tester, logout);
         final scrollable = find.descendant(
           of: _page,

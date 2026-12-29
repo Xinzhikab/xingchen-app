@@ -8,7 +8,6 @@ import 'auth_service.dart';
 import 'drive_cache.dart';
 import 'profile/profile_components.dart';
 import 'profile/profile_overview.dart';
-import 'profile/profile_preferences.dart';
 import 'profile/profile_sheets.dart';
 import 'profile_store.dart';
 import 'remote_diagnostics.dart';
@@ -23,6 +22,11 @@ class ProfilePage extends StatefulWidget {
     required this.join,
     required this.activity,
     this.openRoom,
+    this.openHistory,
+    this.openAlbum,
+    this.historyCount,
+    this.albumCount,
+    this.appUpdate,
     this.auth,
     this.repository,
   });
@@ -31,6 +35,15 @@ class ProfilePage extends StatefulWidget {
   final VoidCallback join;
   final ValueChanged<String> activity;
   final VoidCallback? openRoom;
+  final VoidCallback? openHistory;
+  final VoidCallback? openAlbum;
+
+  /// Counts provided by the caller for the current account. Null means unknown.
+  final int? historyCount;
+  final int? albumCount;
+
+  /// An override for the platform's update service.
+  final AppUpdate? appUpdate;
   final AuthService? auth;
   final ProfileRepository? repository;
 
@@ -56,10 +69,10 @@ class _ProfilePageState extends State<ProfilePage> {
   bool _profileLoaded = false;
   int? _favorites;
   int _profileRequest = 0;
-  int _statsRequest = 0;
-  int _settingsVisits = 0;
+  int _roomRevision = 0;
   bool _uploading = false;
   ModalRoute<void>? _privateSheet;
+  bool _privateSheetRoomBound = false;
 
   @override
   void initState() {
@@ -112,7 +125,7 @@ class _ProfilePageState extends State<ProfilePage> {
     final room = widget.room;
     final cacheScope = room == null ? null : _auth.cacheScope(room);
     final accountChanged = force || identity != _lastAccountIdentity;
-    final statsChanged =
+    final roomDataChanged =
         accountChanged ||
         cacheScope != _cacheScope ||
         room?.id != _room?.id ||
@@ -129,10 +142,11 @@ class _ProfilePageState extends State<ProfilePage> {
       final request = ++_profileRequest;
       if (scope != null) _loadProfile(scope, request);
     }
-    if (statsChanged) {
+    if (roomDataChanged) {
+      if (_privateSheetRoomBound) _closePrivateSheet();
       _favorites = null;
-      final request = ++_statsRequest;
-      if (room != null) _loadStats(scope, room, request);
+      final request = ++_roomRevision;
+      if (room != null) _loadFavorites(scope, room, request);
     }
   }
 
@@ -157,11 +171,11 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  Future<void> _loadStats(String? scope, Room room, int request) async {
+  Future<void> _loadFavorites(String? scope, Room room, int request) async {
     try {
-      final stats = await _repository.loadStats(scope, room);
-      if (mounted && request == _statsRequest && scope == _auth.accountScope) {
-        setState(() => _favorites = stats.favorites);
+      final count = await _repository.loadFavoriteCount(scope, room);
+      if (mounted && request == _roomRevision && scope == _auth.accountScope) {
+        setState(() => _favorites = count);
       }
     } catch (_) {
       // Unknown favorites stay unavailable. Live room counts still render.
@@ -186,28 +200,37 @@ class _ProfilePageState extends State<ProfilePage> {
         request == _profileRequest;
   }
 
-  Future<void> _showPrivateSheet(WidgetBuilder builder) async {
+  Future<void> _showPrivateSheet(
+    WidgetBuilder builder, {
+    bool roomBound = false,
+  }) async {
     final current = _accountGuard();
+    final roomRequest = _roomRevision;
     ModalRoute<void>? route;
     await showProfileSheet(
       context: context,
       builder: (context) {
         final sheet = route ??= ModalRoute.of(context);
-        if (!current()) {
+        if (!current() || (roomBound && roomRequest != _roomRevision)) {
           if (sheet != null) _removePrivateSheet(sheet);
           return const SizedBox.shrink();
         }
         _privateSheet = sheet;
+        _privateSheetRoomBound = roomBound;
         return builder(context);
       },
     );
-    if (_privateSheet == route) _privateSheet = null;
+    if (_privateSheet == route) {
+      _privateSheet = null;
+      _privateSheetRoomBound = false;
+    }
   }
 
   void _closePrivateSheet() {
     final route = _privateSheet;
     if (route == null) return;
     _privateSheet = null;
+    _privateSheetRoomBound = false;
     _removePrivateSheet(route);
   }
 
@@ -257,15 +280,12 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  Future<void> _openSettings() async {
-    await Navigator.push<void>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => SettingsPage(scope: _scope, room: widget.room),
-      ),
-    );
-    if (mounted) setState(() => _settingsVisits++);
-  }
+  Future<void> _openSettings() => Navigator.push<void>(
+    context,
+    MaterialPageRoute(
+      builder: (_) => SettingsPage(scope: _scope, room: widget.room),
+    ),
+  );
 
   Future<void> _uploadDiagnostics() async {
     if (_uploading) return;
@@ -293,7 +313,7 @@ class _ProfilePageState extends State<ProfilePage> {
     final scope = _scope;
     final cacheScope = _cacheScope;
     if (room == null || scope == null || cacheScope == null) return;
-    final request = _statsRequest;
+    final request = _roomRevision;
     final approved = await showGlassConfirmation(
       context,
       title: '清除当前房间片源缓存？',
@@ -302,7 +322,7 @@ class _ProfilePageState extends State<ProfilePage> {
       destructive: true,
     );
     if (!mounted || approved != true) return;
-    if (request != _statsRequest ||
+    if (request != _roomRevision ||
         scope != _auth.accountScope ||
         cacheScope != _auth.cacheScope(room)) {
       _notice('房间或账号已变化，请重试');
@@ -320,11 +340,31 @@ class _ProfilePageState extends State<ProfilePage> {
     final auth = _auth;
     final ownedId = auth.ownedRoomId;
     final page = auth.adminPage;
+    final room = widget.room;
+    final request = _roomRevision;
     final current = _accountGuard();
     await _showPrivateSheet(
       (sheetContext) => ProfileSheetContent(
         title: '我的房间管理',
         children: [
+          if (room != null) ...[
+            ProfileSection(
+              title: '当前房间',
+              rows: [
+                ProfileLink(
+                  icon: Icons.play_circle_outline_rounded,
+                  title: '进入放映室',
+                  detail: safeProfileRoomTitle(room),
+                  onTap: () {
+                    if (!current() || request != _roomRevision) return;
+                    Navigator.pop(sheetContext);
+                    (widget.openRoom ?? widget.join)();
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+          ],
           ProfileSection(
             title: '自建房间',
             rows: [
@@ -377,6 +417,7 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
         ],
       ),
+      roomBound: true,
     );
   }
 
@@ -401,17 +442,20 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final media = MediaQuery.of(context);
-    final bottom = media.padding.bottom;
+    final bottom = MediaQuery.paddingOf(context).bottom;
     final edit = _scope != null && _profileLoaded ? _edit : null;
     final room = widget.room;
-    final username = _auth.username;
     final ownsCurrentRoom =
         room != null &&
         (_auth.ownedRoomId == room.id || _auth.canControl(room));
+    final update =
+        widget.appUpdate ?? (AppUpdate.supported ? AppUpdate.instance : null);
+    final album = widget.openAlbum;
+    final isCurrent = _accountGuard();
+    final roomRequest = _roomRevision;
 
     return ColoredBox(
-      color: colors.surfaceContainerLow,
+      color: colors.surface,
       child: SafeArea(
         bottom: false,
         child: LayoutBuilder(
@@ -424,75 +468,62 @@ class _ProfilePageState extends State<ProfilePage> {
               key: const PageStorageKey('profile.scroll'),
               padding: EdgeInsets.fromLTRB(gutter, 12, gutter, 28 + bottom),
               children: [
-                ProfileHeader(auth: _auth, onEdit: edit),
-                const SizedBox(height: 12),
+                ProfileHeader(onSettings: _openSettings),
+                const SizedBox(height: 8),
                 ProfileHero(
+                  auth: _auth,
                   profile: _profile ?? const UserProfile(),
                   saved: _profile != null,
-                  username: username,
-                  host: _auth.adminPage?.host,
                   role: room == null
-                      ? null
+                      ? '个人账号'
                       : ownsCurrentRoom
                       ? '房主'
                       : '成员',
                   onEdit: edit,
                 ),
-                const SizedBox(height: 12),
-                ProfileMetrics(
-                  stats: ProfileStats.fromRoom(room, favorites: _favorites),
-                  onMembers: widget.join,
-                  onFavorites: room == null ? null : () => _activity('我的收藏'),
-                  onHistory: room == null ? null : () => _activity('观看历史'),
-                ),
-                const SizedBox(height: 12),
-                ProfileRoomCard(
+                const SizedBox(height: 16),
+                ProfileShortcuts(
+                  historyCount: widget.historyCount,
+                  albumCount: widget.albumCount,
+                  favorites: _favorites,
+                  albumAvailable: album != null,
                   room: room,
-                  owned: ownsCurrentRoom,
+                  onHistory: widget.openHistory ?? () => _activity('观看历史'),
+                  onAlbum: album ?? () => _notice('观影相册暂未开放'),
+                  onFavorites: () => _activity('我的收藏'),
                   onJoin: widget.join,
-                  onEnter: widget.openRoom ?? widget.join,
-                  onCopy: _copyRoom,
+                  onManage: _manageRooms,
+                  onCopy: room == null
+                      ? null
+                      : () {
+                          if (isCurrent() && roomRequest == _roomRevision) {
+                            _copyRoom(room.id);
+                          }
+                        },
                 ),
-                const SizedBox(height: 20),
-                ProfilePreferences(
-                  key: ValueKey((_auth, _scope)),
-                  auth: _auth,
-                  scope: _scope,
-                  settingsVisits: _settingsVisits,
-                  notice: _notice,
-                ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 24),
                 ProfileSection(
-                  title: '我的内容',
-                  rows: [
-                    ProfileLink(
-                      icon: Icons.history_rounded,
-                      title: '观看历史',
-                      onTap: () => _activity('观看历史'),
-                      detail: room == null ? '加入房间后查看' : null,
-                    ),
-                    ProfileLink(
-                      icon: Icons.favorite_border_rounded,
-                      title: '我的收藏',
-                      onTap: () => _activity('我的收藏'),
-                      detail: room == null ? '加入房间后查看本机收藏' : '本机保存，按房间查看',
-                    ),
-                    ProfileLink(
-                      icon: Icons.meeting_room_outlined,
-                      title: '我的房间管理',
-                      onTap: _manageRooms,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-                ProfileSection(
-                  title: '应用与工具',
+                  title: '常用服务',
                   rows: [
                     ProfileLink(
                       icon: Icons.settings_outlined,
                       title: '完整设置',
                       onTap: _openSettings,
                     ),
+                    if (update != null)
+                      ValueListenableBuilder<UpdateRelease?>(
+                        valueListenable: update.available,
+                        builder: (_, release, _) => ProfileLink(
+                          icon: Icons.system_update_alt_rounded,
+                          title: '检查更新',
+                          detail: release == null
+                              ? null
+                              : '发现新版 ${release.version.label}',
+                          highlightDetail: release != null,
+                          onTap: () =>
+                              showAppUpdateDialog(context, service: update),
+                        ),
+                      ),
                     ProfileLink(
                       icon: Icons.support_agent_outlined,
                       title: _uploading ? '正在上传诊断…' : '一键远程诊断',
@@ -509,24 +540,6 @@ class _ProfilePageState extends State<ProfilePage> {
                           : '仅清理本机网盘列表',
                       onTap: _cacheScope == null ? null : _clearCache,
                     ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-                ProfileSection(
-                  title: '帮助与关于',
-                  rows: [
-                    if (AppUpdate.supported)
-                      ValueListenableBuilder<UpdateRelease?>(
-                        valueListenable: AppUpdate.instance.available,
-                        builder: (_, release, _) => ProfileLink(
-                          icon: Icons.system_update_alt_rounded,
-                          title: '检查更新',
-                          detail: release == null
-                              ? null
-                              : '发现新版 ${release.version.label}',
-                          onTap: () => showAppUpdateDialog(context),
-                        ),
-                      ),
                     ProfileLink(
                       icon: Icons.help_outline_rounded,
                       title: '使用帮助',
@@ -546,16 +559,19 @@ class _ProfilePageState extends State<ProfilePage> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 20),
-                OutlinedButton.icon(
+                const SizedBox(height: 16),
+                FilledButton.tonalIcon(
                   onPressed: _logout,
-                  style: OutlinedButton.styleFrom(
+                  style: FilledButton.styleFrom(
                     foregroundColor: colors.error,
-                    side: BorderSide(
-                      color: colors.error.withValues(alpha: .52),
-                      width: .5,
+                    backgroundColor: Color.alphaBlend(
+                      colors.error.withValues(alpha: .08),
+                      colors.surface,
                     ),
                     minimumSize: const Size(0, 48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
                   ),
                   icon: const Icon(Icons.logout_rounded, size: 19),
                   label: const Text('退出登录'),
