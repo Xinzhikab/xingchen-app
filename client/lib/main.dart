@@ -5,6 +5,10 @@ import 'artwork.dart';
 import 'artwork_cache.dart';
 import 'library_entry.dart';
 import 'playback.dart';
+import 'watch_history.dart';
+import 'watch_history_page.dart';
+import 'watch_album.dart';
+import 'watch_album_page.dart';
 import 'profile_page.dart';
 import 'ui/liquid_glass/dock.dart';
 import 'ui/liquid_glass/shaders.dart';
@@ -435,6 +439,7 @@ class RoomHomePage extends StatelessWidget {
   final bool previewLive;
   const RoomHomePage({
     this.previewLive = false,
+    this.watchAuth,
     super.key,
     required this.room,
     required this.isAuthenticated,
@@ -443,12 +448,77 @@ class RoomHomePage extends StatelessWidget {
     required this.onLogin,
   });
 
+  final AuthService? watchAuth;
+  AuthService get _watchAuth => watchAuth ?? AuthService.instance;
   final Room? room;
   bool get hasRoom => room != null;
   final bool isAuthenticated;
   final VoidCallback onJoinRoom;
   final VoidCallback onCardTap;
   final VoidCallback onLogin;
+
+  Map? _historyFile(WatchHistoryEntry entry) {
+    final auth = _watchAuth;
+    final room = auth.room.value;
+    if (room == null ||
+        auth.cacheScope(room) != entry.media.cacheScope ||
+        auth.recovering.value ||
+        !auth.canControl(room)) {
+      return null;
+    }
+    return room.files
+        .where(
+          (file) =>
+              file['directory'] != true &&
+              file['unavailable'] != true &&
+              file['isLive'] != true &&
+              entry.media.matchesFile(file),
+        )
+        .firstOrNull;
+  }
+
+  void _openHistory(BuildContext context) {
+    final auth = _watchAuth, account = _watchAuth.accountScope;
+    final navigator = Navigator.of(context);
+    final changes = Listenable.merge([
+      auth.signedIn,
+      auth.room,
+      auth.recovering,
+    ]);
+    navigator.push<void>(
+      MaterialPageRoute(
+        builder: (pageContext) => WatchHistoryPage(
+          accountScope: account,
+          accountChanges: changes,
+          isAccountCurrent: () => auth.accountScope == account,
+          canResume: (entry) => _historyFile(entry) != null,
+          onResume: (entry) async {
+            final room = auth.room.value;
+            final file = _historyFile(entry);
+            if (room == null || file == null || auth.accountScope != account) {
+              throw StateError('影片已不可用');
+            }
+            await playFile(
+              room,
+              file,
+              service: auth,
+              resumeAt: entry.completed ? 0 : entry.positionMs / 1000,
+            );
+            if (!pageContext.mounted ||
+                !context.mounted ||
+                auth.accountScope != account ||
+                auth.cacheScope(room) != entry.media.cacheScope ||
+                auth.room.value?.playback['fileId'] != file['id']) {
+              return;
+            }
+            if (ModalRoute.of(pageContext)?.isCurrent != true) return;
+            Navigator.of(pageContext).pop();
+            onCardTap();
+          },
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -460,6 +530,7 @@ class RoomHomePage extends StatelessWidget {
             isAuthenticated: isAuthenticated,
             room: room,
             onRoomTap: hasRoom ? () => _showRoomPicker(context) : onJoinRoom,
+            onHistoryTap: () => _openHistory(context),
             onBellTap: isAuthenticated
                 ? () => _showNotifications(context)
                 : onLogin,
@@ -497,6 +568,7 @@ class RoomHomePage extends StatelessWidget {
                             height: actionsHeight,
                             child: _QuickActionGrid(
                               previewLive: previewLive,
+                              watchAuth: _watchAuth,
                               room: room,
                               onPlay: onCardTap,
                               onJoin: onJoinRoom,
@@ -659,6 +731,7 @@ class _RoomToolbar extends StatelessWidget {
     required this.isAuthenticated,
     required this.room,
     required this.onRoomTap,
+    required this.onHistoryTap,
     required this.onBellTap,
   });
 
@@ -666,6 +739,7 @@ class _RoomToolbar extends StatelessWidget {
   final Room? room;
   bool get hasRoom => room != null;
   final VoidCallback onRoomTap;
+  final VoidCallback onHistoryTap;
   final VoidCallback onBellTap;
 
   @override
@@ -698,6 +772,11 @@ class _RoomToolbar extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+          IconButton(
+            tooltip: '观影历史',
+            onPressed: onHistoryTap,
+            icon: const Icon(Icons.history_rounded, size: 26),
           ),
           IconButton(
             tooltip: isAuthenticated ? '通知' : '登录查看通知',
@@ -922,11 +1001,13 @@ class _NowPlayingCard extends StatelessWidget {
 class _QuickActionGrid extends StatelessWidget {
   const _QuickActionGrid({
     required this.room,
+    required this.watchAuth,
     required this.onPlay,
     required this.onJoin,
     required this.previewLive,
   });
   final bool previewLive;
+  final AuthService watchAuth;
   final Room? room;
   final VoidCallback onPlay;
   final VoidCallback onJoin;
@@ -973,6 +1054,19 @@ class _QuickActionGrid extends StatelessWidget {
     );
   }
 
+  void _openAlbum(BuildContext context, String? account) {
+    final auth = watchAuth;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => WatchAlbumPage(
+          accountScope: account,
+          accountChanges: Listenable.merge([auth.signedIn, auth.room]),
+          isAccountCurrent: () => auth.signedIn.value && auth.accountScope == account,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final items = [
@@ -986,7 +1080,7 @@ class _QuickActionGrid extends StatelessWidget {
       (
         icon: Icons.photo_library_outlined,
         title: '观影相册',
-        subtitle: '2 张照片',
+        subtitle: '记录精彩瞬间',
         color: Color(0xFFCFEFE8),
         iconColor: Color(0xFF075E55),
       ),
@@ -1015,19 +1109,25 @@ class _QuickActionGrid extends StatelessWidget {
                 for (var column = 0; column < 2; column++) ...[
                   if (column > 0) const SizedBox(width: 12),
                   Expanded(
-                    child: _QuickActionCard(
-                      onTap: row == 0 && column == 0
-                          ? () => members(context)
-                          : row == 1 && column == 0
-                          ? () => showLive(
-                              context,
-                              room,
-                              preview: previewLive,
-                              openPlayer: onPlay,
-                            )
-                          : null,
-                      item: items[row * 2 + column],
-                    ),
+                    child: row == 0 && column == 1
+                        ? _WatchAlbumQuickAction(
+                            item: items[1],
+                            auth: watchAuth,
+                            open: (account) => _openAlbum(context, account),
+                          )
+                        : _QuickActionCard(
+                            onTap: row == 0 && column == 0
+                                ? () => members(context)
+                                : row == 1 && column == 0
+                                ? () => showLive(
+                                    context,
+                                    room,
+                                    preview: previewLive,
+                                    openPlayer: onPlay,
+                                  )
+                                : null,
+                            item: items[row * 2 + column],
+                          ),
                   ),
                 ],
               ],
@@ -1035,6 +1135,54 @@ class _QuickActionGrid extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+typedef _QuickAction = ({
+  IconData icon,
+  String title,
+  String subtitle,
+  Color color,
+  Color iconColor,
+});
+
+class _WatchAlbumQuickAction extends StatelessWidget {
+  const _WatchAlbumQuickAction({
+    required this.item,
+    required this.open,
+    required this.auth,
+  });
+
+  final _QuickAction item;
+  final AuthService auth;
+  final ValueChanged<String?> open;
+
+  @override
+  Widget build(BuildContext context) {
+    final store = WatchAlbumStore.instance;
+    return ListenableBuilder(
+      listenable: Listenable.merge([store, auth.signedIn, auth.room]),
+      builder: (context, _) {
+        final account = auth.accountScope;
+        return FutureBuilder<int>(
+          key: ValueKey(account),
+          future: account == null ? null : store.count(account),
+          builder: (context, snapshot) {
+            final count = snapshot.data ?? 0;
+            return _QuickActionCard(
+              item: (
+                icon: item.icon,
+                title: item.title,
+                subtitle: count == 0 ? item.subtitle : '$count 张照片',
+                color: item.color,
+                iconColor: item.iconColor,
+              ),
+              onTap: () => open(account),
+            );
+          },
+        );
+      },
     );
   }
 }

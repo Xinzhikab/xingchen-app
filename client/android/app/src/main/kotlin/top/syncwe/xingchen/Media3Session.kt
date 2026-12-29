@@ -1,9 +1,12 @@
 package top.syncwe.xingchen
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.PixelCopy
 import android.view.SurfaceHolder
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -26,7 +29,10 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.extractor.FlacStreamMetadata
+import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 // Readiness callbacks may precede track selection, or belong to a disabled extension.
 internal class RendererReadiness {
@@ -97,6 +103,8 @@ internal class Media3Session(
     private var ready = false
     private var fit = "contain"
     private var surfaceEpoch = 0L
+    private var captureAllowed: AtomicBoolean? = null
+    private var capturePending = false
     private var boundAt = Long.MAX_VALUE
     private var seekAt: Long? = null
     private var seekSerial = 0L
@@ -137,6 +145,7 @@ internal class Media3Session(
         ) {
             seekAt = SystemClock.elapsedRealtime()
             seekSerial++
+            invalidateCapture()
             metrics.retrying = false
             emit("seekBaseline", mapOf("bytes" to metrics.bytes.get(),
                 "networkBytes" to metrics.networkBytes.get(), "seekSerial" to seekSerial))
@@ -164,6 +173,7 @@ internal class Media3Session(
             }
             "suspend" -> if (!suspended) {
                 suspended = true
+                invalidateCapture()
                 firstFrame = false
                 output?.surface?.keepScreenOn = false
                 player.pause()
@@ -178,6 +188,89 @@ internal class Media3Session(
                 player.prepare()
             }
         }
+    }
+
+    fun captureFrame(
+        album: MediaAlbumBridge,
+        finish: (String?, Map<String, Any>?) -> Unit
+    ) {
+        val view = output?.surface
+        val valid = view?.holder?.surface?.isValid == true
+        val size = if (released) null else player.videoSize
+        val width = size?.width ?: 0
+        val height = size?.height ?: 0
+        val error = frameCaptureError(Build.VERSION.SDK_INT, !released && !failed && !suspended,
+            firstFrame, valid, width, height, capturePending)
+        if (error != null || view == null) {
+            finish(error ?: "CAPTURE_NOT_READY", null)
+            return
+        }
+
+        // Preserve the video's proportions and cap the temporary bitmap at 4K.
+        val scale = minOf(1.0, 3840.0 / maxOf(width, height), 2160.0 / minOf(width, height))
+        val w = (width * scale).roundToInt().coerceAtLeast(1)
+        val h = (height * scale).roundToInt().coerceAtLeast(1)
+        val position = player.currentPosition.coerceAtLeast(0)
+        val allowed = AtomicBoolean(true)
+        fun current() = allowed.get() && view.holder.surface.isValid
+        fun complete(code: String?, file: File? = null) {
+            capturePending = false
+            captureAllowed = null
+            var delivered = false
+            try {
+                val frame = file?.let {
+                    mapOf("path" to it.path, "width" to w, "height" to h, "positionMs" to position)
+                }
+                finish(code, frame)
+                delivered = true
+            } catch (_: OutOfMemoryError) {
+                finish("CAPTURE_MEMORY", null)
+            } catch (_: Exception) {
+                finish("CAPTURE_WRITE", null)
+            } finally {
+                if (!delivered && file != null) album.discardFrame(file)
+            }
+        }
+
+        captureAllowed = allowed
+        capturePending = true
+        requestAlbumFrame(
+            allocate = { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) },
+            recycle = Bitmap::recycle,
+            request = { bitmap, copied ->
+                // This handler must outlive playback's handler cleanup.
+                PixelCopy.request(view, bitmap, { copied(it == PixelCopy.SUCCESS) },
+                    Handler(Looper.getMainLooper()))
+            },
+            current = ::current,
+            encode = { bitmap ->
+                album.writeFrame(bitmap, allowed::get) { error, file ->
+                    val valid = try {
+                        current()
+                    } catch (_: OutOfMemoryError) {
+                        false
+                    } catch (_: Exception) {
+                        false
+                    }
+                    val result = if (!valid) "CAPTURE_STALE" else when (error) {
+                        "ALBUM_MEMORY" -> "CAPTURE_MEMORY"
+                        null -> null
+                        else -> "CAPTURE_WRITE"
+                    }
+                    if (result == null && file != null) {
+                        complete(null, file)
+                    } else {
+                        val cleanup = file?.let(album::discardFrame)
+                        complete(if (cleanup != null) "CAPTURE_CLEANUP" else result ?: "CAPTURE_WRITE")
+                    }
+                }
+            },
+            fail = { complete(it) }
+        )
+    }
+
+    private fun invalidateCapture() {
+        captureAllowed?.set(false)
     }
 
     fun attach(view: Media3PlatformView, initial: Boolean = false) {
@@ -198,6 +291,7 @@ internal class Media3Session(
 
     fun detach(view: Media3PlatformView) {
         if (output !== view) return
+        invalidateCapture()
         output = null
         view.surface.keepScreenOn = false
         view.surface.holder.removeCallback(this)
@@ -211,6 +305,7 @@ internal class Media3Session(
 
     private fun surfaceChangedState(holder: SurfaceHolder, available: Boolean) {
         if (output?.surface?.holder !== holder) return
+        invalidateCapture()
         firstFrame = false
         surfaceEpoch++
         boundAt = if (available) SystemClock.elapsedRealtime() else Long.MAX_VALUE
@@ -523,6 +618,7 @@ internal class Media3Session(
             handler.post {
                 if (!released && !failed && !suspended && player.playerError === error) {
                     firstFrame = false
+                    invalidateCapture()
                     ready = false
                     seekAt = null
                     if (boundAt != Long.MAX_VALUE) boundAt = SystemClock.elapsedRealtime()
@@ -550,6 +646,7 @@ internal class Media3Session(
         emit("error", mapOf("code" to code, "category" to category, "http" to http,
             "codeName" to PlaybackException.getErrorCodeName(code)))
         failed = true
+        invalidateCapture()
         handler.removeCallbacks(tick)
         output?.surface?.keepScreenOn = false
         player.pause()
@@ -558,6 +655,7 @@ internal class Media3Session(
     fun release() {
         if (released) return
         released = true
+        invalidateCapture()
         source.release()
         handler.removeCallbacksAndMessages(null)
         try {
@@ -567,5 +665,71 @@ internal class Media3Session(
         } finally {
             player.release()
         }
+    }
+}
+
+internal fun frameCaptureError(
+    sdk: Int, active: Boolean, firstFrame: Boolean, validSurface: Boolean,
+    width: Int, height: Int, pending: Boolean
+): String? = when {
+    sdk < 24 -> "CAPTURE_UNSUPPORTED"
+    !active -> "CAPTURE_STALE"
+    !firstFrame || !validSurface || width <= 0 || height <= 0 -> "CAPTURE_NOT_READY"
+    pending -> "CAPTURE_BUSY"
+    else -> null
+}
+
+
+// PixelCopy owns the bitmap until its callback. A successful callback hands
+// ownership to the encoder; all other paths release it here.
+internal fun <T : Any> requestAlbumFrame(
+    allocate: () -> T,
+    recycle: (T) -> Unit,
+    request: (T, (Boolean) -> Unit) -> Unit,
+    current: () -> Boolean,
+    encode: (T) -> Unit,
+    fail: (String) -> Unit
+) {
+    val bitmap = try {
+        allocate()
+    } catch (_: OutOfMemoryError) {
+        fail("CAPTURE_MEMORY")
+        return
+    } catch (_: Exception) {
+        fail("CAPTURE_NOT_READY")
+        return
+    }
+    var callbackReceived = false
+    var queued = false
+    try {
+        request(bitmap) { copied ->
+            callbackReceived = true
+            var transferred = false
+            val error = try {
+                when {
+                    !current() -> "CAPTURE_STALE"
+                    !copied -> "CAPTURE_PIXEL_COPY"
+                    else -> {
+                        encode(bitmap)
+                        transferred = true
+                        null
+                    }
+                }
+            } catch (_: OutOfMemoryError) {
+                "CAPTURE_MEMORY"
+            } catch (_: Exception) {
+                "CAPTURE_WRITE"
+            } finally {
+                if (!transferred) recycle(bitmap)
+            }
+            if (error != null) fail(error)
+        }
+        queued = true
+    } catch (_: OutOfMemoryError) {
+        if (!callbackReceived) fail("CAPTURE_MEMORY")
+    } catch (_: Exception) {
+        if (!callbackReceived) fail("CAPTURE_NOT_READY")
+    } finally {
+        if (!queued && !callbackReceived) recycle(bitmap)
     }
 }

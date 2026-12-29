@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show Listenable;
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:flutter_modular/flutter_modular.dart';
@@ -25,6 +26,8 @@ import 'package:xingchen/kazumi/utils/async_serial_queue.dart';
 import 'package:xingchen/kazumi/utils/async_session.dart';
 import 'package:xingchen/kazumi/utils/device.dart';
 
+import 'package:xingchen/watch_album.dart';
+
 export 'package:xingchen/kazumi/pages/player/controller/player_models.dart';
 
 class PlayerController implements Disposable {
@@ -43,6 +46,12 @@ class PlayerController implements Disposable {
   Future<void> Function(String, {required bool chat})? roomSend;
   void Function(String reason)? onMedia3Failure;
   void Function()? onMedia3Sync;
+  void Function(bool paused)? onMedia3Progress;
+  void Function()? onHistoryBoundary;
+  Future<WatchAlbumPhoto?> Function()? recordRoomFrame;
+  bool Function()? isWatchAlbumAccountCurrent;
+  Listenable? watchAlbumAccountChanges;
+  String? watchAlbumAccount;
   final ShaderAssetService shaderAssetService;
   final AudioController audioController;
   final AsyncSessionOwner _initializations = AsyncSessionOwner();
@@ -237,6 +246,11 @@ class PlayerController implements Disposable {
           onSync: () {
             if (_isInitializationCurrent(initialization)) onMedia3Sync?.call();
           },
+          onProgress: (paused) {
+            if (_isInitializationCurrent(initialization)) {
+              onMedia3Progress?.call(paused);
+            }
+          },
           onPlaying: (playing) {
             if (!_isInitializationCurrent(initialization) ||
                 !danmaku.roomCanvasReady) {
@@ -422,6 +436,7 @@ class PlayerController implements Disposable {
   Future<void> pause({bool enableSync = true}) async {
     if (enableSync && roomCommand != null)
       return roomCommand!('pause', null, null);
+    onHistoryBoundary?.call();
     final native = playback.media3;
     if (native != null) {
       final restore = playback.restoreMedia3BaseSpeed();
@@ -484,9 +499,11 @@ class PlayerController implements Disposable {
   /// removed. Immediate ownership detachment happens synchronously before this
   /// method returns.
   void beginShutdown() {
+    if (_shutdownFuture == null) onHistoryBoundary?.call();
     _initializations.close();
     onMedia3Failure = null;
     onMedia3Sync = null;
+    onMedia3Progress = null;
     if (_shutdownFuture != null) {
       return;
     }
@@ -551,6 +568,7 @@ class PlayerController implements Disposable {
     _initializations.cancel();
     onMedia3Failure = null;
     onMedia3Sync = null;
+    onMedia3Progress = null;
     await _releasePlaybackResources();
   }
 

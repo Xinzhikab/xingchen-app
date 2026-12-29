@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:xingchen/video_log.dart';
+import 'package:xingchen/watch_album.dart';
 
 import 'controller/player_models.dart';
 
@@ -393,6 +394,30 @@ class Media3Bridge {
     if (!active || suspended || !interrupted) return;
     interrupted = false;
     await _invoke('clearInterruption');
+  }
+
+  Future<Map<Object?, Object?>?> captureFrame() async {
+    if (!_opened || !active || suspended || !firstFrame || !_surfaceValid) {
+      return null;
+    }
+    final view = _view, epoch = _surfaceEpoch, suspension = suspensionEpoch;
+    final frame = await methods.invokeMapMethod<Object?, Object?>(
+      'captureFrame',
+      identity,
+    );
+    if (!active ||
+        suspended ||
+        !firstFrame ||
+        !_surfaceValid ||
+        view != _view ||
+        epoch != _surfaceEpoch ||
+        suspension != suspensionEpoch) {
+      if (frame?['path'] case final String path) {
+        await WatchAlbumPlatform.deleteFrame(path);
+      }
+      return null;
+    }
+    return frame;
   }
 
   Future<bool> seek(Duration position) async {

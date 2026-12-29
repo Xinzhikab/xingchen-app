@@ -110,6 +110,7 @@ abstract class _PlayerPlaybackController with Store {
     required void Function(String) onFailure,
     required void Function() onSync,
     required void Function(bool) onPlaying,
+    void Function(bool paused)? onProgress,
   }) {
     unawaited(detachMedia3());
     debug.playerWidth = debug.playerHeight = 0;
@@ -166,6 +167,9 @@ abstract class _PlayerPlaybackController with Store {
         }
         if (event['bufferedMs'] case final int ms) {
           buffer = Duration(milliseconds: ms);
+        }
+        if (event['positionMs'] is int) {
+          onProgress?.call(!session.wantsPlay);
         }
         if (previousPlaying != playing) onPlaying(playing);
         if (type == 'firstFrame') {

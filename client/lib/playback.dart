@@ -1,11 +1,12 @@
 import 'kazumi/room_danmaku.dart';
 import 'video_log.dart';
+import 'watch_album.dart';
+import 'watch_history.dart';
 import 'kazumi/bean/widget/collect_button.dart';
 import 'kazumi/pages/collect/collect_controller.dart';
 import 'kazumi/repositories/collect_crud_repository.dart';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:hive_ce/hive.dart';
 import 'package:path_provider/path_provider.dart';
@@ -36,13 +37,11 @@ import 'kazumi/room_interface.dart';
 import 'kazumi/request/apis/danmaku_api.dart';
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:media_kit/media_kit.dart' show MediaKit;
 
-String positionKey(String scope, Map f) =>
-    'watch.v1.${jsonEncode([scope, f['work'], f['episodeId'] ?? f['id']])}';
+String positionKey(String scope, Map f) => watchPositionKey(scope, f);
 
 Future<void> command(
   AuthService auth,
@@ -186,16 +185,26 @@ extension RoomPlayerSync on RoomTimeline {
 }
 
 // Selection is a proposal. Its ACK can still describe the previous file.
-Future<void> playFile(Room r, Map file, {AuthService? service}) async {
+Future<void> playFile(
+  Room r,
+  Map file, {
+  AuthService? service,
+  double? resumeAt,
+}) async {
   final auth = service ?? AuthService.instance;
-  final scope = auth.cacheScope(r);
-  if (scope == null || !auth.canControl(r)) throw StateError('无播放权限');
+  final scope = auth.cacheScope(r), account = auth.accountScope;
+  if (scope == null || account == null || !auth.canControl(r)) {
+    throw StateError('无播放权限');
+  }
   final id = file['id'];
   if (r.playback['fileId'] == id) {
     await command(
       auth,
       r,
       'play',
+      seconds: file['isLive'] == true || r.playback['isLive'] == true
+          ? null
+          : resumeAt,
       rate: r.members.length == 1 && file['isLive'] != true ? 1.0 : null,
     );
     return;
@@ -225,20 +234,29 @@ Future<void> playFile(Room r, Map file, {AuthService? service}) async {
   try {
     check();
     final current = await ready.future.timeout(const Duration(seconds: 35));
-    if (current.isPlaying) return;
-    double? seconds;
-    if (file['isLive'] != true && (current.playback['currentTime'] ?? 0) == 0) {
+    final live = file['isLive'] == true || current.playback['isLive'] == true;
+    if (current.isPlaying && (resumeAt == null || live)) return;
+    double? seconds = live ? null : resumeAt;
+    if (!live &&
+        seconds == null &&
+        (current.playback['currentTime'] ?? 0) == 0) {
       try {
-        if (await PlaybackPreferences(auth.accountScope!).read()) {
-          seconds = (await SharedPreferences.getInstance()).getDouble(
-            positionKey(scope, file),
+        if (await PlaybackPreferences(account).read()) {
+          seconds = await WatchHistoryStore.instance.resumeSeconds(
+            account,
+            scope,
+            file,
           );
         }
       } catch (_) {
         /* optional */
       }
     }
-    if (auth.cacheScope(r) == scope &&
+    if (auth.accountScope == account &&
+        auth.cacheScope(r) == scope &&
+        !auth.recovering.value &&
+        auth.room.value?.selection == current.selection &&
+        auth.room.value?.playback['fileId'] == id &&
         auth.room.value?.playback['revision'] == current.playback['revision']) {
       await command(
         auth,
@@ -396,6 +414,25 @@ class RoomPlaybackAttempt {
   Timer? _timer;
   bool _cancelled = false;
   bool _ownsResources = false;
+  bool mpvFrameReady = false;
+  final _historySubscriptions = <StreamSubscription<dynamic>>[];
+
+  void watchMpvProgress(void Function({bool paused, bool completed}) sample) {
+    final mpv = player.playback.mediaPlayer;
+    if (mpv == null) return;
+    bool current() => active && player.playback.isCurrentPlayer(mpv);
+    _historySubscriptions.addAll([
+      mpv.stream.position.listen((_) {
+        if (current()) sample();
+      }),
+      mpv.stream.playing.listen((playing) {
+        if (current() && !playing) sample(paused: !mpv.state.buffering);
+      }),
+      mpv.stream.completed.listen((completed) {
+        if (current() && completed) sample(completed: true);
+      }),
+    ]);
+  }
 
   bool get active =>
       !_cancelled &&
@@ -408,6 +445,10 @@ class RoomPlaybackAttempt {
     _firstFrameTimer?.cancel();
     _firstFrameTimer = null;
     _timer?.cancel();
+    for (final subscription in _historySubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _historySubscriptions.clear();
   }
 
   void startMonitoring() {
@@ -435,7 +476,6 @@ class RoomPlaybackAttempt {
     if (player.playback.usingMedia3) return;
     final output = player.playback.videoController;
     if (output == null) throw StateError('无画面输出');
-    if (!requireFirstFrame) return;
 
     // Mounting the room surface depends on roomOpen returning. Observe the
     // frame asynchronously, independently of the audio/progress clock.
@@ -443,13 +483,16 @@ class RoomPlaybackAttempt {
     VideoLog.instance.add('$label 初始化完成 · 等待首帧');
     bool current() =>
         active && identical(output, player.playback.videoController);
-    _firstFrameTimer = Timer(const Duration(seconds: 20), () {
-      if (current()) _failMpv(firstFrame: true, timedOut: true);
-    });
+    if (requireFirstFrame) {
+      _firstFrameTimer = Timer(const Duration(seconds: 20), () {
+        if (current()) _failMpv(firstFrame: true, timedOut: true);
+      });
+    }
     unawaited(
       Future<void>.sync(() => output.waitUntilFirstFrameRendered).then(
         (_) {
           if (!current()) return;
+          mpvFrameReady = true;
           _firstFrameTimer?.cancel();
           _firstFrameTimer = null;
           VideoLog.instance.add(
@@ -458,7 +501,7 @@ class RoomPlaybackAttempt {
           );
         },
         onError: (Object error) {
-          if (current()) {
+          if (current() && requireFirstFrame) {
             _failMpv(firstFrame: true, timedOut: error is TimeoutException);
           }
         },
@@ -550,6 +593,17 @@ class _SessionState extends State<_Session> {
         )
         .toList();
     link = RoomInterface(widget.host.service ?? AuthService.instance, r, items);
+    final auth = link.service, account = link.service.accountScope;
+    if (account != null) {
+      player.watchAlbumAccount = account;
+      player.isWatchAlbumAccountCurrent = () =>
+          auth.signedIn.value && auth.accountScope == account;
+      player.watchAlbumAccountChanges = Listenable.merge([
+        auth.signedIn,
+        auth.room,
+      ]);
+      player.recordRoomFrame = () => _recordFrame(account);
+    }
     if (Platform.isAndroid) timeline.observePlayback(r.playback);
     _lastDanmakuSequence = link.service.danmaku.value.fold<int>(0, (
       max,
@@ -572,12 +626,16 @@ class _SessionState extends State<_Session> {
     );
     page.roomHistory = history;
     page.roomProfile = MyController(repo, downloads, DanmakuShieldRepository());
-    page.roomBack = widget.onBack;
+    page.roomBack = () {
+      _finishHistory();
+      widget.onBack();
+    };
     final index = items.indexWhere(r.isCurrent) + 1;
     page.applyPlaybackArgs(args);
     page.resetEpisodeState(episode: index);
     page.roomOpen = (episode, road) async {
       if (episode != index || road != 0) {
+        _flushHistory();
         await link.select(
           episode,
           road,
@@ -585,6 +643,7 @@ class _SessionState extends State<_Session> {
         );
         return;
       }
+      _finishHistory();
       final initialOpen = currentAttempt == null;
       if (!_automaticReopen) progress.retried = false;
       _automaticReopen = false;
@@ -595,6 +654,8 @@ class _SessionState extends State<_Session> {
         progress: progress,
         isMounted: () => mounted,
         onTick: (timer) {
+          final attempt = currentAttempt;
+          if (attempt != null) _sampleHistory(attempt);
           final media = player.playback.mediaPlayer;
           if (link.service.recovering.value) {
             progress.resetSamples();
@@ -662,6 +723,7 @@ class _SessionState extends State<_Session> {
       currentAttempt = attempt;
       player.onMedia3Failure = null;
       player.onMedia3Sync = null;
+      player.onMedia3Progress = null;
       _intentTimer?.cancel();
       _playbackIntentAt = null;
       timeline.invalidate();
@@ -683,13 +745,18 @@ class _SessionState extends State<_Session> {
             .timeout(const Duration(seconds: 25));
         if (!active()) return;
         final native = params.useMedia3 && Platform.isAndroid;
+        _startHistory(attempt, params.isLive);
         stage = native ? 'Media3 初始化' : 'MPV 初始化';
         log.add('解析成功 · ${elapsed.elapsedMilliseconds} ms · $stage');
         if (native) {
           player.onMedia3Failure = (reason) {
             if (!active()) return;
+            _finishHistory();
             timeline.invalidate();
             attempt.failMedia3(reason);
+          };
+          player.onMedia3Progress = (paused) {
+            if (active()) _sampleHistory(attempt, paused: paused);
           };
           player.onMedia3Sync = () {
             if (!active()) return;
@@ -705,6 +772,15 @@ class _SessionState extends State<_Session> {
           requestPlay ? params.copyWith(autoPlay: true) : params,
         );
         if (!active()) return;
+        if (!native) {
+          attempt.watchMpvProgress(({
+            bool paused = false,
+            bool completed = false,
+          }) {
+            _sampleHistory(attempt, paused: paused, completed: completed);
+          });
+          _sampleHistory(attempt);
+        }
         unawaited(_loadRoomDanmaku(widget.host.room, index, attempt));
         if (requestPlay && !link.current().isPlaying) {
           _markPlaybackIntent();
@@ -724,6 +800,7 @@ class _SessionState extends State<_Session> {
           '${stage}失败 · ${error is TimeoutException ? "超时" : VideoLog.issue(error)}',
           level: NetworkLogLevel.error,
         );
+        _finishHistory();
         attempt.cancel();
         attempt.stopPlayer();
         rethrow;
@@ -761,9 +838,150 @@ class _SessionState extends State<_Session> {
       }
     };
 
+    player.onHistoryBoundary = () => _flushHistory();
     link.service.danmaku.addListener(receive);
     link.service.recovering.addListener(reconnect);
     player.roomSend = link.send;
+  }
+
+  Future<WatchAlbumPhoto?> _recordFrame(String account) async {
+    final attempt = currentAttempt;
+    final native = player.playback.media3;
+    if (attempt == null || native == null) return null;
+    bool current() =>
+        mounted &&
+        attempt.active &&
+        identical(attempt, currentAttempt) &&
+        identical(native, player.playback.media3) &&
+        !player.playback.loading &&
+        !player.seeking.hasActiveInteractiveSeek &&
+        link.service.accountScope == account &&
+        _isCurrentSelection();
+    if (!current()) return null;
+    final frame = await native.captureFrame();
+    if (frame?['path'] case final String path) {
+      var saved = false;
+      try {
+        if (!current()) return null;
+        final room = link.snapshot;
+        final photo = WatchAlbumPhoto.capture(
+          path: path,
+          width: frame!['width'] as int,
+          height: frame['height'] as int,
+          title: watchDisplayTitle(
+            room.currentFile?['workTitle'],
+            fallback: watchDisplayTitle(room.title),
+          ),
+          roomId: room.id,
+          positionMs: frame['positionMs'] as int,
+        );
+        saved = await WatchAlbumStore.instance.add(
+          account,
+          photo,
+          isCurrent: current,
+        );
+        return saved ? photo : null;
+      } finally {
+        if (!saved) await WatchAlbumPlatform.deleteFrame(path);
+      }
+    }
+    return null;
+  }
+
+  WatchHistoryWriter? _historyWriter;
+
+  bool _isCurrentSelection() {
+    try {
+      link.current();
+      return true;
+    } on StateError {
+      return false;
+    }
+  }
+
+  void _startHistory(RoomPlaybackAttempt attempt, bool isLive) {
+    final cache = link.scope, account = link.service.accountScope;
+    final room = link.snapshot, file = link.snapshot.currentFile;
+    if (cache == null || account == null || file == null || isLive) return;
+    final media = WatchMedia.forFile(
+      cacheScope: cache,
+      roomId: room.id,
+      file: file,
+      title: room.title,
+    );
+    if (media == null) return;
+    _historyWriter = WatchHistoryWriter(
+      store: WatchHistoryStore.instance,
+      accountScope: account,
+      media: media,
+      isLive: isLive,
+      isCurrent: () =>
+          attempt.active &&
+          link.service.accountScope == account &&
+          _isCurrentSelection(),
+    );
+  }
+
+  void _saveHistory(Future<void>? save) {
+    unawaited(
+      save?.catchError((Object _) {
+        VideoLog.instance.add('保存观影历史失败', level: NetworkLogLevel.warning);
+      }),
+    );
+  }
+
+  void _sampleHistory(
+    RoomPlaybackAttempt attempt, {
+    bool paused = false,
+    bool completed = false,
+  }) {
+    final writer = _historyWriter;
+    final room = link.service.room.value;
+    if (writer == null ||
+        room?.playback['isLive'] == true ||
+        room?.currentFile?['isLive'] == true ||
+        !identical(attempt, currentAttempt) ||
+        player.playback.loading ||
+        player.seeking.hasActiveInteractiveSeek) {
+      return;
+    }
+    final playback = player.playback;
+    final native = playback.media3;
+    final duration = playback.playerDuration.inMilliseconds;
+    final ended = completed || playback.playerCompleted;
+    _saveHistory(
+      writer.sample(
+        positionMs:
+            (native?.position ?? playback.playerPosition).inMilliseconds,
+        durationMs: duration,
+        ready: native == null
+            ? attempt.mpvFrameReady &&
+                  playback.mediaPlayer != null &&
+                  (!playback.playerBuffering || ended)
+            : native.active &&
+                  !native.suspended &&
+                  native.prepared &&
+                  (native.ready || ended) &&
+                  native.frameReady &&
+                  native.positionSeekSerial == native.seekSerial,
+        playing: playback.playerPlaying,
+        paused: paused,
+        completed: ended,
+      ),
+    );
+  }
+
+  void _flushHistory() {
+    final attempt = currentAttempt;
+    if (attempt != null) _sampleHistory(attempt, paused: true);
+    _saveHistory(_historyWriter?.flush());
+  }
+
+  void _finishHistory() {
+    _flushHistory();
+    final writer = _historyWriter;
+    _historyWriter = null;
+    _saveHistory(writer?.close());
   }
 
   Future<void> _loadRoomDanmaku(
@@ -905,6 +1123,8 @@ class _SessionState extends State<_Session> {
 
   @override
   void dispose() {
+    _finishHistory();
+    player.onHistoryBoundary = null;
     link.dispose();
     link.service.danmaku.removeListener(receive);
     link.service.recovering.removeListener(reconnect);

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xingchen/watch_album_page.dart';
 import 'package:xingchen/ui/liquid_glass/player_glass.dart';
 import 'package:xingchen/kazumi/pages/player/player_item_panel.dart';
 import 'package:xingchen/kazumi/pages/player/player_keyboard_shortcuts.dart';
@@ -148,6 +149,7 @@ class _PlayerItemState extends State<PlayerItem>
   late final PlayerScreenshotController _screenshots =
       playerController.screenshots;
   bool _screenshotSheetOpen = false;
+  bool _recordingRoomFrame = false;
 
   Future<void> Function()? _releaseLongPressSpeed;
   Future<void> Function()? _releaseShortcutSpeed;
@@ -804,6 +806,10 @@ class _PlayerItemState extends State<PlayerItem>
 
   Future<void> handleScreenshot() async {
     if (!mounted) return;
+    if (playerController.playback.usingMedia3) {
+      await _recordRoomFrame();
+      return;
+    }
     if (!isDesktop()) {
       await _saveScreenshotToGallery();
       return;
@@ -844,6 +850,48 @@ class _PlayerItemState extends State<PlayerItem>
           onActionPressed: showScreenshotCandidates,
         );
       }
+    }
+  }
+
+  Future<void> _recordRoomFrame() async {
+    if (_recordingRoomFrame) return;
+    _recordingRoomFrame = true;
+    try {
+      final photo = await playerController.recordRoomFrame?.call();
+      if (!mounted) return;
+      if (photo == null) {
+        KazumiDialog.showToast(message: '暂未获取到画面，请等视频显示后重试');
+        return;
+      }
+      final account = playerController.watchAlbumAccount;
+      final current = playerController.isWatchAlbumAccountCurrent;
+      final changes = playerController.watchAlbumAccountChanges;
+      if (account == null || current?.call() == false) return;
+      _playScreenshotFeedback();
+      KazumiDialog.showToast(
+        message: '已收录到观影相册',
+        duration: const Duration(seconds: 4),
+        showActionButton: true,
+        actionLabel: '查看',
+        onActionPressed: () {
+          if (!mounted || current?.call() == false) return;
+          unawaited(
+            Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => WatchAlbumPage(
+                  accountScope: account,
+                  isAccountCurrent: current,
+                  accountChanges: changes,
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    } catch (_) {
+      if (mounted) KazumiDialog.showToast(message: '暂时无法记录此刻，请重试');
+    } finally {
+      _recordingRoomFrame = false;
     }
   }
 

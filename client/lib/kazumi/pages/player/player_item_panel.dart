@@ -822,6 +822,15 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   controller: playerController.screenshots,
                   onCapture: widget.handleScreenShot,
                   onReview: widget.showScreenshotCandidates,
+                )
+              else if (!compact &&
+                  !widget.fillsWindow &&
+                  playerController.playback.usingMedia3)
+                IconButton(
+                  style: playerControlStyle,
+                  tooltip: '记录此刻',
+                  onPressed: widget.handleScreenShot,
+                  icon: const Icon(Icons.photo_camera_outlined),
                 ),
               if ((isDesktop() &&
                       (compact || !videoPageController.isFullscreen)) ||
@@ -864,6 +873,11 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   icon: const Icon(Icons.more_vert),
                 ),
                 menuChildren: [
+                  if (compact && playerController.playback.usingMedia3)
+                    KazumiMenuItem(
+                      onPressed: widget.handleScreenShot,
+                      label: '记录此刻',
+                    ),
                   if (compact) ...[
                     SubmenuButton(
                       menuChildren: _aspectRatioItems,
@@ -952,7 +966,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   Icons.photo_camera_outlined,
                   color: Colors.white,
                 ),
-                tooltip: '截图',
+                tooltip: playerController.playback.usingMedia3 ? '记录此刻' : '截图',
                 onPressed: widget.handleScreenShot,
               ),
             IconButton(
