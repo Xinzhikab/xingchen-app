@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0-GHN
 import 'package:material_ui/material_ui.dart';
 
-import 'shaders.dart';
-import 'surfaces.dart';
-
+/// A shared scrim below the danmaku and controls. No framebuffer sampling is
+/// needed for either a Flutter texture or a platform video surface.
 class PlayerGlassEdges extends StatelessWidget {
-  const PlayerGlassEdges({
-    super.key,
-    required this.visibility,
-    required this.nativeSurface,
-  });
+  const PlayerGlassEdges({super.key, required this.visibility});
+
   final Animation<double> visibility;
-  final bool nativeSurface;
 
   @override
   Widget build(BuildContext context) => IgnorePointer(
@@ -28,9 +23,8 @@ class PlayerGlassEdges extends StatelessWidget {
                 bottom: bottom ? 0 : null,
                 left: 0,
                 right: 0,
-                height: (bottom ? 108 : 72) * amount,
+                height: bottom ? 108 : 74,
                 child: DecoratedBox(
-                  position: DecorationPosition.foreground,
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
                       begin: bottom
@@ -40,17 +34,16 @@ class PlayerGlassEdges extends StatelessWidget {
                           ? Alignment.topCenter
                           : Alignment.bottomCenter,
                       colors: [
-                        const Color(0xff060a15).withValues(alpha: .8 * amount),
-                        const Color(0xff090e1a).withValues(alpha: .48 * amount),
-                        const Color(0x00090e1a),
+                        Colors.black.withValues(
+                          alpha: (bottom ? .78 : .70) * amount,
+                        ),
+                        Colors.black.withValues(alpha: .49 * amount),
+                        Colors.black.withValues(alpha: .19 * amount),
+                        Colors.transparent,
                       ],
-                      stops: const [0, .42, 1],
+                      stops: const [0, .32, .70, 1],
                     ),
                   ),
-                  // Hybrid-composition SurfaceView isn't part of Flutter's framebuffer.
-                  child: nativeSurface
-                      ? null
-                      : GlassFilter.edge(bottom: bottom),
                 ),
               ),
           ],
@@ -60,27 +53,9 @@ class PlayerGlassEdges extends StatelessWidget {
   );
 }
 
-/// Paint only behind the original button. Its hit area and semantics stay intact.
-class PlayerGlassButton extends StatelessWidget {
-  const PlayerGlassButton({super.key, required this.child});
-  final Widget child;
-  @override
-  Widget build(BuildContext context) => Stack(
-    alignment: Alignment.center,
-    children: [
-      const Positioned.fill(
-        left: 4,
-        right: 4,
-        top: 5,
-        bottom: 5,
-        child: IgnorePointer(
-          child: GlassSurface(
-            tint: Color(0x9e111929),
-            child: SizedBox.expand(),
-          ),
-        ),
-      ),
-      child,
-    ],
-  );
-}
+/// Keep the controls transparent at rest and use white ink for feedback.
+const playerControlStyle = ButtonStyle(
+  backgroundColor: WidgetStatePropertyAll(Colors.transparent),
+  foregroundColor: WidgetStatePropertyAll(Colors.white),
+  overlayColor: WidgetStatePropertyAll(Color(0x26FFFFFF)),
+);

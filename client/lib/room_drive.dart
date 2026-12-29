@@ -740,7 +740,9 @@ class _RoomDriveState extends State<RoomDrive> {
             ignoring: busy,
             child: ListView(
               key: ValueKey((step, path.lastOrNull?['ref'])),
-              padding: const EdgeInsets.only(bottom: 48),
+              padding: EdgeInsets.only(
+                bottom: 48 + MediaQuery.paddingOf(context).bottom,
+              ),
               children: step == _Step.list || step == _Step.browse
                   ? contents()
                   : [

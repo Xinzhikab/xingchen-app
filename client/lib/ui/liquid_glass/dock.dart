@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import 'shaders.dart';
+import 'surfaces.dart';
 
 class OriginLiquidDock extends StatefulWidget {
   const OriginLiquidDock({
@@ -13,6 +14,8 @@ class OriginLiquidDock extends StatefulWidget {
     required this.pages,
     required this.onSelect,
   });
+  static const double height = 64;
+
   final int selected;
   final List<({String title, IconData icon})> pages;
   final ValueChanged<int> onSelect;
@@ -37,23 +40,13 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
     final duration = reduce ? Duration.zero : const Duration(milliseconds: 240);
     final count = widget.pages.length;
     final highContrast = MediaQuery.highContrastOf(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(40),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [colors.surfaceContainerLow, colors.surfaceContainerHigh],
-        ),
-        border: Border.all(color: colors.outlineVariant.withValues(alpha: .55)),
-        boxShadow: [
-          BoxShadow(
-            color: colors.shadow.withValues(alpha: .12),
-            blurRadius: 20,
-            offset: const Offset(0, 7),
-          ),
-        ],
-      ),
+    final dark = colors.brightness == Brightness.dark;
+    final inactiveColor = highContrast
+        ? colors.onSurface
+        : colors.onSurfaceVariant.withValues(alpha: .72);
+    return GlassSurface(
+      radius: 32,
+      blurSigma: 26,
       child: Material(
         type: MaterialType.transparency,
         child: Padding(
@@ -100,34 +93,54 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
                           builder: (_, press, _) => Stack(
                             children: [
                               Positioned(
-                                top: 3 - 3 * press,
-                                bottom: 3 - 3 * press,
+                                top: 2 - 2 * press,
+                                bottom: 2 - 2 * press,
                                 left: width * value + 2 - press * 2,
                                 width: width - 4 + press * 4,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight,
-                                      colors: [
-                                        colors.primaryContainer,
-                                        Color.lerp(
-                                          colors.primaryContainer,
-                                          colors.primary,
-                                          highContrast ? 0 : .12,
-                                        )!,
-                                      ],
-                                    ),
-                                    borderRadius: BorderRadius.circular(36),
-                                    border: Border.all(
-                                      color: Colors.white.withValues(
-                                        alpha: .32 + .3 * press,
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    if (press > .004 && !highContrast)
+                                      GlassFilter.lens(press: press),
+                                    DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(28),
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                          colors: highContrast
+                                              ? [colors.surface, colors.surface]
+                                              : dark
+                                              ? [
+                                                  Colors.white.withValues(
+                                                    alpha: .17 + .04 * press,
+                                                  ),
+                                                  Colors.white.withValues(
+                                                    alpha: .11 + .03 * press,
+                                                  ),
+                                                ]
+                                              : [
+                                                  Colors.white.withValues(
+                                                    alpha: .76 + .1 * press,
+                                                  ),
+                                                  Color.lerp(
+                                                    Colors.white,
+                                                    colors.primary,
+                                                    .09,
+                                                  )!.withValues(alpha: .53),
+                                                ],
+                                        ),
+                                        border: Border.all(
+                                          color: highContrast
+                                              ? colors.primary
+                                              : Colors.white.withValues(
+                                                  alpha: dark ? .20 : .78,
+                                                ),
+                                          width: highContrast ? 1 : .75,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                  child: press > .004
-                                      ? GlassFilter.lens(press: press)
-                                      : null,
+                                  ],
                                 ),
                               ),
                             ],
@@ -148,11 +161,15 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
                                       AnimatedScale(
-                                        scale: widget.selected == i ? 1.08 : 1,
+                                        scale: widget.selected == i && !reduce
+                                            ? 1.06
+                                            : 1,
                                         duration: duration,
                                         child: Icon(
                                           page.icon,
-                                          color: colors.onSurface,
+                                          color: widget.selected == i
+                                              ? colors.primary
+                                              : inactiveColor,
                                         ),
                                       ),
                                       const SizedBox(height: 4),
@@ -164,9 +181,11 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
                                             style: TextStyle(
                                               fontSize: 12,
                                               fontWeight: widget.selected == i
-                                                  ? FontWeight.w700
+                                                  ? FontWeight.w600
                                                   : FontWeight.w500,
-                                              color: colors.onSurface,
+                                              color: widget.selected == i
+                                                  ? colors.primary
+                                                  : inactiveColor,
                                             ),
                                           ),
                                         ),

@@ -614,11 +614,14 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     acquirePlayerPanelHold: widget.acquirePlayerPanelHold,
     onVisibilityChanged: widget.onMenuVisibilityChanged,
     fromBottom: true,
-    builder: (context, toggle) => PlayerGlassButton(
-      child: tooltip == null
-          ? TextButton(onPressed: toggle, child: child)
-          : IconButton(onPressed: toggle, icon: child, tooltip: tooltip),
-    ),
+    builder: (context, toggle) => tooltip == null
+        ? TextButton(style: playerControlStyle, onPressed: toggle, child: child)
+        : IconButton(
+            style: playerControlStyle,
+            onPressed: toggle,
+            icon: child,
+            tooltip: tooltip,
+          ),
     menuChildren: items,
   );
 
@@ -706,14 +709,13 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
           MediaQuery.sizeOf(context),
           desktop: isDesktop(),
         ),
-        playPause: PlayerGlassButton(
-          child: IconButton(
-            tooltip: playerController.playback.playing ? '暂停' : '播放',
-            onPressed: () => playerController.playOrPause(),
-            icon: PlayPauseIcon(
-              iconColor: Colors.white,
-              playing: playerController.playback.playing,
-            ),
+        playPause: IconButton(
+          style: playerControlStyle,
+          tooltip: playerController.playback.playing ? '暂停' : '播放',
+          onPressed: () => playerController.playOrPause(),
+          icon: PlayPauseIcon(
+            iconColor: Colors.white,
+            playing: playerController.playback.playing,
           ),
         ),
         nextEpisode: IconButton(
@@ -790,13 +792,11 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
               : SystemMouseCursors.basic,
           child: Row(
             children: [
-              PlayerGlassButton(
-                child: IconButton(
-                  color: Colors.white,
-                  icon: const Icon(Icons.arrow_back_rounded),
-                  tooltip: '返回',
-                  onPressed: widget.onBackPressed,
-                ),
+              IconButton(
+                style: playerControlStyle,
+                icon: const Icon(Icons.arrow_back_rounded),
+                tooltip: '返回',
+                onPressed: widget.onBackPressed,
               ),
               Expanded(
                 child: dtb.DragToMoveArea(
@@ -856,15 +856,12 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
               PlayerPanelHoldMenuAnchor(
                 acquirePlayerPanelHold: widget.acquirePlayerPanelHold,
                 onVisibilityChanged: widget.onMenuVisibilityChanged,
-                builder: (context, toggle) {
-                  return PlayerGlassButton(
-                    child: IconButton(
-                      onPressed: toggle,
-                      tooltip: '更多选项',
-                      icon: const Icon(Icons.more_vert, color: Colors.white),
-                    ),
-                  );
-                },
+                builder: (context, toggle) => IconButton(
+                  style: playerControlStyle,
+                  onPressed: toggle,
+                  tooltip: '更多选项',
+                  icon: const Icon(Icons.more_vert),
+                ),
                 menuChildren: [
                   if (compact) ...[
                     SubmenuButton(

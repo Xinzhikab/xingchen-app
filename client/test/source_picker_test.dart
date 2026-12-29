@@ -59,7 +59,12 @@ void main() {
       ),
     );
     Future<void> tap(String text) async {
-      await t.tap(find.text(text).last);
+      final button = find.widgetWithText(FilledButton, text);
+      final target = button.evaluate().isNotEmpty
+          ? button.last
+          : find.text(text).last;
+      await t.ensureVisible(target);
+      await t.tap(target);
       await t.pumpAndSettle();
     }
 

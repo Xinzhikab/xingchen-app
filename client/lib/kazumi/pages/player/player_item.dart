@@ -1524,7 +1524,7 @@ class _PlayerItemState extends State<PlayerItem>
                           height: double.infinity,
                         ),
                       ),
-                      // Keep the blur below danmaku and out of the gesture arena.
+                      // Keep the scrim below danmaku and out of the gesture arena.
                       Positioned.fill(
                         child: Observer(builder: (_) {
                           if (playerController.panel.lockPanel ||
@@ -1533,7 +1533,6 @@ class _PlayerItemState extends State<PlayerItem>
                             return const SizedBox.shrink();
                           }
                           return PlayerGlassEdges(
-                            nativeSurface: playerController.playback.media3 != null,
                             visibility: widget.disableAnimations
                                 ? AlwaysStoppedAnimation<double>(
                                     playerController.panel.showVideoController ? 1 : 0,

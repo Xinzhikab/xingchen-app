@@ -342,6 +342,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       children: [
         Positioned.fill(
           child: Scaffold(
+            extendBody: true,
             // Dialog routes handle keyboard insets independently of the home grid.
             resizeToAvoidBottomInset: index == 1 || index == 2,
             backgroundColor: Theme.of(context).colorScheme.surface,
@@ -414,30 +415,35 @@ class RoomHomePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SafeArea(
-      child: LayoutBuilder(
-        builder: (context, constraints) => Column(
-          children: [
-            _RoomToolbar(
-              isAuthenticated: isAuthenticated,
-              room: room,
-              onRoomTap: hasRoom ? () => _showRoomPicker(context) : onJoinRoom,
-              onBellTap: isAuthenticated
-                  ? () => _showNotifications(context)
-                  : onLogin,
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 520),
-                  child: LayoutBuilder(
-                    builder: (context, bodyConstraints) {
-                      // Give the current room state more visual weight. The four
-                      // quick actions keep the lower half compact instead of
-                      // stretching to fill the remaining viewport.
-                      final heroHeight = (bodyConstraints.maxHeight * .42)
-                          .clamp(180.0, 300.0);
-                      return Column(
+      bottom: false,
+      child: Column(
+        children: [
+          _RoomToolbar(
+            isAuthenticated: isAuthenticated,
+            room: room,
+            onRoomTap: hasRoom ? () => _showRoomPicker(context) : onJoinRoom,
+            onBellTap: isAuthenticated
+                ? () => _showNotifications(context)
+                : onLogin,
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, viewport) {
+                // With extendBody, Scaffold exposes the dock height as bottom
+                // padding. Keep it at the end of the scrollable content.
+                final bottom = MediaQuery.paddingOf(context).bottom + 12;
+                final available = viewport.maxHeight - bottom - 4;
+                final heroHeight = (available * .42).clamp(180.0, 300.0);
+                final actionsHeight = (available - heroHeight - 12).clamp(
+                  224.0,
+                  double.infinity,
+                );
+                return SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(16, 4, 16, bottom),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 520),
+                      child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           SizedBox(
@@ -449,7 +455,8 @@ class RoomHomePage extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(height: 12),
-                          Expanded(
+                          SizedBox(
+                            height: actionsHeight,
                             child: _QuickActionGrid(
                               previewLive: previewLive,
                               room: room,
@@ -458,14 +465,14 @@ class RoomHomePage extends StatelessWidget {
                             ),
                           ),
                         ],
-                      );
-                    },
+                      ),
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1009,13 +1016,24 @@ class _QuickActionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final radius = BorderRadius.circular(20);
     return Material(
-      color: colors.surfaceContainer,
-      borderRadius: BorderRadius.circular(22),
+      color: colors.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: radius,
+        side: BorderSide(
+          color: colors.outlineVariant.withValues(
+            alpha: highContrast ? 1 : .60,
+          ),
+          width: .75,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: radius,
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.all(12),
@@ -1027,10 +1045,19 @@ class _QuickActionCard extends StatelessWidget {
                 width: 38,
                 height: 38,
                 decoration: BoxDecoration(
-                  color: item.color,
-                  shape: BoxShape.circle,
+                  color: dark
+                      ? Color.alphaBlend(
+                          item.color.withValues(alpha: .15),
+                          colors.surface,
+                        )
+                      : item.color,
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                child: Icon(item.icon, color: item.iconColor),
+                child: Icon(
+                  item.icon,
+                  color: dark ? item.color : item.iconColor,
+                  size: 21,
+                ),
               ),
               Flexible(
                 child: FittedBox(
@@ -1086,7 +1113,7 @@ class _FloatingNavigationBar extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
         child: SizedBox(
-          height: 76,
+          height: OriginLiquidDock.height,
           child: OriginLiquidDock(
             selected: selectedIndex,
             pages: pages,

@@ -35,9 +35,11 @@ class ProfilePage extends StatelessWidget {
       );
     }
 
+    final bottom = MediaQuery.paddingOf(context).bottom;
     return SafeArea(
+      bottom: false,
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
+        padding: EdgeInsets.fromLTRB(16, 18, 16, 28 + bottom),
         children: [
           Text('我的', style: Theme.of(context).textTheme.headlineMedium),
           const SizedBox(height: 16),

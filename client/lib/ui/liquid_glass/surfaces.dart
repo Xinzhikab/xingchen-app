@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.0-GHN
-// ghn-ui GlassBlurPopupMenu, MochiMetaballGlass and Ios26GlassDialog.
-import 'dart:math' as math;
+// Menu and dialog motion adapted from ghn-ui.
 import 'dart:ui' as ui;
 
 import 'package:flutter/physics.dart';
@@ -8,207 +7,218 @@ import 'package:material_ui/material_ui.dart';
 
 import 'shaders.dart';
 
-class GlassSurface extends StatefulWidget {
+class GlassSurface extends StatelessWidget {
   const GlassSurface({
     super.key,
     required this.child,
     this.radius = 24,
-    this.tint,
-    this.progress = 1,
-    this.fromBottom = false,
+    this.useBackdropBlur = true,
+    this.blurSigma = 24,
   });
+
   final Widget child;
   final double radius;
-  final Color? tint;
-  final double progress;
-  final bool fromBottom;
 
-  @override
-  State<GlassSurface> createState() => _GlassSurfaceState();
-}
-
-class _GlassSurfaceState extends State<GlassSurface> {
-  ui.FragmentShader? _shader;
-  void _load() {
-    try {
-      _shader = GlassShader.mochi.program.value?.fragmentShader();
-    } catch (_) {
-      _shader = null;
-    }
-  }
-
-  void _refresh() {
-    _shader?.dispose();
-    setState(_load);
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    GlassShader.mochi.program.addListener(_refresh);
-    _load();
-  }
-
-  @override
-  void dispose() {
-    GlassShader.mochi.program.removeListener(_refresh);
-    _shader?.dispose();
-    super.dispose();
-  }
+  /// Disable on surfaces shown over video. See flutter/flutter#185506.
+  final bool useBackdropBlur;
+  final double blurSigma;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final tint =
-        widget.tint ?? colors.surfaceContainerHigh.withValues(alpha: .96);
-    return CustomPaint(
-      painter: _MochiPainter(
-        _shader,
-        MediaQuery.highContrastOf(context) ? tint.withValues(alpha: 1) : tint,
-        widget.radius,
-        widget.progress,
-        widget.fromBottom,
+    final dark = colors.brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final video = !useBackdropBlur;
+    final borderRadius = BorderRadius.circular(radius);
+    final tint = video
+        ? const Color(0xA80E1420)
+        : dark
+        ? const Color(0xA8131926)
+        : const Color(0xB8F8FAFF);
+    final body = DecoratedBox(
+      decoration: BoxDecoration(
+        color: highContrast
+            ? (video ? tint.withValues(alpha: 1) : colors.surface)
+            : (video ? null : tint),
+        gradient: video && !highContrast
+            ? const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [Color(0xA81A202B), Color(0xA80E1420)],
+              )
+            : null,
       ),
-      child: widget.child,
+      child: CustomPaint(
+        foregroundPainter: _GlassRim(
+          radius: radius,
+          width: video ? .6 : .75,
+          top: highContrast
+              ? (video ? Colors.white70 : colors.outline)
+              : Colors.white.withValues(
+                  alpha: video
+                      ? .16
+                      : dark
+                      ? .22
+                      : .78,
+                ),
+          bottom: highContrast
+              ? (video ? Colors.white70 : colors.outline)
+              : Colors.white.withValues(
+                  alpha: video
+                      ? .04
+                      : dark
+                      ? .06
+                      : .24,
+                ),
+        ),
+        child: child,
+      ),
+    );
+
+    return CustomPaint(
+      painter: _GlassShadow(
+        radius: radius,
+        shadow: BoxShadow(
+          color: Colors.black.withValues(
+            alpha: video
+                ? .18
+                : dark
+                ? .32
+                : .08,
+          ),
+          blurRadius: video
+              ? 12
+              : dark
+              ? 26
+              : 24,
+          offset: Offset(0, video ? 3 : 6),
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: useBackdropBlur && !highContrast
+            ? BackdropFilter(
+                enabled: GlassShader.backdropEnabled,
+                filter: ui.ImageFilter.blur(
+                  sigmaX: blurSigma,
+                  sigmaY: blurSigma,
+                ),
+                child: body,
+              )
+            : body,
+      ),
     );
   }
 }
 
-class _MochiPainter extends CustomPainter {
-  const _MochiPainter(
-    this.shader,
-    this.tint,
-    this.radius,
-    this.progress,
-    this.fromBottom,
-  );
-  final ui.FragmentShader? shader;
-  final Color tint;
-  final double radius, progress;
-  final bool fromBottom;
+class _GlassShadow extends CustomPainter {
+  const _GlassShadow({required this.radius, required this.shadow});
+
+  final double radius;
+  final BoxShadow shadow;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final bounds = Offset.zero & size;
-    final limit = size.shortestSide / 2;
-    final r = math.min(22.0, limit);
-    final start = Offset(size.width - r, fromBottom ? size.height - r : r);
-    final end = size.center(Offset.zero);
-    final t = progress.clamp(0.0, 1.0);
-    final card = Rect.lerp(
-      Rect.fromCircle(center: start, radius: r),
+    final shape = RRect.fromRectAndRadius(bounds, Radius.circular(radius));
+    // Leave the center clear so the shadow cannot darken the backdrop.
+    final outside = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(bounds.inflate(shadow.blurRadius * 2 + shadow.offset.distance))
+      ..addRRect(shape);
+    canvas.save();
+    canvas.clipPath(outside);
+    canvas.drawRRect(shape.shift(shadow.offset), shadow.toPaint());
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_GlassShadow old) =>
+      old.radius != radius || old.shadow != shadow;
+}
+
+class _GlassRim extends CustomPainter {
+  const _GlassRim({
+    required this.radius,
+    required this.width,
+    required this.top,
+    required this.bottom,
+  });
+
+  final double radius, width;
+  final Color top, bottom;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.shortestSide <= width) return;
+    final bounds = Offset.zero & size;
+    final rim = RRect.fromRectAndRadius(
       bounds,
-      t,
-    )!.shift(Offset(-1, fromBottom ? -1 : 1) * (14 * math.sin(math.pi * t)));
-    final corner = ui.lerpDouble(r, math.min(radius, limit), t)!;
-    final drop = Offset.lerp(start, end, t * t * t * .45)!;
-    final droplet = r * (1 - .4 * t);
-    final shape = RRect.fromRectAndRadius(card, Radius.circular(corner));
-    final path = Path()..addRRect(shape);
-    if (t < 1) path.addOval(Rect.fromCircle(center: drop, radius: droplet));
-    canvas.drawShadow(path, const Color(0x55071837), 5, true);
-    final effect = shader;
-    if (effect != null) {
-      try {
-        final floats = <double>[
-          card.center.dx,
-          card.center.dy,
-          card.width / 2,
-          card.height / 2,
-          corner,
-          drop.dx,
-          drop.dy,
-          droplet,
-          droplet,
-          droplet,
-          14,
-          t < 1 ? 1 : 0,
-          1,
-          tint.r,
-          tint.g,
-          tint.b,
-          tint.a,
-        ];
-        for (var i = 0; i < floats.length; i++) {
-          effect.setFloat(i, floats[i]);
-        }
-        canvas.drawRect(bounds, Paint()..shader = effect);
-        return;
-      } catch (_) {
-        // Keep the same shape when a runtime effect cannot be created or bound.
-      }
-    }
-    canvas.drawPath(
-      path,
+      Radius.circular(radius),
+    ).deflate(width / 2);
+    canvas.drawRRect(
+      rim,
       Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = width
         ..shader = LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [
-            Color.alphaBlend(Colors.white.withValues(alpha: .09), tint),
-            tint,
-          ],
+          colors: [top, bottom],
         ).createShader(bounds),
-    );
-    canvas.drawPath(
-      path,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = .9
-        ..color = Colors.white.withValues(alpha: .38),
     );
   }
 
   @override
-  bool shouldRepaint(_MochiPainter old) =>
-      old.shader != shader ||
-      old.tint != tint ||
+  bool shouldRepaint(_GlassRim old) =>
       old.radius != radius ||
-      old.progress != progress ||
-      old.fromBottom != fromBottom;
+      old.width != width ||
+      old.top != top ||
+      old.bottom != bottom;
 }
 
-// Damped motion from ghn-ui. Flutter owns the overlay, focus, dismissal and scroll.
-double _spring(double stiffness, double ratio, double t) {
-  if (t <= 0.0) return 0.0;
-  final w = math.sqrt(stiffness);
-  final zw = ratio * w;
-  final wd = w * math.sqrt(1.0 - ratio * ratio);
-  return 1.0 -
-      math.exp(-zw * t) * (math.cos(wd * t) + (zw / wd) * math.sin(wd * t));
-}
+const _glassTransition = Duration(milliseconds: 320);
+final _glassSpring = SpringSimulation(
+  const SpringDescription(mass: 1, stiffness: 290, damping: 32),
+  0,
+  1,
+  0,
+);
+
+double _springProgress(double t) =>
+    t >= 1 ? 1 : _glassSpring.x(t * .42).clamp(0.0, 1.0);
 
 class GlassPopup extends StatelessWidget {
-  const GlassPopup({super.key, required this.child, this.fromBottom = false});
+  const GlassPopup({
+    super.key,
+    required this.child,
+    this.fromBottom = false,
+    this.useBackdropBlur = true,
+  });
+
   final Widget child;
   final bool fromBottom;
+  final bool useBackdropBlur;
 
   @override
   Widget build(BuildContext context) {
     final reduce = MediaQuery.disableAnimationsOf(context);
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: reduce ? Duration.zero : const Duration(milliseconds: 380),
+      duration: reduce ? Duration.zero : _glassTransition,
       child: Material(type: MaterialType.transparency, child: child),
-      builder: (_, value, content) {
-        final p = value == 1 ? 1.0 : _spring(310, .76, value * .38);
-        return Transform.scale(
-          scale: math.max(1, p),
-          alignment: fromBottom ? Alignment.bottomRight : Alignment.topRight,
-          child: GlassSurface(
-            progress: p,
-            fromBottom: fromBottom,
-            child: IgnorePointer(
-              ignoring: p < .68,
-              child: Opacity(
-                opacity: ((p - .68) / .32).clamp(0, 1),
-                child: content,
-              ),
-            ),
+      builder: (_, value, content) => Transform.scale(
+        scale: .95 + .05 * _springProgress(value),
+        alignment: fromBottom ? Alignment.bottomRight : Alignment.topRight,
+        child: GlassSurface(
+          useBackdropBlur: useBackdropBlur,
+          child: Opacity(
+            opacity: Curves.easeOut.transform(value),
+            child: content,
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 }
@@ -222,31 +232,16 @@ Future<bool?> showGlassConfirmation(
   bool destructive = false,
 }) {
   final reduce = MediaQuery.disableAnimationsOf(context);
-  final spring = SpringSimulation(
-    const SpringDescription(mass: 1, stiffness: 210, damping: 18),
-    0,
-    1,
-    1.5,
-  );
   return showGeneralDialog<bool>(
     context: context,
     barrierDismissible: true,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    barrierColor: Colors.black45,
-    transitionDuration: reduce
-        ? Duration.zero
-        : const Duration(milliseconds: 400),
-    transitionBuilder: (_, animation, _, child) {
-      final t = animation.value;
-      final s = t == 1 || reduce ? 1.0 : spring.x(t * .4);
-      return Opacity(
-        opacity: (t * 3).clamp(0, 1),
-        child: Transform.scale(
-          scale: (.28 + .72 * s).clamp(.22, 1.08),
-          child: child,
-        ),
-      );
-    },
+    barrierColor: Colors.black38,
+    transitionDuration: reduce ? Duration.zero : _glassTransition,
+    transitionBuilder: (_, animation, _, child) => Transform.scale(
+      scale: reduce ? 1 : .94 + .06 * _springProgress(animation.value),
+      child: child,
+    ),
     pageBuilder: (context, _, _) {
       final colors = Theme.of(context).colorScheme;
       return SafeArea(

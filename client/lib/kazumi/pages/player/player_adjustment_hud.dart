@@ -77,25 +77,11 @@ class _PlayerAdjustmentHudState extends State<PlayerAdjustmentHud> {
     return Icons.volume_up_rounded;
   }
 
-  Color _container(ColorScheme colorScheme) {
-    return switch (_displayType) {
-      PlayerAdjustmentHudType.brightness => colorScheme.tertiary,
-      PlayerAdjustmentHudType.volume => colorScheme.primary,
-    };
-  }
-
-  Color _onContainer(ColorScheme colorScheme) {
-    return switch (_displayType) {
-      PlayerAdjustmentHudType.brightness => colorScheme.onTertiary,
-      PlayerAdjustmentHudType.volume => colorScheme.onPrimary,
-    };
-  }
-
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final container = _container(colorScheme);
-    final onContainer = _onContainer(colorScheme);
+    final accent = _displayType == PlayerAdjustmentHudType.brightness
+        ? const Color(0xffffd68d)
+        : const Color(0xffa7d2ff);
     final reduce =
         widget.disableAnimations || MediaQuery.disableAnimationsOf(context);
     final duration = reduce ? Duration.zero : const Duration(milliseconds: 200);
@@ -128,44 +114,27 @@ class _PlayerAdjustmentHudState extends State<PlayerAdjustmentHud> {
             // native aborts when HUD saveLayers are drawn over video output.
             // See flutter/flutter#185506.
             child: GlassSurface(
-              radius: 30,
+              radius: 22,
+              useBackdropBlur: false,
               child: Container(
-                width: 220,
-                padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+                width: 200,
+                height: 44,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: Row(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    AnimatedContainer(
-                      duration: duration,
-                      curve: Curves.easeOutCubic,
-                      width: 32,
-                      height: 32,
-                      decoration: BoxDecoration(
-                        color: container,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
+                    SizedBox(
+                      width: 20,
                       child: AnimatedSwitcher(
                         duration: duration,
-                        switchInCurve: Curves.easeOutBack,
-                        switchOutCurve: Curves.easeInCubic,
-                        transitionBuilder: (child, animation) {
-                          return ScaleTransition(
-                            scale: animation,
-                            child: FadeTransition(
-                              opacity: animation,
-                              child: child,
-                            ),
-                          );
-                        },
                         child: Icon(
                           _icon,
                           key: ValueKey(_icon),
-                          color: onContainer,
-                          size: 20,
+                          color: Colors.white,
+                          size: 18,
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: TweenAnimationBuilder<double>(
                         tween: Tween<double>(end: _progress),
@@ -176,20 +145,23 @@ class _PlayerAdjustmentHudState extends State<PlayerAdjustmentHud> {
                         builder: (context, animatedProgress, child) =>
                             LiquidLevel(
                               value: animatedProgress,
-                              accent: container,
+                              accent: accent,
                             ),
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 8),
                     SizedBox(
                       width: 40,
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
                         child: Text(
                           '$_percent%',
-                          style: TextStyle(
-                            color: colorScheme.onSurface,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
                             fontWeight: FontWeight.w600,
+                            fontFeatures: [FontFeature.tabularFigures()],
                           ),
                         ),
                       ),
@@ -263,8 +235,9 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
   }
 
   int get _effectiveDirection {
-    final positionDirection =
-        _displayCurrentPosition.compareTo(_displayPlayerPosition);
+    final positionDirection = _displayCurrentPosition.compareTo(
+      _displayPlayerPosition,
+    );
     if (positionDirection != 0) {
       return positionDirection;
     }
@@ -274,9 +247,10 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
   bool get _isForward => _effectiveDirection >= 0;
 
   String get _offsetText {
-    final offsetMs = (_displayCurrentPosition.inMilliseconds -
-            _displayPlayerPosition.inMilliseconds)
-        .abs();
+    final offsetMs =
+        (_displayCurrentPosition.inMilliseconds -
+                _displayPlayerPosition.inMilliseconds)
+            .abs();
     final sign = _isForward ? '+' : '-';
     return '$sign${durationToString(Duration(milliseconds: offsetMs))}';
   }
@@ -293,22 +267,16 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final accent = colorScheme.secondaryContainer;
-    final container = colorScheme.secondary;
-    final onContainer = colorScheme.onSecondary;
-    final progressFill = colorScheme.secondaryContainer;
-    final surface = colorScheme.surfaceContainerHighest;
-    final border = colorScheme.outlineVariant.withValues(alpha: 0.34);
-    final duration = widget.disableAnimations
-        ? Duration.zero
-        : const Duration(milliseconds: 200);
+    final text = Theme.of(context).textTheme;
+    final reduce =
+        widget.disableAnimations || MediaQuery.disableAnimationsOf(context);
+    final duration = reduce ? Duration.zero : const Duration(milliseconds: 200);
     final snapProgress = _snapProgressOnNextBuild;
     final icon = _displayCancelPending
         ? Icons.close_rounded
         : _isForward
-            ? Icons.fast_forward_rounded
-            : Icons.fast_rewind_rounded;
+        ? Icons.fast_forward_rounded
+        : Icons.fast_rewind_rounded;
 
     if (snapProgress) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -334,157 +302,99 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
             scale: widget.visible ? 1 : 0.92,
             duration: duration,
             curve: Curves.easeOutBack,
-            // Avoid BackdropFilter/ImageFilter.blur: it can trigger Impeller
-            // native aborts when HUD saveLayers are drawn over video output.
-            // See flutter/flutter#185506.
-            child: AnimatedContainer(
-              duration: duration,
-              curve: Curves.easeOutCubic,
-              width: 248,
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                color: surface,
-                borderRadius: BorderRadius.circular(30),
-                border: Border.all(color: border),
-                boxShadow: [
-                  BoxShadow(
-                    color: accent.withValues(
-                      alpha: widget.visible ? 0.24 : 0,
-                    ),
-                    blurRadius: 32,
-                    spreadRadius: 1,
+            // Video HUDs must never sample the backdrop (flutter/flutter#185506).
+            child: GlassSurface(
+              radius: 26,
+              useBackdropBlur: false,
+              child: SizedBox(
+                width: 248,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 9,
+                    horizontal: 12,
                   ),
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.28),
-                    blurRadius: 24,
-                    offset: const Offset(0, 12),
-                  ),
-                ],
-              ),
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: TweenAnimationBuilder<double>(
-                      tween: Tween<double>(end: _progress),
-                      duration: widget.disableAnimations || snapProgress
-                          ? Duration.zero
-                          : const Duration(milliseconds: 180),
-                      curve: Curves.easeOutCubic,
-                      builder: (context, animatedProgress, child) {
-                        return _SeekProgressBackground(
-                          progress: animatedProgress,
-                          color: progressFill,
-                        );
-                      },
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 8,
-                      horizontal: 10,
-                    ),
-                    child: Row(
-                      children: [
-                        AnimatedContainer(
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 24,
+                        child: AnimatedSwitcher(
                           duration: duration,
-                          curve: Curves.easeOutCubic,
-                          width: 36,
-                          height: 36,
-                          decoration: BoxDecoration(
-                            color: container,
-                            borderRadius: BorderRadius.circular(20),
+                          child: Icon(
+                            icon,
+                            key: ValueKey(icon),
+                            color: Colors.white,
+                            size: 20,
                           ),
-                          child: AnimatedSwitcher(
-                            duration: duration,
-                            switchInCurve: Curves.easeOutBack,
-                            switchOutCurve: Curves.easeInCubic,
-                            transitionBuilder: (child, animation) {
-                              return ScaleTransition(
-                                scale: animation,
-                                child: FadeTransition(
-                                  opacity: animation,
-                                  child: child,
-                                ),
-                              );
-                            },
-                            child: Icon(
-                              icon,
-                              key: ValueKey(icon),
-                              color: onContainer,
-                              size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              _displayCancelPending ? '松开取消' : _offsetText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.labelLarge?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
                             ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                _displayCancelPending ? '松开取消' : _offsetText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .labelLarge
-                                    ?.copyWith(
-                                      color: colorScheme.onSurface,
-                                      fontWeight: FontWeight.w600,
-                                    ),
+                            const SizedBox(height: 1),
+                            Text(
+                              _displayCancelPending
+                                  ? '移回画面继续调整'
+                                  : '${durationToString(_displayCurrentPosition)} / ${durationToString(_displayDuration)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.bodySmall?.copyWith(
+                                color: Colors.white,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
-                              const SizedBox(height: 1),
-                              Text(
-                                _displayCancelPending
-                                    ? '移回画面继续调整'
-                                    : '${durationToString(_displayCurrentPosition)} / ${durationToString(_displayDuration)}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodySmall
-                                    ?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(height: 4),
+                            TweenAnimationBuilder<double>(
+                              tween: Tween<double>(end: _progress),
+                              duration: reduce || snapProgress
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 180),
+                              curve: Curves.easeOutCubic,
+                              builder: (_, progress, _) => SizedBox(
+                                height: 2,
+                                width: double.infinity,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(1),
+                                  child: ColoredBox(
+                                    color: const Color(0x38FFFFFF),
+                                    child: FractionallySizedBox(
+                                      widthFactor: progress,
+                                      alignment: Alignment.centerLeft,
+                                      child: const ColoredBox(
+                                        color: Color(0xffa7d2ff),
+                                      ),
                                     ),
+                                  ),
+                                ),
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           ),
         ),
       ),
-    );
-  }
-}
-
-class _SeekProgressBackground extends StatelessWidget {
-  const _SeekProgressBackground({
-    required this.progress,
-    required this.color,
-  });
-
-  final double progress;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth * progress.clamp(0.0, 1.0);
-        return Align(
-          alignment: Alignment.centerLeft,
-          child: Container(
-            width: width,
-            color: color,
-          ),
-        );
-      },
     );
   }
 }
@@ -526,14 +436,9 @@ class _PlayerSpeedHudState extends State<PlayerSpeedHud> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final container = colorScheme.inverseSurface;
-    final onContainer = colorScheme.onInverseSurface;
-    final surface = colorScheme.surfaceContainerHighest;
-    final border = colorScheme.outlineVariant.withValues(alpha: 0.22);
-    final duration = widget.disableAnimations
-        ? Duration.zero
-        : const Duration(milliseconds: 160);
+    final reduce =
+        widget.disableAnimations || MediaQuery.disableAnimationsOf(context);
+    final duration = reduce ? Duration.zero : const Duration(milliseconds: 160);
 
     return IgnorePointer(
       child: AnimatedOpacity(
@@ -548,57 +453,41 @@ class _PlayerSpeedHudState extends State<PlayerSpeedHud> {
             scale: widget.visible ? 1 : 0.96,
             duration: duration,
             curve: Curves.easeOutCubic,
-            // Avoid BackdropFilter/ImageFilter.blur: it can trigger Impeller
-            // native aborts when HUD saveLayers are drawn over video output.
-            // See flutter/flutter#185506.
-            child: AnimatedContainer(
-              duration: duration,
-              curve: Curves.easeOutCubic,
-              width: 94,
-              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
-              decoration: BoxDecoration(
-                color: surface,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: border),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.18),
-                    blurRadius: 12,
-                    offset: const Offset(0, 5),
+            child: GlassSurface(
+              radius: 18,
+              useBackdropBlur: false,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 36),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 6,
+                    horizontal: 12,
                   ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AnimatedContainer(
-                    duration: duration,
-                    curve: Curves.easeOutCubic,
-                    width: 22,
-                    height: 22,
-                    decoration: BoxDecoration(
-                      color: container,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Icon(
-                      Icons.speed_rounded,
-                      color: onContainer,
-                      size: 15,
-                    ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(
+                        Icons.speed_rounded,
+                        color: Colors.white,
+                        size: 17,
+                      ),
+                      const SizedBox(width: 7),
+                      Text(
+                        _speedText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      _speedText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                            color: colorScheme.onSurface,
-                            fontWeight: FontWeight.w700,
-                          ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),

@@ -478,15 +478,22 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('设置')),
+    backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
+    appBar: AppBar(
+      title: const Text('设置'),
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
+    ),
     body: ListView(
-      padding: const EdgeInsets.only(bottom: 24),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        16,
+        16,
+        24 + MediaQuery.viewPaddingOf(context).bottom,
+      ),
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-          child: Card(
-            margin: EdgeInsets.zero,
-            child: Padding(
+        _SettingsCard(
+          rows: [
+            Padding(
               padding: const EdgeInsets.all(16),
               child: ListenableBuilder(
                 listenable: Listenable.merge([
@@ -551,324 +558,444 @@ class _SettingsPageState extends State<SettingsPage> {
                 },
               ),
             ),
-          ),
+          ],
         ),
-        _sectionTitle('播放设置'),
-        LiquidSwitchTile(
-          title: const Text('自动续播'),
-          subtitle: const Text('重新选片时从上次观看位置开始'),
-          value: resume ?? false,
-          onChanged: resume == null
-              ? null
-              : (value) async {
-                  try {
-                    if (widget.scope != auth.accountScope ||
-                        !await PlaybackPreferences(widget.scope!).save(value)) {
-                      throw StateError('save');
-                    }
-                    if (mounted) setState(() => resume = value);
-                  } catch (_) {
-                    notice('设置未保存');
-                  }
-                },
-        ),
-        ListTile(
-          leading: const Icon(Icons.skip_next_rounded),
-          title: const Text('自动播放下一集'),
-          subtitle: const Text('当前版本默认开启'),
-          trailing: const Icon(Icons.check_circle_outline_rounded),
-        ),
-        ListTile(
-          leading: const Icon(Icons.picture_in_picture_alt_rounded),
-          title: const Text('后台播放与画中画'),
-          subtitle: const Text('播放页内可使用，更多选项即将支持'),
-          trailing: const Text('已支持'),
-        ),
-        _sectionTitle('房间设置'),
-        ListTile(
-          leading: const Icon(Icons.meeting_room_outlined),
-          title: const Text('当前房间'),
-          subtitle: Text(widget.room?.id ?? '尚未加入房间'),
-        ),
-        ListTile(
-          leading: const Icon(Icons.groups_outlined),
-          title: const Text('房间成员与权限'),
-          subtitle: const Text('在房间页查看成员和房主权限'),
-          trailing: const Text('房间页'),
-        ),
-        _sectionTitle('连接与缓存'),
-        ListenableBuilder(
-          listenable: Listenable.merge([log, auth.recovering]),
-          builder: (_, _) => ListTile(
-            title: const Text('网络诊断'),
-            subtitle: Text(
-              log.connected
-                  ? '服务器已连接'
-                  : auth.recovering.value
-                  ? '正在恢复连接'
-                  : '未连接',
+        _SettingsGroup(
+          title: '播放设置',
+          rows: [
+            LiquidSwitchTile(
+              leading: const Icon(Icons.play_circle_outline),
+              title: const Text('自动续播'),
+              subtitle: const Text('重新选片时从上次观看位置开始'),
+              value: resume ?? false,
+              onChanged: resume == null
+                  ? null
+                  : (value) async {
+                      try {
+                        if (widget.scope != auth.accountScope ||
+                            !await PlaybackPreferences(widget.scope!)
+                                .save(value)) {
+                          throw StateError('save');
+                        }
+                        if (mounted) setState(() => resume = value);
+                      } catch (_) {
+                        notice('设置未保存');
+                      }
+                    },
             ),
-            trailing: auth.recovering.value
-                ? TextButton(
-                    onPressed: auth.retryNow,
-                    child: const Text('立即重试'),
-                  )
-                : null,
-          ),
-        ),
-        ListTile(
-          leading: const Icon(Icons.support_agent_outlined),
-          title: const Text('远程诊断'),
-          subtitle: const Text('仅在你点击后上传最近的脱敏日志，生成一次性诊断码'),
-          onTap: () async {
-            try {
-              final code = await RemoteDiagnostics.upload(auth);
-              await Clipboard.setData(ClipboardData(text: code));
-              if (mounted) notice('诊断码已自动复制：$code（30 分钟内有效）');
-            } catch (_) {
-              if (mounted) notice('远程诊断服务暂不可用');
-            }
-          },
-        ),
-        _sectionTitle('帮助与反馈'),
-        ListTile(
-          leading: const Icon(Icons.bug_report_outlined),
-          title: const Text('提交问题'),
-          subtitle: const Text('按 Issue 格式填写问题并提交到项目反馈区'),
-          onTap: _openIssueComposer,
-        ),
-        ListTile(
-          leading: const Icon(Icons.inbox_outlined),
-          title: const Text('我的反馈'),
-          subtitle: const Text('查看问题处理状态和管理员回复'),
-          onTap: _openFeedbackList,
-        ),
-        ListTile(
-          leading: const Icon(Icons.sync_rounded),
-          title: const Text('后台保持连接'),
-          subtitle: const Text('登录后使用 Android 前台服务自动恢复房间连接'),
-          trailing: Icon(
-            auth.signedIn.value
-                ? Icons.check_circle_rounded
-                : Icons.info_outline,
-            color: auth.signedIn.value
-                ? Theme.of(context).colorScheme.primary
-                : Theme.of(context).colorScheme.outline,
-          ),
-        ),
-        _sectionTitle('弹幕设置'),
-        ListTile(
-          leading: const Icon(Icons.subtitles_outlined),
-          title: const Text('弹幕源设置'),
-          subtitle: ListenableBuilder(
-            listenable: Listenable.merge([
-              auth.danmakuBiliBiliSource,
-              auth.danmakuGamerSource,
-              auth.danmakuDanDanSource,
-            ]),
-            builder: (_, __) => Text(
-              [
-                    if (auth.danmakuBiliBiliSource.value) 'BiliBili',
-                    if (auth.danmakuGamerSource.value) 'Gamer',
-                    if (auth.danmakuDanDanSource.value) '弹弹play',
-                  ].join('、').isEmpty
-                  ? '未启用'
-                  : [
-                      if (auth.danmakuBiliBiliSource.value) 'BiliBili',
-                      if (auth.danmakuGamerSource.value) 'Gamer',
-                      if (auth.danmakuDanDanSource.value) '弹弹play',
-                    ].join('、'),
+            ListTile(
+              leading: const Icon(Icons.skip_next_rounded),
+              title: const Text('自动播放下一集'),
+              subtitle: const Text('当前版本默认开启'),
+              trailing: const Icon(Icons.check_circle_outline_rounded),
             ),
-          ),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => showModalBottomSheet<void>(
-            context: context,
-            showDragHandle: true,
-            builder: (context) => StatefulBuilder(
-              builder: (context, setModalState) => SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text('播放页内可手动搜索切换番剧与分集。'),
-                      for (final entry in [
-                        (
-                          'BiliBili',
-                          auth.danmakuBiliBiliSource,
-                          'danmakuBiliBiliSource',
-                        ),
-                        (
-                          'Gamer',
-                          auth.danmakuGamerSource,
-                          'danmakuGamerSource',
-                        ),
-                        (
-                          '弹弹play',
-                          auth.danmakuDanDanSource,
-                          'danmakuDanDanSource',
-                        ),
-                      ])
-                        LiquidSwitchTile(
-                          title: Text(entry.$1),
-                          value: entry.$2.value,
-                          onChanged: (value) async {
-                            entry.$2.value = value;
-                            await _saveBool(entry.$3, value);
-                            if (context.mounted) setModalState(() {});
-                          },
-                        ),
-                    ],
+            ListTile(
+              leading: const Icon(Icons.picture_in_picture_alt_rounded),
+              title: const Text('后台播放与画中画'),
+              subtitle: const Text('播放页内可使用，更多选项即将支持'),
+              trailing: const Text('已支持'),
+            ),
+          ],
+        ),
+        _SettingsGroup(
+          title: '房间设置',
+          rows: [
+            ListTile(
+              leading: const Icon(Icons.meeting_room_outlined),
+              title: const Text('当前房间'),
+              subtitle: Text(widget.room?.id ?? '尚未加入房间'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.groups_outlined),
+              title: const Text('房间成员与权限'),
+              subtitle: const Text('在房间页查看成员和房主权限'),
+              trailing: const Text('房间页'),
+            ),
+          ],
+        ),
+        _SettingsGroup(
+          title: '连接与缓存',
+          rows: [
+            ListenableBuilder(
+              listenable: Listenable.merge([log, auth.recovering]),
+              builder: (_, _) => ListTile(
+                leading: const Icon(Icons.network_check_rounded),
+                title: const Text('网络诊断'),
+                subtitle: Text(
+                  log.connected
+                      ? '服务器已连接'
+                      : auth.recovering.value
+                      ? '正在恢复连接'
+                      : '未连接',
+                ),
+                trailing: auth.recovering.value
+                    ? TextButton(
+                        onPressed: auth.retryNow,
+                        child: const Text('立即重试'),
+                      )
+                    : null,
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.support_agent_outlined),
+              title: const Text('远程诊断'),
+              subtitle: const Text('仅在你点击后上传最近的脱敏日志，生成一次性诊断码'),
+              onTap: () async {
+                try {
+                  final code = await RemoteDiagnostics.upload(auth);
+                  await Clipboard.setData(ClipboardData(text: code));
+                  if (mounted) notice('诊断码已自动复制：$code（30 分钟内有效）');
+                } catch (_) {
+                  if (mounted) notice('远程诊断服务暂不可用');
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.sync_rounded),
+              title: const Text('后台保持连接'),
+              subtitle: const Text('登录后使用 Android 前台服务自动恢复房间连接'),
+              trailing: Icon(
+                auth.signedIn.value
+                    ? Icons.check_circle_rounded
+                    : Icons.info_outline,
+                color: auth.signedIn.value
+                    ? Theme.of(context).colorScheme.primary
+                    : Theme.of(context).colorScheme.outline,
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.cleaning_services_outlined),
+              title: const Text('清除片源缓存'),
+              subtitle: Text(widget.room == null ? '加入房间后可清理' : '仅清理当前房间的网盘列表'),
+              onTap: widget.room == null ? null : clear,
+            ),
+          ],
+        ),
+        _SettingsGroup(
+          title: '帮助与反馈',
+          rows: [
+            ListTile(
+              leading: const Icon(Icons.bug_report_outlined),
+              title: const Text('提交问题'),
+              subtitle: const Text('按 Issue 格式填写问题并提交到项目反馈区'),
+              onTap: _openIssueComposer,
+            ),
+            ListTile(
+              leading: const Icon(Icons.inbox_outlined),
+              title: const Text('我的反馈'),
+              subtitle: const Text('查看问题处理状态和管理员回复'),
+              onTap: _openFeedbackList,
+            ),
+          ],
+        ),
+        _SettingsGroup(
+          title: '弹幕设置',
+          rows: [
+            ListTile(
+              leading: const Icon(Icons.subtitles_outlined),
+              title: const Text('弹幕源设置'),
+              subtitle: ListenableBuilder(
+                listenable: Listenable.merge([
+                  auth.danmakuBiliBiliSource,
+                  auth.danmakuGamerSource,
+                  auth.danmakuDanDanSource,
+                ]),
+                builder: (_, __) => Text(
+                  [
+                        if (auth.danmakuBiliBiliSource.value) 'BiliBili',
+                        if (auth.danmakuGamerSource.value) 'Gamer',
+                        if (auth.danmakuDanDanSource.value) '弹弹play',
+                      ].join('、').isEmpty
+                      ? '未启用'
+                      : [
+                          if (auth.danmakuBiliBiliSource.value) 'BiliBili',
+                          if (auth.danmakuGamerSource.value) 'Gamer',
+                          if (auth.danmakuDanDanSource.value) '弹弹play',
+                        ].join('、'),
+                ),
+              ),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => showModalBottomSheet<void>(
+                context: context,
+                showDragHandle: true,
+                isScrollControlled: true,
+                useSafeArea: true,
+                builder: (context) => StatefulBuilder(
+                  builder: (context, setModalState) => SafeArea(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(20),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text('播放页内可手动搜索切换番剧与分集。'),
+                          const SizedBox(height: 12),
+                          _SettingsCard(
+                            separatorIndent: 16,
+                            rows: [
+                              for (final entry in [
+                                (
+                                  'BiliBili',
+                                  auth.danmakuBiliBiliSource,
+                                  'danmakuBiliBiliSource',
+                                ),
+                                (
+                                  'Gamer',
+                                  auth.danmakuGamerSource,
+                                  'danmakuGamerSource',
+                                ),
+                                (
+                                  '弹弹play',
+                                  auth.danmakuDanDanSource,
+                                  'danmakuDanDanSource',
+                                ),
+                              ])
+                                LiquidSwitchTile(
+                                  title: Text(entry.$1),
+                                  value: entry.$2.value,
+                                  onChanged: (value) async {
+                                    entry.$2.value = value;
+                                    await _saveBool(entry.$3, value);
+                                    if (context.mounted) setModalState(() {});
+                                  },
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
+            ValueListenableBuilder<bool>(
+              valueListenable: auth.danmakuEnabled,
+              builder: (_, enabled, __) => LiquidSwitchTile(
+                leading: const Icon(Icons.chat_bubble_outline_rounded),
+                title: const Text('显示视频弹幕'),
+                subtitle: const Text('聊天室消息不受此开关影响'),
+                value: enabled,
+                onChanged: (value) {
+                  auth.danmakuEnabled.value = value;
+                  unawaited(_saveBool('danmakuEnabled', value));
+                },
+              ),
+            ),
+            ValueListenableBuilder<bool>(
+              valueListenable: auth.danmakuFollowSpeed,
+              builder: (_, enabled, __) => LiquidSwitchTile(
+                leading: const Icon(Icons.speed_rounded),
+                title: const Text('弹幕跟随倍速'),
+                subtitle: const Text('播放速度变化时同步调整弹幕速度'),
+                value: enabled,
+                onChanged: (value) {
+                  auth.danmakuFollowSpeed.value = value;
+                  unawaited(_saveBool('danmakuFollowSpeed', value));
+                },
+              ),
+            ),
+          ],
         ),
-        ValueListenableBuilder<bool>(
-          valueListenable: auth.danmakuEnabled,
-          builder: (_, enabled, __) => LiquidSwitchTile(
-            title: const Text('显示视频弹幕'),
-            subtitle: const Text('聊天室消息不受此开关影响'),
-            value: enabled,
-            onChanged: (value) {
-              auth.danmakuEnabled.value = value;
-              unawaited(_saveBool('danmakuEnabled', value));
-            },
-          ),
-        ),
-        _sectionTitle('主题与显示'),
-        ListTile(
-          leading: const Icon(Icons.brightness_6_outlined),
-          title: const Text('主题模式'),
-          subtitle: const Text('跟随系统、浅色或深色主题'),
-          trailing: ValueListenableBuilder<ThemeMode>(
-            valueListenable: auth.themeMode,
-            builder: (_, mode, __) => Text(switch (mode) {
-              ThemeMode.light => '浅色模式',
-              ThemeMode.dark => '深色模式',
-              _ => '跟随系统',
-            }),
-          ),
-          onTap: () async {
-            final selected = await showModalBottomSheet<ThemeMode>(
-              context: context,
-              showDragHandle: true,
-              builder: (context) => SafeArea(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final entry in const [
-                      (ThemeMode.system, '跟随系统'),
-                      (ThemeMode.light, '浅色模式'),
-                      (ThemeMode.dark, '深色模式'),
-                    ])
-                      ListTile(
-                        title: Text(entry.$2),
-                        trailing: auth.themeMode.value == entry.$1
-                            ? const Icon(Icons.check)
-                            : null,
-                        onTap: () => Navigator.pop(context, entry.$1),
+        _SettingsGroup(
+          title: '主题与显示',
+          rows: [
+            ListTile(
+              leading: const Icon(Icons.brightness_6_outlined),
+              title: const Text('主题模式'),
+              subtitle: const Text('跟随系统、浅色或深色主题'),
+              trailing: ValueListenableBuilder<ThemeMode>(
+                valueListenable: auth.themeMode,
+                builder: (_, mode, __) => Text(switch (mode) {
+                  ThemeMode.light => '浅色模式',
+                  ThemeMode.dark => '深色模式',
+                  _ => '跟随系统',
+                }),
+              ),
+              onTap: () async {
+                final selected = await showModalBottomSheet<ThemeMode>(
+                  context: context,
+                  showDragHandle: true,
+                  isScrollControlled: true,
+                  useSafeArea: true,
+                  builder: (context) => SafeArea(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final entry in const [
+                            (ThemeMode.system, '跟随系统'),
+                            (ThemeMode.light, '浅色模式'),
+                            (ThemeMode.dark, '深色模式'),
+                          ])
+                            ListTile(
+                              title: Text(entry.$2),
+                              trailing: auth.themeMode.value == entry.$1
+                                  ? const Icon(Icons.check)
+                                  : null,
+                              onTap: () => Navigator.pop(context, entry.$1),
+                            ),
+                        ],
                       ),
-                  ],
+                    ),
+                  ),
+                );
+                if (selected != null) {
+                  try {
+                    await auth.setThemeMode(selected);
+                  } catch (_) {
+                    notice('设置未保存');
+                  }
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.fullscreen_rounded),
+              title: const Text('全屏显示'),
+              subtitle: const Text('全屏播放时隐藏系统状态栏'),
+              trailing: const Icon(Icons.check_circle_outline_rounded),
+            ),
+          ],
+        ),
+        _SettingsGroup(
+          title: '资料设置',
+          rows: [
+            LiquidSwitchTile(
+              leading: const Icon(Icons.movie_outlined),
+              title: const Text('自动补充影视资料'),
+              subtitle: const Text('按需用作品片名向豆瓣查询，结果仅保存在本机'),
+              value: LocalMetadata.automatic,
+              onChanged: (value) async {
+                try {
+                  await LocalMetadata.setAutomatic(value);
+                  if (mounted) setState(() {});
+                } catch (_) {
+                  if (mounted) notice('设置未保存');
+                }
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded),
+              title: const Text('清除本机影视资料'),
+              subtitle: const Text('仅当前房间，保留图片、手动匹配、收藏和观看进度'),
+              onTap: widget.room == null
+                  ? null
+                  : () async {
+                      final scope = auth.cacheScope(widget.room!);
+                      if (scope == null) return;
+                      try {
+                        await LocalMetadata.shared.clear(scope);
+                        if (mounted) notice('已清除当前房间的影视资料');
+                      } catch (_) {
+                        if (mounted) notice('清除失败，请重试');
+                      }
+                    },
+            ),
+          ],
+        ),
+        _SettingsGroup(
+          title: '关于',
+          rows: [
+            ListTile(
+              leading: const Icon(Icons.info_outline_rounded),
+              title: const Text('星辰客户端'),
+              subtitle: Text(version == '读取中' ? '版本信息读取中' : '版本 $version'),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+}
+
+class _SettingsGroup extends StatelessWidget {
+  const _SettingsGroup({required this.title, required this.rows});
+
+  final String title;
+  final List<Widget> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(14, 0, 14, 7),
+            child: Semantics(
+              header: true,
+              child: Text(
+                title,
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-            );
-            if (selected != null) {
-              try {
-                await auth.setThemeMode(selected);
-              } catch (_) {
-                notice('设置未保存');
-              }
-            }
-          },
-        ),
-        ListTile(
-          leading: const Icon(Icons.fullscreen_rounded),
-          title: const Text('全屏显示'),
-          subtitle: const Text('全屏播放时隐藏系统状态栏'),
-          trailing: const Icon(Icons.check_circle_outline_rounded),
-        ),
-        ValueListenableBuilder<bool>(
-          valueListenable: auth.danmakuFollowSpeed,
-          builder: (_, enabled, __) => LiquidSwitchTile(
-            title: const Text('弹幕跟随倍速'),
-            subtitle: const Text('播放速度变化时同步调整弹幕速度'),
-            value: enabled,
-            onChanged: (value) {
-              auth.danmakuFollowSpeed.value = value;
-              unawaited(_saveBool('danmakuFollowSpeed', value));
-            },
+            ),
           ),
-        ),
-        ListTile(
-          title: const Text('清除片源缓存'),
-          subtitle: Text(widget.room == null ? '加入房间后可清理' : '仅清理当前房间的网盘列表'),
-          onTap: widget.room == null ? null : clear,
-        ),
-        ListTile(title: const Text('应用版本'), subtitle: Text(version)),
-        _sectionTitle('资料设置'),
-        LiquidSwitchTile(
-          title: const Text('自动补充影视资料'),
-          subtitle: const Text('按需用作品片名向豆瓣查询，结果仅保存在本机'),
-          value: LocalMetadata.automatic,
-          onChanged: (value) async {
-            try {
-              await LocalMetadata.setAutomatic(value);
-              if (mounted) setState(() {});
-            } catch (_) {
-              if (mounted) notice('设置未保存');
-            }
-          },
-        ),
-        ListTile(
-          title: const Text('清除本机影视资料'),
-          subtitle: const Text('仅当前房间，保留图片、手动匹配、收藏和观看进度'),
-          onTap: widget.room == null
-              ? null
-              : () async {
-                  final scope = auth.cacheScope(widget.room!);
-                  if (scope == null) return;
-                  try {
-                    await LocalMetadata.shared.clear(scope);
-                    if (mounted) notice('已清除当前房间的影视资料');
-                  } catch (_) {
-                    if (mounted) notice('清除失败，请重试');
-                  }
-                },
-        ),
-        _sectionTitle('关于'),
-        ListTile(
-          leading: const Icon(Icons.info_outline_rounded),
-          title: const Text('星辰客户端'),
-          subtitle: Text(version == '读取中' ? '版本信息读取中' : '版本 $version'),
-        ),
-      ],
-    ),
-  );
+          _SettingsCard(rows: rows),
+        ],
+      ),
+    );
+  }
+}
 
-  Widget _sectionTitle(String title) => Padding(
-    padding: const EdgeInsets.fromLTRB(20, 22, 20, 6),
-    child: Row(
-      children: [
-        Container(
-          width: 4,
-          height: 16,
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.primary,
-            borderRadius: BorderRadius.circular(4),
+class _SettingsCard extends StatelessWidget {
+  const _SettingsCard({required this.rows, this.separatorIndent = 56});
+
+  final List<Widget> rows;
+  final double separatorIndent;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final dark = colors.brightness == Brightness.dark;
+    final line = colors.outlineVariant.withValues(
+      alpha: highContrast ? 1 : .65,
+    );
+    return Material(
+      color: dark ? colors.surfaceContainer : colors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: line, width: .5),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: ListTileTheme(
+        data: ListTileTheme.of(context).copyWith(
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: 2,
+          ),
+          minLeadingWidth: 24,
+          horizontalTitleGap: 16,
+          iconColor: colors.onSurfaceVariant,
+          titleTextStyle: theme.textTheme.bodyLarge?.copyWith(
+            color: colors.onSurface,
+            fontWeight: FontWeight.w500,
+          ),
+          subtitleTextStyle: theme.textTheme.bodySmall?.copyWith(
+            color: colors.onSurfaceVariant,
+            height: 1.35,
           ),
         ),
-        const SizedBox(width: 8),
-        Text(
-          title,
-          style: Theme.of(context).textTheme.labelLarge?.copyWith(
-            color: Theme.of(context).colorScheme.primary,
-            fontWeight: FontWeight.w700,
-            letterSpacing: .2,
-          ),
+        child: Column(
+          children: [
+            for (final (index, row) in rows.indexed) ...[
+              if (index > 0)
+                Padding(
+                  padding: EdgeInsetsDirectional.only(
+                    start: separatorIndent,
+                    end: 16,
+                  ),
+                  child: Divider(height: .5, thickness: .5, color: line),
+                ),
+              row,
+            ],
+          ],
         ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
