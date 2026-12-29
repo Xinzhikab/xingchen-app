@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 
+import 'background_keepalive.dart';
 import 'room.dart';
 
 import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
@@ -18,6 +19,8 @@ enum NetworkLogLevel { info, success, warning, error }
 class _SocketConnectionTimeoutException implements Exception {}
 
 class _DnsFailure implements Exception {}
+
+class _SocketRetired implements Exception {}
 
 // Only these two HTTPS origins serve the same account and room database.
 const _alternate = {
@@ -84,14 +87,22 @@ enum AccountActionKind { registrationCode, register, resetCode, resetPassword }
 class AuthService {
   AuthService._()
     : _vault = const MethodChannel('xingchen/session'),
-      _socketFactory = io.io;
+      _socketFactory = io.io,
+      _keepAlive = BackgroundKeepAlive.platform(),
+      _now = DateTime.now;
   @visibleForTesting
   AuthService.forTest(
     this._vault, {
     io.Socket Function(String, Map<String, dynamic>)? socketFactory,
-  }) : _socketFactory = socketFactory ?? io.io;
+    BackgroundKeepAlive? keepAlive,
+    DateTime Function()? now,
+  }) : _socketFactory = socketFactory ?? io.io,
+       _keepAlive = keepAlive ?? BackgroundKeepAlive(null),
+       _now = now ?? DateTime.now;
 
   final io.Socket Function(String, Map<String, dynamic>) _socketFactory;
+  final BackgroundKeepAlive _keepAlive;
+  final DateTime Function() _now;
 
   final MethodChannel _vault;
   int _epoch = 0;
@@ -133,7 +144,10 @@ class AuthService {
       _reading = null;
     }
     final server = _savedServer;
-    if (epoch == _epoch && server != null) await _resume(server);
+    if (epoch == _epoch && server != null) {
+      _watchSession();
+      await _resume(server);
+    }
   }
 
   Future<void> _readSession(int epoch) async {
@@ -262,15 +276,130 @@ class AuthService {
   final recovering = ValueNotifier(false);
   Timer? _retry;
   String? _pendingServer;
+  String? _connectedServer;
+  DateTime? _lastTraffic;
+  Future<void>? _probe;
+  final _socketOperations = <io.Socket, Set<VoidCallback>>{};
+  static const _staleAfter = Duration(seconds: 30);
+  static const _probeTimeout = Duration(milliseconds: 2500);
 
   Future<void> retryNow() async {
     final server = _pendingServer;
-    if (server == null || !recovering.value || _socket != null) return;
+    if (server == null ||
+        !recovering.value ||
+        _socket != null ||
+        _keepAlive.networkAvailable == false) {
+      return;
+    }
     _retry?.cancel();
     _retry = null;
     _pendingServer = null;
     await _resume(server);
   }
+
+  void _watchSession() {
+    _keepAlive.observe(
+      onForeground: (foreground) {
+        if (!_active) return;
+        NetworkLogController.instance.add(foreground ? '应用返回前台' : '应用进入后台');
+        if (foreground) {
+          if (signedIn.value) unawaited(_startKeepAlive());
+          unawaited(_checkConnection());
+        } else {
+          _reportPresence();
+        }
+      },
+      onNetwork: (available) {
+        if (!_active) return;
+        NetworkLogController.instance.add(available ? '系统网络可用或已切换' : '系统网络不可用');
+        if (available) {
+          unawaited(_checkConnection(networkChanged: true));
+        } else {
+          _retry?.cancel();
+          _retry = null;
+          final socket = _socket;
+          final server = _connectedServer;
+          if (socket != null && server != null) {
+            _retryLater(socket, server);
+          }
+        }
+      },
+    );
+  }
+
+  Future<void> _startKeepAlive() async {
+    final epoch = _epoch;
+    final started = await _keepAlive.start();
+    if (epoch == _epoch && started == false) {
+      NetworkLogController.instance.add(
+        '当前无法启动房间后台保活，将在下次返回前台时重试',
+        level: NetworkLogLevel.warning,
+      );
+    }
+  }
+
+  Future<void> _checkConnection({bool networkChanged = false}) async {
+    if (!_active || _keepAlive.networkAvailable == false) return;
+    final socket = _socket;
+    final server = _connectedServer;
+    if (socket == null) return retryNow();
+    if (recovering.value || server == null) return;
+    if (!socket.connected) {
+      _retryLater(socket, server, immediately: true);
+      return retryNow();
+    }
+    final traffic = _lastTraffic;
+    final age = traffic == null ? null : _now().difference(traffic);
+    if (!networkChanged &&
+        age != null &&
+        !age.isNegative &&
+        age < _staleAfter) {
+      _reportPresence();
+      return;
+    }
+    final running = _probe;
+    if (running != null) return running;
+    final pending = _probe = _probeConnection(socket, server);
+    try {
+      await pending;
+    } finally {
+      if (identical(_probe, pending)) _probe = null;
+    }
+  }
+
+  Future<void> _probeConnection(io.Socket socket, String server) async {
+    try {
+      // Use an existing read-only Socket.IO event so older servers also ACK.
+      await _emitAck(socket, 'feedback', {
+        'op': 'list',
+        if (_serverRoom != null) 'roomId': _serverRoom,
+        if (_generation != null) 'generation': _generation,
+      }, timeout: _probeTimeout);
+      if (_socket != socket) return;
+      _reportPresence();
+    } catch (_) {
+      if (_socket != socket || !_active) return;
+      NetworkLogController.instance.add(
+        '房间连接探活失败，重建连接',
+        level: NetworkLogLevel.warning,
+      );
+      _retryLater(socket, server, immediately: true);
+      await retryNow();
+    }
+  }
+
+  void _received(io.Socket socket) {
+    if (_socket == socket) _lastTraffic = _now();
+  }
+
+  void _stopTracking(io.Socket socket) {
+    socket.io.off('ping', _onEngineTraffic);
+    socket.io.off('packet', _onEngineTraffic);
+    _lastTraffic = null;
+  }
+
+  // Manager events cover Engine.IO heartbeat and all Socket.IO packets, including ACKs.
+  void _onEngineTraffic(dynamic _) => _lastTraffic = _now();
 
   int _attempt = 0;
   bool _playerOpen = false;
@@ -289,8 +418,6 @@ class AuthService {
     final socket = _socketFactory(
       baseUrl,
       io.OptionBuilder()
-          // Mobile networks frequently close idle WebSocket transports. Keep
-          // WebSocket as the fast path and let Socket.IO fall back to polling.
           .setTransports(['websocket', 'polling'])
           .enableForceNew()
           .disableAutoConnect()
@@ -298,6 +425,10 @@ class AuthService {
           .build(),
     );
     _socket = socket;
+    _connectedServer = baseUrl;
+    socket.io.on('ping', _onEngineTraffic);
+    socket.io.on('packet', _onEngineTraffic);
+    socket.onConnect((_) => _received(socket));
     socket.on('owned-room-deleted', (raw) {
       if (_socket != socket || !signedIn.value || raw is! Map) return;
       final payload = _envelope ? raw['payload'] : raw;
@@ -315,7 +446,7 @@ class AuthService {
     });
     socket.onDisconnect((_) {
       if (_socket == socket && _active) {
-        _retryLater(socket, baseUrl);
+        scheduleMicrotask(() => _retryLater(socket, baseUrl));
       }
     });
     for (final event in [
@@ -408,42 +539,53 @@ class AuthService {
     return socket;
   }
 
-  void _retryLater(io.Socket socket, String baseUrl) {
+  void _retryLater(
+    io.Socket socket,
+    String baseUrl, {
+    bool immediately = false,
+  }) {
     if (_socket != socket || !_active) return;
     _socket = null;
+    _probe = null;
+    _stopTracking(socket);
+    _disposeSocket(socket);
     _changing = false;
     recovering.value = true;
     final logs = NetworkLogController.instance;
     logs.setConnected(false);
-    // Let the disconnect notification finish before removing listeners.
-    scheduleMicrotask(socket.dispose);
     if (sessionToken == null) {
       logs.add('缺少会话信息，请重新登录', level: NetworkLogLevel.warning);
       _endSession();
       return;
     }
+    _retry?.cancel();
+    _retry = null;
+    _pendingServer = baseUrl;
+    if (immediately || _keepAlive.networkAvailable == false) return;
     final delay = const [1, 2, 4, 8, 16, 30][_attempt.clamp(0, 5)];
     _attempt++;
     logs.add('连接中断，$delay 秒后重试', level: NetworkLogLevel.warning);
-    _retry?.cancel();
-    _pendingServer = baseUrl;
-    _retry = Timer(Duration(seconds: delay), retryNow);
+    final epoch = _epoch;
+    _retry = Timer(Duration(seconds: delay), () {
+      if (_epoch == epoch) unawaited(retryNow());
+    });
   }
 
   Future<void> _resume(String baseUrl, {bool allowAlternate = true}) async {
     final token = sessionToken;
-    if (token == null || !recovering.value) return;
+    if (token == null || !recovering.value || _socket != null) return;
+    final elapsed = Stopwatch()..start();
     final socket = _newSocket(baseUrl);
     final logs = NetworkLogController.instance;
     try {
-      await _connect(socket);
+      await _connect(socket, timeout: const Duration(seconds: 6));
       if (_socket != socket || !socket.connected) return;
       final response = await _emitAck(socket, 'session-resume', {
         ..._device,
         'token': token,
-        'foreground': true,
+        'foreground': _keepAlive.foreground,
         'inRoom': _playerOpen,
-      });
+      }, timeout: const Duration(seconds: 6));
       if (_socket != socket || !socket.connected) return;
       if (response['success'] != true) {
         if (const {
@@ -480,11 +622,15 @@ class AuthService {
           : null;
       signedIn.value = true;
       recovering.value = false;
+      unawaited(_startKeepAlive());
       if (_savedServer != null) _savedServer = baseUrl;
       await _persist();
       if (_socket != socket) return;
       reportPlayer(_playerOpen && room.value != null);
-      logs.add('登录会话已恢复', level: NetworkLogLevel.success);
+      logs.add(
+        '登录会话已恢复，用时 ${elapsed.elapsedMilliseconds} 毫秒',
+        level: NetworkLogLevel.success,
+      );
     } on _DnsFailure {
       if (_socket != socket) return;
       final alternate = _alternate[baseUrl];
@@ -493,7 +639,8 @@ class AuthService {
         return;
       }
       _socket = null;
-      socket.dispose();
+      _stopTracking(socket);
+      _disposeSocket(socket);
       logs.add('切换至备用入口 ${Uri.parse(alternate).host}');
       await _resume(alternate, allowAlternate: false);
     } catch (_) {
@@ -507,14 +654,19 @@ class AuthService {
     _epoch++;
     _savedServer = null;
     _showRoom = false;
-    final cleared = _store('clear');
+    final cleared = Future.wait([_store('clear'), _keepAlive.stop()]);
     _retry?.cancel();
     _retry = null;
+    _probe = null;
+    _connectedServer = null;
     _attempt = 0;
     _playerOpen = false;
     final socket = _socket;
     _socket = null;
-    if (socket != null) _disposeSocket(socket);
+    if (socket != null) {
+      _stopTracking(socket);
+      _disposeSocket(socket);
+    }
     recovering.value = false;
     _adminPage = null;
     signedIn.value = false;
@@ -527,7 +679,7 @@ class AuthService {
     _envelope = false;
     _changing = false;
     danmaku.value = const [];
-    return cleared;
+    return cleared.then((_) {});
   }
 
   bool _acceptRoom(
@@ -873,11 +1025,15 @@ class AuthService {
 
   void reportPlayer(bool open) {
     _playerOpen = open;
+    _reportPresence();
+  }
+
+  void _reportPresence() {
     if (recovering.value) return;
     if (room.value == null || _socket?.connected != true) return;
     _socket!.emit('client-foreground', {
-      'foreground': true,
-      'inRoom': open,
+      'foreground': _keepAlive.foreground,
+      'inRoom': _playerOpen,
       if (_generation != null) ...{
         'roomId': _serverRoom,
         'generation': _generation,
@@ -1033,7 +1189,7 @@ class AuthService {
     }
 
     final logs = NetworkLogController.instance;
-    logs.add('准备连接 $baseUrl');
+    logs.add('准备连接 ${Uri.parse(baseUrl).host}');
 
     _endSession();
     final socket = _newSocket(baseUrl);
@@ -1049,10 +1205,7 @@ class AuthService {
         roomPassword: roomId.trim().isEmpty ? '' : roomPassword,
       );
       if (response['success'] != true) {
-        logs.add(
-          '登录被服务端拒绝（${response['code'] ?? 'UNKNOWN'}）',
-          level: NetworkLogLevel.warning,
-        );
+        logs.add('登录被服务端拒绝', level: NetworkLogLevel.warning);
         _disposeSocket(socket);
         if (identical(_socket, socket)) _socket = null;
         return LoginResult(success: false, message: _messageFor(response));
@@ -1070,6 +1223,8 @@ class AuthService {
       final origin = Uri.parse(baseUrl);
       _adminPage = origin.scheme == 'https' ? origin.resolve('/admin') : null;
       signedIn.value = true;
+      _watchSession();
+      unawaited(_startKeepAlive());
       if (remember && _canPersist(baseUrl)) {
         _savedServer = baseUrl;
         await _persist();
@@ -1081,6 +1236,8 @@ class AuthService {
         user: _map(response['user'] ?? response['account']),
         room: room.value?.data,
       );
+    } on _SocketRetired {
+      return const LoginResult(success: false, message: '连接已变化，请重试');
     } on _SocketConnectionTimeoutException {
       logs.add('Socket.IO 连接超时', level: NetworkLogLevel.error);
       _disposeSocket(socket);
@@ -1166,7 +1323,7 @@ class AuthService {
       return const LoginResult(success: false, message: '请输入有效的服务器地址');
     }
     final logs = NetworkLogController.instance;
-    logs.add('准备连接 $baseUrl');
+    logs.add('准备连接 ${Uri.parse(baseUrl).host}');
     final socket = _socketFactory(
       baseUrl,
       io.OptionBuilder()
@@ -1187,10 +1344,7 @@ class AuthService {
       };
       final response = await _emitAck(socket, event, payload);
       if (response['success'] != true) {
-        logs.add(
-          '账号请求被拒绝（${response['code'] ?? 'UNKNOWN'}）',
-          level: NetworkLogLevel.warning,
-        );
+        logs.add('账号请求被拒绝', level: NetworkLogLevel.warning);
         return LoginResult(success: false, message: _messageFor(response));
       }
       logs.add('账号请求响应成功', level: NetworkLogLevel.success);
@@ -1217,21 +1371,65 @@ class AuthService {
     }
   }
 
+  Future<T> _socketOperation<T>(
+    io.Socket socket,
+    Duration timeout,
+    Object timeoutError,
+    void Function(Completer<T>) start,
+  ) async {
+    final response = Completer<T>();
+    void fail(Object error, [StackTrace? stack]) {
+      if (!response.isCompleted) response.completeError(error, stack);
+    }
+
+    void cancel() => fail(_SocketRetired());
+    final operations = _socketOperations.putIfAbsent(socket, () => {});
+    operations.add(cancel);
+    final timer = Timer(timeout, () => fail(timeoutError));
+    try {
+      return await Future<T>.sync(() {
+        try {
+          start(response);
+        } catch (error, stack) {
+          fail(error, stack);
+        }
+        return response.future;
+      });
+    } finally {
+      timer.cancel();
+      operations.remove(cancel);
+      if (operations.isEmpty &&
+          identical(_socketOperations[socket], operations)) {
+        _socketOperations.remove(socket);
+      }
+    }
+  }
+
+  void _cancelSocketOperations(io.Socket socket) {
+    for (final cancel in _socketOperations.remove(socket) ?? <VoidCallback>{}) {
+      cancel();
+    }
+  }
+
   Future<Map<String, dynamic>> _emitAck(
     io.Socket socket,
     String event,
-    Map<String, dynamic> payload,
-  ) async {
-    final response = Completer<Map<String, dynamic>>();
-    socket.emitWithAck(
+    Map<String, dynamic> payload, {
+    Duration timeout = const Duration(seconds: 20),
+  }) => _socketOperation<Map<String, dynamic>>(
+    socket,
+    timeout,
+    TimeoutException('Socket.IO 响应超时'),
+    (response) => socket.emitWithAck(
       event,
       payload,
       ack: (raw) {
-        if (!response.isCompleted) response.complete(_map(raw));
+        if (response.isCompleted) return;
+        _received(socket);
+        response.complete(_map(raw));
       },
-    );
-    return response.future.timeout(const Duration(seconds: 20));
-  }
+    ),
+  );
 
   Future<void> logout() async {
     final socket = _socket;
@@ -1241,7 +1439,11 @@ class AuthService {
       if (_generation != null) 'generation': _generation,
     };
     final notify = socket != null && signedIn.value && socket.connected;
-    if (notify) _socket = null;
+    if (notify) {
+      _socket = null;
+      _stopTracking(socket);
+      _cancelSocketOperations(socket);
+    }
     final cleared = _endSession();
     if (notify) {
       NetworkLogController.instance.setConnected(false);
@@ -1250,7 +1452,8 @@ class AuthService {
           socket,
           'user-logout',
           context,
-        ).timeout(const Duration(seconds: 2));
+          timeout: const Duration(seconds: 2),
+        );
         if (response['success'] != true) throw StateError('退出未确认');
       } catch (_) {
         NetworkLogController.instance.add(
@@ -1258,7 +1461,7 @@ class AuthService {
           level: NetworkLogLevel.warning,
         );
       } finally {
-        socket.dispose();
+        _closeTransport(socket);
       }
     }
     await cleared;
@@ -1267,47 +1470,47 @@ class AuthService {
     await prefs.remove('syncwatch_room_id');
   }
 
-  Future<void> _connect(io.Socket socket) async {
-    final logs = NetworkLogController.instance;
-    final connected = Completer<void>();
-    void failed(dynamic error) {
-      if (connected.isCompleted) return;
-      final message = error.toString().toLowerCase();
-      final dns =
-          message.contains('failed host lookup') ||
-          message.contains('no address associated with hostname');
-      logs.setConnected(false);
-      logs.add(
-        dns ? '域名解析失败，请检查网络或 DNS' : 'Socket.IO 连接失败',
-        level: NetworkLogLevel.error,
-      );
-      connected.completeError(
-        dns ? _DnsFailure() : const SocketException('连接失败'),
-      );
-    }
+  Future<void> _connect(
+    io.Socket socket, {
+    Duration timeout = const Duration(seconds: 15),
+  }) => _socketOperation<void>(
+    socket,
+    timeout,
+    _SocketConnectionTimeoutException(),
+    (connected) {
+      final logs = NetworkLogController.instance;
+      void failed(dynamic error) {
+        if (connected.isCompleted) return;
+        final message = error.toString().toLowerCase();
+        final dns =
+            message.contains('failed host lookup') ||
+            message.contains('no address associated with hostname');
+        logs.setConnected(false);
+        logs.add(
+          dns ? '域名解析失败，请检查网络或 DNS' : 'Socket.IO 连接失败',
+          level: NetworkLogLevel.error,
+        );
+        connected.completeError(
+          dns ? _DnsFailure() : const SocketException('连接失败'),
+        );
+      }
 
-    socket.onConnect((_) {
-      logs.setConnected(true);
-      logs.add('Socket.IO 已建立连接', level: NetworkLogLevel.success);
-      if (!connected.isCompleted) connected.complete();
-    });
-    socket.onConnectError(failed);
-    socket.onError(failed);
-    socket.onDisconnect((reason) {
-      if (reason == 'io client disconnect') return;
-      logs.setConnected(false);
-      logs.add(
-        'Socket.IO 连接断开：${reason ?? '未知原因'}',
-        level: NetworkLogLevel.warning,
-      );
-    });
-    logs.add('开始 Socket.IO 连接（WebSocket / polling 自动回退）');
-    socket.connect();
-    await connected.future.timeout(
-      const Duration(seconds: 15),
-      onTimeout: () => throw _SocketConnectionTimeoutException(),
-    );
-  }
+      socket.onConnect((_) {
+        logs.setConnected(true);
+        logs.add('Socket.IO 已建立连接', level: NetworkLogLevel.success);
+        if (!connected.isCompleted) connected.complete();
+      });
+      socket.onConnectError(failed);
+      socket.onError(failed);
+      socket.onDisconnect((reason) {
+        if (reason == 'io client disconnect') return;
+        logs.setConnected(false);
+        logs.add('Socket.IO 连接断开', level: NetworkLogLevel.warning);
+      });
+      logs.add('开始 Socket.IO 连接');
+      socket.connect();
+    },
+  );
 
   Future<Map<String, dynamic>> _emitLogin(
     io.Socket socket, {
@@ -1315,24 +1518,13 @@ class AuthService {
     required String password,
     required String roomId,
     required String roomPassword,
-  }) async {
-    final response = Completer<Map<String, dynamic>>();
-    socket.emitWithAck(
-      'user-login',
-      {
-        'username': username,
-        'password': password,
-        'roomId': roomId,
-        'roomPassword': roomPassword,
-        ..._device,
-      },
-      ack: (raw) {
-        if (response.isCompleted) return;
-        response.complete(_map(raw));
-      },
-    );
-    return response.future.timeout(const Duration(seconds: 20));
-  }
+  }) => _emitAck(socket, 'user-login', {
+    'username': username,
+    'password': password,
+    'roomId': roomId,
+    'roomPassword': roomPassword,
+    ..._device,
+  });
 
   String? _normalizeServerUrl(String raw) {
     var value = raw.trim();
@@ -1356,8 +1548,24 @@ class AuthService {
   }
 
   void _disposeSocket(io.Socket socket) {
+    if (_socket == socket) {
+      _socket = null;
+      _stopTracking(socket);
+    }
+    _cancelSocketOperations(socket);
     NetworkLogController.instance.setConnected(false);
+    _closeTransport(socket);
+  }
+
+  void _closeTransport(io.Socket socket) {
+    socket.acks.clear();
+    final engine = socket.io.engine;
     socket.dispose();
+    // Engine.IO's graceful close can wait on a buffered write or upgrade.
+    // Once the socket is retired, stop that transport before dialing again.
+    if (engine?.readyState == 'closing' && engine?.transport != null) {
+      engine!.onClose('forced close');
+    }
   }
 
   static Map<String, dynamic> _map(dynamic value) {

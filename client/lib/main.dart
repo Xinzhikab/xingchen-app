@@ -19,7 +19,6 @@ import 'room.dart';
 import 'drive_cache.dart';
 import 'sources.dart';
 import 'room_dialog.dart';
-import 'kazumi/services/download/background_download_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -196,13 +195,11 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
 
   void _syncLogin() {
     if (auth.signedIn.value) {
-      unawaited(BackgroundDownloadService().startKeepAlive());
       setState(() {
         _authenticated = true;
         _room = auth.room.value;
       });
     } else {
-      unawaited(BackgroundDownloadService().stopKeepAlive());
       setState(() {
         libraryCache.clear();
         _authenticated = false;

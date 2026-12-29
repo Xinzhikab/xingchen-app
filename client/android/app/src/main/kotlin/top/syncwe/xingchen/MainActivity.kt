@@ -10,6 +10,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var roomKeepAlive: RoomKeepAliveBridge? = null
+
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -17,6 +19,7 @@ class MainActivity : FlutterActivity() {
             flutterEngine.plugins.add(Media3Plugin())
         }
         SessionVault.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        roomKeepAlive = RoomKeepAliveBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xingchen/room")
             .setMethodCallHandler { call, result ->
                 if (call.method == "getAndroidSdkVersion") {
@@ -91,5 +94,11 @@ class MainActivity : FlutterActivity() {
                     result.error("NO_BROWSER", "Browser unavailable", null)
                 }
             }
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        roomKeepAlive?.close()
+        roomKeepAlive = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 }

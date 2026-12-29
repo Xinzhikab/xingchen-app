@@ -135,19 +135,6 @@ class BackgroundDownloadService {
     }
   }
 
-  /// Keeps the room socket alive while the app is backgrounded.
-  Future<bool> startKeepAlive() async {
-    final started = await startService();
-    if (started) {
-      await updateNotification(title: '星辰已连接', text: '房间连接保持中');
-    }
-    return started;
-  }
-
-  Future<void> stopKeepAlive() async {
-    await stopService();
-  }
-
   Future<void> stopService() async {
     if (!isSupported || !_isRunning) return;
 
