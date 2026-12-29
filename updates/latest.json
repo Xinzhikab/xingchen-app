@@ -1,15 +1,15 @@
 {
-  "version": "1.1.21",
-  "buildNumber": 137,
-  "tag": "client-release-20261229-v1.1.21",
-  "apkName": "xingchen-v1.1.21-arm64-v8a.apk",
-  "apkSize": 55252722,
-  "sha256": "5b4df09a95cfce237c6c08d8ba91cc7c2d248c51ae41f1502d96f3bcede93258",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261229-v1.1.21/xingchen-v1.1.21-arm64-v8a.apk",
+  "version": "1.1.22",
+  "buildNumber": 138,
+  "tag": "client-release-20261229-v1.1.22",
+  "apkName": "xingchen-v1.1.22-arm64-v8a.apk",
+  "apkSize": 55383930,
+  "sha256": "cdafcf67b4b8f72eaa44e1011830a30f1e3760c7070ce984d9a48094a74819bf",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261229-v1.1.22/xingchen-v1.1.22-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修正 Media3 快进、快退的偏移显示，房间只同步播放器已受理的跳转。",
-    "可在启动时自动检查更新，也可从「我的」或设置手动检查。",
-    "下载后校验 APK 大小和 SHA-256，核对包名与版本，再由 Android 系统安装器确认安装。"
+    "「我的」页统一星海风格，观影历史和观影相册磁贴显示当前账号的真实数量，并可直接打开。",
+    "观影历史自动记录播放进度，按时间展示观看记录。符合当前房间播放权限时可继续观看。",
+    "放映室支持 Media3 截图，照片和配文按账号保存，可导出至 Android 10 及以上的系统相册。"
   ]
 }
