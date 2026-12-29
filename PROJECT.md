@@ -7,7 +7,7 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本** `1.1.19+131`（最新预发布 [v1.1.19-rc.6](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261228-v1.1.19-rc.6)，最新正式版 `v1.1.19+125`）
+- **当前版本** `v1.1.19-rc.7 (+132)`（最新预发布 [v1.1.19-rc.7](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261229-v1.1.19-rc.7)，最新正式版 `v1.1.19+125`）
 - **开发分支**：`feature/source-picker`（主线稳定分支：`main`）
 - **当前任务** [vivo 真机验收 Media3 房间 4K MKV 播放，下一阶段开展 ghn-ui 液态玻璃美化](docs/handoff/current.md)
 
@@ -20,12 +20,12 @@
 - 决策与交接归档：[docs/decisions/README.md](docs/decisions/README.md) / [docs/handoff/archive/](docs/handoff/archive/)
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
+- [x] `v1.1.19-rc.7` 避免房间进度自然推进打断 Media3 首次缓冲，补齐 5、12、20 秒脱敏诊断，ARM64 预发布已验签并回下载校验。
 - [x] `v1.1.19-rc.6` Android 房间视频改用 SurfaceView，FLAC 优先使用 FFmpeg，修复起播同步、缓冲停滞和片尾误回跳，补充脱敏诊断。
 - [x] `v1.1.19-rc.5` Android 房间播放切换到原生 Media3 ExoPlayer，修复慢速纠偏、视图重绑、中断恢复及片尾同步，ARM64 正式签名预发布已回下载校验。
 - [x] `v1.1.19-rc.4` Android 外部直链统一使用 WebView，对齐 SyncWatch 配置，补齐取消、终态错误和暂停意图护栏。
 - [x] `v1.1.19-rc.1` 合并同集并发解析，修复失败后刷新无效，网盘直链异常时自动重试一次。
 - [x] `v1.0.47-rc.16` 用 Kazumi 源码替换全屏弹幕输入条、发送目标和设置面板，已回下载校验。
-- [x] `v1.0.47-rc.15` 按 Kazumi 来源清单接入弹幕输入、发送目标、动态设置与 `destination` 字段，已回下载校验。
 
 ## 当前风险与外部待办
 - [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。
