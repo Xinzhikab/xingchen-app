@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xingchen/ui/liquid_glass/player_glass.dart';
 import 'package:xingchen/kazumi/pages/player/player_item_panel.dart';
 import 'package:xingchen/kazumi/pages/player/player_keyboard_shortcuts.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_super_resolution.dart';
@@ -1522,6 +1523,24 @@ class _PlayerItemState extends State<PlayerItem>
                           width: double.infinity,
                           height: double.infinity,
                         ),
+                      ),
+                      // Keep the blur below danmaku and out of the gesture arena.
+                      Positioned.fill(
+                        child: Observer(builder: (_) {
+                          if (playerController.panel.lockPanel ||
+                              (Platform.isAndroid &&
+                                  (videoPageController.isPip || _pipEnterRequested))) {
+                            return const SizedBox.shrink();
+                          }
+                          return PlayerGlassEdges(
+                            nativeSurface: playerController.playback.media3 != null,
+                            visibility: widget.disableAnimations
+                                ? AlwaysStoppedAnimation<double>(
+                                    playerController.panel.showVideoController ? 1 : 0,
+                                  )
+                                : _panelVisibilityController,
+                          );
+                        }),
                       ),
                       Positioned.fill(
                         child: DanmakuScreen(

@@ -419,38 +419,13 @@ class _RoomDriveState extends State<RoomDrive> {
         ),
       );
 
-  Future<void> addSource() async {
-    final choice = await menu<String>(
-      '添加片源',
-      (c) => [
-        ListTile(
-          leading: cloud,
-          title: const Text('网盘'),
-          subtitle: const Text('OpenList · 夸克网盘'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.pop(c, 'drive'),
-        ),
-        ListTile(
-          leading: sourceIcon('Kazumi'),
-          title: const Text('网络'),
-          subtitle: Text(widget.network ? '前往片库搜索' : '当前房间未开放网络片源'),
-          enabled: widget.network,
-          trailing: widget.network ? const Icon(Icons.chevron_right) : null,
-          onTap: () => Navigator.pop(c, 'network'),
-        ),
-        ListTile(
-          leading: sourceIcon('直播'),
-          title: const Text('直播'),
-          subtitle: Text(widget.openLive != null ? '查看房间频道' : '当前房间暂无直播频道'),
-          enabled: widget.openLive != null,
-          trailing: widget.openLive != null
-              ? const Icon(Icons.chevron_right)
-              : null,
-          onTap: () => Navigator.pop(c, 'live'),
-        ),
-      ],
+  Future<void> addSource(BuildContext anchor) async {
+    final choice = await showSourceMenu(
+      anchor,
+      network: widget.network,
+      live: widget.openLive != null,
     );
-    if (!mounted || busy) return;
+    if (!mounted || busy || widget.isCurrent?.call() == false) return;
     if (choice == 'network' && widget.network) widget.openLibrary();
     if (choice == 'live') widget.openLive?.call();
     if (choice != 'drive') return;
@@ -743,9 +718,7 @@ class _RoomDriveState extends State<RoomDrive> {
                 icon: const Icon(Icons.more_horiz_rounded),
               ),
               const SizedBox(width: 6),
-              addSourceButton(() {
-                if (!busy) addSource();
-              }),
+              addSourceButton(busy ? null : addSource),
             ] else if (step == _Step.review ||
                 step == _Step.browse && path.isNotEmpty)
               IconButton(

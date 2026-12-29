@@ -6,6 +6,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth_service.dart';
+import 'ui/liquid_glass/controls.dart';
 import 'drive_cache.dart';
 import 'room.dart';
 import 'local_metadata.dart';
@@ -553,7 +554,7 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         ),
         _sectionTitle('播放设置'),
-        SwitchListTile(
+        LiquidSwitchTile(
           title: const Text('自动续播'),
           subtitle: const Text('重新选片时从上次观看位置开始'),
           value: resume ?? false,
@@ -708,13 +709,13 @@ class _SettingsPageState extends State<SettingsPage> {
                           'danmakuDanDanSource',
                         ),
                       ])
-                        SwitchListTile(
+                        LiquidSwitchTile(
                           title: Text(entry.$1),
                           value: entry.$2.value,
                           onChanged: (value) async {
                             entry.$2.value = value;
                             await _saveBool(entry.$3, value);
-                            setModalState(() {});
+                            if (context.mounted) setModalState(() {});
                           },
                         ),
                     ],
@@ -726,7 +727,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         ValueListenableBuilder<bool>(
           valueListenable: auth.danmakuEnabled,
-          builder: (_, enabled, __) => SwitchListTile(
+          builder: (_, enabled, __) => LiquidSwitchTile(
             title: const Text('显示视频弹幕'),
             subtitle: const Text('聊天室消息不受此开关影响'),
             value: enabled,
@@ -790,7 +791,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         ValueListenableBuilder<bool>(
           valueListenable: auth.danmakuFollowSpeed,
-          builder: (_, enabled, __) => SwitchListTile(
+          builder: (_, enabled, __) => LiquidSwitchTile(
             title: const Text('弹幕跟随倍速'),
             subtitle: const Text('播放速度变化时同步调整弹幕速度'),
             value: enabled,
@@ -807,7 +808,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ),
         ListTile(title: const Text('应用版本'), subtitle: Text(version)),
         _sectionTitle('资料设置'),
-        SwitchListTile(
+        LiquidSwitchTile(
           title: const Text('自动补充影视资料'),
           subtitle: const Text('按需用作品片名向豆瓣查询，结果仅保存在本机'),
           value: LocalMetadata.automatic,

@@ -127,7 +127,12 @@ dev_dependencies:
 
 # The following section is specific to Flutter packages.
 flutter:
+  shaders:
+    - shaders/kyant_capsule_lens.frag
+    - shaders/mochi_metaball_glass.frag
+    - shaders/top_edge_blur.frag
   assets:
+    - third_party/ghn_ui/LICENSE
     - assets/media/
     - assets/images/danmaku_off.svg
     - assets/images/danmaku_setting.svg

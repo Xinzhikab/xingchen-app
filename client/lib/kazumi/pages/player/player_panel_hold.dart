@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:xingchen/ui/liquid_glass/surfaces.dart';
 import 'package:xingchen/kazumi/bean/widget/collect_button.dart';
 import 'package:xingchen/kazumi/bean/widget/kazumi_menu.dart';
 import 'package:xingchen/kazumi/modules/bangumi/bangumi_item.dart';
@@ -126,12 +127,14 @@ class PlayerPanelHoldMenuAnchor extends StatefulWidget {
     required this.onVisibilityChanged,
     required this.builder,
     required this.menuChildren,
+    this.fromBottom = false,
   });
 
   final PlayerPanelHold Function() acquirePlayerPanelHold;
   final ValueChanged<bool> onVisibilityChanged;
   final KazumiMenuBuilder builder;
   final List<Widget> menuChildren;
+  final bool fromBottom;
 
   @override
   State<PlayerPanelHoldMenuAnchor> createState() =>
@@ -168,12 +171,38 @@ class _PlayerPanelHoldMenuAnchorState extends State<PlayerPanelHoldMenuAnchor> {
 
   @override
   Widget build(BuildContext context) {
-    return KazumiMenuButton(
-      animated: false,
-      onOpen: _handleOpen,
-      onClose: _handleClose,
-      builder: widget.builder,
-      menuChildren: widget.menuChildren,
+    final colors = Theme.of(context).colorScheme;
+    return MenuTheme(
+      data: MenuThemeData(style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(colors.surfaceContainerHigh.withValues(alpha: .97)),
+        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(20))),
+        side: WidgetStatePropertyAll(BorderSide(color: colors.outlineVariant)),
+      )),
+      child: KazumiMenuButton(
+        onOpen: _handleOpen,
+        onClose: _handleClose,
+        builder: widget.builder,
+        style: const MenuStyle(
+          padding: WidgetStatePropertyAll(EdgeInsets.zero),
+          backgroundColor: WidgetStatePropertyAll(Colors.transparent),
+          elevation: WidgetStatePropertyAll(0),
+          side: WidgetStatePropertyAll(BorderSide.none),
+          shape: WidgetStatePropertyAll(RoundedRectangleBorder()),
+        ),
+        menuChildren: [
+          GlassPopup(
+            fromBottom: widget.fromBottom,
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: widget.menuChildren,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

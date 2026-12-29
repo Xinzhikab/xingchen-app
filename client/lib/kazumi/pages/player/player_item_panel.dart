@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
+import 'package:xingchen/ui/liquid_glass/player_glass.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -441,26 +442,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
       alignment: Alignment.center,
       children: [
         Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          child: _buildScrim(
-            height: 50,
-            colors: const [Colors.black45, Colors.transparent],
-            offset: _topOffsetAnimation,
-          ),
-        ),
-        Positioned(
-          bottom: 0,
-          left: 0,
-          right: 0,
-          child: _buildScrim(
-            height: 100,
-            colors: const [Colors.transparent, Colors.black45],
-            offset: _bottomOffsetAnimation,
-          ),
-        ),
-        Positioned(
           top: 25,
           child: Observer(
             builder: (context) {
@@ -588,34 +569,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     );
   }
 
-  Widget _buildScrim({
-    required double height,
-    required List<Color> colors,
-    required Animation<Offset> offset,
-  }) => Observer(
-    builder: (context) {
-      final scrim = Container(
-        height: height,
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: colors,
-          ),
-        ),
-      );
-      return Visibility(
-        visible:
-            !playerController.panel.lockPanel &&
-            (!widget.disableAnimations ||
-                playerController.panel.showVideoController),
-        child: widget.disableAnimations
-            ? scrim
-            : SlideTransition(position: offset, child: scrim),
-      );
-    },
-  );
-
   void _showDanmakuSettings() {
     showDanmakuSettingsSheet(
       context: context,
@@ -660,9 +613,12 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   }) => PlayerPanelHoldMenuAnchor(
     acquirePlayerPanelHold: widget.acquirePlayerPanelHold,
     onVisibilityChanged: widget.onMenuVisibilityChanged,
-    builder: (context, toggle) => tooltip == null
-        ? TextButton(onPressed: toggle, child: child)
-        : IconButton(onPressed: toggle, icon: child, tooltip: tooltip),
+    fromBottom: true,
+    builder: (context, toggle) => PlayerGlassButton(
+      child: tooltip == null
+          ? TextButton(onPressed: toggle, child: child)
+          : IconButton(onPressed: toggle, icon: child, tooltip: tooltip),
+    ),
     menuChildren: items,
   );
 
@@ -750,12 +706,14 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
           MediaQuery.sizeOf(context),
           desktop: isDesktop(),
         ),
-        playPause: IconButton(
-          tooltip: playerController.playback.playing ? '暂停' : '播放',
-          onPressed: () => playerController.playOrPause(),
-          icon: PlayPauseIcon(
-            iconColor: Colors.white,
-            playing: playerController.playback.playing,
+        playPause: PlayerGlassButton(
+          child: IconButton(
+            tooltip: playerController.playback.playing ? '暂停' : '播放',
+            onPressed: () => playerController.playOrPause(),
+            icon: PlayPauseIcon(
+              iconColor: Colors.white,
+              playing: playerController.playback.playing,
+            ),
           ),
         ),
         nextEpisode: IconButton(
@@ -832,11 +790,13 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
               : SystemMouseCursors.basic,
           child: Row(
             children: [
-              IconButton(
-                color: Colors.white,
-                icon: const Icon(Icons.arrow_back_rounded),
-                tooltip: '返回',
-                onPressed: widget.onBackPressed,
+              PlayerGlassButton(
+                child: IconButton(
+                  color: Colors.white,
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  tooltip: '返回',
+                  onPressed: widget.onBackPressed,
+                ),
               ),
               Expanded(
                 child: dtb.DragToMoveArea(
@@ -897,10 +857,12 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                 acquirePlayerPanelHold: widget.acquirePlayerPanelHold,
                 onVisibilityChanged: widget.onMenuVisibilityChanged,
                 builder: (context, toggle) {
-                  return IconButton(
-                    onPressed: toggle,
-                    tooltip: '更多选项',
-                    icon: const Icon(Icons.more_vert, color: Colors.white),
+                  return PlayerGlassButton(
+                    child: IconButton(
+                      onPressed: toggle,
+                      tooltip: '更多选项',
+                      icon: const Icon(Icons.more_vert, color: Colors.white),
+                    ),
                   );
                 },
                 menuChildren: [

@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'ui/liquid_glass/surfaces.dart';
+
 const _blue = Color(0xff3163ce);
 Widget box(List<Widget> rows) => Material(
   borderRadius: BorderRadius.circular(21),
@@ -55,7 +57,11 @@ Widget sourceRow(
             status,
             style: TextStyle(
               fontSize: 12,
-              color: status == '已停用' ? muted : const Color(0xff087762),
+              color: status == '已停用'
+                  ? muted
+                  : Theme.of(context).brightness == Brightness.dark
+                  ? const Color(0xff72dfc1)
+                  : const Color(0xff087762),
             ),
           ),
           Icon(Icons.chevron_right, color: muted, size: 20),
@@ -95,9 +101,101 @@ Widget sourceList(List<Widget> rows, String role, {String? emptyHint}) =>
       ],
     );
 
-Widget addSourceButton(VoidCallback? onTap) => IconButton.filled(
-  tooltip: '添加片源',
-  onPressed: onTap,
-  style: IconButton.styleFrom(backgroundColor: _blue),
-  icon: const Icon(Icons.add),
+Widget addSourceButton(void Function(BuildContext)? onTap) => Builder(
+  builder: (context) => IconButton.filled(
+    tooltip: '添加片源',
+    onPressed: onTap == null ? null : () => onTap(context),
+    style: IconButton.styleFrom(
+      backgroundColor: _blue,
+      foregroundColor: Colors.white,
+    ),
+    icon: const Icon(Icons.add),
+  ),
 );
+
+Future<String?> showSourceMenu(
+  BuildContext anchor, {
+  required bool network,
+  required bool live,
+  Map<String, List<String>>? preview,
+}) {
+  final box = anchor.findRenderObject()! as RenderBox;
+  final origin = box.localToGlobal(Offset.zero);
+  final right = MediaQuery.sizeOf(anchor).width - origin.dx - box.size.width;
+  return showGeneralDialog<String>(
+    context: anchor,
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(anchor).modalBarrierDismissLabel,
+    barrierColor: Colors.black26,
+    transitionDuration: MediaQuery.disableAnimationsOf(anchor)
+        ? Duration.zero
+        : const Duration(milliseconds: 140),
+    pageBuilder: (context, _, _) {
+      final size = MediaQuery.sizeOf(context);
+      final padding = MediaQuery.paddingOf(context);
+      Widget item(
+        String value,
+        String title,
+        Widget icon,
+        String subtitle,
+        bool enabled,
+      ) => ListTile(
+        leading: icon,
+        title: Text(title),
+        subtitle: Text(preview?[title]?.join('、') ?? subtitle),
+        enabled: enabled,
+        trailing: enabled ? const Icon(Icons.chevron_right) : null,
+        onTap: enabled ? () => Navigator.pop(context, value) : null,
+      );
+      return SafeArea(
+        child: Align(
+          alignment: Alignment.topRight,
+          child: Padding(
+            padding: EdgeInsets.only(
+              top: (origin.dy - padding.top).clamp(0, size.height * .2),
+              right: (right - padding.right).clamp(8, 32),
+              left: 8,
+              bottom: 8,
+            ),
+            child: SizedBox(
+              width: 330,
+              child: GlassPopup(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 6, 18, 6),
+                        child: Text(
+                          '添加片源',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      item('drive', '网盘', cloud, 'OpenList · 夸克网盘', true),
+                      item(
+                        'network',
+                        '网络',
+                        sourceIcon('Kazumi'),
+                        network ? '前往片库搜索' : '当前房间未开放网络片源',
+                        network,
+                      ),
+                      item(
+                        'live',
+                        '直播',
+                        sourceIcon('直播'),
+                        live ? '查看房间频道' : '当前房间暂无直播频道',
+                        live,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}

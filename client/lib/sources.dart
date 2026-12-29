@@ -1578,37 +1578,28 @@ class _SourceTabState extends State<SourceTab> {
     ]);
   }
 
-  void addSource() {
+  Future<void> addSource(BuildContext anchor) async {
     const groups = {
       '网盘': cloudNames,
       '网络': ['Kazumi', 'TVBox'],
       '直播': ['IPTV', '地方频道'],
     };
-    _sheet(context, '添加片源', [
-      for (final g in groups.entries)
+    final choice = await showSourceMenu(
+      anchor, network: true, live: true, preview: groups,
+    );
+    if (!mounted || choice == null) return;
+    final group = const {'drive': '网盘', 'network': '网络', 'live': '直播'}[choice]!;
+    await _sheet(context, '选择$group', [
+      for (final s in groups[group]!)
         ListTile(
-          leading: sourceIcon(g.value.first),
-          title: Text(g.key),
-          subtitle: Text(g.value.join('、')),
-          trailing: const Icon(Icons.chevron_right),
+          leading: sourceIcon(s),
+          title: Text(s),
+          subtitle: Text(
+            room.sources.contains(s) ? '已添加 · 管理' : '添加到示例房间 ${room.id}',
+          ),
           onTap: () {
             Navigator.pop(context);
-            _sheet(context, '选择${g.key}', [
-              for (final s in g.value)
-                ListTile(
-                  leading: sourceIcon(s),
-                  title: Text(s),
-                  subtitle: Text(
-                    room.sources.contains(s)
-                        ? '已添加 · 管理'
-                        : '添加到示例房间 ${room.id}',
-                  ),
-                  onTap: () {
-                    Navigator.pop(context);
-                    open(s);
-                  },
-                ),
-            ]);
+            open(s);
           },
         ),
     ]);
@@ -1684,9 +1675,22 @@ class _SourceTabState extends State<SourceTab> {
                 if (!recovering &&
                     auth.canControl(current) &&
                     current.data['capabilities']?['sourceV2'] == true)
-                  addSourceButton(
-                    () => browseMount(context, current, widget.openLibrary),
-                  ),
+                  addSourceButton((anchor) async {
+                    final choice = await showSourceMenu(
+                      anchor, network: network, live: channels > 0,
+                    );
+                    if (!context.mounted || !anchor.mounted ||
+                        !auth.canControl(current)) {
+                      return;
+                    }
+                    if (choice == 'drive') {
+                      browseMount(context, current, widget.openLibrary);
+                    } else if (choice == 'network' && network) {
+                      widget.openLibrary();
+                    } else if (choice == 'live' && channels > 0) {
+                      showLive(context, current, preview: false, openPlayer: widget.openPlayer);
+                    }
+                  }),
               ],
             ),
             const SizedBox(height: 12),

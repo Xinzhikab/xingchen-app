@@ -6,6 +6,9 @@ import 'artwork_cache.dart';
 import 'library_entry.dart';
 import 'playback.dart';
 import 'profile_page.dart';
+import 'ui/liquid_glass/dock.dart';
+import 'ui/liquid_glass/shaders.dart';
+import 'ui/liquid_glass/surfaces.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -22,6 +25,9 @@ import 'room_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(GlassShader.preload());
+  });
   await DriveCache.prepare();
   await ArtworkCache.prepare();
   await LocalMetadata.loadPreference();
@@ -468,26 +474,11 @@ class RoomHomePage extends StatelessWidget {
     final service = AuthService.instance;
     final page = service.adminPage;
     final destination = page == null ? "请先通过 HTTPS 登录服务器。" : "管理页：$page";
-    final proceed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        scrollable: true,
-        title: const Text('删除房间'),
-        content: Text(
-          '当前房号 $id\n\n仅管理员可删除。请在管理页核对房号后确认。删除后房号无法复用，房内成员将离开该房间。\n\n$destination',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('取消'),
-          ),
-          if (page != null)
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('前往管理页'),
-            ),
-        ],
-      ),
+    final proceed = await showGlassConfirmation(
+      context,
+      title: '删除房间',
+      message: '当前房号 $id\n\n仅管理员可删除。请在管理页核对房号后确认。删除后房号无法复用，房内成员将离开该房间。\n\n$destination',
+      confirm: page == null ? null : '前往管理页',
     );
     if (!context.mounted || proceed != true || page == null) return;
     if (service.room.value?.id != id || service.adminPage != page) {
@@ -576,9 +567,21 @@ class RoomHomePage extends StatelessWidget {
               ListTile(
                 leading: const Icon(Icons.logout),
                 title: const Text('退出登录并离开房间'),
-                onTap: () {
+                onTap: () async {
                   Navigator.pop(context);
-                  AuthService.instance.logout();
+                  final auth = AuthService.instance;
+                  final scope = auth.accountScope;
+                  final confirmed = await showGlassConfirmation(
+                    parent,
+                    title: '退出登录并离开房间？',
+                    message: '将离开房间 $id，下次进入需要重新登录。',
+                    confirm: '退出登录',
+                    destructive: true,
+                  );
+                  if (confirmed == true && parent.mounted &&
+                      auth.accountScope == scope && auth.room.value?.id == id) {
+                    await auth.logout();
+                  }
                 },
               ),
             ],
@@ -1082,121 +1085,13 @@ class _FloatingNavigationBar extends StatelessWidget {
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-        child: Material(
-          color: Theme.of(context).colorScheme.surfaceContainer,
-          elevation: 0,
-          borderRadius: BorderRadius.circular(34),
-          child: SizedBox(
-            height: 76,
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final itemWidth = constraints.maxWidth / pages.length;
-                final motion = MediaQuery.of(context).disableAnimations
-                    ? Duration.zero
-                    : const Duration(milliseconds: 260);
-                return Stack(
-                  children: [
-                    AnimatedPositioned(
-                      duration: motion,
-                      curve: Curves.easeOutCubic,
-                      left: itemWidth * selectedIndex + (itemWidth - 56) / 2,
-                      top: 10,
-                      width: 56,
-                      height: 32,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .secondaryContainer,
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                      ),
-                    ),
-                    Row(
-                      children: [
-                        for (var i = 0; i < pages.length; i++)
-                          Expanded(
-                            child: _AppleMotionNavItem(
-                              title: pages[i].title,
-                              icon: pages[i].icon,
-                              selected: selectedIndex == i,
-                              motion: motion,
-                              onTap: () => onDestinationSelected(i),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ],
-                );
-              },
-            ),
+        child: SizedBox(
+          height: 76,
+          child: OriginLiquidDock(
+            selected: selectedIndex,
+            pages: pages,
+            onSelect: onDestinationSelected,
           ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Reusable Apple Design style navigation item. The selected state is
-/// interruptible and always animates from its current presentation value.
-class _AppleMotionNavItem extends StatelessWidget {
-  const _AppleMotionNavItem({
-    required this.title,
-    required this.icon,
-    required this.selected,
-    required this.motion,
-    required this.onTap,
-  });
-
-  final String title;
-  final IconData icon;
-  final bool selected;
-  final Duration motion;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: title,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(28),
-        splashFactory: NoSplash.splashFactory,
-        overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-        onTap: onTap,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            SizedBox(
-              height: 32,
-              child: AnimatedScale(
-                scale: selected ? 1.08 : 1,
-                duration: motion,
-                curve: Curves.easeOutCubic,
-                child: Icon(
-                  icon,
-                  color: selected
-                      ? colors.onSecondaryContainer
-                      : colors.onSurfaceVariant,
-                ),
-              ),
-            ),
-            const SizedBox(height: 2),
-            AnimatedDefaultTextStyle(
-              duration: motion,
-              curve: Curves.easeOutCubic,
-              style: TextStyle(
-                fontSize: selected ? 12.2 : 12,
-                color: selected
-                    ? colors.onSecondaryContainer
-                    : colors.onSurfaceVariant,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-              ),
-              child: Text(title),
-            ),
-          ],
         ),
       ),
     );
