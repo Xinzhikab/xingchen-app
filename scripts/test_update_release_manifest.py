@@ -27,7 +27,23 @@ class UpdateManifestTest(unittest.TestCase):
         self.updates = self.root / "updates"
         self.updates.mkdir()
         self.manifest = self.updates / "latest.json"
-        shutil.copyfile(SCRIPTS.parent / "updates/latest.json", self.manifest)
+        # Keep the baseline older than the fixture even after the real release.
+        previous_tag = "client-release-20261229-v1.1.20"
+        previous_apk = "xingchen-v1.1.20-arm64-v8a.apk"
+        self.manifest.write_text(json.dumps({
+            "version": "1.1.20",
+            "buildNumber": 136,
+            "tag": previous_tag,
+            "apkName": previous_apk,
+            "apkSize": len(b"previous"),
+            "sha256": hashlib.sha256(b"previous").hexdigest(),
+            "downloadUrl": (
+                "https://github.com/Xinzhikab/xingchen-app/releases/download/"
+                f"{previous_tag}/{previous_apk}"
+            ),
+            "mirrors": [],
+            "notes": ["上一版本"],
+        }))
         self.apk = self.root / APK
         self.apk.write_bytes(b"fixture")
         self.bin = self.root / "bin"
