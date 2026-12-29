@@ -82,6 +82,23 @@ extension RoomPlayerSync on RoomTimeline {
       return;
     }
     final r = link.current(control: true);
+    final live =
+        r.playback['isLive'] == true || r.currentFile?['isLive'] == true;
+    if (live && (action == 'seek' || rate != null)) return;
+    if (action == 'rate' && rate != null && native != null) {
+      return duringManualRate(() async {
+        await Future.wait([
+          player.playback.restoreMedia3BaseSpeed(),
+          command(link.service, r, action, rate: rate),
+        ]);
+        if (identical(native, player.playback.media3)) {
+          final accepted = link.current().playback['playbackRate'];
+          if (accepted is num && accepted.isFinite && accepted > 0) {
+            await player.setPlaybackSpeed(accepted.toDouble());
+          }
+        }
+      });
+    }
     if (action == 'pause') {
       markIntent();
       unawaited(player.pause(enableSync: false));
@@ -97,10 +114,6 @@ extension RoomPlayerSync on RoomTimeline {
         unawaited(player.play(enableSync: false));
       }
     }
-    if ((r.playback['isLive'] == true || r.currentFile?['isLive'] == true) &&
-        (action == 'seek' || rate != null)) {
-      return;
-    }
     await command(
       link.service,
       r,
@@ -112,7 +125,10 @@ extension RoomPlayerSync on RoomTimeline {
     );
   }
 
-  Future<void> syncMedia3Player(PlayerController player) async {
+  Future<void> syncMedia3Player(
+    PlayerController player, {
+    bool protectLocalIntent = false,
+  }) async {
     final state = player.playback;
     final native = state.media3;
     if (native == null ||
@@ -142,13 +158,25 @@ extension RoomPlayerSync on RoomTimeline {
       completed: completed,
       duration: state.duration,
       isCurrent: current,
-      currentRate: state.playerSpeed,
+      speedHeld: state.heldPlaybackSpeed != null,
+      protectLocalIntent: protectLocalIntent,
+      currentRate: native.speed,
+      currentBaseRate: state.playerSpeed,
       seek: (target) async {
         if (earlySeek) return native.seek(target);
         await player.seek(target, enableSync: false);
         if (completed && current()) state.completed = false;
       },
-      rate: player.setPlaybackSpeed,
+      rate: (baseSpeed, effectiveSpeed) {
+        final baseChanged = state.playerSpeed != baseSpeed;
+        final apply = state.setMedia3RoomSpeed(baseSpeed, effectiveSpeed);
+        if (baseChanged) {
+          try {
+            player.updateDanmakuSpeed();
+          } catch (_) {}
+        }
+        return apply;
+      },
       play: () => player.play(enableSync: false),
       pause: () => player.pause(enableSync: false),
     );
@@ -586,9 +614,7 @@ class _SessionState extends State<_Session> {
             progress.resetSamples();
             return;
           }
-          if (native != null &&
-              native.ready &&
-              timeline.startupDue(native.position)) {
+          if (native != null && native.ready) {
             reconnect();
           }
           if (native != null && !native.wantsPlay) {
@@ -637,6 +663,7 @@ class _SessionState extends State<_Session> {
       _intentTimer?.cancel();
       _playbackIntentAt = null;
       timeline.invalidate();
+      unawaited(player.playback.restoreMedia3BaseSpeed());
       final log = VideoLog.instance;
       final elapsed = attempt._elapsed;
       bool active() => attempt.active;
@@ -814,8 +841,11 @@ class _SessionState extends State<_Session> {
   }
 
   void reconnect() {
-    if (!link.service.recovering.value)
-      unawaited(sync().catchError((Object _) {}));
+    if (link.service.recovering.value) {
+      unawaited(player.playback.restoreMedia3BaseSpeed());
+      return;
+    }
+    unawaited(sync().catchError((Object _) {}));
   }
 
   void _markPlaybackIntent() {
@@ -842,9 +872,10 @@ class _SessionState extends State<_Session> {
     final media = player.playback.mediaPlayer;
     if (!mounted || player.playback.loading) return;
     if (player.playback.usingMedia3) {
-      if (!_protectsLocalPlaybackIntent()) {
-        await timeline.syncMedia3Player(player);
-      }
+      await timeline.syncMedia3Player(
+        player,
+        protectLocalIntent: _protectsLocalPlaybackIntent(),
+      );
       return;
     }
     if (media == null) return;

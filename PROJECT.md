@@ -10,7 +10,7 @@
 - **当前版本** `v1.1.19-rc.10 (+135)`（[GitHub Pre-release](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261229-v1.1.19-rc.10)，最新正式版仍为 `v1.1.19 (+125)`）
 - **ARM64 产物** [下载 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261229-v1.1.19-rc.10/xingchen-v1.1.19-rc.10-arm64-v8a.apk)，55,038,214 字节。标签 `client-release-20261229-v1.1.19-rc.10`，SHA-256 `b4417f853d03eef0acaf39536dca2de0cf38e77f657d47ac8aee0549ce4c45b9`。
 - **开发分支**：`feature/source-picker`（主线稳定分支：`main`）
-- **当前任务** [Apple 液态玻璃 UI 重塑](docs/handoff/current.md)
+- **当前任务** [Media3 起播同步与分段预读](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)

@@ -23,15 +23,23 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
-internal object RangeProbe
+internal object InitialRange
 
 // Keep validators in memory only. Never stringify a response or its validator for diagnostics.
 internal class EntityVersion private constructor(private val field: String, private val value: String) {
+    val isStrongTag get() = field == "ETag"
+
     fun matches(response: Response) = response.headers(field).singleOrNull() == value
+
+    fun requireMatch(builder: Request.Builder): Request.Builder {
+        check(isStrongTag)
+        return builder.header("If-Match", value)
+    }
 
     companion object {
         private val strong = Regex("\"[!#-~\\x80-\\xff]*\"")
         fun from(response: Response): EntityVersion? {
+            if (response.code != 200 && response.code != 206) return null
             val tag = response.headers("ETag").singleOrNull()
             if (tag != null && strong.matches(tag)) return EntityVersion("ETag", tag)
             val date = response.headers("Last-Modified").singleOrNull() ?: return null
@@ -51,13 +59,29 @@ internal class ResumeRange(val start: Long, val end: Long, val total: Long, val 
 private class VersionChanged : IOException()
 
 internal enum class PrefetchMode(val label: String) {
-    PROBE("probe"), FOUR("4x1M"), TWO("2x1M"), ONE("1x1M"),
+    FIRST("first-range"), FOUR("4x1M"), TWO("2x1M"), ONE("1x1M"),
     SINGLE("single"), SMALL("single-small"), RANGE("single-range"),
     UNKNOWN("single-unknown"), LIMITED("single-limit"), VERSION("single-version")
 }
 
 private const val USER_AGENT = "Xingchen/Android"
 private const val PART = 1024 * 1024
+private const val WINDOW_PARTS = 7
+
+internal class PrefetchChunk(val start: Long, var size: Int) {
+    val data = ByteArray(size)
+    val end get() = start + size
+    var filled = 0
+    var finished = false
+    var direct = false
+}
+
+internal class ReadyWindow(
+    val request: Request,
+    val entity: PinnedEntity,
+    val cursor: Long,
+    val chunks: List<PrefetchChunk>
+)
 
 @UnstableApi
 internal class Media3PrefetchDataSource private constructor(private val factory: Factory) :
@@ -194,11 +218,20 @@ internal class PrefetchSession(
     // Only the initial media resource participates. A Loader retry can create a new DataSource.
     var pinned: PinnedEntity? = null
     var reserved = 0
+    var readyWindow: ReadyWindow? = null
+
+    fun clearReadyWindow() {
+        val cached = readyWindow ?: return
+        reserved -= cached.chunks.size
+        readyWindow = null
+        lock.notifyAll()
+    }
     var released = false
 
     fun release() = synchronized(lock) {
         released = true
         pinned = null
+        clearReadyWindow()
         streams.toList().forEach { it.cancel() }
     }
 }
@@ -215,7 +248,10 @@ internal class PrefetchStream(
     private val lock = session.lock
     private val metrics = session.metrics
     private val calls = mutableSetOf<Call>()
-    private val window = ArrayDeque<Chunk>()
+    private val window = ArrayDeque<PrefetchChunk>()
+    private var openingFirst = false
+    private var firstUsable = false
+    private var validatingWindow = false
     private var cancelled = false
     private var failure: IOException? = null
     private var width = 4
@@ -229,12 +265,6 @@ internal class PrefetchStream(
     private var single: SingleReader? = null
     @Volatile var resolved: Response? = null
         private set
-
-    private class Chunk(val start: Long, val size: Int) {
-        val data = ByteArray(size)
-        var filled = 0
-        var finished = false
-    }
 
     fun singleCall(client: OkHttpClient, request: Request): Call {
         // Pin the actual delegate request, including retries from byte zero and bounded DataSpecs.
@@ -259,11 +289,16 @@ internal class PrefetchStream(
     }
 
     fun open(): Long {
-        synchronized(lock) {
+        val cached = synchronized(lock) {
             if (cancelled || session.released) throw InterruptedIOException()
             session.streams.add(this)
+            // Inspect retained chunks and claim ownership without letting the old
+            // owner close and retain the entire budget in between.
+            stageWindow()?.let { return@synchronized it }
+            checkActive()
             val previous = if (request != null && start > 0) session.pinned else null
             if (previous != null && start >= previous.total) {
+                if (session.owner == null) session.clearReadyWindow()
                 if (start > previous.total) throw MediaResponseFailure("RANGE")
                 limit = start
                 return 0L
@@ -271,48 +306,97 @@ internal class PrefetchStream(
             // An independent loader must never wait behind a paused, full window.
             if (session.owner == null && request != null && length !in 0L until 2L * PART) {
                 session.owner = this
-                metrics.prefetch = PrefetchMode.PROBE
-                val probe = range(start, start).tag(RangeProbe::class.java, RangeProbe).build()
-                enqueue(probe, null)
-                while (calls.isNotEmpty() && failure == null && !cancelled) await()
+                metrics.prefetch = PrefetchMode.FIRST
+                while (session.reserved >= WINDOW_PARTS && !cancelled) await()
                 checkActive()
-                val response = requireNotNull(resolved)
-                if (previous != null && response.isSuccessful &&
-                    (total != previous.total || !previous.version.matches(response))) {
-                    throw MediaResponseFailure("RANGE")
-                }
-                version = previous?.version ?: EntityVersion.from(response)
-                if (total > 0) {
-                    limit = effectiveLimit(total)
-                    session.pinned = version?.let { PinnedEntity(total, it) }
-                }
-                if (total >= 2L * PART && version != null) {
-                    metrics.prefetch = PrefetchMode.FOUR
-                    schedule()
-                    return limit - start
-                }
-                session.owner = null
-                metrics.prefetch = when {
-                    response.code == 429 || response.code == 503 -> PrefetchMode.LIMITED
-                    response.code == 206 && response.header("Content-Range")?.endsWith("/*") == true ->
-                        PrefetchMode.UNKNOWN
-                    total >= 2L * PART -> PrefetchMode.VERSION
-                    total > 0 -> PrefetchMode.SMALL
-                    else -> PrefetchMode.RANGE
-                }
+                val end = start + minOf(PART - 1L, Long.MAX_VALUE - 1 - start)
+                if (end < start) throw MediaResponseFailure("RANGE")
+                val first = reserve(start, (end - start + 1).toInt())
+                openingFirst = true
+                val spec = range(start, end).tag(InitialRange::class.java, InitialRange).build()
+                enqueue(spec, first, firstEnd = end, previous = previous)
+                while (openingFirst && failure == null && !cancelled) await()
+                checkActive()
+                if (firstUsable) return limit - start
             } else if (session.owner == null) {
+                session.clearReadyWindow()
                 metrics.prefetch = PrefetchMode.SINGLE
             }
-            // Short bounded retries bypass the probe. Pin the delegate itself in this case,
-            // and when the probe returned a transient HTTP error.
+            // Short bounded retries bypass the first chunk. Pin the delegate itself in this case,
+            // and when the first request returned a transient HTTP error.
             if (previous != null && total == 0L) {
                 total = previous.total
                 version = previous.version
                 limit = effectiveLimit(total)
             }
+            null
         }
+        if (cached != null) return revalidateWindow(cached)
         val reader = openSingle()
         return if (limit > 0) limit - start else reader.size
+    }
+
+    // Reserve the matching bytes before leaving the lock. open() cannot publish
+    // them until the origin confirms the same strong ETag for this reopen.
+    private fun stageWindow(): PinnedEntity? {
+        if (session.owner != null || length == 0L) return null
+        val cache = session.readyWindow ?: return null
+        val source = request
+        if (cache.entity !== session.pinned || source == null || source.url != cache.request.url ||
+            source.headers != cache.request.headers || start <= cache.cursor ||
+            start >= cache.chunks.last().end) {
+            session.clearReadyWindow()
+            return null
+        }
+        session.owner = this
+        validatingWindow = true
+        session.readyWindow = null
+        total = cache.entity.total
+        version = cache.entity.version
+        limit = effectiveLimit(total)
+        for (chunk in cache.chunks) {
+            if (chunk.end <= start || chunk.start >= limit) session.reserved--
+            else window.addLast(chunk)
+        }
+        next = minOf(limit, window.last.end)
+        return cache.entity
+    }
+
+    private fun revalidateWindow(entity: PinnedEntity): Long {
+        // A one-byte conditional Range works on the same path as the media
+        // request. Check the returned ETag as well for origins that ignore If-Match.
+        val spec = entity.version.requireMatch(range(start, start))
+            .header("Cache-Control", "no-cache, no-store")
+            .build()
+        val call = track(session.client.newCall(spec))
+        try {
+            val validated = call.execute().use { response ->
+                if (!response.isSuccessful && response.code != 412 && response.code != 416) {
+                    throw httpFailure(response.code)
+                }
+                if (response.request.url != spec.url ||
+                    Media3DataSource.rangeTotal(response, start, start) != entity.total ||
+                    !entity.version.matches(response)) {
+                    throw MediaResponseFailure("RANGE")
+                }
+                val byte = requireNotNull(response.body).byteStream()
+                if (byte.read() == -1 || byte.read() != -1) throw MediaResponseFailure("RANGE")
+                response.newBuilder().body(null).build()
+            }
+            synchronized(lock) {
+                checkActive()
+                resolved = validated
+                calls.remove(call)
+                validatingWindow = false
+                lock.notifyAll()
+                metrics.prefetch = PrefetchMode.FOUR
+                schedule()
+                return limit - start
+            }
+        } catch (error: IOException) {
+            cancel()
+            throw error
+        }
     }
 
     private fun effectiveLimit(size: Long) =
@@ -339,6 +423,10 @@ internal class PrefetchStream(
         if (length == 0) return 0
         synchronized(lock) {
             checkActive()
+            while (validatingWindow) {
+                await()
+                checkActive()
+            }
             while (single == null) {
                 if (cursor >= limit) return C.RESULT_END_OF_INPUT
                 if (retryAt != 0L) {
@@ -356,10 +444,10 @@ internal class PrefetchStream(
                 if (head != null) {
                     val used = (cursor - head.start).toInt()
                     if (head.filled > used) {
-                        val n = minOf(length, head.filled - used)
+                        val n = minOf(length.toLong(), (head.filled - used).toLong(), limit - cursor).toInt()
                         head.data.copyInto(buffer, offset, used, used + n)
                         cursor += n
-                        if (used + n == head.size) {
+                        if (used + n == head.size || cursor == limit) {
                             window.removeFirst()
                             session.reserved--
                             lock.notifyAll()
@@ -375,16 +463,27 @@ internal class PrefetchStream(
         if (limit > 0 && cursor >= limit) return C.RESULT_END_OF_INPUT
         val reader = single ?: openSingle()
         val remaining = if (limit > 0) minOf(length.toLong(), limit - cursor).toInt() else length
-        val count = reader.read(buffer, offset, remaining)
-        synchronized(lock) {
-            checkActive()
-            if (count == C.RESULT_END_OF_INPUT && cursor < limit) throw EOFException()
-            if (count > 0) {
-                cursor += count
-                metrics.networkBytes.addAndGet(count.toLong())
+        try {
+            val count = reader.read(buffer, offset, remaining)
+            synchronized(lock) {
+                checkActive()
+                if (count == C.RESULT_END_OF_INPUT && cursor < limit) throw EOFException()
+                if (count > 0) {
+                    cursor += count
+                    metrics.networkBytes.addAndGet(count.toLong())
+                }
             }
+            return count
+        } catch (error: IOException) {
+            synchronized(lock) {
+                checkActive()
+                if (cursor > start && version == null && transfer.entity == null) {
+                    failure = MediaResponseFailure("UNVERIFIED_RESUME")
+                    checkActive()
+                }
+            }
+            throw error
         }
-        return count
     }
 
     private fun checkActive() {
@@ -406,48 +505,91 @@ internal class PrefetchStream(
         requireNotNull(request).newBuilder().header("Range", "bytes=$from-$to")
 
     // Reserve before enqueue. The last MiB is headroom for transport buffers.
+    private fun reserve(start: Long, size: Int) = PrefetchChunk(start, size).also {
+        session.reserved++
+        window.addLast(it)
+    }
+
     private fun schedule() {
-        while (failure == null && retryAt == 0L && calls.size < width && next < limit && session.reserved < 7) {
-            val chunk = Chunk(next, minOf(PART.toLong(), limit - next).toInt())
-            session.reserved++
-            window.addLast(chunk)
-            next += chunk.size
+        while (failure == null && retryAt == 0L && calls.size < width && next < limit &&
+            session.reserved < WINDOW_PARTS) {
+            val chunk = reserve(next, minOf(PART.toLong(), limit - next).toInt())
+            next = chunk.end
             enqueue(range(chunk.start, next - 1).build(), chunk)
         }
     }
 
-    private fun enqueue(spec: Request, chunk: Chunk?) {
+    private fun enqueue(
+        spec: Request,
+        chunk: PrefetchChunk,
+        firstEnd: Long? = null,
+        previous: PinnedEntity? = null
+    ) {
         track(session.client.newCall(spec)).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = finish(call, chunk, e)
+            override fun onFailure(call: Call, e: IOException) = finish(call, chunk, e, first = firstEnd != null)
 
             override fun onResponse(call: Call, response: Response) {
                 val error = try {
                     response.use {
-                        if (chunk == null) {
-                            synchronized(lock) {
-                                if (call in calls) {
-                                    total = Media3DataSource.rangeTotal(it, start, start) ?: 0
-                                    resolved = it.newBuilder().body(null).build()
-                                }
-                            }
-                        } else download(call, chunk, it)
+                        if (firstEnd == null || acceptFirst(call, chunk, it, firstEnd, previous)) {
+                            download(call, chunk, it)
+                        }
                     }
                     null
                 } catch (e: IOException) {
                     e
                 }
-                finish(call, chunk, error, response.code)
+                finish(call, chunk, error, response.code, firstEnd != null)
             }
         })
     }
 
-    private fun download(call: Call, chunk: Chunk, response: Response) {
+    private fun acceptFirst(
+        call: Call, chunk: PrefetchChunk, response: Response, end: Long, previous: PinnedEntity?
+    ): Boolean = synchronized(lock) {
+        if (call !in calls) return false
+        total = Media3DataSource.rangeTotal(response, start, end, clip = true) ?: 0L
+        if (previous != null && response.isSuccessful &&
+            (total != previous.total || !previous.version.matches(response))) {
+            throw MediaResponseFailure("RANGE")
+        }
+        if (response.code == 206 && total == 0L &&
+            response.header("Content-Range")?.endsWith("/*") != true) throw MediaResponseFailure("RANGE")
+        resolved = if (response.code == 200 || response.code == 206) {
+            response.newBuilder().body(null).build()
+        } else null
+        if (total > 0) {
+            version = previous?.version ?: EntityVersion.from(response)
+            limit = effectiveLimit(total)
+            session.pinned = previous ?: version?.let { PinnedEntity(total, it) }
+            chunk.size = minOf(chunk.size.toLong(), total - start).toInt()
+            next = chunk.end
+        }
+        val parallel = total >= 2L * PART && version != null
+        firstUsable = parallel || total > 0 && next == limit
+        metrics.prefetch = when {
+            parallel -> PrefetchMode.FOUR
+            response.code == 429 || response.code == 503 -> PrefetchMode.LIMITED
+            response.code == 206 && total == 0L -> PrefetchMode.UNKNOWN
+            total >= 2L * PART -> PrefetchMode.VERSION
+            total > 0 -> PrefetchMode.SMALL
+            else -> PrefetchMode.RANGE
+        }
+        if (!firstUsable) return false
+        if (!parallel) width = 1
+        openingFirst = false
+        schedule() // The first live call already occupies one of the four slots.
+        lock.notifyAll()
+        true
+    }
+
+    private fun download(call: Call, chunk: PrefetchChunk, response: Response) {
         if (!response.isSuccessful) throw httpFailure(response.code)
         val end = chunk.start + chunk.size - 1
         if (Media3DataSource.rangeTotal(response, chunk.start, end) != total) {
             throw MediaResponseFailure("RANGE")
         }
-        if (version?.matches(response) != true) throw VersionChanged()
+        if (version?.matches(response) == false) throw VersionChanged()
         val body = requireNotNull(response.body)
         val input = body.byteStream()
         var n = 0
@@ -459,26 +601,39 @@ internal class PrefetchStream(
                 if (call !in calls) return
                 metrics.networkBytes.addAndGet(count.toLong())
                 // Publish incrementally. Only publish the final bytes after verifying EOF.
-                if (n < chunk.size && body.contentLength() == chunk.size.toLong()) chunk.filled = n
+                if (version != null && n < chunk.size && body.contentLength() == chunk.size.toLong()) {
+                    chunk.filled = n
+                }
                 if (window.peekFirst() === chunk) lock.notifyAll()
             }
         }
         if (input.read() != -1) throw MediaResponseFailure("RANGE")
+        chunk.direct = response.request.url == request?.url
     }
 
-    private fun finish(call: Call, chunk: Chunk?, error: IOException?, code: Int = 0) {
+    private fun finish(call: Call, chunk: PrefetchChunk, error: IOException?, code: Int = 0, first: Boolean = false) {
         synchronized(lock) {
             if (!calls.remove(call)) {
-                if (chunk != null) session.reserved--
+                session.reserved--
+            } else if (first && openingFirst) {
+                // Unsupported/unknown ranges use the same single-stream path as before.
+                openingFirst = false
+                window.removeFirst()
+                session.reserved--
+                session.owner = null
+                failure = error
             } else if (error != null) {
-                if (chunk != null) session.reserved--
+                session.reserved--
                 discard()
-                if (chunk != null && error is VersionChanged) {
+                if (version == null) {
+                    // Never reopen a truncated unvalidated block from a byte offset.
+                    failure = MediaResponseFailure("UNVERIFIED_RESUME")
+                } else if (error is VersionChanged) {
                     // Discard every speculative byte. Resume only if the original validator still matches.
                     width = 0
                     metrics.prefetch = PrefetchMode.VERSION
-                } else if (chunk != null && (code == 429 || code == 503 || code == 408 ||
-                    error is SocketTimeoutException || error is SocketException || Media3DataSource.isShortRead(error))) {
+                } else if (code == 429 || code == 503 || code == 408 ||
+                    error is SocketTimeoutException || error is SocketException || Media3DataSource.isShortRead(error)) {
                     val index = when (width) { 4 -> 0; 2 -> 1; else -> 2 }
                     width /= 2
                     retryAt = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(session.delays[index])
@@ -488,7 +643,7 @@ internal class PrefetchStream(
                         else -> PrefetchMode.LIMITED
                     }
                 } else failure = error
-            } else if (chunk != null) {
+            } else {
                 chunk.finished = true
                 chunk.filled = chunk.size
                 schedule()
@@ -507,6 +662,18 @@ internal class PrefetchStream(
 
     fun cancel() = synchronized(lock) {
         cancelled = true
+        val entity = session.pinned
+        val source = request
+        if (!session.released && session.owner === this && width == 4 &&
+            source != null && entity != null && resolved != null &&
+            entity.version.isStrongTag && entity.version === version && failure == null) {
+            val ready = window.takeWhile { it.finished && it.direct }
+            if (ready.isNotEmpty()) {
+                session.clearReadyWindow()
+                repeat(ready.size) { window.removeFirst() }
+                session.readyWindow = ReadyWindow(source, entity, cursor, ready)
+            }
+        }
         discard()
         if (session.owner === this) session.owner = null
         session.streams.remove(this)

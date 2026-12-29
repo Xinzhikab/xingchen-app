@@ -38,6 +38,7 @@ class VideoLog extends ChangeNotifier {
       'VIDEO_CAPABILITIES' => '视频格式超出解码能力',
       'DRM' => '设备不支持该轨道的内容保护方式',
       'RANGE' => '片源不支持此范围请求',
+      'UNVERIFIED_RESUME' => '片源中断且无法验证续传，请刷新片源',
       'NOT_MEDIA' => '片源返回非媒体内容',
       'HTTPS' => '片源地址不安全',
       _ when code == 4004 => '媒体格式超出解码能力',
@@ -127,6 +128,7 @@ class VideoLog extends ChangeNotifier {
     };
     const modes = {
       'probe',
+      'first-range',
       '4x1M',
       '2x1M',
       '1x1M',

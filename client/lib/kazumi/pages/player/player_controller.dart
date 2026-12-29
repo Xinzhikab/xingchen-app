@@ -423,7 +423,9 @@ class PlayerController implements Disposable {
       return roomCommand!('pause', null, null);
     final native = playback.media3;
     if (native != null) {
+      final restore = playback.restoreMedia3BaseSpeed();
       await native.pause();
+      await restore;
       return;
     }
     final player = playback.mediaPlayer;

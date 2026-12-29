@@ -469,9 +469,10 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
           top: 25,
           child: Observer(
             builder: (context) {
+              final speed = playerController.playback.heldPlaybackSpeed;
               return PlayerSpeedHud(
-                visible: playerController.panel.showPlaySpeed,
-                speed: playerController.playback.playerSpeed,
+                visible: playerController.panel.showPlaySpeed && speed != null,
+                speed: speed ?? playerController.playback.playerSpeed,
                 disableAnimations: widget.disableAnimations,
               );
             },

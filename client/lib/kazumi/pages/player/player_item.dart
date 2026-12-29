@@ -149,7 +149,8 @@ class _PlayerItemState extends State<PlayerItem>
       playerController.screenshots;
   bool _screenshotSheetOpen = false;
 
-  double lastPlayerSpeed = 1.0;
+  Future<void> Function()? _releaseLongPressSpeed;
+  Future<void> Function()? _releaseShortcutSpeed;
   late double longPressPlaySpeed;
   bool? _lastPipPlaying;
   bool? _lastPipDanmakuEnabled;
@@ -176,7 +177,9 @@ class _PlayerItemState extends State<PlayerItem>
         if (playerController.danmaku.roomCanvasReady) {
           playerController.danmaku.canvasController.pause();
         }
+        final restore = playerController.playback.restoreMedia3BaseSpeed();
         await native.setSuspended(true);
+        await restore;
       } else if (state == AppLifecycleState.resumed) {
         await native.setSuspended(false);
       }
@@ -383,7 +386,7 @@ class _PlayerItemState extends State<PlayerItem>
   void _initKeyboardActions() {
     keyboardActions = {
       'playorpause': () => playerController.playOrPause(),
-      'forward': handleShortcutForwardDown,
+      'forward': () {},
       'rewind': handleShortcutRewind,
       'next': () => handlePreNextEpisode('next'),
       'prev': () => handlePreNextEpisode('prev'),
@@ -463,35 +466,56 @@ class _PlayerItemState extends State<PlayerItem>
     }
   }
 
-  void handleShortcutForwardDown() {
-    lastPlayerSpeed = playerController.playback.playerSpeed;
+  void _startLongPressSpeed() {
+    if (playerController.panel.lockPanel || _releaseLongPressSpeed != null) {
+      return;
+    }
+    _releaseLongPressSpeed = playerController.playback.beginSpeedHold(
+      longPressPlaySpeed,
+    );
+    if (_releaseLongPressSpeed != null) {
+      playerController.panel.showPlaySpeed = true;
+    }
+  }
+
+  void _endLongPressSpeed() {
+    final release = _releaseLongPressSpeed;
+    _releaseLongPressSpeed = null;
+    if (release == null) return;
+    playerController.panel.showPlaySpeed = false;
+    unawaited(release());
   }
 
   Future<void> handleShortcutForwardRepeat() async {
-    final double defaultShortcutForwardPlaySpeed = GStorage.getSetting(
+    final double speed = GStorage.getSetting(
       SettingsKeys.defaultShortcutForwardPlaySpeed,
     );
-    if (playerController.playback.playerSpeed <
-        defaultShortcutForwardPlaySpeed) {
-      playerController.panel.showPlaySpeed = true;
-      await playerController.setPlaybackSpeed(defaultShortcutForwardPlaySpeed);
+    if (_releaseShortcutSpeed == null &&
+        playerController.playback.playerSpeed < speed) {
+      _releaseShortcutSpeed = playerController.playback.beginSpeedHold(speed);
+      if (_releaseShortcutSpeed != null) {
+        playerController.panel.showPlaySpeed = true;
+      }
     }
   }
 
   Future<void> handleShortcutForwardUp() async {
-    if (playerController.panel.showPlaySpeed) {
+    final release = _releaseShortcutSpeed;
+    _releaseShortcutSpeed = null;
+    if (release != null) {
       playerController.panel.showPlaySpeed = false;
-      await playerController.setPlaybackSpeed(lastPlayerSpeed);
-    } else {
-      try {
-        await _seekWithPlayerTimer(
-          () => playerController.seekBy(
-            Duration(seconds: playerController.playback.arrowKeySkipTime),
-          ),
-        );
-      } catch (e) {
-        KazumiLogger().e('PlayerController: seek failed', error: e);
-      }
+      await release();
+      return;
+    }
+    if (_releaseLongPressSpeed != null) return;
+    try {
+      await _seekWithPlayerTimer(
+        () => playerController.seekBy(
+          Duration(seconds: playerController.playback.arrowKeySkipTime),
+        ),
+      );
+    } catch (e) {
+      KazumiLogger().e('PlayerController: seek failed', error: e);
     }
   }
 
@@ -1375,6 +1399,9 @@ class _PlayerItemState extends State<PlayerItem>
   @override
   void dispose() {
     // The route-scoped PlayerController owns playback disposal.
+    _endLongPressSpeed();
+    unawaited(_releaseShortcutSpeed?.call());
+    _releaseShortcutSpeed = null;
     _fullscreenListener();
     _playerSizeListener();
     WidgetsBinding.instance.removeObserver(this);
@@ -1490,38 +1517,16 @@ class _PlayerItemState extends State<PlayerItem>
                                 _lastDoubleTapPointerKind = null;
                                 _lastTapPointerKind = null;
                               },
-                        onLongPressStart: (_) {
-                          if (playerController.panel.lockPanel) {
-                            return;
-                          }
-                          setState(() {
-                            playerController.panel.showPlaySpeed = true;
-                          });
-                          lastPlayerSpeed =
-                              playerController.playback.playerSpeed;
-                          // Temporary long-press speed stays local. Sending a
-                          // room rate command races the restore on release.
-                          unawaited(
-                            playerController.setPlaybackSpeed(
-                              longPressPlaySpeed,
-                            ),
-                          );
-                        },
-                        onLongPressEnd: (_) {
-                          if (playerController.panel.lockPanel) {
-                            return;
-                          }
-                          setState(() {
-                            playerController.panel.showPlaySpeed = false;
-                          });
-                          unawaited(
-                            playerController.setPlaybackSpeed(lastPlayerSpeed),
-                          );
-                        },
-                        child: Container(
-                          color: Colors.transparent,
-                          width: double.infinity,
-                          height: double.infinity,
+                        onLongPressStart: (_) => _startLongPressSpeed(),
+                        onLongPressEnd: (_) => _endLongPressSpeed(),
+                        onLongPressCancel: _endLongPressSpeed,
+                        child: Listener(
+                          onPointerCancel: (_) => _endLongPressSpeed(),
+                          child: Container(
+                            color: Colors.transparent,
+                            width: double.infinity,
+                            height: double.infinity,
+                          ),
                         ),
                       ),
                       // Keep the scrim below danmaku and out of the gesture arena.

@@ -78,7 +78,7 @@ class RoomTimeline {
 
   static double _rate(Map playback) {
     final rate = playback['playbackRate'];
-    return rate is num && rate.isFinite ? rate.toDouble() : 1;
+    return rate is num && rate.isFinite && rate > 0 ? rate.toDouble() : 1;
   }
 
   (Object?, bool, double)? _startupCommand;
@@ -113,6 +113,10 @@ class RoomTimeline {
     _openingRevision = _dispatchedSeekRevision = null;
     _pendingSeek = false;
     _revisionJumpMs = null;
+    _hardSeekAt = _lastHardSeekReadyAt = null;
+    _seekEstimateMs = 750;
+    _manualRateCommands = 0;
+    _manualRateScope = null;
     resetLocalIntent();
   }
 
@@ -122,12 +126,27 @@ class RoomTimeline {
     _appliedPlayback = null;
     _startupCommand = null;
     _startupAt = null;
-    _resetCorrections();
+    _softDirection = 0;
   }
 
-  static const _cooldownMs = 5000;
-  static const _startupSeekThresholdMs = 5000;
-  static const _maxCorrections = 2;
+  int _manualRateCommands = 0;
+  Object? _manualRateScope;
+
+  Future<void> duringManualRate(Future<void> Function() action) async {
+    final scope = _manualRateScope ??= Object();
+    _manualRateCommands++;
+    resetLocalIntent();
+    try {
+      await action();
+    } finally {
+      if (identical(scope, _manualRateScope)) _manualRateCommands--;
+    }
+  }
+
+  // Distances for a running room are measured in seconds of room playback.
+  static const _softStartMs = 1200, _softStopMs = 450, _hardThresholdMs = 8000;
+  static const _hardCooldownMs = 8000;
+  static const _seekReadyTimeoutMs = 10000;
   (Object?, bool, double)? _lastCommand;
   // Periodic clock samples may advance currentTime without a new command.
   bool hasNewMedia3Target(Room room) {
@@ -153,25 +172,40 @@ class RoomTimeline {
   }
 
   _PlaybackStamp? _appliedPlayback;
-  int _corrections = 0;
-  int? _correctedAt;
-  bool _awaitingReady = false;
+  int _softDirection = 0;
+  int? _hardSeekAt, _lastHardSeekReadyAt;
+  double _seekEstimateMs = 750;
 
-  void _resetCorrections() {
-    _corrections = 0;
-    _correctedAt = null;
-    _awaitingReady = false;
-  }
-
-  // MethodChannel acknowledges seekTo before ExoPlayer has finished buffering.
+  // The channel acknowledges seekTo before ExoPlayer finishes buffering.
   void media3Ready({Duration? position}) {
+    final now = _clock.elapsedMilliseconds;
     if (_startupAt == null) {
-      _startupAt = _clock.elapsedMilliseconds;
+      _startupAt = now;
       _startupPosition = position?.inMilliseconds ?? _startupPosition;
     }
-    if (!_awaitingReady) return;
-    _awaitingReady = false;
-    _correctedAt = _clock.elapsedMilliseconds;
+    if (_hardSeekAt case final int dispatched) {
+      _hardSeekAt = null;
+      _lastHardSeekReadyAt = now;
+      final sample = (now - dispatched).clamp(0, 2500);
+      _seekEstimateMs = _seekEstimateMs * 0.4 + sample * 0.6;
+    }
+  }
+
+  double _softRate(double baseSpeed, double gapMs) {
+    final direction = gapMs.sign.toInt();
+    final gap = gapMs.abs();
+    if (gap <= _softStopMs ||
+        (direction != _softDirection && gap <= _softStartMs)) {
+      _softDirection = 0;
+      return baseSpeed;
+    }
+    _softDirection = direction;
+    // Quantize the multiplier to avoid a native rate change on every sample.
+    final step = ((gap - _softStopMs) / 600).floor().clamp(0, 11);
+    final multiplier = direction > 0
+        ? (1.08 + step * 0.025).clamp(1.08, 1.35)
+        : (0.92 - step * 0.01).clamp(0.85, 0.92);
+    return baseSpeed * multiplier;
   }
 
   Future<void> apply(Player media, Future<void> Function(double) rate) async {
@@ -211,17 +245,20 @@ class RoomTimeline {
     required bool seekable,
     bool starting = false,
     bool completed = false,
+    bool speedHeld = false,
+    bool protectLocalIntent = false,
     Duration duration = Duration.zero,
     bool Function()? isCurrent,
     int? elapsedMs,
     required double currentRate,
+    required double currentBaseRate,
     required Future<void> Function(Duration) seek,
-    required Future<void> Function(double) rate,
+    required Future<void> Function(double, double) rate,
     required Future<void> Function() play,
     required Future<void> Function() pause,
   }) async {
-    final ticket = ++_generation;
     if (link.service.recovering.value) return;
+    final ticket = ++_generation;
     final room = link.current(), playback = room.playback;
     bool active() =>
         ticket == _generation &&
@@ -230,6 +267,15 @@ class RoomTimeline {
         identical(room, link.service.room.value);
     final live =
         playback['isLive'] == true || room.currentFile?['isLive'] == true;
+    final allowRateWrite = _manualRateCommands == 0;
+    if (protectLocalIntent && (live || !_explicitSeek(playback))) {
+      // Keep the room rate current while deferring automatic correction.
+      final baseSpeed = _rate(playback);
+      if (!live && allowRateWrite && currentBaseRate != baseSpeed) {
+        await rate(baseSpeed, baseSpeed);
+      }
+      return;
+    }
     final seconds = playback['currentTime'];
     final stamp = _stamp(playback);
     // A users-list update after EOF can still carry the pre-EOF clock sample.
@@ -246,31 +292,24 @@ class RoomTimeline {
     if (!live) {
       observePlayback(playback);
       final command = _command(room);
-      final expectedRate = command.$3;
+      final changedIntent = _lastCommand != command;
+      final baseSpeed = command.$3;
       final changed = hasNewMedia3Target(room);
-      final jump = _revisionJumpMs;
-      final pendingSeek = _pendingSeek;
-      // A small rewind out of an existing rebuffer must still take effect.
-      final rewind =
-          jump != null &&
-          jump < -150 &&
-          seconds is num &&
-          seconds * 1000 + link.delayMs < position.inMilliseconds - 150;
-      final defer =
+      // Older snapshots can lack the action. Only infer a discontinuity from
+      // a large clock jump across revisions, never from startup lag alone.
+      final newTarget =
           changed &&
-          starting &&
-          !completed &&
-          !pendingSeek &&
-          !rewind &&
-          (jump == null || jump.abs() < _startupSeekThresholdMs);
-      final newTarget = changed && !defer;
-      if (defer) {
-        // Consume the revision, but keep the latest room clock for one recheck.
+          (_pendingSeek ||
+              (_revisionJumpMs?.abs() ?? 0) > _hardThresholdMs * baseSpeed);
+      if (newTarget) {
+        _pendingSeek = true;
+      } else if (changed && starting && !completed) {
         _pendingStartup = true;
-        _startupCommand = _lastCommand = command;
+        _startupCommand = room.isPlaying ? command : null;
+      }
+      if (!newTarget) {
+        _lastCommand = command;
         _appliedPlayback = stamp;
-      } else if (_lastCommand != command) {
-        _resetCorrections();
       }
       if (completed ||
           newTarget ||
@@ -279,57 +318,93 @@ class RoomTimeline {
         _startupCommand = null;
         _pendingStartup = false;
       }
-      final target = Duration(
-        milliseconds: link.targetPositionMs(
-          room,
-          elapsedMs: elapsedMs ?? _age(room),
-        ),
+      final target = link.targetPositionMs(
+        room,
+        elapsedMs: elapsedMs ?? _age(room),
       );
       final end = duration > Duration.zero ? duration : position;
-      if (completed && target >= end) return;
-      final drift = (position - target).inMilliseconds.abs();
-      final needsSeek =
-          completed ||
-          (newTarget && (buffering || pendingSeek || rewind)) ||
-          drift > (room.isPlaying ? 1200 : 150);
-      if (newTarget && needsSeek) _pendingSeek = true;
+      if (completed && target >= end.inMilliseconds) return;
+      final gap = target - position.inMilliseconds;
+      final runningGap = gap / baseSpeed;
       final now = _clock.elapsedMilliseconds;
-      final cooling = _correctedAt != null && now - _correctedAt! < _cooldownMs;
-      if (!buffering && !needsSeek && !cooling && !_awaitingReady) {
-        _resetCorrections();
+      final awaiting =
+          _hardSeekAt != null && now - _hardSeekAt! < _seekReadyTimeoutMs;
+      final sinceSeek = _lastHardSeekReadyAt ?? _hardSeekAt;
+      final cooling = sinceSeek != null && now - sinceSeek < _hardCooldownMs;
+      final canCorrect =
+          !protectLocalIntent &&
+          allowRateWrite &&
+          seekable &&
+          !starting &&
+          !buffering &&
+          _startupCommand == null;
+      // READY cooldown bounds repeat jumps even if playback never converges.
+      // No latch survives the cooldown or requires an aligned sample to rearm.
+      final autoSeek =
+          canCorrect &&
+          !speedHeld &&
+          !awaiting &&
+          !cooling &&
+          room.isPlaying &&
+          runningGap.abs() > _hardThresholdMs;
+      final pauseSeek =
+          canCorrect &&
+          !room.isPlaying &&
+          gap.abs() > 150 &&
+          (changedIntent || (!awaiting && !cooling));
+      final seekNow =
+          seekable && (newTarget || completed || autoSeek || pauseSeek);
+      var effectiveSpeed = baseSpeed;
+      if (!speedHeld &&
+          !seekNow &&
+          canCorrect &&
+          !awaiting &&
+          room.isPlaying &&
+          wantsPlay &&
+          !newTarget) {
+        effectiveSpeed = _softRate(baseSpeed, runningGap);
+      } else {
+        _softDirection = 0;
       }
-      if (seekable &&
-          (!starting || newTarget || completed) &&
-          (!buffering || newTarget) &&
-          needsSeek &&
-          _startupCommand == null &&
-          !_awaitingReady &&
-          (completed || (!cooling && _corrections < _maxCorrections))) {
-        _corrections++;
-        _awaitingReady = true;
-        _correctedAt = now; // Also cover seeks that stay READY throughout.
+      final rateChange =
+          allowRateWrite &&
+              (currentBaseRate != baseSpeed ||
+                  (!speedHeld && (currentRate - effectiveSpeed).abs() > 0.001))
+          ? rate(baseSpeed, effectiveSpeed)
+          : null;
+      if (seekNow) {
+        _lastHardSeekReadyAt = null;
+        _hardSeekAt = now;
+        var destination = target;
+        if (!newTarget && !completed && room.isPlaying) {
+          destination += (_seekEstimateMs * baseSpeed).round();
+        }
+        if (duration.inMilliseconds > 0) {
+          destination = destination.clamp(0, duration.inMilliseconds - 1);
+        }
         final reason = completed
             ? '重播'
             : newTarget
             ? '新指令'
             : '时间纠偏';
         VideoLog.instance.add(
-          'Media3 同步跳转 · $reason · ${position.inMilliseconds}→${target.inMilliseconds} ms',
+          'Media3 同步跳转 · $reason · ${position.inMilliseconds}→$destination ms',
         );
         // Consume on dispatch, before another sample can enqueue the same seek.
         _lastCommand = command;
-        _dispatchedSeekRevision = command.$1;
+        if (newTarget) _dispatchedSeekRevision = command.$1;
         _pendingSeek = false;
         _appliedPlayback = stamp;
-        await seek(target);
-      } else if (!buffering && !needsSeek) {
-        _lastCommand = command;
-        _appliedPlayback = stamp;
+        await Future.wait([
+          seek(Duration(milliseconds: destination)),
+          ?rateChange,
+        ]);
+      } else {
+        await rateChange;
       }
-      if (!active()) return;
-      if ((currentRate - expectedRate).abs() > 0.01) await rate(expectedRate);
     }
-    if (active() &&
+    if (!protectLocalIntent &&
+        active() &&
         (room.isPlaying != wantsPlay || (completed && room.isPlaying))) {
       await (room.isPlaying ? play() : pause());
     }

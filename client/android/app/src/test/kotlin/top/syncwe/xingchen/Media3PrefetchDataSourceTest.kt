@@ -1,5 +1,6 @@
 package top.syncwe.xingchen
 
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
@@ -8,12 +9,14 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import okhttp3.Call
 import okhttp3.EventListener
 import okhttp3.HttpUrl
@@ -61,6 +64,7 @@ class Media3PrefetchDataSourceTest {
     private val singleOffset = AtomicLong(-1)
     private val responses = ConcurrentHashMap.newKeySet<okhttp3.Response>()
     private val parts = AtomicInteger()
+    private val ranges = ConcurrentLinkedQueue<Pair<Long, Long>>()
     private val badEncoding = AtomicBoolean()
     private var serve: (HttpExchange, Long, Long) -> Unit = { exchange, from, to ->
         reply(exchange, from, to)
@@ -81,6 +85,7 @@ class Media3PrefetchDataSourceTest {
                 val range = exchange.requestHeaders.getFirst("Range")?.substringAfter('=') ?: "-"
                 val from = range.substringBefore('-').toLongOrNull() ?: 0
                 val to = range.substringAfter('-').toLongOrNull() ?: -1
+                ranges.add(from to to)
                 if (to > from) parts.incrementAndGet()
                 exchange.responseHeaders.set("ETag", original)
                 serve(exchange, from, to)
@@ -103,13 +108,21 @@ class Media3PrefetchDataSourceTest {
     private fun value(index: Long) = (index xor (index ushr 13) xor (index ushr 32)).toByte()
 
     private fun reply(exchange: HttpExchange, from: Long, to: Long, size: String = total.toString(),
-                      end: Long = if (to < 0) total - 1 else to, first: Long = from,
-                      partial: Boolean = exchange.requestHeaders.containsKey("Range")) {
+                      end: Long = if (to < 0) total - 1 else minOf(to, total - 1), first: Long = from,
+                      partial: Boolean = exchange.requestHeaders.containsKey("Range"),
+                      afterPrefix: (() -> Unit)? = null) {
         val count = end - from + 1
         if (partial) exchange.responseHeaders.set("Content-Range", "bytes $first-$end/$size")
         exchange.sendResponseHeaders(if (partial) 206 else 200, count)
         var position = from
         val buffer = ByteArray(16384)
+        if (afterPrefix != null) {
+            val prefix = ByteArray(minOf(count, 128L).toInt()) { value(position + it) }
+            exchange.responseBody.write(prefix)
+            exchange.responseBody.flush()
+            position += prefix.size
+            afterPrefix()
+        }
         while (position <= end) {
             val n = minOf(end - position + 1, buffer.size.toLong()).toInt()
             for (i in 0 until n) buffer[i] = value(position + i)
@@ -119,8 +132,10 @@ class Media3PrefetchDataSourceTest {
     }
 
     // JVM tests have no Android Uri. Use a real streaming GET at the same fallback boundary.
-    private fun stream(start: Long = 0L, length: Long = -1L) = PrefetchStream(
-        session, Request.Builder().url(url).header("Accept-Encoding", "identity").build(),
+    private fun stream(start: Long = 0L, length: Long = -1L, variant: String? = null) = PrefetchStream(
+        session, Request.Builder().url(url).header("Accept-Encoding", "identity").apply {
+            if (variant != null) header("X-Test-Variant", variant)
+        }.build(),
         start, length, { IOException() }
     ) { owner, offset ->
         singles.incrementAndGet()
@@ -165,16 +180,16 @@ class Media3PrefetchDataSourceTest {
         val active = AtomicInteger()
         val peak = AtomicInteger()
         serve = { exchange, from, to ->
-            if (to > from) {
-                peak.accumulateAndGet(active.incrementAndGet(), ::maxOf)
-                ports.add(exchange.remoteAddress.port)
-                barrier.countDown()
-                barrier.await(5, TimeUnit.SECONDS)
-            }
+            peak.accumulateAndGet(active.incrementAndGet(), ::maxOf)
+            ports.add(exchange.remoteAddress.port)
             try {
-                reply(exchange, from, to)
+                // Byte zero must pass the MIME sniff before the other three calls are scheduled.
+                reply(exchange, from, to, afterPrefix = {
+                    barrier.countDown()
+                    barrier.await(5, TimeUnit.SECONDS)
+                })
             } finally {
-                if (to > from) active.decrementAndGet()
+                active.decrementAndGet()
             }
         }
         assertEquals(listOf(Protocol.HTTP_1_1), client.protocols)
@@ -184,8 +199,9 @@ class Media3PrefetchDataSourceTest {
         assertEquals(total, source.open())
         assertTrue(barrier.await(5, TimeUnit.SECONDS))
         assertTrue(ports.size >= 4)
-        eventually { metrics.networkBytes.get() >= 7L * mib }
-        Thread.sleep(100)
+        eventually {
+            metrics.networkBytes.get() == 7L * mib && client.dispatcher.runningCallsCount() == 0
+        }
         assertEquals(7, parts.get())
         assertEquals(7, synchronized(session.lock) { session.reserved })
         assertTrue(metrics.networkBytes.get() <= 8L * mib)
@@ -195,6 +211,196 @@ class Media3PrefetchDataSourceTest {
         assertFalse(badEncoding.get())
         assertEquals(total, metrics.networkBytes.get())
         assertEquals(0, synchronized(session.lock) { session.reserved })
+    }
+
+    @Test fun eachStartupOffsetUsesOneRequestAndParsesTotalFromItsFirstBlock() {
+        total = 15_822_410_001L
+        for (start in listOf(0L, 15_822_181_027L, 43_452_992L)) {
+            val source = stream(start)
+            assertEquals(total - start, source.open())
+            val bytes = ByteArray(1)
+            assertEquals(1, source.read(bytes, 0, 1))
+            assertEquals(value(start), bytes[0])
+            assertEquals(listOf(start to (start + mib - 1)), ranges.filter { it.first == start })
+            source.cancel()
+        }
+        assertEquals(0, singles.get())
+    }
+
+    @Test fun forwardReopenRevalidatesStrongTagWithoutRefetchingBlocksAndClipsBoundedRead() {
+        val first = stream()
+        assertEquals(total, first.open())
+        assertEquals(1, first.read(ByteArray(1), 0, 1))
+        eventually {
+            metrics.networkBytes.get() == 7L * mib && client.dispatcher.runningCallsCount() == 0
+        }
+        val start = mib.toLong() + 17
+        val length = mib.toLong() + 19
+        first.cancel()
+        assertEquals(7, synchronized(session.lock) { session.readyWindow?.chunks?.size })
+        val before = ranges.toList()
+        val condition = AtomicReference<String?>()
+        val cacheControl = AtomicReference<String?>()
+        serve = { exchange, from, to ->
+            condition.set(exchange.requestHeaders.getFirst("If-Match"))
+            cacheControl.set(exchange.requestHeaders.getFirst("Cache-Control"))
+            reply(exchange, from, to)
+        }
+        val next = stream(start, length)
+        assertEquals(length, next.open())
+        verify(next, start, start + length)
+        assertEquals(before + (start to start), ranges.toList())
+        assertEquals(original, condition.get())
+        assertEquals("no-cache, no-store", cacheControl.get())
+        assertEquals(0, singles.get())
+        assertTrue(synchronized(session.lock) { session.reserved <= 7 })
+        next.cancel()
+        assertEquals(0, synchronized(session.lock) { session.reserved })
+    }
+
+    @Test fun forwardReopenWithDifferentHeadersDoesNotUseCachedBytes() {
+        val first = stream()
+        first.open()
+        eventually {
+            metrics.networkBytes.get() == 7L * mib && client.dispatcher.runningCallsCount() == 0
+        }
+        first.cancel()
+        assertEquals(7, synchronized(session.lock) { session.readyWindow?.chunks?.size })
+        val start = mib + 19L
+        serve = { exchange, from, to ->
+            if (exchange.requestHeaders.getFirst("X-Test-Variant") != null) {
+                exchange.responseHeaders.set("ETag", changed)
+            }
+            reply(exchange, from, to)
+        }
+        val next = stream(start, variant = "changed")
+        assertThrows(MediaResponseFailure::class.java) { next.open() }
+        assertEquals(listOf(start to (start + mib - 1)), ranges.filter { it.first == start })
+        next.cancel()
+        assertEquals(0, synchronized(session.lock) { session.reserved })
+    }
+
+    @Test fun closingFullWindowCannotBlockConcurrentNonmatchingOpen() {
+        val start = total - 8192
+        repeat(6) { iteration ->
+            val first = stream()
+            val before = metrics.networkBytes.get()
+            assertEquals(total, first.open())
+            eventually {
+                metrics.networkBytes.get() == before + 7L * mib &&
+                    client.dispatcher.runningCallsCount() == 0
+            }
+            assertEquals(7, synchronized(session.lock) { session.reserved })
+
+            val reopen = stream(start)
+            val ready = CountDownLatch(2)
+            val go = CountDownLatch(1)
+            val closing = threads.submit {
+                ready.countDown()
+                assertTrue(go.await(2, TimeUnit.SECONDS))
+                first.cancel()
+            }
+            val opening = threads.submit<Long> {
+                ready.countDown()
+                assertTrue(go.await(2, TimeUnit.SECONDS))
+                if (iteration == 0) closing.get(2, TimeUnit.SECONDS)
+                reopen.open()
+            }
+            assertTrue(ready.await(2, TimeUnit.SECONDS))
+            go.countDown()
+            closing.get(2, TimeUnit.SECONDS)
+            assertEquals(8192L, opening.get(3, TimeUnit.SECONDS))
+            verify(reopen, start)
+            reopen.cancel()
+            synchronized(session.lock) {
+                // If open won the race it used an independent loader. Only
+                // the old retained window may still hold any reservations.
+                assertEquals(session.readyWindow?.chunks?.size ?: 0, session.reserved)
+                assertNull(session.owner)
+                session.clearReadyWindow()
+                assertEquals(0, session.reserved)
+            }
+        }
+    }
+
+    @Test fun sameUrlAndHeadersCannotReplayWindowAfterEntityChanges() {
+        for (status in listOf(206, 412)) {
+            val first = stream()
+            val before = metrics.networkBytes.get()
+            first.open()
+            eventually {
+                metrics.networkBytes.get() - before == 7L * mib && client.dispatcher.runningCallsCount() == 0
+            }
+            first.cancel()
+            assertEquals(7, synchronized(session.lock) { session.readyWindow?.chunks?.size })
+            val start = mib + 19L
+            serve = { exchange, from, to ->
+                if (status == 412) {
+                    exchange.sendResponseHeaders(412, -1)
+                } else {
+                    // Origin ignores If-Match and replies with the new version instead.
+                    exchange.responseHeaders.set("ETag", changed)
+                    reply(exchange, from, to)
+                }
+            }
+            val next = stream(start, 128)
+            assertThrows(MediaResponseFailure::class.java) { next.open() }
+            assertThrows(InterruptedIOException::class.java) { next.read(ByteArray(1), 0, 1) }
+            assertNull(synchronized(session.lock) { session.readyWindow })
+            assertEquals(0, synchronized(session.lock) { session.reserved })
+            serve = { exchange, from, to -> reply(exchange, from, to) }
+        }
+        assertEquals(0, singles.get())
+    }
+
+    @Test fun cacheRevalidationRequiresExactResponseAndCancelsCleanly() {
+        val first = stream()
+        first.open()
+        eventually {
+            metrics.networkBytes.get() == 7L * mib && client.dispatcher.runningCallsCount() == 0
+        }
+        first.cancel()
+        val entered = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        serve = { exchange, _, _ ->
+            entered.countDown()
+            unblock.await(5, TimeUnit.SECONDS)
+            exchange.sendResponseHeaders(503, -1)
+        }
+        val next = stream(mib + 17L, 64)
+        val opening = threads.submit<IOException> {
+            assertThrows(IOException::class.java) { next.open() }
+        }
+        assertTrue(entered.await(3, TimeUnit.SECONDS))
+        next.cancel()
+        assertNotNull(opening.get(2, TimeUnit.SECONDS))
+        unblock.countDown()
+        assertTrue(cancelled.get() > 0)
+        assertNull(synchronized(session.lock) { session.readyWindow })
+        assertEquals(0, synchronized(session.lock) { session.reserved })
+    }
+
+    @Test fun lastModifiedAloneCanPrefetchButCannotRetainAWindowForReopen() {
+        serve = { exchange, from, to ->
+            exchange.responseHeaders.remove("ETag")
+            exchange.responseHeaders.set("Last-Modified", modified)
+            reply(exchange, from, to)
+        }
+        val first = stream()
+        first.open()
+        eventually {
+            metrics.networkBytes.get() == 7L * mib && client.dispatcher.runningCallsCount() == 0
+        }
+        assertEquals(PrefetchMode.FOUR, metrics.prefetch)
+        first.cancel()
+        assertNull(synchronized(session.lock) { session.readyWindow })
+        assertEquals(0, synchronized(session.lock) { session.reserved })
+        val start = mib + 17L
+        val next = stream(start, 128)
+        assertEquals(128L, next.open())
+        verify(next, start, start + 128)
+        assertEquals(listOf(start to (start + 127)), ranges.filter { it.first == start })
+        assertEquals(1, singles.get())
     }
 
     @Test fun longPositionAndBoundedLastPart() {
@@ -213,13 +419,19 @@ class Media3PrefetchDataSourceTest {
         val seek = 8L * mib + 97
         serve = { exchange, from, to ->
             if (to > from && from < seek) {
+                exchange.responseHeaders.set("Content-Range", "bytes $from-$to/$total")
+                exchange.sendResponseHeaders(206, to - from + 1)
+                exchange.responseBody.write(ByteArray(128) { value(from + it) })
+                exchange.responseBody.flush()
                 stalled.countDown()
                 resume.await(8, TimeUnit.SECONDS)
-            }
-            reply(exchange, from, to)
+            } else reply(exchange, from, to)
         }
         val first = stream()
         first.open()
+        val prefix = ByteArray(128)
+        var offset = 0
+        while (offset < prefix.size) offset += first.read(prefix, offset, prefix.size - offset)
         val waiting = threads.submit<Boolean> {
             try {
                 first.read(ByteArray(1), 0, 1)
@@ -245,7 +457,7 @@ class Media3PrefetchDataSourceTest {
         eventually { synchronized(session.lock) { session.reserved == 0 } }
     }
 
-    @Test fun sessionReleaseCancelsBlockedProbeBeforeOpenReturns() {
+    @Test fun sessionReleaseCancelsBlockedFirstRangeBeforeOpenReturns() {
         val entered = CountDownLatch(1)
         val resume = CountDownLatch(1)
         serve = { exchange, from, to ->
@@ -324,24 +536,24 @@ class Media3PrefetchDataSourceTest {
     @Test fun closeInterruptsThrottleBackoffWithoutReopening() {
         session.delays[0] = 30_000
         serve = { exchange, from, to ->
-            if (from == to) reply(exchange, from, to) else exchange.sendResponseHeaders(503, -1)
+            if (from == 0L) reply(exchange, from, to) else exchange.sendResponseHeaders(503, -1)
         }
         val source = stream()
         source.open()
+        eventually { metrics.prefetch == PrefetchMode.TWO }
         val waiting = threads.submit<Boolean> {
             try {
                 source.read(ByteArray(1), 0, 1)
                 false
             } catch (_: InterruptedIOException) { true }
         }
-        eventually { metrics.prefetch == PrefetchMode.TWO }
         source.cancel()
         assertTrue(waiting.get(1, TimeUnit.SECONDS))
         eventually { synchronized(session.lock) { session.reserved == 0 } }
         assertEquals(0, singles.get())
     }
 
-    @Test fun smallUnknownAndUnsupportedProbeUseSingleStream() {
+    @Test fun smallRangeReusesFirstBlockAndUnknownOrUnsupportedRangeUsesSingleStream() {
         for (mode in listOf(PrefetchMode.SMALL, PrefetchMode.UNKNOWN, PrefetchMode.RANGE)) {
             total = if (mode == PrefetchMode.SMALL) 45678L else 3L * mib
             serve = { exchange, from, to ->
@@ -357,15 +569,157 @@ class Media3PrefetchDataSourceTest {
             verify(source)
             source.cancel()
         }
-        assertEquals(3, singles.get())
-        assertEquals(0, parts.get())
+        assertEquals(2, singles.get())
+        assertEquals(3, parts.get())
+    }
+
+    @Test fun truncatedShortRangeWithoutValidatorPublishesNoBytesAndCannotResume() {
+        total = 64L * 1024
+        for (validator in listOf(null, "W/$original")) {
+            ranges.clear()
+            val before = metrics.networkBytes.get()
+            val closeBody = CountDownLatch(1)
+            serve = { exchange, from, to ->
+                if (validator == null) exchange.responseHeaders.remove("ETag")
+                else exchange.responseHeaders.set("ETag", validator)
+                if (from == 0L && to == mib - 1L) {
+                    exchange.responseHeaders.set("Content-Range", "bytes 0-${total - 1}/$total")
+                    exchange.sendResponseHeaders(206, total)
+                    exchange.responseBody.write(ByteArray(4096))
+                    exchange.responseBody.flush()
+                    closeBody.await(5, TimeUnit.SECONDS)
+                } else {
+                    // A replay at the partially consumed offset would read new bytes.
+                    exchange.responseHeaders.set("ETag", changed)
+                    reply(exchange, from, to)
+                }
+            }
+            val source = stream()
+            assertEquals(total, source.open())
+            val reading = threads.submit<MediaResponseFailure> {
+                assertThrows(MediaResponseFailure::class.java) {
+                    source.read(ByteArray(1024), 0, 1024)
+                }
+            }
+            eventually { metrics.networkBytes.get() - before == 4096L }
+            closeBody.countDown()
+            val error = reading.get(2, TimeUnit.SECONDS)
+            assertEquals("UNVERIFIED_RESUME", error.category)
+            assertEquals(C.TIME_UNSET, Media3DataSource.retryDelay(error, 1))
+            assertEquals(listOf(0L to (mib - 1L)), ranges.toList())
+            assertEquals(0, singles.get())
+            source.cancel()
+            assertNull(synchronized(session.lock) { session.readyWindow })
+            assertEquals(0, synchronized(session.lock) { session.reserved })
+        }
+    }
+
+    @Test fun unvalidatedSingleReaderCutAfterDeliveringBytesDisablesLoaderRetry() {
+        total = 64L * 1024
+        serve = { exchange, from, to ->
+            exchange.responseHeaders.remove("ETag")
+            exchange.responseHeaders.set("Content-Range", "bytes $from-$to/$total")
+            exchange.sendResponseHeaders(206, 0)
+            exchange.responseBody.write(ByteArray(4096) { value(from + it) })
+        }
+        val start = 99L
+        val requested = 8192L
+        val source = stream(start, requested)
+        assertEquals(requested, source.open())
+        val bytes = ByteArray(1024)
+        val count = source.read(bytes, 0, bytes.size)
+        assertTrue(count > 0)
+        assertArrayEquals(ByteArray(count) { value(start + it) }, bytes.copyOf(count))
+        val error = assertThrows(MediaResponseFailure::class.java) {
+            while (source.read(bytes, 0, bytes.size) > 0) { /* Drain until the cut. */ }
+        }
+        assertEquals("UNVERIFIED_RESUME", error.category)
+        assertEquals(C.TIME_UNSET, Media3DataSource.retryDelay(error, 1))
+        assertEquals(listOf(start to (start + requested - 1)), ranges.toList())
+        assertEquals(1, singles.get())
+        source.cancel()
+    }
+
+    @Test fun errorResponseValidatorsCannotAuthorizeSingleReaderResume() {
+        for (useDate in listOf(false, true)) {
+            ranges.clear()
+            val broken = server()
+            val delivered = CountDownLatch(1)
+            val consumed = 8192
+            broken.createContext("/") { exchange ->
+                exchange.sendResponseHeaders(200, total)
+                exchange.responseBody.write(ByteArray(consumed) { value(it.toLong()) })
+                exchange.responseBody.flush()
+                delivered.await(5, TimeUnit.SECONDS)
+            }
+            serve = { exchange, from, to ->
+                if (from == 0L && to == mib - 1L) {
+                    if (useDate) {
+                        exchange.responseHeaders.remove("ETag")
+                        exchange.responseHeaders.set("Last-Modified", modified)
+                    } else {
+                        exchange.responseHeaders.set("ETag", changed)
+                    }
+                    exchange.sendResponseHeaders(503, -1)
+                } else {
+                    exchange.responseHeaders.set("Location", endpoint(broken).toString())
+                    exchange.sendResponseHeaders(302, -1)
+                }
+            }
+            val source = stream()
+            val buffer = ByteArray(consumed)
+            try {
+                assertEquals(total, source.open())
+                var read = 0
+                while (read < consumed) {
+                    val count = source.read(buffer, read, consumed - read)
+                    assertTrue(count > 0)
+                    read += count
+                }
+                assertArrayEquals(ByteArray(consumed) { value(it.toLong()) }, buffer)
+            } finally {
+                broken.stop(0)
+                delivered.countDown()
+            }
+            val error = assertThrows(MediaResponseFailure::class.java) { source.read(buffer, 0, 1) }
+            assertEquals("UNVERIFIED_RESUME", error.category)
+            assertEquals(C.TIME_UNSET, Media3DataSource.retryDelay(error, 1))
+            assertEquals(listOf(0L to (mib - 1L), 0L to -1L), ranges.toList())
+            assertNull(synchronized(session.lock) { session.pinned })
+            source.cancel()
+        }
+    }
+
+    @Test fun errorResponseValidatorsAreNotPublishedAsResolvedHeaders() {
+        total = 64L * 1024
+        for (status in listOf(503, 404)) {
+            ranges.clear()
+            serve = { exchange, from, to ->
+                if (to >= 0) {
+                    exchange.responseHeaders.set("Last-Modified", modified)
+                    exchange.sendResponseHeaders(status, -1)
+                } else {
+                    exchange.responseHeaders.remove("ETag")
+                    reply(exchange, from, to)
+                }
+            }
+            val source = stream()
+            try {
+                assertEquals(total, source.open())
+                assertNull(source.resolved)
+                assertEquals(listOf(0L to (mib - 1L), 0L to -1L), ranges.toList())
+                verify(source)
+            } finally {
+                source.cancel()
+            }
+        }
     }
 
     @Test fun rejectWrongStartEndTotalIgnoredRangesAndDisguisedPortals() {
         total = 3L * mib
         for (bad in 0..6) {
             serve = { exchange, from, to ->
-                if (to == from || (bad >= 5 && from != 0L)) reply(exchange, from, to)
+                if (from == 0L && bad !in 5..6) reply(exchange, from, to)
                 else when (bad) {
                     0 -> reply(exchange, from, to, first = from + 1)
                     1 -> reply(exchange, from, to, end = to - 1)
@@ -385,9 +739,9 @@ class Media3PrefetchDataSourceTest {
                 }
             }
             val source = stream()
-            source.open()
             val error = assertThrows(MediaResponseFailure::class.java) {
-                source.read(ByteArray(1), 0, 1)
+                source.open()
+                verify(source)
             }
             assertEquals(if (bad < 5) "RANGE" else "NOT_MEDIA", error.category)
             source.cancel()
@@ -442,7 +796,8 @@ class Media3PrefetchDataSourceTest {
         for (bad in 0..5) {
             serve = { exchange, from, to ->
                 when {
-                    from == to -> reply(exchange, from, to)
+                    from == (if (bad % 2 == 0) 0L else 999L) && to - from == mib - 1L ->
+                        reply(exchange, from, to)
                     to > from -> exchange.sendResponseHeaders(429, -1)
                     bad == 0 -> reply(exchange, 0, -1, partial = false)
                     else -> {
@@ -459,7 +814,7 @@ class Media3PrefetchDataSourceTest {
             }
             val source = stream(if (bad % 2 == 0) 0 else 999)
             source.open()
-            assertThrows(MediaResponseFailure::class.java) { source.read(ByteArray(1), 0, 1) }
+            assertThrows(MediaResponseFailure::class.java) { verify(source, if (bad % 2 == 0) 0 else 999) }
             source.cancel()
         }
         assertEquals(6, singles.get())
@@ -471,8 +826,10 @@ class Media3PrefetchDataSourceTest {
         val count = 2L * mib + 73
         val end = start + count - 1
         serve = { exchange, from, to ->
-            if (from == to || (from == start && to == end)) reply(exchange, from, to)
-            else exchange.sendResponseHeaders(503, -1)
+            if ((from == start && to == start + mib - 1L) || to == end &&
+                exchange.requestHeaders.getFirst("Range") != null && metrics.prefetch == PrefetchMode.LIMITED) {
+                reply(exchange, from, to)
+            } else exchange.sendResponseHeaders(503, -1)
         }
         val source = stream(start, count)
         assertEquals(count, source.open())
@@ -484,7 +841,7 @@ class Media3PrefetchDataSourceTest {
         total = 3L * mib
         serve = { exchange, from, to ->
             when {
-                from == to -> reply(exchange, from, to)
+                from == 123L && to - from == mib - 1L -> reply(exchange, from, to)
                 to > from -> exchange.sendResponseHeaders(503, -1)
                 else -> {
                     exchange.responseHeaders.set("Content-Range", "bytes $from-${total - 1}/$total")
@@ -497,13 +854,13 @@ class Media3PrefetchDataSourceTest {
         source.open()
         val buffer = ByteArray(1024)
         val error = assertThrows(EOFException::class.java) {
-            while (source.read(buffer, 0, buffer.size) > 0) Unit
+            while (source.read(buffer, 0, buffer.size) > 0) { /* Drain up to EOF. */ }
         }
         assertEquals(500L, Media3DataSource.retryDelay(error, 1))
         assertEquals(1, singles.get())
     }
 
-    @Test fun failedProbeThenTruncatedFullResponseRejectsChangedEntityOnReopen() {
+    @Test fun failedFirstRangeThenTruncatedFullResponseRejectsChangedEntityOnReopen() {
         val broken = server()
         val delivered = CountDownLatch(1)
         val consumed = 8192
@@ -517,7 +874,7 @@ class Media3PrefetchDataSourceTest {
         serve = { exchange, from, to ->
             exchange.responseHeaders.set("ETag", changed)
             when {
-                from == 0L && to == 0L -> exchange.sendResponseHeaders(503, -1)
+                from == 0L && to == mib - 1L -> exchange.sendResponseHeaders(503, -1)
                 to < 0 -> {
                     exchange.responseHeaders.set("Location", endpoint(broken).toString())
                     exchange.sendResponseHeaders(302, -1)
@@ -546,7 +903,7 @@ class Media3PrefetchDataSourceTest {
         first.cancel()
         val retry = stream(consumed.toLong())
         assertThrows(MediaResponseFailure::class.java) { retry.open() }
-        assertEquals(0, parts.get())
+        assertEquals(2, parts.get())
     }
 
     @Test fun loaderReopenAfterShortReadKeepsSessionVersion() {
@@ -564,7 +921,7 @@ class Media3PrefetchDataSourceTest {
                 }
                 when {
                     retry.get() -> reply(exchange, from, to, (total + if (mismatch.get() == 2) 1 else 0).toString())
-                    from == to -> reply(exchange, from, to)
+                    from == 0L && to == mib - 1L -> reply(exchange, from, to)
                     to > from -> exchange.sendResponseHeaders(503, -1)
                     else -> {
                         exchange.responseHeaders.set("Content-Range", "bytes $from-${total - 1}/$total")
@@ -584,7 +941,7 @@ class Media3PrefetchDataSourceTest {
                     consumed += n
                 }
             }
-            assertEquals(512L, consumed)
+            assertTrue(consumed in 512L..mib + 512L)
             first.cancel()
             retry.set(true)
             for (bad in listOf(1, 2)) {
@@ -665,7 +1022,7 @@ class Media3PrefetchDataSourceTest {
                 if (mode == 0) exchange.responseHeaders.remove("ETag")
                 else exchange.responseHeaders.set("ETag", "W/$original")
                 if (mode >= 2) {
-                    val date = if (mode == 3 && to > from) "Thu, 22 Oct 2015 07:28:00 GMT" else modified
+                    val date = if (mode == 3 && from > 0 && to > from) "Thu, 22 Oct 2015 07:28:00 GMT" else modified
                     exchange.responseHeaders.set("Last-Modified", date)
                 }
                 reply(exchange, from, to)
@@ -674,8 +1031,8 @@ class Media3PrefetchDataSourceTest {
             source.open()
             verify(source)
             source.cancel()
-            if (mode < 2) assertEquals(0, parts.get())
-            if (mode == 2) assertEquals(3, parts.get())
+            if (mode < 2) assertEquals(mode + 1, parts.get())
+            if (mode == 2) assertEquals(5, parts.get())
         }
         assertEquals(3, singles.get())
     }
@@ -688,19 +1045,19 @@ class Media3PrefetchDataSourceTest {
                 if (from == to) reply(exchange, from, to)
                 else {
                     exchange.responseHeaders.set("Content-Type", mime)
-                    exchange.responseHeaders.set("Content-Range", "bytes $from-$to/$total")
+                    exchange.responseHeaders.set("Content-Range", "bytes $from-${total - 1}/$total")
                     exchange.sendResponseHeaders(206, 64)
                     exchange.responseBody.write("""{"$mime""".toByteArray().copyOf(64))
                 }
             }
             val source = stream(start)
-            source.open()
             val bytes = ByteArray(64)
             if (mime == "application/octet-stream") {
+                assertEquals(64L, source.open())
                 assertEquals(64, source.read(bytes, 0, 64))
                 assertArrayEquals("""{"$mime""".toByteArray().copyOf(64), bytes)
             } else {
-                val error = assertThrows(MediaResponseFailure::class.java) { source.read(bytes, 0, 64) }
+                val error = assertThrows(MediaResponseFailure::class.java) { source.open() }
                 assertEquals("NOT_MEDIA", error.category)
             }
             source.cancel()

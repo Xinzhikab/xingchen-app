@@ -138,7 +138,7 @@ internal object Media3DataSource {
             rangeStart.matchEntire(it)?.groupValues ?: throw MediaResponseFailure("RANGE")
         }
         val start = if (range == null) 0L else range[1].toLongOrNull() ?: throw MediaResponseFailure("RANGE")
-        if (request.tag(RangeProbe::class.java) == null) {
+        if (request.tag(InitialRange::class.java) == null || response.code == 206) {
             val expected = request.tag(ResumeRange::class.java)
             if (expected != null) {
                 val valid = if (range == null) {
@@ -179,15 +179,16 @@ internal object Media3DataSource {
         }
     }
 
-    internal fun rangeTotal(response: Response, start: Long, end: Long): Long? {
+    internal fun rangeTotal(response: Response, start: Long, end: Long, clip: Boolean = false): Long? {
         if (response.code != 206 || response.headers("Content-Range").size != 1) return null
         val parts = contentRange.matchEntire(response.header("Content-Range").orEmpty())?.groupValues
             ?: return null
         val total = parts[3].toLongOrNull() ?: return null
-        if (parts[1].toLongOrNull() != start || parts[2].toLongOrNull() != end || total <= end ||
+        val last = if (clip) minOf(end, total - 1) else end
+        if (last < start || parts[1].toLongOrNull() != start || parts[2].toLongOrNull() != last || total <= last ||
             !response.header("Content-Encoding", "identity").equals("identity", true)) return null
         val length = response.body?.contentLength() ?: return null
-        return total.takeIf { length == -1L || length == end - start + 1 }
+        return total.takeIf { length == -1L || length == last - start + 1 }
     }
 
     private fun validatePartial(

@@ -1,15 +1,23 @@
-# Apple 液态玻璃 UI 重塑
+# Media3 起播同步与分段预读
 
-## v1.1.19-rc.10 (+135) 预发布
-- [GitHub Pre-release](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261229-v1.1.19-rc.10) · 标签 `client-release-20261229-v1.1.19-rc.10` · 构建提交 `93b3707`。
-- [下载 ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261229-v1.1.19-rc.10/xingchen-v1.1.19-rc.10-arm64-v8a.apk)，55,038,214 字节。SHA-256 `b4417f853d03eef0acaf39536dca2de0cf38e77f657d47ac8aee0549ce4c45b9`。
-- 包名 `top.syncwe.xingchen`，应用名星辰，包含 INTERNET 权限，仅含 `arm64-v8a`。正式签名、GitHub 资产摘要及回下载 `cmp` 均校验通过。
-- Latest 正式版仍为 `v1.1.19 (+125)`，发布记录、标签指向、APK 字节数和 SHA-256 未变。
+- 分支 `feature/source-picker`，基线 [v1.1.19-rc.10](archive/2026-12-29-rc10-liquid-glass.md)。vivo 已确认 15.8 GB 4K HEVC 硬解和 6 声道 AAC 正常，新策略的实机效果待复测。
+- 超过 1.2 秒用临时倍速纠偏，落后用基准 ×1.08–1.35，超前用 ×0.85–0.92，450 毫秒内恢复。首帧宽限 2.5 秒。超过 8 秒可硬跳，初始前瞻 750 毫秒，按 READY 耗时自适应，READY 后冷却 8 秒。显式跳转可越过冷却。
+- 首个 1 MiB Range 同时解析总长和提供数据。维持 8 MiB 预算、4→2→1→单流降级及默认 LoadControl。已完成的向前窗口只在单字节 Range + `If-Match` 校验 URL、强 ETag 和总长后复用。无验证器的短块只在读完后交付，单流断流后禁止按已读偏移续接。
 
-## 合入与验证
-- 在 `feature/source-picker` 上将已通过独立审查的 `051ed32` 无冲突合入为 `80ab92a`。更新悬浮底栏、房间快捷卡、片源、设置和播放器控件，保留 rc.9 解码器修复与房间保活逻辑。
-- `15e44ac` 更新首页测试。常规尺寸下四张快捷卡均可见且无需滚动，窄屏下能滚到悬浮底栏上方。两份相关测试共 38 项通过。
-- `scripts/release_android.sh --rc` 全量检查通过。Flutter analyze 为 0 error、0 warning、175 info。Flutter 测试 223 通过、0 失败、3 跳过。Kotlin 单测 43 通过、0 失败、0 跳过。
+## 复审 9ae82ce8 的四项修复
 
-## 待真机复测
-- 在 vivo 手机上检查深浅色、底栏滑动、窄屏快捷卡和横屏播放手势。解码器复测与其他待办见 [rc.9 交接归档](archive/2026-12-29-rc9-media3.md)。
+- 仅从 200/206 媒体响应记录验证器。503 的 ETag 或 Last-Modified 不会授权后续无验证器单流断流续拼。
+- 在同一把锁内检查保留窗口并接管预读，淘汰不匹配的保留块并唤醒等待者。独立加载不等待活动窗口。
+- 本机播放意图保护的 1.4 秒内仍更新房间基准。长按维持临时原生倍速，弹幕跟随基准，松手恢复最新基准。
+- 手动调速等待 ACK 时暂停自动纠偏和倍速写回。明确的 revision 跳转照常派发并去重。
+
+## 终审补充
+
+- `resolved` 只保留 200/206 响应。503、404 的 ETag 和 Last-Modified 不进入对外响应头。
+- 调速等待 ACK 与本机播放保护期重叠时，明确的新 revision 跳转仍立即执行一次。保护期内不覆盖本机播放意图。
+
+## 本地验证与发布状态
+
+- JDK 21.0.13.1、NDK 28.2.13676358 Clang 19。`./gradlew :app:testDebugUnitTest` 共 54 项通过，无失败或跳过。
+- 提交前 `scripts/fast_check.sh` 全量验证通过。Flutter 测试 235 项通过、3 项跳过，分析为 0 error、0 warning、174 info。未执行 `flutter pub get`。
+- 独立只读终审 PASS。本次只提交修复，未运行 `release_android.sh`，未发包。计划与「我的」页前端合入后一起发布 `v1.1.20 (+136)`。

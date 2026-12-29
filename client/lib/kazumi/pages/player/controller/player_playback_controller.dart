@@ -147,9 +147,6 @@ abstract class _PlayerPlaybackController with Store {
           isBuffering = event['buffering'] == true;
         }
         if (event['completed'] is bool) completed = event['completed'] == true;
-        if (type == 'snapshot' && event['speed'] is num) {
-          playerSpeed = (event['speed'] as num).toDouble();
-        }
         if (event['durationMs'] case final int ms) {
           duration = Duration(milliseconds: ms);
         }
@@ -166,6 +163,9 @@ abstract class _PlayerPlaybackController with Store {
             'Media3 首帧就绪 · ${elapsed.elapsedMilliseconds} ms',
           );
         }
+        if (session.blocked || completed || !session.wantsPlay) {
+          unawaited(restoreMedia3BaseSpeed());
+        }
         if (session.ready && (type == 'ready' || type == 'snapshot')) onSync();
       },
     );
@@ -174,9 +174,65 @@ abstract class _PlayerPlaybackController with Store {
 
   Future<void> detachMedia3() {
     final session = media3;
+    final restore = restoreMedia3BaseSpeed();
     media3 = null;
-    return session?.dispose() ?? Future<void>.value();
+    if (session == null) return restore;
+    // Both channel calls are sent in order. Disposal cannot wait for ACK.
+    return Future.wait([restore, session.dispose()]);
   }
+
+  final _heldSpeed = Observable<({Object token, double speed})?>(null);
+  double? get heldPlaybackSpeed => _heldSpeed.value?.speed;
+
+  /// A release belongs to this press and this player only.
+  Future<void> Function()? beginSpeedHold(double speed) {
+    final owner = playbackIdentity;
+    if (owner == null || loading || _heldSpeed.value != null) return null;
+    if (owner is Media3Bridge &&
+        (owner.blocked || !owner.wantsPlay || owner.params.isLive)) {
+      return null;
+    }
+    final token = Object();
+    _heldSpeed.value = (token: token, speed: speed);
+    unawaited(_setEffectiveSpeed(speed));
+    return () {
+      if (!identical(_heldSpeed.value?.token, token) ||
+          !identical(playbackIdentity, owner)) {
+        return Future.value();
+      }
+      return restoreBaseSpeed();
+    };
+  }
+
+  Future<void> _setEffectiveSpeed(double speed) async {
+    final session = media3;
+    if (session != null) {
+      if ((session.speed - speed).abs() >= 0.001) await session.setSpeed(speed);
+      return;
+    }
+    try {
+      await mediaPlayer?.setRate(speed);
+    } catch (e) {
+      KazumiLogger().e(
+        'PlayerController: failed to set playback speed',
+        error: e,
+      );
+    }
+  }
+
+  Future<void> setMedia3RoomSpeed(double baseSpeed, double effectiveSpeed) {
+    if (media3 == null) return Future.value();
+    playerSpeed = baseSpeed;
+    return _setEffectiveSpeed(heldPlaybackSpeed ?? effectiveSpeed);
+  }
+
+  Future<void> restoreBaseSpeed() {
+    _heldSpeed.value = null;
+    return _setEffectiveSpeed(playerSpeed);
+  }
+
+  Future<void> restoreMedia3BaseSpeed() =>
+      media3 == null ? Future.value() : restoreBaseSpeed();
 
   final StreamController<Duration> _positions =
       StreamController<Duration>.broadcast();
@@ -735,20 +791,9 @@ abstract class _PlayerPlaybackController with Store {
     }
   }
 
-  Future<void> setPlaybackSpeed(double playerSpeed) async {
+  Future<void> setPlaybackSpeed(double playerSpeed) {
     this.playerSpeed = playerSpeed;
-    if (usingMedia3) {
-      await media3?.setSpeed(playerSpeed);
-      return;
-    }
-    try {
-      mediaPlayer!.setRate(playerSpeed);
-    } catch (e) {
-      KazumiLogger().e(
-        'PlayerController: failed to set playback speed',
-        error: e,
-      );
-    }
+    return _setEffectiveSpeed(heldPlaybackSpeed ?? playerSpeed);
   }
 
   Future<void> setVolume(double value) async {
@@ -842,6 +887,7 @@ abstract class _PlayerPlaybackController with Store {
     _ownedPlayer = null;
     videoController = null;
     final release = detachMedia3();
+    _heldSpeed.value = null;
     playing = false;
     loading = true;
     // media_kit stops playback as part of disposal before releasing native
