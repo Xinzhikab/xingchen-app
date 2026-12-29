@@ -4,6 +4,11 @@ import 'package:xingchen/video_log.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_models.dart';
 import 'package:xingchen/kazumi/pages/player/media3_bridge.dart';
 
+class _Clock extends Fake implements Stopwatch {
+  @override
+  int elapsedMilliseconds = 0;
+}
+
 void main() {
   final messenger =
       TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
@@ -13,7 +18,7 @@ void main() {
   final failures = <String>[];
   final received = <Object?>[];
 
-  void prepare() {
+  void prepare({Stopwatch? clock, int generation = 3}) {
     calls.clear();
     received.clear();
     failures.clear();
@@ -27,8 +32,9 @@ void main() {
     );
     bridge = Media3Bridge(
       ownerId: 42,
-      generation: 3,
+      generation: generation,
       speed: 1.25,
+      diagnosticClock: clock,
       params: const PlaybackInitParams(
         videoUrl: 'https://room.invalid/movie',
         pageUrl: 'https://room.invalid',
@@ -72,6 +78,160 @@ void main() {
         }),
         null,
       );
+
+  List<String> startupLines() => VideoLog.instance.entries
+      .map((entry) => entry.message)
+      .where((message) => message.startsWith('Media3 首缓冲'))
+      .toList();
+
+  void buffering(int seq, int bytes, {int serial = 0, int generation = 3}) =>
+      send('position', seq, {
+        'generation': generation,
+        'state': 2,
+        'ready': false,
+        'buffering': true,
+        'playWhenReady': true,
+        'seekSerial': serial,
+        'bytes': bytes,
+        'positionMs': 68573,
+        'bufferedMs': 69000,
+        'totalBuffer': 427,
+        'videoReady': true,
+        'audioReady': false,
+        'audioTrackInit': false,
+        'frames': 0,
+        'loading': true,
+      });
+
+  testWidgets('首次缓冲按 5、12、20 秒采样，seek 只换吞吐基线', (t) async {
+    final clock = _Clock();
+    prepare(clock: clock);
+    VideoLog.instance.clear();
+    await bridge.attach(1, 'contain');
+    buffering(1, 1000);
+    await t.pump();
+    Future<void> advance(int ms) async {
+      clock.elapsedMilliseconds += ms;
+      await t.pump(Duration(milliseconds: ms));
+    }
+
+    await advance(4900);
+    buffering(2, 491000);
+    await t.pump();
+    expect(startupLines(), isEmpty);
+    await advance(100);
+    expect(startupLines().single, contains('5 秒 · pos=68573 buffered=69000'));
+    expect(
+      startupLines().single,
+      contains('ahead=427 ms bytesDelta=490000 kbps=800'),
+    );
+    expect(
+      startupLines().single,
+      contains('videoReady=true audioReady=false audioTrackInit=false'),
+    );
+    expect(
+      startupLines().single,
+      contains('frames=0 seekSerial=0 loading=true'),
+    );
+    expect(startupLines().single, endsWith('sampleAgeMs=100'));
+    await advance(2000);
+    send('seekBaseline', 3, {'seekSerial': 1, 'bytes': 900000});
+    await t.pump();
+    await advance(4900);
+    buffering(4, 1880000, serial: 1);
+    await t.pump();
+    await advance(100);
+    expect(startupLines()[1], contains('12 秒'));
+    expect(startupLines()[1], contains('bytesDelta=980000 kbps=1600'));
+    expect(startupLines()[1], contains('seekSerial=1'));
+    await advance(7900);
+    buffering(5, 1880000, serial: 1);
+    await t.pump();
+    await advance(100);
+    expect(startupLines()[2], contains('20 秒'));
+    expect(startupLines()[2], contains('bytesDelta=0 kbps=0'));
+    await advance(20000);
+    expect(startupLines(), hasLength(3));
+    await t.runAsync(bridge.dispose);
+  });
+
+  for (final stop in [
+    'pause',
+    'remotePause',
+    'suspend',
+    'background',
+    'ready',
+    'ended',
+    'release',
+    'replace',
+  ]) {
+    testWidgets('首缓冲采样停止于 $stop，迟到事件不会恢复', (t) async {
+      final clock = _Clock();
+      prepare(clock: clock);
+      VideoLog.instance.clear();
+      await bridge.attach(1, 'contain');
+      buffering(1, 0);
+      await t.pump();
+      clock.elapsedMilliseconds = 5000;
+      await t.pump(const Duration(seconds: 5));
+      expect(startupLines(), hasLength(1));
+      switch (stop) {
+        case 'pause':
+          await bridge.pause();
+        case 'remotePause':
+          send('buffering', 2, {'playWhenReady': false});
+        case 'suspend':
+          await bridge.setSuspended(true);
+        case 'background':
+          bridge.expectVideoOutput(false);
+        case 'ready':
+          send('ready', 2, {'hasVideo': false});
+        case 'ended':
+          send('completed', 2, {'completed': true});
+        case 'release':
+          await t.runAsync(bridge.dispose);
+        case 'replace':
+          await t.runAsync(bridge.dispose);
+          prepare(clock: clock, generation: 4);
+          await bridge.attach(1, 'contain');
+      }
+      if (stop != 'remotePause') buffering(3, 100, generation: 3);
+      await t.pump();
+      clock.elapsedMilliseconds = 30000;
+      await t.pump(const Duration(seconds: 25));
+      expect(startupLines(), hasLength(1));
+      await t.runAsync(bridge.dispose);
+    });
+  }
+
+  testWidgets('暂停前的缓冲时间保留，恢复后不重复已记录的时点', (t) async {
+    final clock = _Clock();
+    prepare(clock: clock);
+    VideoLog.instance.clear();
+    await bridge.attach(1, 'contain');
+    Future<void> advance(int ms) async {
+      clock.elapsedMilliseconds += ms;
+      await t.pump(Duration(milliseconds: ms));
+    }
+
+    buffering(1, 0);
+    await t.pump();
+    await advance(7000);
+    await bridge.pause();
+    send('buffering', 2, {'playWhenReady': false});
+    await t.pump();
+    await advance(20000);
+    expect(startupLines(), hasLength(1));
+    await bridge.play();
+    buffering(3, 200000);
+    await t.pump();
+    await advance(4999);
+    expect(startupLines(), hasLength(1));
+    await advance(1);
+    expect(startupLines(), hasLength(2));
+    expect(startupLines().last, contains('12 秒'));
+    await t.runAsync(bridge.dispose);
+  });
 
   test('挂载前保留意图，重新挂载只换画面，重复释放只调用一次', () async {
     prepare();
@@ -126,10 +286,12 @@ void main() {
     await t.pump();
     expect(bridge.ready, true);
     expect(bridge.firstFrame, false);
+    expect(bridge.startupComplete, false);
     expect(bridge.seekable, true);
     send('firstFrame', 3);
     await t.pump();
     expect(bridge.firstFrame, true);
+    expect(bridge.startupComplete, true);
     expect(received, ['ready', 'firstFrame']);
     await t.pump(const Duration(seconds: 30));
     expect(failures, isEmpty);
@@ -162,6 +324,7 @@ void main() {
     send('firstFrame', 3);
     await t.pump();
     expect(bridge.firstFrame, false);
+    expect(bridge.startupComplete, true);
     send('firstFrame', 4, {'viewId': 2});
     await t.pump();
     expect(bridge.firstFrame, true);

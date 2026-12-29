@@ -26,34 +26,72 @@ class RoomTimeline {
   final Stopwatch _clock;
   _PlaybackStamp? _anchor;
   int _anchorAt = 0;
+  int? _anchorPosition, _anchorServerTime, _revisionJumpMs;
+  double _anchorRate = 0;
+  Object? _openingRevision, _dispatchedSeekRevision;
+  bool _pendingSeek = false;
 
   // A users-list or queue update can reuse the same playback snapshot. Do not
   // rewind a running video to its last server sample when an overlay changes.
   void observePlayback(Map playback) {
     final stamp = _stamp(playback);
+    // A following pause or speed update can replace the snapshot before sync.
+    if (_lastCommand != null && _explicitSeek(playback)) _pendingSeek = true;
     if (_anchor == stamp) return;
+    final now = _clock.elapsedMilliseconds;
+    final seconds = playback['currentTime'];
+    final milliseconds = seconds is num ? seconds * 1000 : null;
+    final position =
+        milliseconds != null && milliseconds.isFinite && milliseconds >= 0
+        ? milliseconds.round()
+        : null;
+    final serverTime = playback['serverTime'];
+    final serverMs = serverTime is int ? serverTime : null;
+    // Compare at the new sample's timestamp, before replacing the old clock.
+    // Keep the jump across same-revision ticks until the timeline is seekable.
+    if (_anchor?.revision != stamp.revision) {
+      final elapsed =
+          serverMs != null &&
+              _anchorServerTime != null &&
+              serverMs >= _anchorServerTime!
+          ? serverMs - _anchorServerTime!
+          : now - _anchorAt;
+      _revisionJumpMs = position == null || _anchorPosition == null
+          ? null
+          : position - _anchorPosition! - (elapsed * _anchorRate).round();
+    }
     _anchor = stamp;
-    _anchorAt = _clock.elapsedMilliseconds;
+    _anchorAt = now;
+    _anchorPosition = position;
+    _anchorServerTime = serverMs;
+    _anchorRate = (playback['isPlaying'] ?? playback['playing']) == true
+        ? _rate(playback)
+        : 0;
   }
 
   int _age(Room room) => _anchor == _stamp(room.playback)
       ? _clock.elapsedMilliseconds - _anchorAt
       : 0;
 
-  (Object?, bool, double) _command(Room room) => (
-    room.playback['revision'],
-    room.isPlaying,
-    (room.playback['playbackRate'] as num?)?.toDouble() ?? 1,
-  );
+  (Object?, bool, double) _command(Room room) =>
+      (room.playback['revision'], room.isPlaying, _rate(room.playback));
+
+  static double _rate(Map playback) {
+    final rate = playback['playbackRate'];
+    return rate is num && rate.isFinite ? rate.toDouble() : 1;
+  }
 
   (Object?, bool, double)? _startupCommand;
   int? _startupAt;
   int _startupPosition = 0;
+  bool _pendingStartup = false;
 
   int media3StartPosition(Room room) {
+    invalidate();
     observePlayback(room.playback);
     final start = link.targetPositionMs(room, elapsedMs: _age(room));
     _lastCommand = _command(room);
+    _openingRevision = room.playback['revision'];
     _appliedPlayback = _stamp(room.playback);
     _startupCommand = room.isPlaying ? _lastCommand : null;
     _startupPosition = start;
@@ -65,12 +103,22 @@ class RoomTimeline {
   bool startupDue(Duration position) =>
       _startupCommand != null &&
       _startupAt != null &&
-      _clock.elapsedMilliseconds - _startupAt! >= 2500 &&
-      position.inMilliseconds > _startupPosition;
+      (!_startupCommand!.$2 ||
+          (_clock.elapsedMilliseconds - _startupAt! >= 2500 &&
+              position.inMilliseconds > _startupPosition));
 
   int _generation = 0;
   void invalidate() {
+    _lastCommand = null;
+    _openingRevision = _dispatchedSeekRevision = null;
+    _pendingSeek = false;
+    _revisionJumpMs = null;
+    resetLocalIntent();
+  }
+
+  void resetLocalIntent() {
     _generation++;
+    _pendingStartup = false;
     _appliedPlayback = null;
     _startupCommand = null;
     _startupAt = null;
@@ -78,6 +126,7 @@ class RoomTimeline {
   }
 
   static const _cooldownMs = 5000;
+  static const _startupSeekThresholdMs = 5000;
   static const _maxCorrections = 2;
   (Object?, bool, double)? _lastCommand;
   // Periodic clock samples may advance currentTime without a new command.
@@ -86,10 +135,21 @@ class RoomTimeline {
     final seconds = room.playback['currentTime'];
     return _lastCommand != null &&
         revision != null &&
-        revision != _lastCommand!.$1 &&
+        revision != _dispatchedSeekRevision &&
+        (_pendingSeek ||
+            revision != _lastCommand!.$1 ||
+            _explicitSeek(room.playback)) &&
         seconds is num &&
         seconds.isFinite &&
         seconds >= 0;
+  }
+
+  bool _explicitSeek(Map playback) {
+    final revision = playback['revision'];
+    return revision != null &&
+        revision != _openingRevision &&
+        revision != _dispatchedSeekRevision &&
+        playback['action'] == 'seek';
   }
 
   _PlaybackStamp? _appliedPlayback;
@@ -105,7 +165,7 @@ class RoomTimeline {
 
   // MethodChannel acknowledges seekTo before ExoPlayer has finished buffering.
   void media3Ready({Duration? position}) {
-    if (_startupCommand != null && _startupAt == null) {
+    if (_startupAt == null) {
       _startupAt = _clock.elapsedMilliseconds;
       _startupPosition = position?.inMilliseconds ?? _startupPosition;
     }
@@ -149,6 +209,7 @@ class RoomTimeline {
     required bool wantsPlay,
     required bool buffering,
     required bool seekable,
+    bool starting = false,
     bool completed = false,
     Duration duration = Duration.zero,
     bool Function()? isCurrent,
@@ -183,14 +244,40 @@ class RoomTimeline {
       return;
     }
     if (!live) {
-      final expectedRate = (playback['playbackRate'] as num?)?.toDouble() ?? 1;
-      // Periodic clock samples share a revision. A new command takes priority
-      // even if it arrived during the previous seek's buffering interval.
+      observePlayback(playback);
       final command = _command(room);
-      final newTarget = hasNewMedia3Target(room);
-      if (_lastCommand != command) _resetCorrections();
-      if (_startupCommand != command || completed || startupDue(position)) {
+      final expectedRate = command.$3;
+      final changed = hasNewMedia3Target(room);
+      final jump = _revisionJumpMs;
+      final pendingSeek = _pendingSeek;
+      // A small rewind out of an existing rebuffer must still take effect.
+      final rewind =
+          jump != null &&
+          jump < -150 &&
+          seconds is num &&
+          seconds * 1000 + link.delayMs < position.inMilliseconds - 150;
+      final defer =
+          changed &&
+          starting &&
+          !completed &&
+          !pendingSeek &&
+          !rewind &&
+          (jump == null || jump.abs() < _startupSeekThresholdMs);
+      final newTarget = changed && !defer;
+      if (defer) {
+        // Consume the revision, but keep the latest room clock for one recheck.
+        _pendingStartup = true;
+        _startupCommand = _lastCommand = command;
+        _appliedPlayback = stamp;
+      } else if (_lastCommand != command) {
+        _resetCorrections();
+      }
+      if (completed ||
+          newTarget ||
+          _startupCommand != command ||
+          ((!_pendingStartup || !starting) && startupDue(position))) {
         _startupCommand = null;
+        _pendingStartup = false;
       }
       final target = Duration(
         milliseconds: link.targetPositionMs(
@@ -203,14 +290,16 @@ class RoomTimeline {
       final drift = (position - target).inMilliseconds.abs();
       final needsSeek =
           completed ||
-          (buffering && newTarget) ||
+          (newTarget && (buffering || pendingSeek || rewind)) ||
           drift > (room.isPlaying ? 1200 : 150);
+      if (newTarget && needsSeek) _pendingSeek = true;
       final now = _clock.elapsedMilliseconds;
       final cooling = _correctedAt != null && now - _correctedAt! < _cooldownMs;
       if (!buffering && !needsSeek && !cooling && !_awaitingReady) {
         _resetCorrections();
       }
       if (seekable &&
+          (!starting || newTarget || completed) &&
           (!buffering || newTarget) &&
           needsSeek &&
           _startupCommand == null &&
@@ -228,10 +317,11 @@ class RoomTimeline {
           'Media3 同步跳转 · $reason · ${position.inMilliseconds}→${target.inMilliseconds} ms',
         );
         // Consume on dispatch, before another sample can enqueue the same seek.
-        final pending = seek(target);
         _lastCommand = command;
+        _dispatchedSeekRevision = command.$1;
+        _pendingSeek = false;
         _appliedPlayback = stamp;
-        await pending;
+        await seek(target);
       } else if (!buffering && !needsSeek) {
         _lastCommand = command;
         _appliedPlayback = stamp;

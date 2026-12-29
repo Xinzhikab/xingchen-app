@@ -17,6 +17,32 @@ import javax.net.ssl.SSLException
 
 @UnstableApi
 class Media3DataSourceTest {
+    @Test fun disabledExtensionCannotOverwriteSelectedAudioReadiness() {
+        val ready = RendererReadiness()
+        assertEquals(false, ready.update(2, true)) // AAC event before track selection.
+        ready.audio = 2
+        ready.video = 0
+        assertEquals(true, ready.audioReady)
+        assertEquals(false, ready.update(1, false)) // FFmpeg is unselected.
+        assertEquals(true, ready.audioReady)
+        assertEquals(true, ready.update(0, true))
+        assertEquals(true, ready.videoReady)
+        assertEquals(true, ready.update(2, false))
+        assertEquals(false, ready.audioReady)
+        ready.audio = 1
+        assertEquals(false, ready.audioReady)
+        assertEquals(false, ready.update(2, true))
+        assertEquals(false, ready.audioReady)
+        assertEquals(true, ready.update(1, true))
+        assertEquals(true, ready.audioReady)
+    }
+
+    @Test fun loadErrorCategoryDoesNotExposeExceptionDetails() {
+        assertEquals("TIMEOUT", Media3DataSource.errorCategory(IOException(SocketTimeoutException("fixture"))))
+        assertEquals("RESPONSE", Media3DataSource.errorCategory(MediaResponseFailure("fixture")))
+        assertEquals("IO", Media3DataSource.errorCategory(IOException("fixture")))
+    }
+
     @Test fun onlySupportedFlacPrefersExtension() {
         val route = FlacRoute()
         assertEquals(true, route.prefer("audio/flac") { true })

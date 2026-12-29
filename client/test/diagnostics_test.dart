@@ -84,7 +84,11 @@ void main() {
       'range',
       'renderer',
       'loadError',
+      'loadStart',
+      'loadCancel',
+      'firstByte',
       'audioTrack',
+      'audioTrackReleased',
     ]) {
       final message = VideoLog.media3Diagnostic({
         'type': type,
@@ -97,6 +101,8 @@ void main() {
         'kind': unsafe,
         'sampleRate': unsafe,
         'http': unsafe,
+        'category': unsafe,
+        'bytes': unsafe,
         'message': unsafe,
         'offset': 5000000000,
       });
@@ -116,6 +122,21 @@ void main() {
       contains('BT2020/PQ · Y/C=10/10 bit'),
     );
     expect(VideoLog.media3Diagnostic({'type': unsafe}), isNull);
+    final sample = VideoLog.media3StartupSample(
+      5,
+      {
+        'videoReady': unsafe,
+        'audioReady': true,
+        'positionMs': unsafe,
+        'loading': false,
+      },
+      bytesDelta: 500,
+      kbps: 8,
+      sampleAgeMs: 100,
+    );
+    expect(sample, isNot(contains(unsafe)));
+    expect(sample, contains('pos=?'));
+    expect(sample, contains('videoReady=? audioReady=true'));
   });
   test('仅输出可识别的安全错误类别', () {
     expect(

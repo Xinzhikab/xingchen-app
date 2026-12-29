@@ -28,6 +28,20 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.extractor.FlacStreamMetadata
 import java.io.IOException
 
+// Readiness callbacks may precede track selection, or belong to a disabled extension.
+internal class RendererReadiness {
+    private val byIndex = mutableMapOf<Int, Boolean>()
+    var audio: Int? = null
+    var video: Int? = null
+    val audioReady get() = audio?.let { byIndex[it] ?: false }
+    val videoReady get() = video?.let { byIndex[it] ?: false }
+
+    fun update(index: Int, ready: Boolean): Boolean {
+        byIndex[index] = ready
+        return index == audio || index == video
+    }
+}
+
 @UnstableApi
 internal class Media3Session(
     context: Context,
@@ -37,7 +51,13 @@ internal class Media3Session(
 ) : Player.Listener, AnalyticsListener, SurfaceHolder.Callback {
     private val handler = Handler(Looper.getMainLooper())
     private val url = args["url"] as String
-    private val metrics = Media3DataSource.Metrics()
+    private val metrics = Media3DataSource.Metrics { offset, ms ->
+        handler.post { emit("firstByte", mapOf("offset" to offset, "ms" to ms)) }
+    }
+    private val readiness = RendererReadiness()
+    private var audioTrackInit = false
+    private var loadStarts = 0
+    private var loadCancels = 0
     private var requests = 0
     private val source = Media3DataSource.create(url, args["trustedOrigin"] as? String, args["headers"] as? Map<*, *>, metrics) { offset, status, ms ->
         handler.post {
@@ -109,6 +129,7 @@ internal class Media3Session(
                 seekAt = SystemClock.elapsedRealtime()
                 seekSerial++
                 metrics.retrying = false
+                emit("seekBaseline", mapOf("bytes" to metrics.bytes.get(), "seekSerial" to seekSerial))
                 player.seekTo((args["positionMs"] as Number).toLong().coerceAtLeast(0))
             }
             "setSpeed" -> player.setPlaybackSpeed((args["speed"] as Number).toFloat())
@@ -197,6 +218,8 @@ internal class Media3Session(
             "state" to player.playbackState, "loading" to player.isLoading, "seekSerial" to seekSerial,
             "suppression" to player.playbackSuppressionReason,
             "bytes" to metrics.bytes.get(), "retrying" to metrics.retrying,
+            "videoReady" to readiness.videoReady, "audioReady" to readiness.audioReady,
+            "audioTrackInit" to audioTrackInit,
             "totalBuffer" to player.totalBufferedDuration,
             "frames" to player.videoDecoderCounters?.renderedOutputBufferCount,
             "positionMs" to player.currentPosition, "bufferedMs" to player.bufferedPosition,
@@ -258,8 +281,19 @@ internal class Media3Session(
         output?.subtitles?.setCues(cueGroup.cues)
     }
 
+    @Suppress("DEPRECATION") // TrackSelectionArray retains the renderer index, unlike Tracks.
     override fun onTracksChanged(tracks: Tracks) {
         if (released || failed || suspended) return
+        val selected = player.currentTrackSelections
+        readiness.audio = null
+        readiness.video = null
+        for (index in 0 until selected.length) {
+            if (selected[index] == null) continue
+            when (player.getRendererType(index)) {
+                C.TRACK_TYPE_AUDIO -> readiness.audio = index
+                C.TRACK_TYPE_VIDEO -> readiness.video = index
+            }
+        }
         if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
             fail(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED, "VIDEO")
         } else if (tracks.containsType(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) {
@@ -331,8 +365,14 @@ internal class Media3Session(
     }
 
     override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
+        audioTrackInit = true
         emit("audioTrack", mapOf("pcm" to audioTrackConfig.encoding, "sampleRate" to audioTrackConfig.sampleRate,
             "mask" to audioTrackConfig.channelConfig))
+    }
+
+    override fun onAudioTrackReleased(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
+        audioTrackInit = false
+        emit("audioTrackReleased")
     }
 
     override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) =
@@ -345,7 +385,9 @@ internal class Media3Session(
             C.TRACK_TYPE_VIDEO -> "video"
             else -> return
         }
-        emit("renderer", mapOf("kind" to kind, "rendererReady" to isRendererReady))
+        if (readiness.update(rendererIndex, isRendererReady)) {
+            emit("renderer", mapOf("kind" to kind, "rendererReady" to isRendererReady, "index" to rendererIndex))
+        }
     }
 
     override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) = emit("sinkError")
@@ -354,9 +396,21 @@ internal class Media3Session(
     override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int,
                                  bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) = emit("underrun")
 
+    override fun onLoadStarted(eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo,
+                               mediaLoadData: MediaLoadData, retryCount: Int) {
+        if (++loadStarts <= 6) emit("loadStart", mapOf("offset" to loadEventInfo.dataSpec.position))
+    }
+
+    override fun onLoadCanceled(eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo,
+                                mediaLoadData: MediaLoadData) {
+        if (++loadCancels <= 6) emit("loadCancel", mapOf("offset" to loadEventInfo.dataSpec.position,
+            "bytes" to loadEventInfo.bytesLoaded))
+    }
+
     override fun onLoadError(eventTime: AnalyticsListener.EventTime, loadEventInfo: LoadEventInfo,
                              mediaLoadData: MediaLoadData, error: IOException, wasCanceled: Boolean) {
         emit("loadError", mapOf("offset" to loadEventInfo.dataSpec.position,
+            "category" to Media3DataSource.errorCategory(error),
             "ms" to loadEventInfo.loadDurationMs, "retrying" to metrics.retrying))
     }
 

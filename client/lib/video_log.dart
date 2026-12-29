@@ -47,6 +47,26 @@ class VideoLog extends ChangeNotifier {
       'pos=${_number(e['positionMs'])} buffered=${_number(e['bufferedMs'])} '
       'ahead=${_number(e['totalBuffer'])} ms bytes=${_number(e['bytes'])} frames=${_number(e['frames'])}';
 
+  static String media3StartupSample(
+    int seconds,
+    Map<Object?, Object?> e, {
+    required int? bytesDelta,
+    required int? kbps,
+    required int? sampleAgeMs,
+  }) {
+    String n(String key) => _number(e[key]);
+    String b(String key) => switch (e[key]) {
+      true => 'true',
+      false => 'false',
+      _ => '?',
+    };
+    return 'Media3 首缓冲 $seconds 秒 · pos=${n('positionMs')} buffered=${n('bufferedMs')} '
+        'ahead=${n('totalBuffer')} ms bytesDelta=${_number(bytesDelta)} kbps=${_number(kbps)} '
+        'videoReady=${b('videoReady')} audioReady=${b('audioReady')} audioTrackInit=${b('audioTrackInit')} '
+        'frames=${n('frames')} seekSerial=${n('seekSerial')} loading=${b('loading')} '
+        'retrying=${b('retrying')} sampleAgeMs=${_number(sampleAgeMs)}';
+  }
+
   // Never stringify arbitrary channel data, format objects or exceptions.
   static String? media3Diagnostic(Map<Object?, Object?> e) {
     String n(String field) => _number(e[field]);
@@ -78,15 +98,20 @@ class VideoLog extends ChangeNotifier {
         '${e['flac'] == true ? 'FLAC ${n('sourceBits')}bit' : '音频'} · ${n('channels')}ch · ${n('sampleRate')} Hz · 输入 PCM=${n('pcm')}',
       'audioTrack' =>
         'AudioTrack 初始化 · ${n('sampleRate')} Hz · 输出 PCM=${n('pcm')} mask=${n('mask')}',
+      'audioTrackReleased' => 'AudioTrack 释放',
       'audioAdvancing' => '音频时钟开始推进',
       'flacFallback' => 'FLAC 扩展异常 · 切换系统音频解码器',
       'renderer' =>
-        '${choice('kind', const {'audio', 'video'})} rendererReady=${e['rendererReady'] == true}',
+        '${choice('kind', const {'audio', 'video'})} rendererReady=${e['rendererReady'] == true} index=${n('index')}',
       'seekTime' => '跳转就绪 · ${n('ms')} ms',
       'range' =>
         'Range · offset=${n('offset')} · HTTP ${n('http')} · 响应 ${n('ms')} ms',
+      'loadStart' => '读取开始 · offset=${n('offset')}',
+      'loadCancel' => '读取取消 · offset=${n('offset')} · bytes=${n('bytes')}',
+      'firstByte' => '读取首字节 · offset=${n('offset')} · ${n('ms')} ms',
       'loadError' =>
-        '读取异常 · offset=${n('offset')} · ${n('ms')} ms · retry=${e['retrying'] == true}',
+        '读取异常 · offset=${n('offset')} · ${n('ms')} ms · retry=${e['retrying'] == true} · '
+            '${choice('category', const {'RESPONSE', 'HTTP', 'PARSE', 'TIMEOUT', 'DNS', 'TLS', 'EOF', 'SOCKET', 'IO'})}',
       'sinkError' => '音频输出异常',
       'audioError' => '音频解码异常',
       'videoError' => '视频解码异常',

@@ -385,6 +385,7 @@ void main() {
       int view = 1,
       bool interrupted = false,
       bool seekable = true,
+      bool playWhenReady = true,
     }) async {
       final ready = type != 'buffering' && type != 'completed';
       await messenger.handlePlatformMessage(
@@ -400,10 +401,10 @@ void main() {
           'width': 1920,
           'height': 1080,
           'hasVideo': true,
-          'playWhenReady': !interrupted,
+          'playWhenReady': playWhenReady && !interrupted,
           'interrupted': interrupted,
           'ready': ready,
-          'playing': !interrupted && ready,
+          'playing': playWhenReady && !interrupted && ready,
           'seekable': seekable,
           'completed': type == 'completed',
           'buffering': type == 'buffering',
@@ -426,6 +427,7 @@ void main() {
       player.playback.playerSpeed = 1.5;
       clock.elapsedMilliseconds += 1929;
       await emit('ready', 15000);
+      await emit('firstFrame', 15000);
       clock.elapsedMilliseconds += 2499;
       expect(timeline.startupDue(const Duration(seconds: 16)), isFalse);
       clock.elapsedMilliseconds++;
@@ -444,6 +446,7 @@ void main() {
       timeline.media3StartPosition(link.current());
       clock.elapsedMilliseconds += 2000;
       await emit('ready', 12000);
+      await emit('firstFrame', 12000);
       expect(calls, isEmpty);
       await player.seek(const Duration(seconds: 7), enableSync: false);
       update({'revision': 1, 'currentTime': 24});
@@ -452,6 +455,121 @@ void main() {
       update({'revision': 2, 'currentTime': 24, 'isPlaying': false});
       await timeline.syncMedia3Player(player);
       expect(calls, ['seek 7000', 'seek 24000', 'pause']);
+    });
+
+    test('首缓冲自然推进 4018 ms 不重开，READY 和首帧齐备后只复核一次', () async {
+      update({'currentTime': 68.573});
+      expect(timeline.media3StartPosition(link.current()), 68573);
+      await emit('buffering', 68573);
+      clock.elapsedMilliseconds = 4000;
+      update({'revision': 1, 'currentTime': 72.591});
+      timeline.observePlayback(link.current().playback);
+      await timeline.syncMedia3Player(player);
+      expect(timeline.hasNewMedia3Target(link.current()), isFalse);
+      await emit('ready', 68573);
+      clock.elapsedMilliseconds += 2600;
+      await emit('position', 71173);
+      await timeline.syncMedia3Player(player);
+      expect(calls, isEmpty);
+      await emit('firstFrame', 71173);
+      await timeline.syncMedia3Player(player);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 75191']);
+    });
+
+    test('旧速率按服务端时间外推，首缓冲只改倍速和暂停，明确跳转不延迟', () async {
+      update({'serverTime': 1000, 'playbackRate': 2});
+      timeline.media3StartPosition(link.current());
+      player.playback.playerSpeed = 2;
+      await emit('buffering', 12000, seekable: false);
+      clock.elapsedMilliseconds = 500;
+      update({
+        'revision': 1,
+        'serverTime': 5000,
+        'currentTime': 20,
+        'playbackRate': 1,
+        'isPlaying': false,
+      });
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['setSpeed', 'pause']);
+      await emit('buffering', 12000);
+      update({
+        'revision': 2,
+        'serverTime': 6000,
+        'currentTime': 21,
+        'action': 'seek',
+        'isPlaying': true,
+      });
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['setSpeed', 'pause', 'seek 21000']);
+    });
+
+    test('换代清空首缓冲待处理目标，新会话不追旧时钟', () async {
+      timeline.media3StartPosition(link.current());
+      await emit('buffering', 12000);
+      clock.elapsedMilliseconds = 4000;
+      update({'revision': 1, 'currentTime': 16});
+      await timeline.syncMedia3Player(player);
+      timeline.invalidate();
+      update({'revision': 2, 'currentTime': 0, 'isPlaying': false});
+      timeline.media3StartPosition(link.current());
+      await emit('ready', 0);
+      await emit('firstFrame', 0);
+      expect(timeline.startupDue(native.position), isFalse);
+      expect(calls, ['pause']);
+    });
+
+    test('先收到近距快照再收到同版本显式跳转，立即执行且只执行一次', () async {
+      timeline.media3StartPosition(link.current());
+      await emit('buffering', 12000);
+      update({'revision': 1, 'currentTime': 13});
+      await timeline.syncMedia3Player(player);
+      expect(calls, isEmpty);
+      update({'action': 'seek'});
+      await timeline.syncMedia3Player(player);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 13000']);
+    });
+
+    test('首缓冲不可寻址时保留跳转，后续暂停更新目标到 41 秒', () async {
+      timeline.media3StartPosition(link.current());
+      await emit('buffering', 12000, seekable: false);
+      update({'revision': 1, 'currentTime': 40, 'action': 'seek'});
+      timeline.observePlayback(link.current().playback);
+      clock.elapsedMilliseconds = 1000;
+      update({
+        'revision': 2,
+        'currentTime': 41,
+        'action': 'pause',
+        'isPlaying': false,
+        'playbackRate': 1.25,
+      });
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['setSpeed', 'pause']);
+      await emit('buffering', 12000, playWhenReady: false);
+      // The room monitor uses this predicate before retrying the pending seek.
+      final retryNeeded = timeline.hasNewMedia3Target(link.current());
+      await timeline.syncMedia3Player(player);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['setSpeed', 'pause', 'seek 41000']);
+      expect(retryNeeded, isTrue);
+    });
+
+    test('大幅跳转已派发，同版本迟到的显式 seek 不重复跳转', () async {
+      timeline.media3StartPosition(link.current());
+      await emit('buffering', 12000);
+      update({'revision': 1, 'currentTime': 40});
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 40000']);
+      await emit('ready', 40000);
+      await emit('firstFrame', 40000);
+      clock.elapsedMilliseconds = 6000;
+      await emit('position', 46000);
+      update({'action': 'seek'});
+      final retryNeeded = timeline.hasNewMedia3Target(link.current());
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 40000']);
+      expect(retryNeeded, isFalse);
     });
 
     test('旧位置一直缓冲也立即执行新跳转，同版本采样不重复 seek', () async {
@@ -485,8 +603,9 @@ void main() {
       update({'currentTime': 40});
       timeline.media3StartPosition(link.current());
       await emit('ready', 40000);
+      await emit('firstFrame', 40000);
       await emit('buffering', 40000);
-      update({'revision': 1, 'currentTime': 39});
+      update({'revision': 1, 'currentTime': 39, 'action': 'seek'});
       await timeline.syncMedia3Player(player);
       expect(calls, ['seek 39000']);
       for (final seconds in [39, 42]) {
@@ -499,6 +618,8 @@ void main() {
 
     test('慢速纠偏从 READY 起冷却，同一指令最多两次，新指令与手动跳转不受限', () async {
       await emit('ready', 0);
+      await emit('firstFrame', 0);
+      await timeline.syncMedia3Player(player);
       await emit('buffering', 12000);
       clock.elapsedMilliseconds = 8000;
       await emit('ready', 12000);
@@ -553,6 +674,7 @@ void main() {
     for (final playing in [true, false]) {
       test('成员音频中断点击播放仅在本机追齐，房间播放状态 $playing', () async {
         await emit('ready', 2000, interrupted: true);
+        await emit('firstFrame', 2000, interrupted: true);
         expect(native.blocked, isTrue);
         expect(calls, isEmpty);
         update({'isPlaying': playing, 'currentTime': 21});
@@ -665,6 +787,7 @@ void main() {
           position: Duration(milliseconds: ms),
           wantsPlay: true,
           buffering: buffering,
+          elapsedMs: 0,
           seekable: true,
           currentRate: 1,
           seek: (target) async => seeks.add(target),

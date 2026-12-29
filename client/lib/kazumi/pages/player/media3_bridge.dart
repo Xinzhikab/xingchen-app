@@ -16,7 +16,9 @@ class Media3Bridge {
     required this.onEvent,
     required this.onFailure,
     required this.speed,
-  }) : wantsPlay = params.autoPlay;
+    Stopwatch? diagnosticClock,
+  }) : wantsPlay = params.autoPlay,
+       _clock = diagnosticClock ?? (Stopwatch()..start());
 
   static const methods = MethodChannel('xingchen/media3/methods');
   static const events = EventChannel('xingchen/media3/events');
@@ -44,6 +46,8 @@ class Media3Bridge {
   bool _audioOnly = false;
   bool _ended = false;
   bool get frameReady => firstFrame || _audioOnly;
+  // Rebinding the view does not turn later rebuffering into first startup.
+  bool startupComplete = false;
   Duration position = Duration.zero;
   int seekSerial = 0;
   int _surfaceEpoch = 0;
@@ -51,13 +55,23 @@ class Media3Bridge {
   bool _surfaceExpected = true;
   bool retryingLoad = false;
   Media3Event _lastSample = const {};
-  final _sampleAge = Stopwatch();
+  final Stopwatch _clock;
+  int? _sampleAt;
   final _reported = <String, String>{};
   bool wantsPlay;
   double speed;
   double _volume = 1;
   Timer? _watchdog;
   Timer? _frameTimer;
+  Timer? _startupSampleTimer;
+  static const _startupMilestones = [5, 12, 20];
+  int _nextMilestone = 0;
+  int? _samplingSince;
+  int _sampledFor = 0;
+  bool _initialBuffering = false, _startupSampleDone = false;
+  bool _pausePending = false;
+  int? _baselineAt, _baselineBytes;
+  int _baselineSeek = 0;
   StreamSubscription<dynamic>? _subscription;
   Future<void>? _release;
   bool get active => !_disposed && !_failed;
@@ -111,6 +125,7 @@ class Media3Bridge {
   // deadline depends on visibility. READY remains independently guarded.
   void expectVideoOutput(bool visible) {
     _surfaceExpected = visible;
+    _updateStartupSampling();
     if (_opened) _guardStartup();
   }
 
@@ -184,17 +199,21 @@ class Media3Bridge {
       prepared = false;
     }
     if (ready || _ended) prepared = true;
+    if (prepared) _finishStartupSampling();
     if (ready && data['hasVideo'] is bool) {
       _audioOnly = data['hasVideo'] == false;
     }
+    if (prepared && !_ended && frameReady) startupComplete = true;
     _guardStartup();
+    final now = _clock.elapsedMilliseconds;
+    if (data['seekSerial'] case final int serial) {
+      seekSerial = serial;
+      if (serial != _baselineSeek) _setBaseline(data, now);
+    }
     if (data['positionMs'] case final int ms) {
-      if (data['seekSerial'] case final int serial) seekSerial = serial;
       position = Duration(milliseconds: ms);
       _lastSample = data;
-      _sampleAge
-        ..reset()
-        ..start();
+      _sampleAt = now;
     }
     if (data['retrying'] is bool) retryingLoad = data['retrying'] == true;
     if (type != 'position') _diagnose(data);
@@ -203,7 +222,11 @@ class Media3Bridge {
     if (data['suppressed'] is bool) suppressed = data['suppressed'] == true;
     if (data['playWhenReady'] is bool) {
       wantsPlay = data['playWhenReady'] == true;
+      if (!wantsPlay) _pausePending = false;
     }
+    if (data['buffering'] case final bool value) _initialBuffering = value;
+    if (type == 'buffering') _initialBuffering = true;
+    _updateStartupSampling();
     onEvent(data);
   }
 
@@ -211,8 +234,94 @@ class Media3Bridge {
   void stallFailed() => _fail('自动重试后仍无播放进度');
 
   void logStall(int seconds) => VideoLog.instance.add(
-    'Media3 停滞 $seconds 秒 · ${VideoLog.media3Sample(_lastSample)} · 采样距今 ${_sampleAge.elapsedMilliseconds} ms',
+    'Media3 停滞 $seconds 秒 · ${VideoLog.media3Sample(_lastSample)} · 采样距今 ${_sampleAgeMs ?? 0} ms',
   );
+
+  int? get _sampleAgeMs =>
+      _sampleAt == null ? null : _clock.elapsedMilliseconds - _sampleAt!;
+
+  bool get _canSampleStartup =>
+      _initialBuffering &&
+      !_startupSampleDone &&
+      !blocked &&
+      _surfaceExpected &&
+      wantsPlay &&
+      !_pausePending &&
+      _nextMilestone < _startupMilestones.length;
+
+  void _setBaseline(Media3Event data, int? at) {
+    _baselineSeek = seekSerial;
+    _baselineAt = at;
+    _baselineBytes = data['seekSerial'] == seekSerial && data['bytes'] is int
+        ? data['bytes'] as int
+        : null;
+  }
+
+  void _stopStartupSampling() {
+    _startupSampleTimer?.cancel();
+    _startupSampleTimer = null;
+    if (_samplingSince case final int since) {
+      // Pause and background time do not count as time spent startup buffering.
+      _sampledFor += _clock.elapsedMilliseconds - since;
+      _samplingSince = null;
+    }
+    _baselineAt = _baselineBytes = null;
+  }
+
+  void _finishStartupSampling() {
+    _startupSampleDone = true;
+    _stopStartupSampling();
+  }
+
+  void _updateStartupSampling() {
+    if (!_canSampleStartup) {
+      _stopStartupSampling();
+    } else if (_startupSampleTimer == null) {
+      _samplingSince ??= _clock.elapsedMilliseconds;
+      _setBaseline(_lastSample, _sampleAt);
+      _scheduleStartupSamples();
+    }
+  }
+
+  void _scheduleStartupSamples() {
+    final milestone = _startupMilestones[_nextMilestone];
+    final elapsed = _sampledFor + _clock.elapsedMilliseconds - _samplingSince!;
+    final remaining = milestone * 1000 - elapsed;
+    _startupSampleTimer = Timer(
+      Duration(milliseconds: remaining > 0 ? remaining : 0),
+      () {
+        _startupSampleTimer = null;
+        if (!_canSampleStartup) return;
+        final lastBytes = _lastSample['bytes'];
+        final dt = _sampleAt != null && _baselineAt != null
+            ? _sampleAt! - _baselineAt!
+            : 0;
+        final delta =
+            _lastSample['seekSerial'] == _baselineSeek &&
+                lastBytes is int &&
+                _baselineBytes != null &&
+                lastBytes >= _baselineBytes!
+            ? lastBytes - _baselineBytes!
+            : null;
+        VideoLog.instance.add(
+          VideoLog.media3StartupSample(
+            milestone,
+            _lastSample,
+            bytesDelta: delta,
+            kbps: delta != null && dt > 0 ? (delta * 8 / dt).round() : null,
+            sampleAgeMs: _sampleAgeMs,
+          ),
+        );
+        if (dt > 0) _setBaseline(_lastSample, _sampleAt);
+        _nextMilestone++;
+        if (_canSampleStartup) {
+          _scheduleStartupSamples();
+        } else {
+          _finishStartupSampling();
+        }
+      },
+    );
+  }
 
   void _diagnose(Media3Event data) {
     final line = VideoLog.media3Diagnostic(data);
@@ -233,6 +342,7 @@ class Media3Bridge {
   void _fail(String reason) {
     if (!active) return;
     _failed = true;
+    _stopStartupSampling();
     _watchdog?.cancel();
     _frameTimer?.cancel();
     onFailure(reason);
@@ -252,12 +362,15 @@ class Media3Bridge {
 
   Future<void> play() {
     wantsPlay = true;
+    _pausePending = false;
     interrupted = false;
     return _invoke('play');
   }
 
   Future<void> pause() {
     wantsPlay = false;
+    _pausePending = true;
+    _stopStartupSampling();
     return _invoke('pause');
   }
 
@@ -279,6 +392,8 @@ class Media3Bridge {
     if (!active || suspended == value) return;
     suspended = value;
     if (value) {
+      _initialBuffering = false;
+      _stopStartupSampling();
       prepared = ready = false;
       firstFrame = false;
       _watchdog?.cancel();
@@ -297,6 +412,7 @@ class Media3Bridge {
 
   Future<void> _dispose() async {
     _disposed = true;
+    _stopStartupSampling();
     _watchdog?.cancel();
     _frameTimer?.cancel();
     final cancel = _subscription?.cancel();

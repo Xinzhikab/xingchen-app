@@ -74,7 +74,7 @@ extension RoomPlayerSync on RoomTimeline {
         native.interrupted &&
         !link.service.canControl(link.current())) {
       // Accept the local audio interruption without changing the room's intent.
-      invalidate();
+      resetLocalIntent();
       await native.clearInterruption();
       if (identical(native, player.playback.media3)) {
         await syncMedia3Player(player);
@@ -121,15 +121,13 @@ extension RoomPlayerSync on RoomTimeline {
         player.seeking.hasActiveInteractiveSeek) {
       return;
     }
-    // Media3 can expose a seekable timeline before the first READY. Only a
-    // fresh room command may use that window, never routine drift correction.
+    // Playback intent and speed must reach the session even before a seek map.
     final earlySeek =
         !native.prepared &&
         state.isBuffering &&
         native.seekable &&
         !native.params.isLive &&
         hasNewMedia3Target(link.current());
-    if (!native.prepared && !earlySeek) return;
     final completed = state.completed;
     bool current() =>
         identical(native, state.media3) &&
@@ -139,6 +137,7 @@ extension RoomPlayerSync on RoomTimeline {
       position: state.currentPosition,
       wantsPlay: native.wantsPlay,
       buffering: state.isBuffering,
+      starting: !native.startupComplete,
       seekable: earlySeek || state.canSeek,
       completed: completed,
       duration: state.duration,
@@ -583,13 +582,18 @@ class _SessionState extends State<_Session> {
               (!native.prepared ||
                   native.blocked ||
                   !native.frameReady ||
-                  player.seeking.hasActiveInteractiveSeek ||
-                  !native.wantsPlay)) {
+                  player.seeking.hasActiveInteractiveSeek)) {
             progress.resetSamples();
             return;
           }
-          if (native != null && timeline.startupDue(native.position)) {
+          if (native != null &&
+              native.ready &&
+              timeline.startupDue(native.position)) {
             reconnect();
+          }
+          if (native != null && !native.wantsPlay) {
+            progress.resetSamples();
+            return;
           }
           final stalled = native != null
               ? progress.sampleMedia3(
@@ -815,7 +819,7 @@ class _SessionState extends State<_Session> {
   }
 
   void _markPlaybackIntent() {
-    timeline.invalidate();
+    timeline.resetLocalIntent();
     _playbackIntentAt = DateTime.now();
     _intentTimer?.cancel();
     _intentTimer = Timer(const Duration(milliseconds: 1401), reconnect);

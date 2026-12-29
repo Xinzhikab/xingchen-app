@@ -15,6 +15,7 @@ import java.io.IOException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
@@ -37,16 +38,25 @@ internal object Media3DataSource {
         .followSslRedirects(false)
         .build()
 
-    // Loader threads only update counters. No request or response objects cross the bridge.
-    class Metrics : TransferListener {
+    // Multiple loaders can run concurrently. Only pass numeric transfer data to the main thread.
+    class Metrics(private val firstByte: (Long, Long) -> Unit) : TransferListener {
         val bytes = AtomicLong()
+        private val opened = ConcurrentHashMap<DataSource, Long>()
+        private val samples = AtomicLong()
         @Volatile var retrying = false
         override fun onTransferInitializing(source: DataSource, spec: DataSpec, network: Boolean) = Unit
-        override fun onTransferStart(source: DataSource, spec: DataSpec, network: Boolean) = Unit
-        override fun onTransferEnd(source: DataSource, spec: DataSpec, network: Boolean) = Unit
+        override fun onTransferStart(source: DataSource, spec: DataSpec, network: Boolean) {
+            if (samples.incrementAndGet() <= 6) opened[source] = System.nanoTime()
+        }
+        override fun onTransferEnd(source: DataSource, spec: DataSpec, network: Boolean) {
+            opened.remove(source)
+        }
         override fun onBytesTransferred(source: DataSource, spec: DataSpec, network: Boolean, count: Int) {
             bytes.addAndGet(count.toLong())
             retrying = false
+            if (count > 0 && opened.isNotEmpty()) opened.remove(source)?.let { start ->
+                firstByte(spec.position, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start))
+            }
         }
     }
 
@@ -139,6 +149,21 @@ internal object Media3DataSource {
     }
 
     private val delays = longArrayOf(500, 1500, 3500)
+    internal fun errorCategory(error: IOException): String {
+        val causes = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+        return when {
+            causes.any { it is MediaResponseFailure } -> "RESPONSE"
+            causes.any { it is HttpDataSource.InvalidResponseCodeException } -> "HTTP"
+            causes.any { it is ParserException } -> "PARSE"
+            causes.any { it is SocketTimeoutException } -> "TIMEOUT"
+            causes.any { it is UnknownHostException } -> "DNS"
+            causes.any { it is SSLException } -> "TLS"
+            causes.any { it is EOFException } -> "EOF"
+            causes.any { it is SocketException } -> "SOCKET"
+            else -> "IO"
+        }
+    }
+
     internal fun retryDelay(error: IOException, count: Int): Long {
         val delay = delays.getOrNull(count - 1) ?: return C.TIME_UNSET
         val causes = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
