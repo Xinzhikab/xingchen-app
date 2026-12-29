@@ -140,10 +140,11 @@ class SwApp extends StatelessWidget {
 }
 
 class MainPage extends StatefulWidget {
-  const MainPage({super.key, this.loginAction, this.accountAction});
+  const MainPage({super.key, this.loginAction, this.accountAction, this.auth});
 
   final LoginAction? loginAction;
   final AccountAction? accountAction;
+  final AuthService? auth;
 
   @override
   State<MainPage> createState() => _MainPageState();
@@ -155,7 +156,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   String? activity;
   int index = 0;
   bool _authenticated = false;
-  final auth = AuthService.instance;
+  late final auth = widget.auth ?? AuthService.instance;
   Room? _room;
   @override
   void initState() {
@@ -392,6 +393,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                       ? RoomPlayerPage(room: _room!, onBack: _back)
                       : RoomHomePage(
                           previewLive: preview?.current.live ?? false,
+                          watchAuth: auth,
                           room: _room,
                           isAuthenticated: _authenticated,
                           onJoinRoom: _joinRoom,
@@ -411,14 +413,34 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                     openRoom: () => _selectTab(0),
                   )
                 : index == 3 && _authenticated
-                ? ProfilePage(
-                    room: _room,
-                    join: _joinRoom,
-                    openRoom: _openRoom,
-                    activity: (filter) => setState(() {
-                      index = 1;
-                      activity = filter;
-                    }),
+                ? _WatchCount(
+                    auth: auth,
+                    store: WatchHistoryStore.instance,
+                    count: (account) async =>
+                        (await WatchHistoryStore.instance.entries(account))
+                            .length,
+                    builder: (_, historyCount) => _WatchCount(
+                      auth: auth,
+                      store: WatchAlbumStore.instance,
+                      count: WatchAlbumStore.instance.count,
+                      builder: (_, albumCount) => ProfilePage(
+                        auth: auth,
+                        room: _room,
+                        join: _joinRoom,
+                        openRoom: _openRoom,
+                        openHistory: () =>
+                            _WatchNavigation(auth)
+                                .openHistory(context, _openRoom),
+                        openAlbum: () =>
+                            _WatchNavigation(auth).openAlbum(context),
+                        historyCount: historyCount,
+                        albumCount: albumCount,
+                        activity: (filter) => setState(() {
+                          index = 1;
+                          activity = filter;
+                        }),
+                      ),
+                    ),
                   )
                 : _PlaceholderPage(page: page),
             bottomNavigationBar: _inRoom
@@ -431,6 +453,114 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _WatchNavigation {
+  const _WatchNavigation(this.auth);
+
+  final AuthService auth;
+
+  static String? accountFor(AuthService auth) =>
+      auth.signedIn.value ? auth.accountScope : null;
+
+  static Listenable accountChanges(AuthService auth) =>
+      Listenable.merge([auth.signedIn, auth.room, auth.recovering]);
+
+  void _push(
+    BuildContext context,
+    Widget Function(BuildContext, String?, Listenable, bool Function()) page,
+  ) {
+    final account = accountFor(auth);
+    final changes = accountChanges(auth);
+    // Once the account changes, an old route must stay invalid even if the
+    // same account signs in again before the user closes it.
+    var ended = false;
+    bool current() => !ended && accountFor(auth) == account;
+    void checkAccount() {
+      if (!current()) ended = true;
+    }
+
+    final navigator = Navigator.of(context);
+    changes.addListener(checkAccount);
+    unawaited(
+      navigator
+          .push<void>(
+            MaterialPageRoute(
+              builder: (pageContext) =>
+                  page(pageContext, account, changes, current),
+            ),
+          )
+          .whenComplete(() {
+            ended = true;
+            changes.removeListener(checkAccount);
+          }),
+    );
+  }
+
+  Map? _historyFile(WatchHistoryEntry entry) {
+    final room = auth.room.value;
+    if (room == null ||
+        auth.cacheScope(room) != entry.media.cacheScope ||
+        auth.recovering.value ||
+        !auth.canControl(room)) {
+      return null;
+    }
+    return room.files
+        .where(
+          (file) =>
+              file['directory'] != true &&
+              file['unavailable'] != true &&
+              file['isLive'] != true &&
+              entry.media.matchesFile(file),
+        )
+        .firstOrNull;
+  }
+
+  void openHistory(BuildContext context, VoidCallback openPlayer) {
+    _push(
+      context,
+      (pageContext, account, changes, current) => WatchHistoryPage(
+        accountScope: account,
+        accountChanges: changes,
+        isAccountCurrent: current,
+        canResume: (entry) => current() && _historyFile(entry) != null,
+        onResume: (entry) async {
+          final room = auth.room.value;
+          final file = _historyFile(entry);
+          if (room == null || file == null || !current()) {
+            throw StateError('影片已不可用');
+          }
+          await playFile(
+            room,
+            file,
+            service: auth,
+            resumeAt: entry.completed ? 0 : entry.positionMs / 1000,
+          );
+          if (!pageContext.mounted ||
+              !context.mounted ||
+              !current() ||
+              auth.cacheScope(room) != entry.media.cacheScope ||
+              auth.room.value?.playback['fileId'] != file['id']) {
+            return;
+          }
+          if (ModalRoute.of(pageContext)?.isCurrent != true) return;
+          Navigator.of(pageContext).pop();
+          openPlayer();
+        },
+      ),
+    );
+  }
+
+  void openAlbum(BuildContext context) {
+    _push(
+      context,
+      (_, account, changes, current) => WatchAlbumPage(
+        accountScope: account,
+        accountChanges: changes,
+        isAccountCurrent: current,
+      ),
     );
   }
 }
@@ -457,69 +587,6 @@ class RoomHomePage extends StatelessWidget {
   final VoidCallback onCardTap;
   final VoidCallback onLogin;
 
-  Map? _historyFile(WatchHistoryEntry entry) {
-    final auth = _watchAuth;
-    final room = auth.room.value;
-    if (room == null ||
-        auth.cacheScope(room) != entry.media.cacheScope ||
-        auth.recovering.value ||
-        !auth.canControl(room)) {
-      return null;
-    }
-    return room.files
-        .where(
-          (file) =>
-              file['directory'] != true &&
-              file['unavailable'] != true &&
-              file['isLive'] != true &&
-              entry.media.matchesFile(file),
-        )
-        .firstOrNull;
-  }
-
-  void _openHistory(BuildContext context) {
-    final auth = _watchAuth, account = _watchAuth.accountScope;
-    final navigator = Navigator.of(context);
-    final changes = Listenable.merge([
-      auth.signedIn,
-      auth.room,
-      auth.recovering,
-    ]);
-    navigator.push<void>(
-      MaterialPageRoute(
-        builder: (pageContext) => WatchHistoryPage(
-          accountScope: account,
-          accountChanges: changes,
-          isAccountCurrent: () => auth.accountScope == account,
-          canResume: (entry) => _historyFile(entry) != null,
-          onResume: (entry) async {
-            final room = auth.room.value;
-            final file = _historyFile(entry);
-            if (room == null || file == null || auth.accountScope != account) {
-              throw StateError('影片已不可用');
-            }
-            await playFile(
-              room,
-              file,
-              service: auth,
-              resumeAt: entry.completed ? 0 : entry.positionMs / 1000,
-            );
-            if (!pageContext.mounted ||
-                !context.mounted ||
-                auth.accountScope != account ||
-                auth.cacheScope(room) != entry.media.cacheScope ||
-                auth.room.value?.playback['fileId'] != file['id']) {
-              return;
-            }
-            if (ModalRoute.of(pageContext)?.isCurrent != true) return;
-            Navigator.of(pageContext).pop();
-            onCardTap();
-          },
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return SafeArea(
@@ -530,7 +597,8 @@ class RoomHomePage extends StatelessWidget {
             isAuthenticated: isAuthenticated,
             room: room,
             onRoomTap: hasRoom ? () => _showRoomPicker(context) : onJoinRoom,
-            onHistoryTap: () => _openHistory(context),
+            onHistoryTap: () =>
+                _WatchNavigation(_watchAuth).openHistory(context, onCardTap),
             onBellTap: isAuthenticated
                 ? () => _showNotifications(context)
                 : onLogin,
@@ -1054,19 +1122,6 @@ class _QuickActionGrid extends StatelessWidget {
     );
   }
 
-  void _openAlbum(BuildContext context, String? account) {
-    final auth = watchAuth;
-    Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => WatchAlbumPage(
-          accountScope: account,
-          accountChanges: Listenable.merge([auth.signedIn, auth.room]),
-          isAccountCurrent: () => auth.signedIn.value && auth.accountScope == account,
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final items = [
@@ -1113,7 +1168,8 @@ class _QuickActionGrid extends StatelessWidget {
                         ? _WatchAlbumQuickAction(
                             item: items[1],
                             auth: watchAuth,
-                            open: (account) => _openAlbum(context, account),
+                            open: () =>
+                                _WatchNavigation(watchAuth).openAlbum(context),
                           )
                         : _QuickActionCard(
                             onTap: row == 0 && column == 0
@@ -1147,6 +1203,36 @@ typedef _QuickAction = ({
   Color iconColor,
 });
 
+class _WatchCount extends StatelessWidget {
+  const _WatchCount({
+    required this.auth,
+    required this.store,
+    required this.count,
+    required this.builder,
+  });
+
+  final AuthService auth;
+  final Listenable store;
+  final Future<int> Function(String) count;
+  final Widget Function(BuildContext, int?) builder;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      store,
+      _WatchNavigation.accountChanges(auth),
+    ]),
+    builder: (context, _) {
+      final account = _WatchNavigation.accountFor(auth);
+      return FutureBuilder<int>(
+        key: ValueKey(account),
+        future: account == null ? null : count(account),
+        builder: (context, snapshot) => builder(context, snapshot.data),
+      );
+    },
+  );
+}
+
 class _WatchAlbumQuickAction extends StatelessWidget {
   const _WatchAlbumQuickAction({
     required this.item,
@@ -1156,35 +1242,24 @@ class _WatchAlbumQuickAction extends StatelessWidget {
 
   final _QuickAction item;
   final AuthService auth;
-  final ValueChanged<String?> open;
+  final VoidCallback open;
 
   @override
-  Widget build(BuildContext context) {
-    final store = WatchAlbumStore.instance;
-    return ListenableBuilder(
-      listenable: Listenable.merge([store, auth.signedIn, auth.room]),
-      builder: (context, _) {
-        final account = auth.accountScope;
-        return FutureBuilder<int>(
-          key: ValueKey(account),
-          future: account == null ? null : store.count(account),
-          builder: (context, snapshot) {
-            final count = snapshot.data ?? 0;
-            return _QuickActionCard(
-              item: (
-                icon: item.icon,
-                title: item.title,
-                subtitle: count == 0 ? item.subtitle : '$count 张照片',
-                color: item.color,
-                iconColor: item.iconColor,
-              ),
-              onTap: () => open(account),
-            );
-          },
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => _WatchCount(
+    auth: auth,
+    store: WatchAlbumStore.instance,
+    count: WatchAlbumStore.instance.count,
+    builder: (context, count) => _QuickActionCard(
+      item: (
+        icon: item.icon,
+        title: item.title,
+        subtitle: count == null || count == 0 ? item.subtitle : '$count 张照片',
+        color: item.color,
+        iconColor: item.iconColor,
+      ),
+      onTap: open,
+    ),
+  );
 }
 
 class _QuickActionCard extends StatelessWidget {
