@@ -11,6 +11,22 @@ class RemoteDiagnostics {
   RemoteDiagnostics._();
 
   static const int maxEntries = 60;
+  static int _sessionRevision = 0;
+  static int get sessionRevision => _sessionRevision;
+  static final _activeUploads = Set<HttpClient>.identity();
+
+  /// Retire the previous session's logs and any upload using that snapshot.
+  static void clearSessionLogs() {
+    _sessionRevision++;
+    final clients = _activeUploads.toList();
+    _activeUploads.clear();
+    for (final client in clients) {
+      client.close(force: true);
+    }
+    NetworkLogController.instance.clear();
+    VideoLog.instance.clear();
+    ArtworkLog.instance.clear();
+  }
 
   static Map<String, dynamic> build({
     NetworkLogController? network,
@@ -37,18 +53,29 @@ class RemoteDiagnostics {
   static Future<String> upload(AuthService auth) async {
     final page = auth.adminPage;
     final token = auth.sessionToken;
+    final scope = auth.accountScope;
+    final revision = _sessionRevision;
     if (page == null || token == null) throw StateError('未登录');
+    bool current() =>
+        revision == _sessionRevision &&
+        page == auth.adminPage &&
+        token == auth.sessionToken &&
+        scope == auth.accountScope;
+    final payload = encode();
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+    _activeUploads.add(client);
     try {
       final request = await client.postUrl(
         page.resolve('/api/diagnostics/upload'),
       );
+      if (!current()) throw StateError('诊断会话已变化');
       request.headers
         ..contentType = ContentType.json
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      request.write(encode());
+      request.write(payload);
       final response = await request.close();
       final body = jsonDecode(await utf8.decoder.bind(response).join());
+      if (!current()) throw StateError('诊断会话已变化');
       if (response.statusCode != 200 ||
           body is! Map ||
           body['success'] != true) {
@@ -57,8 +84,11 @@ class RemoteDiagnostics {
       final code = body['code'];
       if (code is! String || code.isEmpty) throw StateError('诊断码无效');
       return code;
+    } catch (_) {
+      if (!current()) throw StateError('诊断会话已变化');
+      rethrow;
     } finally {
-      client.close(force: true);
+      if (_activeUploads.remove(client)) client.close(force: true);
     }
   }
 

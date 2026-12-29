@@ -6,12 +6,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
+import 'package:xingchen/artwork_log.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/remote_diagnostics.dart';
+import 'package:xingchen/video_log.dart';
 
 class _MemoryVault extends MethodChannel {
   _MemoryVault() : super('test/session');
   String? saved;
   Completer<void>? reading;
+  Completer<void>? writing;
 
   @override
   Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
@@ -22,6 +26,9 @@ class _MemoryVault extends MethodChannel {
         return snapshot as T?;
       case 'write':
         saved = arguments as String;
+        final pending = writing;
+        writing = null;
+        await pending?.future;
       case 'clear':
         saved = null;
       default:
@@ -32,9 +39,17 @@ class _MemoryVault extends MethodChannel {
 }
 
 class _TestSocket extends io.Socket {
-  _TestSocket(String url, Map<String, dynamic> options, this.error)
+  _TestSocket(
+    String url,
+    Map<String, dynamic> options,
+    this.error, {
+    this.signIn = false,
+    this.resumeUser,
+  })
     : super(io.io(url, options).io, '/', options);
   final String? error;
+  final bool signIn;
+  final String? resumeUser;
 
   @override
   io.Socket connect() {
@@ -55,9 +70,23 @@ class _TestSocket extends io.Socket {
     Function? ack,
     bool binary = false,
   }) {
+    if (signIn && event == 'user-login') {
+      ack!({
+        'success': true,
+        'username': data['username'],
+        'token': 'fixture',
+      });
+      return;
+    }
     expect(event, anyOf('session-resume', 'user-logout'));
     expect(data, isNot(contains('password')));
-    ack!({'success': true});
+    ack!({
+      'success': true,
+      if (event == 'session-resume' && resumeUser != null) ...{
+        'username': resumeUser,
+        'roomId': 'LOBBY',
+      },
+    });
   }
 
   @override
@@ -68,6 +97,79 @@ class _TestSocket extends io.Socket {
 }
 
 void main() {
+  void seedDiagnostics() {
+    NetworkLogController.instance.add('previous network entry');
+    VideoLog.instance.add('previous playback entry');
+    ArtworkLog.instance.add('previous artwork entry');
+  }
+
+  void expectDiagnosticsIsolated() {
+    final report = RemoteDiagnostics.build();
+    expect(jsonEncode(report), isNot(contains('previous ')));
+    expect(report['playback'], isEmpty);
+    expect(report['artwork'], isEmpty);
+  }
+
+  testWidgets('登出、换账号和换服清空三类日志，保留新会话日志', (tester) async {
+    final auth = AuthService.forTest(
+      _MemoryVault(),
+      socketFactory: (url, options) =>
+          _TestSocket(url, options, null, signIn: true),
+    );
+    Future<void> signIn(String host, String user) async {
+      final result = await auth.login(
+        serverUrl: 'https://$host',
+        username: user,
+        password: 'fixture',
+      );
+      expect(result.success, isTrue);
+      expect(auth.adminPage?.host, host);
+      expect(auth.username, user);
+    }
+
+    await signIn('first.example.test', 'alice');
+    seedDiagnostics();
+    await signIn('first.example.test', 'bob');
+    expectDiagnosticsIsolated();
+    expect(RemoteDiagnostics.encode(), contains('登录响应成功'));
+    seedDiagnostics();
+    await signIn('second.example.test', 'bob');
+    expectDiagnosticsIsolated();
+    seedDiagnostics();
+    await auth.logout();
+    expectDiagnosticsIsolated();
+    expect(RemoteDiagnostics.build()['network'], isEmpty);
+  });
+
+  testWidgets('旧账号的迟到凭据写入失败不会进入新会话日志', (tester) async {
+    final failedWrite = Completer<void>();
+    final vault = _MemoryVault()..writing = failedWrite;
+    final auth = AuthService.forTest(
+      vault,
+      socketFactory: (url, options) =>
+          _TestSocket(url, options, null, signIn: true),
+    );
+    final oldLogin = auth.login(
+      serverUrl: 'https://first.example.test',
+      username: 'alice',
+      password: 'fixture',
+      remember: true,
+    );
+    await tester.pump();
+    expect(vault.writing, isNull);
+    final newLogin = await auth.login(
+      serverUrl: 'https://second.example.test',
+      username: 'bob',
+      password: 'fixture',
+    );
+    expect(newLogin.success, isTrue);
+    failedWrite.completeError(PlatformException(code: 'fixture'));
+    await oldLogin;
+    expect(auth.username, 'bob');
+    expect(RemoteDiagnostics.encode(), isNot(contains('无法更新本机登录凭据')));
+    await auth.logout();
+  });
+
   group('网络恢复', () {
     const primary = 'https://watch.xzkb0703.xyz';
     const alternate = 'https://xc-smoke.xzkb0703.xyz';
@@ -103,6 +205,40 @@ void main() {
       );
       expect(auth.signedIn.value, isTrue);
       expect(jsonDecode(vault.saved!)['server'], alternate);
+      await auth.logout();
+    });
+    testWidgets('已登录后重连切到备用服务器，隔离旧入口日志', (tester) async {
+      final sockets = <_TestSocket>[];
+      final outcomes = <String?>[null, dns, null];
+      final auth = AuthService.forTest(
+        _MemoryVault(),
+        socketFactory: (url, options) {
+          final socket = _TestSocket(
+            url,
+            options,
+            outcomes.removeAt(0),
+            signIn: true,
+            resumeUser: 'alice',
+          );
+          sockets.add(socket);
+          return socket;
+        },
+      );
+      final login = await auth.login(
+        serverUrl: primary,
+        username: 'alice',
+        password: 'fixture',
+      );
+      expect(login.success, isTrue);
+      seedDiagnostics();
+      sockets.first
+        ..connected = false
+        ..emitReserved('disconnect');
+      await tester.pump();
+      await auth.retryNow();
+      expect(sockets, hasLength(3));
+      expect(auth.adminPage?.origin, alternate);
+      expectDiagnosticsIsolated();
       await auth.logout();
     });
     testWidgets('双失败按秒退避，前台唤醒仅重试一次并取消旧计时器', (tester) async {

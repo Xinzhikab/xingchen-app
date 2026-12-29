@@ -373,6 +373,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                 ? ProfilePage(
                     room: _room,
                     join: _joinRoom,
+                    openRoom: _openRoom,
                     activity: (filter) => setState(() {
                       index = 1;
                       activity = filter;

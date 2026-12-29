@@ -9,13 +9,21 @@ class DriveCache {
     : key = 'room.drives.v1.${jsonEncode([scope, room, owner])}';
   final String key;
   static SharedPreferences? _store;
-  static Future<void> clearRoom(String scope, String room) async {
+  static Future<bool> clearRoom(String scope, String room) async {
     final prefs = await SharedPreferences.getInstance();
-    for (final owner in [true, false]) {
-      final key = DriveCache(scope, room, owner).key;
-      if (prefs.containsKey(key)) {
-        await prefs.remove(key);
+    var cleared = false;
+    try {
+      var failed = false;
+      for (final owner in [true, false]) {
+        final key = DriveCache(scope, room, owner).key;
+        if (prefs.containsKey(key) && !await prefs.remove(key)) failed = true;
       }
+      cleared = !failed;
+      return cleared;
+    } finally {
+      // remove() evicts the in-memory value before the platform acknowledges it.
+      // Restore failed entries so the next attempt can actually retry them.
+      if (!cleared) await prefs.reload();
     }
   }
 

@@ -61,10 +61,20 @@ void main() {
         ),
       ),
     );
-    await t.tap(find.text('设置'));
+    await t.scrollUntilVisible(find.text('完整设置'), 220);
+    await Scrollable.ensureVisible(
+      t.element(find.text('完整设置')),
+      alignment: .35,
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.text('完整设置').hitTestable());
     await t.pumpAndSettle();
     expect(find.text('自动续播'), findsOneWidget);
-    await t.scrollUntilVisible(find.text('网络诊断'), 240, scrollable: find.byType(Scrollable).last);
+    await t.scrollUntilVisible(
+      find.text('网络诊断'),
+      240,
+      scrollable: find.byType(Scrollable).last,
+    );
     expect(find.text('网络诊断'), findsOneWidget);
     expect(find.text('清除当前房间片源缓存'), findsNothing);
   });

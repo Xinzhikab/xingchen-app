@@ -8,6 +8,8 @@ class ArtworkLog extends ChangeNotifier {
   static final instance = ArtworkLog._();
   final _entries = <NetworkLogEntry>[];
   List<NetworkLogEntry> get entries => List.unmodifiable(_entries);
+  int _generation = 0;
+  int get generation => _generation;
   static String source(String value) {
     final uri = Uri.tryParse(value);
     if (uri?.host.isNotEmpty == true) return uri!.host;
@@ -22,6 +24,7 @@ class ArtworkLog extends ChangeNotifier {
   }
 
   void clear() {
+    _generation++;
     _entries.clear();
     notifyListeners();
   }

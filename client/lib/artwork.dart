@@ -193,6 +193,7 @@ class _ImageViewState extends State<_ImageView> {
   final retryable = <String>{};
   final repaired = <String>{};
   ArtworkData? image;
+  int? imageLogGeneration;
   ArtworkRequest? chosen;
   int loadEpoch = 0;
   bool loading = false;
@@ -243,6 +244,7 @@ class _ImageViewState extends State<_ImageView> {
       image = widget.cache.peek(request.key);
       if (image != null) {
         chosen = request;
+        imageLogGeneration = ArtworkLog.instance.generation;
         if (id != null) widget.cache.rememberCover(id, request.key);
         return;
       }
@@ -307,14 +309,18 @@ class _ImageViewState extends State<_ImageView> {
     if (loading || image != null) return;
     loading = true;
     final run = loadEpoch;
+    final log = ArtworkLog.instance;
+    final logGeneration = log.generation;
+    bool current() =>
+        mounted && run == loadEpoch && logGeneration == log.generation;
     try {
-      while (mounted && run == loadEpoch) {
+      while (current()) {
         final request = _next;
         if (request == null) return;
         attempted.add(request.key);
         try {
           final data = await widget.cache.load(request);
-          if (!mounted || run != loadEpoch) return;
+          if (!current()) return;
           if (data == null || !request.allowed) {
             if (request.public) retryable.add(request.key);
             continue;
@@ -325,14 +331,17 @@ class _ImageViewState extends State<_ImageView> {
           setState(() {
             image = data;
             chosen = request;
+            imageLogGeneration = logGeneration;
           });
-          ArtworkLog.instance.add(
-            '海报显示成功 · ${ArtworkLog.source(request.source)}',
-            level: NetworkLogLevel.success,
-          );
+          if (log.generation == logGeneration) {
+            log.add(
+              '海报显示成功 · ${ArtworkLog.source(request.source)}',
+              level: NetworkLogLevel.success,
+            );
+          }
           return;
         } catch (error) {
-          if (!mounted || run != loadEpoch) return;
+          if (!current()) return;
           final status = error is MetadataFailure ? error.statusCode : null;
           if (request.public &&
               error is! FormatException &&
@@ -343,7 +352,7 @@ class _ImageViewState extends State<_ImageView> {
       }
     } finally {
       if (run == loadEpoch) loading = false;
-      if (mounted && run == loadEpoch && image == null && !recovery.value) {
+      if (current() && image == null && !recovery.value) {
         if (retryRequested) {
           retryRequested = false;
           _restart();
@@ -351,7 +360,7 @@ class _ImageViewState extends State<_ImageView> {
           retry?.cancel();
           retry = Timer(const Duration(seconds: 2), () {
             retry = null;
-            if (!mounted || recovery.value || image != null) return;
+            if (!current() || recovery.value || image != null) return;
             attempted.removeAll(retryable);
             retried = true;
             _load();
@@ -361,15 +370,26 @@ class _ImageViewState extends State<_ImageView> {
     }
   }
 
-  Future<void> _repair(ArtworkRequest request, ArtworkData failed) async {
-    if (!mounted || !identical(image?.bytes, failed.bytes)) return;
+  Future<void> _repair(
+    ArtworkRequest request,
+    ArtworkData failed,
+    int? logGeneration,
+  ) async {
+    final log = ArtworkLog.instance;
+    final run = loadEpoch;
+    bool current() =>
+        mounted &&
+        run == loadEpoch &&
+        logGeneration == log.generation &&
+        request.allowed;
+    if (!current() || !identical(image?.bytes, failed.bytes)) return;
     setState(() => image = null);
-    ArtworkLog.instance.add(
+    log.add(
       '海报解码失败，清除坏缓存 · ${ArtworkLog.source(request.source)}',
       level: NetworkLogLevel.warning,
     );
     await widget.cache.discard(request.key, failed);
-    if (!mounted) return;
+    if (!current()) return;
     if (repaired.add(request.key)) {
       attempted.remove(request.key);
     } else {
@@ -381,6 +401,7 @@ class _ImageViewState extends State<_ImageView> {
   @override
   Widget build(BuildContext context) {
     final data = image, request = chosen;
+    final logGeneration = imageLogGeneration;
     if (data == null || request == null || !request.allowed) {
       return widget.fallback;
     }
@@ -397,7 +418,7 @@ class _ImageViewState extends State<_ImageView> {
       colorBlendMode: BlendMode.srcOver,
       errorBuilder: (_, _, _) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          _repair(request, data);
+          _repair(request, data, logGeneration);
         });
         return widget.fallback;
       },

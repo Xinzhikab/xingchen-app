@@ -163,13 +163,19 @@ class ArtworkCache {
   }
 
   Future<ArtworkData?> _fetch(ArtworkRequest request) async {
+    final log = ArtworkLog.instance;
+    final logGeneration = log.generation;
+    void record(String message, {NetworkLogLevel level = NetworkLogLevel.info}) {
+      if (log.generation == logGeneration) log.add(message, level: level);
+    }
+
     final removing = _removing[request.key];
     if (removing != null) await removing;
     final ArtworkData? data;
     if (!request.allowed) return null;
     try {
       if (request.public) {
-        ArtworkLog.instance.add(
+        record(
           '海报开始请求 · ${ArtworkLog.source(request.source)}',
         );
       }
@@ -183,7 +189,7 @@ class ArtworkCache {
         FormatException() => '格式或大小异常',
         _ => '读取异常',
       };
-      ArtworkLog.instance.add(
+      record(
         '海报请求失败（$reason） · ${ArtworkLog.source(request.source)}',
         level: NetworkLogLevel.warning,
       );
@@ -197,14 +203,14 @@ class ArtworkCache {
         _miss(request.key);
         return null;
       }
-      ArtworkLog.instance.add(
+      record(
         '海报返回空内容 · ${ArtworkLog.source(request.source)}',
         level: NetworkLogLevel.warning,
       );
       _miss(request.key);
       return null;
     }
-    ArtworkLog.instance.add(
+    record(
       '海报加载成功 · ${ArtworkLog.source(request.source)} · ${data.bytes.length}B',
       level: NetworkLogLevel.success,
     );

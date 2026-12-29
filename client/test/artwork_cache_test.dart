@@ -9,6 +9,7 @@ import 'package:xingchen/douban.dart';
 import 'package:xingchen/artwork.dart';
 import 'package:xingchen/artwork_cache.dart';
 import 'package:xingchen/library_entry.dart';
+import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/room.dart';
 
 final room = Room.parse({'id': 'A'})!;
@@ -90,6 +91,41 @@ Widget _gallery(
 }
 
 void main() {
+  testWidgets('旧海报解码错误的帧后回调不会写入新会话或触发重读', (t) async {
+    var reads = 0;
+    var removes = 0;
+    final cache = ArtworkCache(
+      read: (_) async {
+        reads++;
+        return pixel();
+      },
+      remove: (_) async => removes++,
+    );
+    await t.pumpWidget(view(cache, entry('1', poster: '/poster.jpg'), 'poster'));
+    await t.pump();
+    final finder = find.byType(Image);
+    final image = t.widget<Image>(finder);
+    image.errorBuilder!(t.element(finder), StateError('fixture'), null);
+    RemoteDiagnostics.clearSessionLogs();
+    await t.pump();
+    expect(ArtworkLog.instance.entries, isEmpty);
+    expect(removes, 0);
+    expect(reads, 1);
+  });
+
+  testWidgets('换会话清空日志后，旧海报请求的迟到失败不会写回', (t) async {
+    final log = ArtworkLog.instance;
+    log.clear();
+    final pending = Completer<ArtworkData?>();
+    final cache = ArtworkCache(read: (_) => pending.future);
+    final loading = cache.load(request('poster'));
+    final failure = expectLater(loading, throwsFormatException);
+    log.clear();
+    pending.completeError(const FormatException('fixture'));
+    await failure;
+    expect(log.entries, isEmpty);
+  });
+
   testWidgets('豆瓣拒绝和旧磁盘缺图不重复，日志仅记录域名和状态', (t) async {
     final calls = <String>[];
     ArtworkLog.instance.clear();
@@ -528,6 +564,33 @@ void main() {
     await t.pump(const Duration(seconds: 5));
     expect(calls, 3);
   });
+
+  testWidgets('海报重试等待期间切换会话，组件仍挂载也不重试或写日志', (t) async {
+    for (final switchedBeforeFailure in [true, false]) {
+      final result = Completer<ArtworkData?>();
+      var calls = 0;
+      final cache = ArtworkCache(
+        read: (_) {
+          calls++;
+          return result.future;
+        },
+      );
+      await t.pumpWidget(view(cache, entry('1', poster: '/a.jpg'), 'poster'));
+      await t.pump();
+      expect(calls, 1);
+      if (switchedBeforeFailure) RemoteDiagnostics.clearSessionLogs();
+      result.completeError(StateError('offline'));
+      await t.pump();
+      if (!switchedBeforeFailure) RemoteDiagnostics.clearSessionLogs();
+
+      await t.pump(const Duration(seconds: 3));
+      expect(find.text('等待'), findsOneWidget);
+      expect(calls, 1);
+      expect(ArtworkLog.instance.entries, isEmpty);
+      await t.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets('只有横图时竖卡复用横图，主海报成功时不多请求', (t) async {
     final calls = <String>[];
     final cache = ArtworkCache(

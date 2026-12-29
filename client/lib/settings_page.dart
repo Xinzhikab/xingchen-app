@@ -112,8 +112,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final scope = auth.cacheScope(room);
     if (scope == null || widget.scope != auth.accountScope) return;
     try {
-      await DriveCache.clearRoom(scope, room.id);
-      notice('已清除当前房间片源缓存');
+      final cleared = await DriveCache.clearRoom(scope, room.id);
+      notice(cleared ? '已清除当前房间片源缓存' : '清除失败，请重试');
     } catch (_) {
       notice('清除失败，请重试');
     }

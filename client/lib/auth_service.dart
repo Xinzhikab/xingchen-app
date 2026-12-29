@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 
 import 'background_keepalive.dart';
+import 'remote_diagnostics.dart';
 import 'room.dart';
 
 import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
@@ -111,9 +112,15 @@ class AuthService {
   bool get _active => signedIn.value || recovering.value;
 
   Future<void> _store(String method, [String? value]) async {
+    final epoch = _epoch;
+    final diagnosticsSession = RemoteDiagnostics.sessionRevision;
     try {
       await _vault.invokeMethod<void>(method, value);
     } catch (_) {
+      if (epoch != _epoch ||
+          diagnosticsSession != RemoteDiagnostics.sessionRevision) {
+        return;
+      }
       NetworkLogController.instance.add(
         '无法更新本机登录凭据',
         level: NetworkLogLevel.warning,
@@ -554,8 +561,8 @@ class AuthService {
     final logs = NetworkLogController.instance;
     logs.setConnected(false);
     if (sessionToken == null) {
-      logs.add('缺少会话信息，请重新登录', level: NetworkLogLevel.warning);
       _endSession();
+      logs.add('缺少会话信息，请重新登录', level: NetworkLogLevel.warning);
       return;
     }
     _retry?.cancel();
@@ -602,8 +609,9 @@ class AuthService {
             'SESSION_EXPIRED' => '登录会话已过期',
             _ => '服务器确认登录会话已失效',
           };
+          final cleared = _endSession();
           logs.add('$reason，请重新登录', level: NetworkLogLevel.warning);
-          await _endSession();
+          await cleared;
           return;
         }
         _retryLater(socket, baseUrl);
@@ -611,15 +619,20 @@ class AuthService {
       }
       final renewed = response['token'];
       if (renewed is String && renewed.isNotEmpty) sessionToken = renewed;
+      final origin = Uri.parse(baseUrl);
+      final nextAdminPage = origin.scheme == 'https'
+          ? origin.resolve('/admin')
+          : null;
+      if (_adminPage != null && _adminPage != nextAdminPage) {
+        RemoteDiagnostics.clearSessionLogs();
+      }
+      _adminPage = nextAdminPage;
       if (response.containsKey('roomState') ||
           response.containsKey('room') ||
           response.containsKey('roomId')) {
         _acceptRoom(response, visible: _showRoom);
       }
       _attempt = 0;
-      _adminPage = Uri.parse(baseUrl).scheme == 'https'
-          ? Uri.parse(baseUrl).resolve('/admin')
-          : null;
       signedIn.value = true;
       recovering.value = false;
       unawaited(_startKeepAlive());
@@ -654,7 +667,6 @@ class AuthService {
     _epoch++;
     _savedServer = null;
     _showRoom = false;
-    final cleared = Future.wait([_store('clear'), _keepAlive.stop()]);
     _retry?.cancel();
     _retry = null;
     _probe = null;
@@ -667,11 +679,13 @@ class AuthService {
       _stopTracking(socket);
       _disposeSocket(socket);
     }
-    recovering.value = false;
     _adminPage = null;
+    sessionToken = null;
+    RemoteDiagnostics.clearSessionLogs();
+    final cleared = Future.wait([_store('clear'), _keepAlive.stop()]);
+    recovering.value = false;
     signedIn.value = false;
     room.value = null;
-    sessionToken = null;
     _generation = null;
     _serverRoom = null;
     _ownedRoomId = null;
@@ -703,7 +717,11 @@ class AuthService {
     // A login without a room can still return the owner's last room.
     final user = _map(response['user']);
     final username = user['username'] ?? response['username'];
-    if (username is String) _sourceUser = username;
+    if (username is String && username != _sourceUser) {
+      final previous = _sourceUser;
+      _sourceUser = username;
+      if (previous != null) RemoteDiagnostics.clearSessionLogs();
+    }
     final owner =
         state['ownerUsername'] ?? state['owner'] ?? user['ownerUsername'];
     if (response.containsKey('ownedRoomId')) {
@@ -1189,9 +1207,8 @@ class AuthService {
     }
 
     final logs = NetworkLogController.instance;
-    logs.add('准备连接 ${Uri.parse(baseUrl).host}');
-
     _endSession();
+    logs.add('准备连接 ${Uri.parse(baseUrl).host}');
     final socket = _newSocket(baseUrl);
 
     try {
@@ -1445,6 +1462,7 @@ class AuthService {
       _cancelSocketOperations(socket);
     }
     final cleared = _endSession();
+    final epoch = _epoch;
     if (notify) {
       NetworkLogController.instance.setConnected(false);
       try {
@@ -1456,10 +1474,12 @@ class AuthService {
         );
         if (response['success'] != true) throw StateError('退出未确认');
       } catch (_) {
-        NetworkLogController.instance.add(
-          '本机已退出，服务器未确认',
-          level: NetworkLogLevel.warning,
-        );
+        if (epoch == _epoch) {
+          NetworkLogController.instance.add(
+            '本机已退出，服务器未确认',
+            level: NetworkLogLevel.warning,
+          );
+        }
       } finally {
         _closeTransport(socket);
       }
