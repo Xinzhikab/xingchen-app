@@ -28,20 +28,84 @@ class VideoLog extends ChangeNotifier {
   static String media3Issue(Map<Object?, Object?> event) {
     final http = event['http'];
     if (http is int && http >= 400 && http <= 599) return 'HTTP $http';
+    final code = event['code'];
     final category = switch (event['category']) {
-      'AUDIO' => '音频轨道不支持',
-      'VIDEO' => '设备不支持该视频硬解',
+      'AUDIO' => '未能选用该音频轨道',
+      'VIDEO' => '未能选用该视频轨道',
+      'AUDIO_UNSUPPORTED' => '设备没有支持该音频格式的解码器',
+      'VIDEO_UNSUPPORTED' => '设备没有支持该视频格式的解码器',
+      'AUDIO_CAPABILITIES' => '音频格式超出解码能力',
+      'VIDEO_CAPABILITIES' => '视频格式超出解码能力',
+      'DRM' => '设备不支持该轨道的内容保护方式',
       'RANGE' => '片源不支持此范围请求',
       'NOT_MEDIA' => '片源返回非媒体内容',
       'HTTPS' => '片源地址不安全',
+      _ when code == 4004 => '媒体格式超出解码能力',
+      _ when code == 4005 => '媒体轨道格式不受支持',
       _ => '播放异常',
     };
-    final code = event['code'];
     return code is int ? '$category · Media3 $code' : category;
   }
 
   static String _number(Object? value) =>
       value is int && value >= 0 ? '$value' : '?';
+
+  static String _frameRate(Object? value) =>
+      value is num && value.isFinite && value > 0 && value <= 1000
+      ? value.toStringAsFixed(2)
+      : '?';
+
+  static const _trackMimes = {
+    'video/avc',
+    'video/hevc',
+    'video/dolby-vision',
+    'video/av01',
+    'video/x-vnd.on2.vp9',
+    'video/x-vnd.on2.vp8',
+    'video/wvc1',
+    'video/mpeg2',
+    'video/mpeg',
+    'video/mp4v-es',
+    'video/3gpp',
+    'video/mjpeg',
+    'video/apv',
+    'video/mv-hevc',
+    'video/x-unknown',
+    'audio/mp4a-latm',
+    'audio/flac',
+    'audio/opus',
+    'audio/vorbis',
+    'audio/mpeg',
+    'audio/ac3',
+    'audio/eac3',
+    'audio/eac3-joc',
+    'audio/ac4',
+    'audio/true-hd',
+    'audio/vnd.dts',
+    'audio/vnd.dts.hd',
+    'audio/raw',
+    'audio/alac',
+    'audio/x-unknown',
+  };
+
+  static final _trackCodecs = RegExp(
+    r'^(?:avc[1-4]\.[0-9a-f]{6}|(?:hev1|hvc1|hev2|hvc2)\.[abc]?[0-9]{1,2}\.[0-9a-f]{1,8}\.[lh][0-9]{1,3}(?:\.[0-9a-f]{2}){0,6}|(?:dvav|dva1|dvhe|dvh1|dav1|dvc1)\.[0-9]{2}\.[0-9]{2}|(?:av01|vp08|vp09)(?:\.[0-9]{1,3}[mh]?){0,9}|mp4a\.[0-9a-f]{2}(?:\.[0-9]{1,3})?|vc-1|wvc1|mp2v|mp2a|flac|opus|vorbis|ac-3|ec-3|ac-4|alac|mlpa|dtsc|dtsh|dtsl|dtse)$',
+    caseSensitive: false,
+  );
+
+  static String _trackCodec(Object? value) =>
+      value is String &&
+          value.length <= 64 &&
+          _trackCodecs.matchAsPrefix(value)?.end == value.length
+      ? value
+      : '?';
+
+  static String decoderMode(Object? value) => switch (value) {
+    'hardware' => '硬解',
+    'software' => '系统软解',
+    'ffmpeg' => 'FFmpeg 软解',
+    _ => '未确认',
+  };
 
   static String media3Sample(Map<Object?, Object?> e) =>
       'pos=${_number(e['positionMs'])} buffered=${_number(e['bufferedMs'])} '
@@ -89,6 +153,33 @@ class VideoLog extends ChangeNotifier {
     String choice(String field, Set<String> allowed) {
       final value = e[field];
       return value is String && allowed.contains(value) ? value : '?';
+    }
+
+    if (e['type'] == 'trackFormat') {
+      final kind = choice('kind', const {'audio', 'video'});
+      final stage = choice('stage', const {'selection', 'error'});
+      final support = switch (e['support']) {
+        4 => 'handled',
+        3 => 'exceeds-capabilities',
+        2 => 'unsupported-drm',
+        1 => 'unsupported-subtype',
+        0 => 'unsupported-type',
+        _ => '?',
+      };
+      final selected = switch (e['selected']) {
+        true => '已选中',
+        false => '未选中',
+        _ => '?',
+      };
+      final detail = switch (kind) {
+        'video' =>
+          '${n('trackWidth')}×${n('trackHeight')} · fps=${_frameRate(e['frameRate'])} · '
+              '${choice('colorInfo', const {'SDR', 'HDR10', 'PQ', 'HLG', 'DolbyVision'})}',
+        'audio' => '${n('channels')}ch · ${n('sampleRate')} Hz',
+        _ => '?',
+      };
+      return '轨道 $kind · $stage/$selected · mime=${choice('mimeType', _trackMimes)} · '
+          'codecs=${_trackCodec(e['codecs'])} · $detail · support=$support · ${decoderMode(e['decoderMode'])}';
     }
 
     final state = switch (e['state']) {

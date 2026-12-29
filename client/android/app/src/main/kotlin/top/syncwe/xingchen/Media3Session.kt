@@ -91,6 +91,9 @@ internal class Media3Session(
     private var seekAt: Long? = null
     private var seekSerial = 0L
     private var audioMime: String? = null
+    private val activeDecoders = mutableMapOf<String, String>()
+    private val decoderInputFormats = mutableMapOf<String, Format>()
+    private var lastTracks = Tracks.EMPTY
     private var sequence = 0L
     private val tick = object : Runnable {
         override fun run() {
@@ -299,16 +302,69 @@ internal class Media3Session(
                 C.TRACK_TYPE_VIDEO -> readiness.video = index
             }
         }
+        if (tracks.groups.isNotEmpty()) lastTracks = tracks
+        reportTracks(tracks, "selection")
         if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
-            fail(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED, "VIDEO")
+            failUnselectedTrack(tracks, C.TRACK_TYPE_VIDEO, "VIDEO")
         } else if (tracks.containsType(C.TRACK_TYPE_AUDIO) && !tracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) {
-            fail(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED, "AUDIO")
+            failUnselectedTrack(tracks, C.TRACK_TYPE_AUDIO, "AUDIO")
         }
     }
 
+    private fun failUnselectedTrack(tracks: Tracks, type: Int, kind: String) {
+        val support = tracks.groups.filter { it.type == type }.maxOfOrNull { group ->
+            (0 until group.length).maxOf { group.getTrackSupport(it) }
+        }
+        val code = if (support == C.FORMAT_EXCEEDS_CAPABILITIES)
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+        else PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+        fail(code, Media3TrackDiagnostics.category(kind, support))
+    }
+
+    private fun reportTracks(tracks: Tracks, stage: String) {
+        for (kind in listOf(C.TRACK_TYPE_VIDEO, C.TRACK_TYPE_AUDIO)) {
+            val groups = tracks.groups.filter { it.type == kind }
+            var count = 0
+            // Report selected tracks first, then a bounded sample of the alternatives.
+            tracksBySelection@ for (selected in listOf(true, false)) {
+                for (group in groups) {
+                    for (index in 0 until group.length) {
+                        if (count >= 4) break@tracksBySelection
+                        if (group.isTrackSelected(index) != selected) continue
+                        reportTrack(group.getTrackFormat(index), kind == C.TRACK_TYPE_VIDEO,
+                            stage, group.getTrackSupport(index), selected)
+                        count++
+                    }
+                }
+            }
+        }
+    }
+
+    private fun reportTrack(format: Format, video: Boolean, stage: String, support: Int?, selected: Boolean?) {
+        val kind = if (video) "video" else "audio"
+        val active = activeDecoders[kind]?.takeIf { decoderInputFormats[kind] == format }
+        emit("trackFormat", Media3TrackDiagnostics.format(format, video) + mapOf(
+            "kind" to kind, "stage" to stage, "support" to support, "selected" to selected,
+            "decoderMode" to active?.let { decoderMode(kind, it) }
+        ))
+    }
+
+    private fun decoderMode(kind: String, name: String): String =
+        if (kind == "audio" && name.startsWith("ffmpeg")) "ffmpeg" else renderers.decoderMode(name)
+
     private fun decoder(kind: String, name: String) {
+        if (released || failed || suspended) return
+        activeDecoders[kind] = name
         val safeName = name.takeIf { it.matches(Regex("[a-zA-Z0-9._+-]{1,96}")) } ?: "unknown"
-        emit("decoder", mapOf("kind" to kind, "decoder" to safeName))
+        emit("decoder", mapOf("kind" to kind, "decoder" to safeName, "decoderMode" to decoderMode(kind, name)))
+    }
+
+    override fun onAudioDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
+        if (activeDecoders.remove("audio", decoderName)) decoderInputFormats.remove("audio")
+    }
+
+    override fun onVideoDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
+        if (activeDecoders.remove("video", decoderName)) decoderInputFormats.remove("video")
     }
 
     override fun onAudioDecoderInitialized(
@@ -324,6 +380,7 @@ internal class Media3Session(
     override fun onVideoInputFormatChanged(
         eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?
     ) {
+        decoderInputFormats["video"] = format
         val color = format.colorInfo
         val profile = runCatching { CodecSpecificDataUtil.getCodecProfileAndLevel(format) }.getOrNull()
         emit("videoFormat", mapOf(
@@ -354,6 +411,7 @@ internal class Media3Session(
     override fun onAudioInputFormatChanged(
         eventTime: AnalyticsListener.EventTime, format: Format, decoderReuseEvaluation: DecoderReuseEvaluation?
     ) {
+        decoderInputFormats["audio"] = format
         audioMime = format.sampleMimeType
         // MKV CodecPrivate starts with fLaC and a 34-byte STREAMINFO block.
         val stream = format.initializationData.firstOrNull()
@@ -421,6 +479,27 @@ internal class Media3Session(
 
     override fun onPlayerError(error: PlaybackException) {
         if (released || failed) return
+        val rendererError = (error as? ExoPlaybackException)
+            ?.takeIf { it.type == ExoPlaybackException.TYPE_RENDERER }
+        val rendererFormat = rendererError?.rendererFormat
+        val kind = when {
+            MimeTypes.isVideo(rendererFormat?.sampleMimeType) -> "VIDEO"
+            MimeTypes.isAudio(rendererFormat?.sampleMimeType) -> "AUDIO"
+            rendererError != null && rendererError.rendererIndex in 0 until player.rendererCount ->
+                when (player.getRendererType(rendererError.rendererIndex)) {
+                    C.TRACK_TYPE_VIDEO -> "VIDEO"
+                    C.TRACK_TYPE_AUDIO -> "AUDIO"
+                    else -> null
+                }
+            else -> null
+        }
+        if (error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) {
+            if (rendererFormat != null && kind != null) {
+                reportTrack(rendererFormat, kind == "VIDEO", "error", rendererError.rendererFormatSupport, null)
+            }
+            reportTracks(player.currentTracks.takeIf { it.groups.isNotEmpty() } ?: lastTracks, "error")
+        }
         if (!suspended && error is ExoPlaybackException && error.type == ExoPlaybackException.TYPE_RENDERER &&
             renderers.fallbackToPlatform(error.rendererIndex, error.rendererFormat?.sampleMimeType ?: audioMime)) {
             // Wait for the transition to IDLE. prepare() preserves the item, position and play intent.
@@ -439,7 +518,14 @@ internal class Media3Session(
         val causes = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
         val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
         val category = causes.filterIsInstance<MediaResponseFailure>().firstOrNull()?.category
-        fail(error.errorCode, category ?: "PLAYBACK", status)
+        val formatCategory = when (error.errorCode) {
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
+                kind?.let { Media3TrackDiagnostics.category(it, C.FORMAT_EXCEEDS_CAPABILITIES) }
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+                kind?.let { Media3TrackDiagnostics.category(it, rendererError?.rendererFormatSupport) }
+            else -> null
+        }
+        fail(error.errorCode, category ?: formatCategory ?: "PLAYBACK", status)
     }
 
     private fun fail(code: Int, category: String, http: Int? = null) {

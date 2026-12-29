@@ -125,7 +125,8 @@ abstract class _PlayerPlaybackController with Store {
         if (type == 'decoder') {
           final kind = event['kind'] == 'video' ? '视频' : '音频';
           VideoLog.instance.add(
-            'Media3 $kind解码器 · ${VideoLog.decoderName(event['decoder'])}',
+            'Media3 $kind解码器 · ${VideoLog.decoderName(event['decoder'])} · '
+            '${VideoLog.decoderMode(event['decoderMode'])}',
           );
           return;
         }

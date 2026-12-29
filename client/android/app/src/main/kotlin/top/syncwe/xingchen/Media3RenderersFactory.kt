@@ -14,7 +14,50 @@ import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
+import androidx.media3.exoplayer.video.VideoRendererEventListener
+import java.util.concurrent.ConcurrentHashMap
+
+// The input order is Media3's: exact MIME before compatible base layers, with
+// device-specific workarounds already applied. Keep that order within each tier.
+internal fun <T> prioritizeVideoDecoders(
+    candidates: List<T>,
+    hardware: (T) -> Boolean,
+    supportsFormat: (T) -> Boolean = { true }
+): List<T> {
+    if (candidates.size < 2) return candidates
+    val tiers = List(4) { mutableListOf<T>() }
+    for (candidate in candidates) {
+        val tier = (if (supportsFormat(candidate)) 0 else 2) + (if (hardware(candidate)) 0 else 1)
+        tiers[tier].add(candidate)
+    }
+    return tiers.flatten()
+}
+
+@UnstableApi
+internal class Media3CodecSelector(
+    private val platform: MediaCodecSelector = MediaCodecSelector.DEFAULT
+) : MediaCodecSelector {
+    private val decoderModes = ConcurrentHashMap<String, String>()
+
+    override fun getDecoderInfos(mimeType: String, requiresSecureDecoder: Boolean, requiresTunnelingDecoder: Boolean):
+        List<MediaCodecInfo> {
+        val codecs = platform.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+        for (codec in codecs) {
+            decoderModes[codec.name] = when {
+                codec.hardwareAccelerated -> "hardware"
+                codec.softwareOnly -> "software"
+                else -> "unknown"
+            }
+        }
+        return if (MimeTypes.isVideo(mimeType)) prioritizeVideoDecoders(codecs, { it.hardwareAccelerated })
+        else codecs
+    }
+
+    fun decoderMode(name: String): String = decoderModes[name] ?: "unknown"
+}
 
 @UnstableApi
 internal class FlacRoute {
@@ -34,6 +77,9 @@ internal class FlacRoute {
 internal class Media3RenderersFactory(context: Context) : DefaultRenderersFactory(context) {
     private val flac = FlacRoute()
     private var extensionIndex = -1
+    private val codecSelector = Media3CodecSelector()
+
+    fun decoderMode(name: String): String = codecSelector.decoderMode(name)
 
     fun fallbackToPlatform(index: Int, mime: String?) =
         index >= 0 && index == extensionIndex && flac.fallback(mime)
@@ -42,10 +88,33 @@ internal class Media3RenderersFactory(context: Context) : DefaultRenderersFactor
         // Global extension discovery also loads experimental video renderers.
         setExtensionRendererMode(EXTENSION_RENDERER_MODE_OFF)
         setEnableDecoderFallback(true)
-        setMediaCodecSelector { mime, secure, tunneling ->
-            val codecs = MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling)
-            if (MimeTypes.isVideo(mime)) codecs.filter { it.hardwareAccelerated } else codecs
-        }
+        setMediaCodecSelector(codecSelector)
+    }
+
+    override fun buildVideoRenderers(
+        context: Context, extensionRendererMode: Int, mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean, eventHandler: Handler, eventListener: VideoRendererEventListener,
+        allowedVideoJoiningTimeMs: Long, out: ArrayList<Renderer>
+    ) {
+        val builder = MediaCodecVideoRenderer.Builder(context)
+            .setCodecAdapterFactory(getCodecAdapterFactory())
+            .setMediaCodecSelector(mediaCodecSelector)
+            .setEnableDecoderFallback(enableDecoderFallback)
+            .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
+            .setEventHandler(eventHandler)
+            .setEventListener(eventListener)
+            .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY)
+        out.add(object : MediaCodecVideoRenderer(builder) {
+            override fun getDecoderInfos(
+                selector: MediaCodecSelector, format: Format, requiresSecureDecoder: Boolean
+            ): List<MediaCodecInfo> {
+                // Keep Media3's display checks and profile-aware base-layer selection.
+                val candidates = super.getDecoderInfos(selector, format, requiresSecureDecoder)
+                return prioritizeVideoDecoders(candidates, { it.hardwareAccelerated }) {
+                    it.isFormatSupported(context, format)
+                }
+            }
+        })
     }
 
     override fun buildAudioRenderers(
