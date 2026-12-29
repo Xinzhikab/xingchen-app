@@ -215,17 +215,18 @@ void main() {
     expect(find.text('账号或密码错误'), findsOneWidget);
   });
 
-  testWidgets('方向A首页包含四个快捷卡和悬浮底栏', (tester) async {
+  testWidgets('常规尺寸首页无需滚动即可看到四个快捷卡和悬浮底栏', (tester) async {
     await tester.pumpWidget(const SwApp(loginAction: successfulLogin));
 
     expect(find.text('加入房间'), findsOneWidget);
-    expect(find.text('观影相册'), findsOneWidget);
-    expect(find.text('直播'), findsOneWidget);
-    expect(find.text('观影日历'), findsOneWidget);
+    for (final title in ['房间成员', '观影相册', '直播', '观影日历']) {
+      expect(find.text(title).hitTestable(), findsOneWidget);
+    }
     expect(find.text('片库'), findsOneWidget);
     expect(find.text('片源'), findsOneWidget);
     expect(find.text('我的'), findsOneWidget);
-    expect(find.byType(SingleChildScrollView), findsNothing);
+    final scroll = Scrollable.of(tester.element(find.text('观影日历')));
+    expect(scroll.position.maxScrollExtent, 0);
   });
 
   testWidgets('未登录点击右上角通知会打开登录弹窗', (tester) async {
