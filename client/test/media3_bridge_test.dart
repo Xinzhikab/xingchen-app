@@ -93,6 +93,8 @@ void main() {
         'playWhenReady': true,
         'seekSerial': serial,
         'bytes': bytes,
+        'networkBytes': bytes * 2,
+        'prefetch': '4x1M',
         'positionMs': 68573,
         'bufferedMs': 69000,
         'totalBuffer': 427,
@@ -133,6 +135,7 @@ void main() {
       startupLines().single,
       contains('frames=0 seekSerial=0 loading=true'),
     );
+    expect(startupLines().single, contains('prefetch=4x1M netKbps=1600'));
     expect(startupLines().single, endsWith('sampleAgeMs=100'));
     await advance(2000);
     send('seekBaseline', 3, {'seekSerial': 1, 'bytes': 900000});

@@ -70,7 +70,7 @@ class Media3Bridge {
   int _sampledFor = 0;
   bool _initialBuffering = false, _startupSampleDone = false;
   bool _pausePending = false;
-  int? _baselineAt, _baselineBytes;
+  int? _baselineAt, _baselineBytes, _baselineNetwork;
   int _baselineSeek = 0;
   StreamSubscription<dynamic>? _subscription;
   Future<void>? _release;
@@ -252,9 +252,12 @@ class Media3Bridge {
   void _setBaseline(Media3Event data, int? at) {
     _baselineSeek = seekSerial;
     _baselineAt = at;
-    _baselineBytes = data['seekSerial'] == seekSerial && data['bytes'] is int
-        ? data['bytes'] as int
+    int? baseline(String key) =>
+        data['seekSerial'] == seekSerial && data[key] is int
+        ? data[key] as int
         : null;
+    _baselineBytes = baseline('bytes');
+    _baselineNetwork = baseline('networkBytes');
   }
 
   void _stopStartupSampling() {
@@ -265,7 +268,7 @@ class Media3Bridge {
       _sampledFor += _clock.elapsedMilliseconds - since;
       _samplingSince = null;
     }
-    _baselineAt = _baselineBytes = null;
+    _baselineAt = _baselineBytes = _baselineNetwork = null;
   }
 
   void _finishStartupSampling() {
@@ -292,23 +295,29 @@ class Media3Bridge {
       () {
         _startupSampleTimer = null;
         if (!_canSampleStartup) return;
-        final lastBytes = _lastSample['bytes'];
         final dt = _sampleAt != null && _baselineAt != null
             ? _sampleAt! - _baselineAt!
             : 0;
-        final delta =
-            _lastSample['seekSerial'] == _baselineSeek &&
-                lastBytes is int &&
-                _baselineBytes != null &&
-                lastBytes >= _baselineBytes!
-            ? lastBytes - _baselineBytes!
-            : null;
+        int? delta(String key, int? baseline) {
+          final value = _lastSample[key];
+          return _lastSample['seekSerial'] == _baselineSeek &&
+                  value is int &&
+                  baseline != null &&
+                  value >= baseline
+              ? value - baseline
+              : null;
+        }
+
+        int? rate(int? bytes) =>
+            bytes != null && dt > 0 ? (bytes * 8 / dt).round() : null;
+        final served = delta('bytes', _baselineBytes);
         VideoLog.instance.add(
           VideoLog.media3StartupSample(
             milestone,
             _lastSample,
-            bytesDelta: delta,
-            kbps: delta != null && dt > 0 ? (delta * 8 / dt).round() : null,
+            bytesDelta: served,
+            kbps: rate(served),
+            networkKbps: rate(delta('networkBytes', _baselineNetwork)),
             sampleAgeMs: _sampleAgeMs,
           ),
         );

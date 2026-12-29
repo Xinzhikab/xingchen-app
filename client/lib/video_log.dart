@@ -53,6 +53,7 @@ class VideoLog extends ChangeNotifier {
     required int? bytesDelta,
     required int? kbps,
     required int? sampleAgeMs,
+    int? networkKbps,
   }) {
     String n(String key) => _number(e[key]);
     String b(String key) => switch (e[key]) {
@@ -60,10 +61,25 @@ class VideoLog extends ChangeNotifier {
       false => 'false',
       _ => '?',
     };
+    const modes = {
+      'probe',
+      '4x1M',
+      '2x1M',
+      '1x1M',
+      'single',
+      'single-small',
+      'single-range',
+      'single-unknown',
+      'single-limit',
+      'single-version',
+    };
+    final mode = e['prefetch'];
+    final prefetch = mode is String && modes.contains(mode) ? mode : '?';
     return 'Media3 首缓冲 $seconds 秒 · pos=${n('positionMs')} buffered=${n('bufferedMs')} '
         'ahead=${n('totalBuffer')} ms bytesDelta=${_number(bytesDelta)} kbps=${_number(kbps)} '
         'videoReady=${b('videoReady')} audioReady=${b('audioReady')} audioTrackInit=${b('audioTrackInit')} '
         'frames=${n('frames')} seekSerial=${n('seekSerial')} loading=${b('loading')} '
+        'prefetch=$prefetch netKbps=${_number(networkKbps)} '
         'retrying=${b('retrying')} sampleAgeMs=${_number(sampleAgeMs)}';
   }
 

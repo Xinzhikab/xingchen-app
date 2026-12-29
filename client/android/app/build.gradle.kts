@@ -123,3 +123,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
 }
+
+// Local JVM tests use the JDK's loopback HTTP server, absent from the Android boot classpath.
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    if (name.endsWith("UnitTestKotlin")) compilerOptions.noJdk.set(false)
+}

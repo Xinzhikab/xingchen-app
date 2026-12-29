@@ -59,7 +59,10 @@ internal class Media3Session(
     private var loadStarts = 0
     private var loadCancels = 0
     private var requests = 0
-    private val source = Media3DataSource.create(url, args["trustedOrigin"] as? String, args["headers"] as? Map<*, *>, metrics) { offset, status, ms ->
+    private val source = Media3DataSource.create(
+        url, args["trustedOrigin"] as? String, args["headers"] as? Map<*, *>,
+        metrics, args["isLive"] == true
+    ) { offset, status, ms ->
         handler.post {
             if (++requests <= 6 || status >= 400 || offset > 0L && requests <= 16) {
                 emit("range", mapOf("offset" to offset, "http" to status, "ms" to ms))
@@ -129,7 +132,8 @@ internal class Media3Session(
                 seekAt = SystemClock.elapsedRealtime()
                 seekSerial++
                 metrics.retrying = false
-                emit("seekBaseline", mapOf("bytes" to metrics.bytes.get(), "seekSerial" to seekSerial))
+                emit("seekBaseline", mapOf("bytes" to metrics.bytes.get(),
+                    "networkBytes" to metrics.networkBytes.get(), "seekSerial" to seekSerial))
                 player.seekTo((args["positionMs"] as Number).toLong().coerceAtLeast(0))
             }
             "setSpeed" -> player.setPlaybackSpeed((args["speed"] as Number).toFloat())
@@ -218,6 +222,7 @@ internal class Media3Session(
             "state" to player.playbackState, "loading" to player.isLoading, "seekSerial" to seekSerial,
             "suppression" to player.playbackSuppressionReason,
             "bytes" to metrics.bytes.get(), "retrying" to metrics.retrying,
+            "networkBytes" to metrics.networkBytes.get(), "prefetch" to metrics.prefetch.label,
             "videoReady" to readiness.videoReady, "audioReady" to readiness.audioReady,
             "audioTrackInit" to audioTrackInit,
             "totalBuffer" to player.totalBufferedDuration,
@@ -450,6 +455,7 @@ internal class Media3Session(
     fun release() {
         if (released) return
         released = true
+        source.release()
         handler.removeCallbacksAndMessages(null)
         try {
             player.removeListener(this)

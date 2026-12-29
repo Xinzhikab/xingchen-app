@@ -7,11 +7,11 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
 import java.io.EOFException
 import java.io.IOException
+import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -19,17 +19,20 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLException
+import okhttp3.Dispatcher
+import okhttp3.Protocol
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 
 internal class MediaResponseFailure(val category: String) : IOException(category)
 
 @UnstableApi
 internal object Media3DataSource {
-    private val rangeStart = Regex("""bytes=(\d+)-\d*""", RegexOption.IGNORE_CASE)
+    private val rangeStart = Regex("""bytes=(\d+)-(\d*)""", RegexOption.IGNORE_CASE)
     private val contentRange = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
     private val base = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -38,9 +41,21 @@ internal object Media3DataSource {
         .followSslRedirects(false)
         .build()
 
+    private val dispatcher = Dispatcher().apply {
+        maxRequestsPerHost = 8
+        maxRequests = 16
+    }
+
+    internal fun segmentClient(client: OkHttpClient) = client.newBuilder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .dispatcher(dispatcher)
+        .build()
+
     // Multiple loaders can run concurrently. Only pass numeric transfer data to the main thread.
     class Metrics(private val firstByte: (Long, Long) -> Unit) : TransferListener {
         val bytes = AtomicLong()
+        val networkBytes = AtomicLong()
+        @Volatile var prefetch = PrefetchMode.SINGLE
         private val opened = ConcurrentHashMap<DataSource, Long>()
         private val samples = AtomicLong()
         @Volatile var retrying = false
@@ -60,8 +75,8 @@ internal object Media3DataSource {
         }
     }
 
-    fun create(url: String, trustedOrigin: String?, headers: Map<*, *>?, metrics: Metrics,
-               report: (Long, Int, Long) -> Unit): OkHttpDataSource.Factory {
+    fun create(url: String, trustedOrigin: String?, headers: Map<*, *>?, metrics: Metrics, live: Boolean,
+               report: (Long, Int, Long) -> Unit): Media3PrefetchDataSource.Factory {
         val initial = requireNotNull(url.toHttpUrlOrNull())
         require(initial.isHttps && initial.username.isEmpty() && initial.password.isEmpty())
         val trusted = trustedOrigin?.toHttpUrlOrNull()
@@ -71,7 +86,7 @@ internal object Media3DataSource {
             .addInterceptor { chain ->
                 // Also covers absolute URLs in playlists, before connecting.
                 if (!chain.request().url.isHttps) throw MediaResponseFailure("HTTPS")
-                chain.proceed(chain.request())
+                withoutErrorBody(chain.proceed(chain.request()))
             }
             .addNetworkInterceptor { chain ->
                 // Scope credentials to the destination of each actual network request.
@@ -92,7 +107,7 @@ internal object Media3DataSource {
                     throw error
                 }
             }.build()
-        return OkHttpDataSource.Factory(client).setUserAgent("Xingchen/Android").setTransferListener(metrics)
+        return Media3PrefetchDataSource.Factory(client, metrics, if (live) null else initial)
     }
 
     private fun sameOrigin(target: HttpUrl, trusted: HttpUrl?) =
@@ -104,41 +119,101 @@ internal object Media3DataSource {
         if (!target.isHttps || target.username.isNotEmpty() || target.password.isNotEmpty()) {
             throw MediaResponseFailure("HTTPS")
         }
-        val builder = request.newBuilder().removeHeader("Authorization")
+        val builder = request.newBuilder().header("Accept-Encoding", "identity").removeHeader("Authorization")
             .removeHeader("Cookie").removeHeader("Proxy-Authorization")
         if (auth != null && sameOrigin(target, trusted)) builder.header("Authorization", auth)
         return builder.build()
     }
 
+    // Application interceptor, after redirects. Media3 otherwise buffers the full error document.
+    internal fun withoutErrorBody(response: Response): Response {
+        if (response.isSuccessful) return response
+        response.close()
+        return response.newBuilder().body(byteArrayOf().toResponseBody()).build()
+    }
+
     internal fun validateResponse(request: Request, response: Response) {
-        if (!response.isSuccessful) return // Preserve status codes for Media3.
-        val start = request.header("Range")?.let {
-            rangeStart.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull()
-                ?: throw MediaResponseFailure("RANGE")
-        } ?: 0L
-        if (start > 0 && (response.code != 206 || !validRange(response.header("Content-Range"), start))) {
-            throw MediaResponseFailure("RANGE")
+        if (!response.isSuccessful) return
+        val range = request.header("Range")?.let {
+            rangeStart.matchEntire(it)?.groupValues ?: throw MediaResponseFailure("RANGE")
+        }
+        val start = if (range == null) 0L else range[1].toLongOrNull() ?: throw MediaResponseFailure("RANGE")
+        if (request.tag(RangeProbe::class.java) == null) {
+            val expected = request.tag(ResumeRange::class.java)
+            if (expected != null) {
+                val valid = if (range == null) {
+                    // A fresh full GET is allowed for small or unverifiable resources only.
+                    val size = response.body?.contentLength()
+                    response.code == 200 && (size == -1L || size == expected.total)
+                } else {
+                    val end = if (range[2].isEmpty()) expected.total - 1 else range[2].toLongOrNull()
+                    end == expected.end && rangeTotal(response, start, end) == expected.total
+                }
+                if (!valid || start != expected.start || expected.version?.matches(response) == false) {
+                    throw MediaResponseFailure("RANGE")
+                }
+            } else if (range != null || response.code == 206) {
+                val end = range?.get(2)?.takeIf { it.isNotEmpty() }?.let {
+                    it.toLongOrNull() ?: throw MediaResponseFailure("RANGE")
+                }
+                validatePartial(response, start, end, request.tag(SingleTransfer::class.java))
+            }
         }
         val type = response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
         if (type == "text/html" || type == "application/xhtml+xml" || type == "application/json" ||
-            type == "text/json" || type.endsWith("+json")) throw MediaResponseFailure("NOT_MEDIA")
+            type == "text/json" || type == "application/xml" || type == "text/xml" ||
+            type.endsWith("+json")) throw MediaResponseFailure("NOT_MEDIA")
         // Some cloud providers return a portal/error document with a generic binary MIME.
-        if (response.code == 200 && request.method == "GET" &&
-            (type.isEmpty() || type == "application/octet-stream" || type == "text/plain")) {
+        if (start == 0L && request.method == "GET" && (response.code == 200 || response.code == 206)) {
             val prefix = response.peekBody(128).string().trimStart().lowercase()
             if (prefix.startsWith("<html") || prefix.startsWith("<!doctype html") ||
                 prefix.startsWith("{\"") || prefix.startsWith("[{\"")) {
                 throw MediaResponseFailure("NOT_MEDIA")
             }
         }
+        // A failed probe can leave this full GET as the first usable entity description.
+        if (response.code == 200 && range == null && request.method == "GET") {
+            val transfer = request.tag(SingleTransfer::class.java) ?: return
+            val total = response.body?.contentLength() ?: return
+            if (total > 0) transfer.entity = EntityVersion.from(response)?.let { PinnedEntity(total, it) }
+        }
     }
 
-    private fun validRange(header: String?, start: Long): Boolean {
-        val parts = contentRange.matchEntire(header.orEmpty())?.groupValues ?: return false
-        val end = parts[2].toLongOrNull() ?: return false
-        return parts[1].toLongOrNull() == start && end >= start &&
-            (parts[3] == "*" || (parts[3].toLongOrNull() ?: 0L) > end)
+    internal fun rangeTotal(response: Response, start: Long, end: Long): Long? {
+        if (response.code != 206 || response.headers("Content-Range").size != 1) return null
+        val parts = contentRange.matchEntire(response.header("Content-Range").orEmpty())?.groupValues
+            ?: return null
+        val total = parts[3].toLongOrNull() ?: return null
+        if (parts[1].toLongOrNull() != start || parts[2].toLongOrNull() != end || total <= end ||
+            !response.header("Content-Encoding", "identity").equals("identity", true)) return null
+        val length = response.body?.contentLength() ?: return null
+        return total.takeIf { length == -1L || length == end - start + 1 }
     }
+
+    private fun validatePartial(
+        response: Response, start: Long, requestedEnd: Long?, transfer: SingleTransfer?
+    ) {
+        val parts = contentRange.matchEntire(response.headers("Content-Range").singleOrNull().orEmpty())
+            ?.groupValues ?: throw MediaResponseFailure("RANGE")
+        val end = parts[2].toLongOrNull() ?: throw MediaResponseFailure("RANGE")
+        // Only an unpinned single stream can have an unknown total.
+        val total = if (parts[3] == "*") null else parts[3].toLongOrNull() ?: throw MediaResponseFailure("RANGE")
+        val last = if (total == null) requestedEnd ?: end else minOf(requestedEnd ?: Long.MAX_VALUE, total - 1)
+        if (end < start || end == Long.MAX_VALUE || end != last ||
+            response.code != 206 || parts[1].toLongOrNull() != start ||
+            !response.header("Content-Encoding", "identity").equals("identity", true) ||
+            response.header("Content-Length")?.let { it.toLongOrNull() != end - start + 1 } == true) {
+            throw MediaResponseFailure("RANGE")
+        }
+        if (transfer != null) {
+            transfer.size = end - start + 1
+            if (total != null) transfer.entity = EntityVersion.from(response)?.let { PinnedEntity(total, it) }
+        }
+    }
+
+    // OkHttp 4.x signals truncated fixed-length bodies as ProtocolException.
+    internal fun isShortRead(error: Throwable) = error is EOFException ||
+        error is ProtocolException && error.message == "unexpected end of stream"
 
     class RetryPolicy(private val metrics: Metrics) : DefaultLoadErrorHandlingPolicy(3) {
         override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long {
@@ -158,7 +233,7 @@ internal object Media3DataSource {
             causes.any { it is SocketTimeoutException } -> "TIMEOUT"
             causes.any { it is UnknownHostException } -> "DNS"
             causes.any { it is SSLException } -> "TLS"
-            causes.any { it is EOFException } -> "EOF"
+            causes.any(::isShortRead) -> "EOF"
             causes.any { it is SocketException } -> "SOCKET"
             else -> "IO"
         }
@@ -175,6 +250,6 @@ internal object Media3DataSource {
             return if (status.responseCode in listOf(408, 429, 500, 502, 503, 504)) delay else C.TIME_UNSET
         }
         return if (causes.any { it is SocketTimeoutException || it is SocketException ||
-                it is UnknownHostException || it is EOFException }) delay else C.TIME_UNSET
+                it is UnknownHostException || isShortRead(it) }) delay else C.TIME_UNSET
     }
 }

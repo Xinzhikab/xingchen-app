@@ -126,6 +126,7 @@ void main() {
       5,
       {
         'videoReady': unsafe,
+        'prefetch': unsafe,
         'audioReady': true,
         'positionMs': unsafe,
         'loading': false,
@@ -136,6 +137,7 @@ void main() {
     );
     expect(sample, isNot(contains(unsafe)));
     expect(sample, contains('pos=?'));
+    expect(sample, contains('prefetch=?'));
     expect(sample, contains('videoReady=? audioReady=true'));
   });
   test('仅输出可识别的安全错误类别', () {
