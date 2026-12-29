@@ -234,25 +234,14 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
     }
   }
 
-  int get _effectiveDirection {
-    final positionDirection = _displayCurrentPosition.compareTo(
-      _displayPlayerPosition,
+  String _offsetText(Duration delta) {
+    if (delta.inSeconds == 0) return '00:00';
+    final offset = delta.abs();
+    final hours = offset.inHours > 0 ? '${offset.inHours}:' : '';
+    final minutes = durationToString(
+      Duration(seconds: offset.inSeconds % 3600),
     );
-    if (positionDirection != 0) {
-      return positionDirection;
-    }
-    return _displayDirection;
-  }
-
-  bool get _isForward => _effectiveDirection >= 0;
-
-  String get _offsetText {
-    final offsetMs =
-        (_displayCurrentPosition.inMilliseconds -
-                _displayPlayerPosition.inMilliseconds)
-            .abs();
-    final sign = _isForward ? '+' : '-';
-    return '$sign${durationToString(Duration(milliseconds: offsetMs))}';
+    return "${delta.isNegative ? '-' : '+'}$hours$minutes";
   }
 
   double get _progress {
@@ -272,9 +261,15 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
         widget.disableAnimations || MediaQuery.disableAnimationsOf(context);
     final duration = reduce ? Duration.zero : const Duration(milliseconds: 200);
     final snapProgress = _snapProgressOnNextBuild;
+    final delta = _displayCurrentPosition - _displayPlayerPosition;
+    final direction = delta == Duration.zero
+        ? _displayDirection
+        : delta.inMicroseconds.sign;
     final icon = _displayCancelPending
         ? Icons.close_rounded
-        : _isForward
+        : direction == 0
+        ? Icons.swap_horiz_rounded
+        : direction > 0
         ? Icons.fast_forward_rounded
         : Icons.fast_rewind_rounded;
 
@@ -317,15 +312,8 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
                     children: [
                       SizedBox(
                         width: 24,
-                        child: AnimatedSwitcher(
-                          duration: duration,
-                          child: Icon(
-                            icon,
-                            key: ValueKey(icon),
-                            color: Colors.white,
-                            size: 20,
-                          ),
-                        ),
+                        // Change the arrow in the same frame as the sign.
+                        child: Icon(icon, color: Colors.white, size: 20),
                       ),
                       const SizedBox(width: 10),
                       Expanded(
@@ -334,7 +322,9 @@ class _PlayerSeekHudState extends State<PlayerSeekHud> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              _displayCancelPending ? '松开取消' : _offsetText,
+                              _displayCancelPending
+                                  ? '松开取消'
+                                  : _offsetText(delta),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: text.labelLarge?.copyWith(

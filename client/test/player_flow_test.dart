@@ -1,5 +1,6 @@
 import 'package:xingchen/kazumi/room_interface.dart';
 import 'package:xingchen/kazumi/room_timeline.dart';
+import 'package:xingchen/kazumi/pages/player/player_adjustment_hud.dart';
 import 'package:xingchen/kazumi/pages/player/player_gesture_detector.dart';
 import 'package:xingchen/kazumi/pages/download/download_controller.dart';
 import 'package:xingchen/kazumi/pages/player/media3_bridge.dart';
@@ -16,6 +17,7 @@ import 'package:flutter/services.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mobx/mobx.dart' show autorun;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
@@ -291,9 +293,50 @@ void main() {
     expect(horizontal, greaterThan(0));
     expect(vertical, lessThan(0));
     expect(cancelled, false);
+    final drag = await t.startGesture(t.getCenter(surface));
+    await drag.moveBy(const Offset(-60, 0));
+    await drag.moveTo(t.getTopLeft(surface) - const Offset(10, 0));
+    await drag.up();
+    expect(cancelled, isTrue);
     auth.owner = false;
     expect(() => link.current(control: true), throwsStateError);
   });
+  testWidgets('拖动偏移和图标同帧换向，零秒不带符号，小时不补零', (t) async {
+    Future<void> show(int offsetMs, int direction) => t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: PlayerSeekHud(
+              visible: true,
+              currentPosition:
+                  const Duration(hours: 2) + Duration(milliseconds: offsetMs),
+              playerPosition: const Duration(hours: 2),
+              duration: const Duration(hours: 4),
+              direction: direction,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await show(0, 0);
+    expect(find.text('00:00'), findsOneWidget);
+    expect(find.byIcon(Icons.swap_horiz_rounded), findsOneWidget);
+    await show(65000, 1);
+    expect(find.text('+01:05'), findsOneWidget);
+    expect(find.byIcon(Icons.fast_forward_rounded), findsOneWidget);
+    await show(-9000, 1);
+    expect(find.text('-00:09'), findsOneWidget);
+    expect(find.byIcon(Icons.fast_rewind_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.fast_forward_rounded), findsNothing);
+    await show(-300, -1);
+    expect(find.text('00:00'), findsOneWidget);
+    await show(3723000, -1);
+    expect(find.text('+1:02:03'), findsOneWidget);
+    expect(find.byIcon(Icons.fast_forward_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.fast_rewind_rounded), findsNothing);
+  });
+
   testWidgets('原版横竖屏布局与选集不重复创建播放画面', (t) async {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
@@ -352,6 +395,7 @@ void main() {
       messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
         if (call.method == 'seek') {
           calls.add('seek ${call.arguments['positionMs']}');
+          return true;
         } else if (call.method != 'open') {
           calls.add(call.method);
         }
@@ -401,6 +445,7 @@ void main() {
       bool interrupted = false,
       bool seekable = true,
       bool playWhenReady = true,
+      int? seekSerial,
       double? speed,
     }) async {
       final ready = type != 'buffering' && type != 'completed';
@@ -413,6 +458,7 @@ void main() {
           'type': type,
           'speed': ?speed,
           'positionMs': position,
+          'seekSerial': ?seekSerial,
           'durationMs': 90000,
           'bufferedMs': position + 500,
           'width': 1920,
@@ -431,6 +477,225 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       await synced;
     }
+
+    test('横滑预览独立于原生心跳，取消恢复最新位置且不跳转或同步预览', () async {
+      final state = player.playback;
+      await emit('position', 12000);
+      final observed = <int>[];
+      final stop = autorun(
+        (_) => observed.add(state.playerPosition.inMilliseconds),
+      );
+      addTearDown(stop.call);
+      final positions = <Duration>[];
+      final subscription = state.positionStream.listen(positions.add);
+      addTearDown(subscription.cancel);
+      player.seeking.beginInteractiveSeek();
+      expect(
+        player.seeking.updateInteractiveSeek(const Duration(seconds: 35)),
+        isTrue,
+      );
+      expect((state.currentPosition - state.playerPosition).inSeconds, 23);
+      await emit('snapshot', 12250, playWhenReady: false);
+      expect(syncCount, 1);
+      expect(state.currentPosition.inSeconds, 35);
+      expect(observed, [12000, 12250]);
+      expect(positions, [const Duration(milliseconds: 12250)]);
+      player.seeking.updateInteractiveSeek(const Duration(seconds: 4));
+      expect(
+        (state.currentPosition - state.playerPosition).inMilliseconds,
+        -8250,
+      );
+      expect(
+        await player.seeking.finishInteractiveSeek(cancelled: true),
+        isTrue,
+      );
+      expect(state.currentPosition.inMilliseconds, 12250);
+      expect(state.previewingSeek, isFalse);
+      expect(calls, ['pause', 'play']);
+    });
+
+    test('暂停中快退提交后立即按新位置快进，取消不恢复旧进度或自动播放', () async {
+      await emit('position', 41000, playWhenReady: false);
+      final commands = <(String, double?)>[];
+      player.roomCommand = (action, seconds, _) async =>
+          commands.add((action, seconds));
+      final state = player.playback;
+      player.seeking.beginInteractiveSeek();
+      player.seeking.updateInteractiveSeek(const Duration(seconds: 9));
+      expect(state.playerPosition.inSeconds, 41);
+      await player.seeking.finishInteractiveSeek();
+      expect(state.playerPosition.inSeconds, 9);
+      player.seeking.beginInteractiveSeek();
+      player.seeking.updateInteractiveSeek(const Duration(seconds: 20));
+      expect((state.currentPosition - state.playerPosition).inSeconds, 11);
+      await player.seeking.finishInteractiveSeek(cancelled: true);
+      expect(state.currentPosition.inSeconds, 9);
+      expect(commands, [('seek', 9.0)]);
+      expect(calls, ['pause', 'seek 9000', 'pause']);
+    });
+
+    test('排队期间挂起不预写位置，恢复后不执行旧跳转', () async {
+      await emit('position', 12000);
+      final state = player.playback;
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      final commands = <double?>[];
+      player.roomCommand = (_, seconds, _) async {
+        commands.add(seconds);
+        entered.complete();
+        await release.future;
+      };
+      final first = player.seekBy(const Duration(seconds: 3));
+      await entered.future;
+      final queued = player.seeking.seekTo(const Duration(seconds: 40));
+      await native.setSuspended(true);
+      expect(state.currentPosition.inSeconds, 15);
+      await native.setSuspended(false);
+      await emit('position', 15500);
+      release.complete();
+      await Future.wait([first, queued]);
+      expect(state.currentPosition.inMilliseconds, 15500);
+      expect(state.playerPosition, state.currentPosition);
+      expect(commands, [15.0]);
+      expect(calls, ['seek 15000', 'suspend', 'resume']);
+    });
+
+    test('等待队列时取消拖动，恢复上次受理位置且丢弃未派发的跳转', () async {
+      await emit('position', 12000, playWhenReady: false);
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      player.roomCommand = (_, seconds, _) async {
+        entered.complete();
+        await release.future;
+      };
+      final first = player.seekBy(const Duration(seconds: 3));
+      await entered.future;
+      player.seeking.beginInteractiveSeek();
+      player.seeking.updateInteractiveSeek(const Duration(seconds: 40));
+      final queued = player.seeking.finishInteractiveSeek();
+      await Future<void>.delayed(Duration.zero);
+      player.seeking.invalidateInteractiveSeek();
+      expect(player.playback.currentPosition.inSeconds, 15);
+      release.complete();
+      await first;
+      expect(await queued, isFalse);
+      expect(calls, ['seek 15000', 'pause']);
+    });
+
+    test('挂起再恢复后迟到的受理确认不能覆盖新位置或同步旧目标', () async {
+      await emit('position', 12000);
+      final entered = Completer<void>();
+      final reply = Completer<bool>();
+      final commands = <double?>[];
+      player.roomCommand = (_, seconds, _) async => commands.add(seconds);
+      messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+        if (call.method != 'seek') return null;
+        entered.complete();
+        return reply.future;
+      });
+      final pending = player.seekBy(const Duration(seconds: 3));
+      await entered.future;
+      await native.setSuspended(true);
+      await native.setSuspended(false);
+      await emit('position', 12500);
+      reply.complete(true);
+      await pending;
+      expect(player.playback.currentPosition.inMilliseconds, 12500);
+      expect(player.playback.playerPosition.inMilliseconds, 12500);
+      expect(commands, isEmpty);
+    });
+
+    test('预览期间连续步进从真实位置累加，取消后保留已受理的步进', () async {
+      await emit('position', 12000, playWhenReady: false);
+      final commands = <double?>[];
+      player.roomCommand = (_, seconds, _) async => commands.add(seconds);
+      final state = player.playback;
+      player.seeking.beginInteractiveSeek();
+      player.seeking.updateInteractiveSeek(const Duration(seconds: 60));
+      await Future.wait([
+        player.seekBy(const Duration(seconds: 5)),
+        player.seekBy(const Duration(seconds: -2)),
+      ]);
+      expect(commands, [17.0, 15.0]);
+      expect(calls, ['pause', 'seek 17000', 'seek 15000']);
+      expect(state.currentPosition.inSeconds, 60);
+      expect(state.playerPosition.inSeconds, 15);
+      await player.seeking.finishInteractiveSeek(cancelled: true);
+      expect(state.currentPosition.inSeconds, 15);
+    });
+
+    for (final reply in [false, null]) {
+      test('原生未受理跳转（$reply）不更新真实位置、不发送房间指令', () async {
+        await emit('position', 12000, playWhenReady: false);
+        final commands = <double?>[];
+        player.roomCommand = (_, seconds, _) async => commands.add(seconds);
+        messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+          if (call.method != 'seek') return null;
+          calls.add('seek ${call.arguments['positionMs']}');
+          return reply;
+        });
+        final state = player.playback;
+        await player.seekBy(const Duration(seconds: 5));
+        expect(state.currentPosition.inSeconds, 12);
+        expect(state.playerPosition.inSeconds, 12);
+        player.seeking.beginInteractiveSeek();
+        player.seeking.updateInteractiveSeek(const Duration(seconds: 36));
+        await player.seeking.finishInteractiveSeek();
+        expect(state.currentPosition.inSeconds, 12);
+        expect(state.playerPosition.inSeconds, 12);
+        expect(calls, ['seek 17000', 'seek 36000']);
+        expect(commands, isEmpty);
+      });
+    }
+
+    test('快速连续拖动时旧跳转确认不覆盖原生回报，也不把新预览发给房间', () async {
+      await emit('position', 12000);
+      final dispatched = Completer<void>();
+      final reply = Completer<void>();
+      messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+        if (call.method == 'seek') {
+          dispatched.complete();
+          await reply.future;
+          return true;
+        }
+        return null;
+      });
+      final commands = <(String, double?)>[];
+      player.roomCommand = (action, seconds, _) async =>
+          commands.add((action, seconds));
+      final state = player.playback;
+      player.seeking.beginInteractiveSeek();
+      player.seeking.updateInteractiveSeek(const Duration(seconds: 30));
+      final first = player.seeking.finishInteractiveSeek();
+      await dispatched.future;
+      player.seeking.beginInteractiveSeek();
+      player.seeking.updateInteractiveSeek(const Duration(seconds: 48));
+      await emit('position', 30125, playWhenReady: false, seekSerial: 1);
+      reply.complete();
+      expect(await first, isFalse);
+      expect(commands, [('seek', 30.0)]);
+      expect(state.currentPosition.inSeconds, 48);
+      expect(state.playerPosition.inMilliseconds, 30125);
+      await player.seeking.finishInteractiveSeek(cancelled: true);
+      expect(state.currentPosition.inMilliseconds, 30125);
+      expect(native.wantsPlay, isTrue);
+    });
+
+    test('起播、从头重播、重置和释放同步清理 Media3 位置', () async {
+      final state = player.playback;
+      expect(state.playerPosition.inSeconds, 12);
+      expect(state.currentPosition, state.playerPosition);
+      await emit('position', 43000);
+      await state.restartFromBeginning();
+      expect(state.playerPosition, Duration.zero);
+      expect(state.currentPosition, Duration.zero);
+      await emit('position', 2500);
+      state.resetForInit();
+      expect(state.playerPosition, Duration.zero);
+      await emit('position', 4500);
+      await state.detachMedia3();
+      expect(state.playerPosition, Duration.zero);
+    });
 
     test('起播外推快照年龄和倍速，首次 READY 等待宽限及真实推进', () async {
       update({'playbackRate': 1.5});
@@ -576,7 +841,37 @@ void main() {
       await timeline.syncMedia3Player(player);
       await timeline.syncMedia3Player(player);
       expect(calls, ['setSpeed', 'pause', 'seek 41000']);
+      expect(player.playback.playerPosition.inSeconds, 41);
       expect(retryNeeded, isTrue);
+    });
+
+    test('首缓冲和就绪时拒跳均保留同版本目标，受理前后不重复派发', () async {
+      timeline.media3StartPosition(link.current());
+      await emit('buffering', 12000);
+      update({'revision': 1, 'currentTime': 40, 'action': 'seek'});
+      final dispatched = Completer<void>();
+      final reply = Completer<bool>();
+      messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+        if (call.method != 'seek') return null;
+        calls.add('seek ${call.arguments['positionMs']}');
+        if (calls.length <= 2) return false;
+        if (!dispatched.isCompleted) dispatched.complete();
+        return reply.future;
+      });
+      await timeline.syncMedia3Player(player);
+      expect(timeline.hasNewMedia3Target(link.current()), isTrue);
+      await emit('ready', 12000);
+      expect(timeline.hasNewMedia3Target(link.current()), isTrue);
+      expect(player.playback.playerPosition.inSeconds, 12);
+      final retry = timeline.syncMedia3Player(player);
+      await dispatched.future;
+      final duplicate = timeline.syncMedia3Player(player);
+      reply.complete(true);
+      await Future.wait([retry, duplicate]);
+      expect(timeline.hasNewMedia3Target(link.current()), isFalse);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 40000', 'seek 40000', 'seek 40000']);
+      expect(player.playback.playerPosition.inSeconds, 40);
     });
 
     test('大幅跳转已派发，同版本迟到的显式 seek 不重复跳转', () async {
@@ -779,6 +1074,38 @@ void main() {
       expect(replacement.speed, 2);
       await freshRelease();
       expect(replacement.speed, 1);
+    });
+
+    test('等待跳转回执期间手动变速，同一版本在回执前后都不重复派发', () async {
+      timeline.media3StartPosition(link.current());
+      await emit('ready', 12000);
+      update({'revision': 1, 'action': 'seek', 'currentTime': 40});
+      final dispatched = Completer<void>();
+      final reply = Completer<bool>();
+      messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+        if (call.method != 'seek') return null;
+        calls.add('seek ${call.arguments['positionMs']}');
+        if (!dispatched.isCompleted) dispatched.complete();
+        return reply.future;
+      });
+
+      final first = timeline.syncMedia3Player(player);
+      await dispatched.future;
+      auth.owner = true;
+      final ack = auth.rateAck = Completer<void>();
+      final change = player.roomCommand!('rate', null, 1.5);
+      try {
+        final duplicate = timeline.syncMedia3Player(player);
+        reply.complete(true);
+        await Future.wait([first, duplicate]);
+        await timeline.syncMedia3Player(player);
+        expect(calls, ['seek 40000']);
+        expect(timeline.hasNewMedia3Target(link.current()), isFalse);
+      } finally {
+        ack.complete();
+        await change;
+      }
+      expect(native.speed, 1.5);
     });
 
     test('手动调速等待 ACK 时暂停自动纠偏和写回，显式跳转仍执行一次', () async {
@@ -1098,7 +1425,10 @@ void main() {
           seekable: true,
           currentRate: effective,
           currentBaseRate: 1.5,
-          seek: (target) async => seeks.add(target),
+          seek: (target) async {
+            seeks.add(target);
+            return true;
+          },
           rate: (base, rate) async {
             expect(base, 1.5);
             rates.add(effective = rate);
@@ -1124,7 +1454,7 @@ void main() {
   });
   test('Media3 切集后旧 seek 完成不得恢复播放', () async {
     update({'playbackRate': 2.0, 'currentTime': 24});
-    final done = Completer<void>();
+    final done = Completer<bool>();
     final pending = timeline.applyMedia3(
       position: Duration.zero,
       wantsPlay: false,
@@ -1138,7 +1468,7 @@ void main() {
       pause: () async => fail('旧暂停'),
     );
     timeline.invalidate();
-    done.complete();
+    done.complete(true);
     await pending;
   });
   test('Media3 缓冲结束按房间倍速推进时钟，暂停不外推', () async {
@@ -1152,7 +1482,10 @@ void main() {
       elapsedMs: 3000,
       currentRate: 1.5,
       currentBaseRate: 1.5,
-      seek: (target) async => seeks.add(target),
+      seek: (target) async {
+        seeks.add(target);
+        return true;
+      },
       rate: (_, _) async {},
       play: () async {},
       pause: () async {},

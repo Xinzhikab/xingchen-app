@@ -29,6 +29,7 @@ class RoomTimeline {
   int? _anchorPosition, _anchorServerTime, _revisionJumpMs;
   double _anchorRate = 0;
   Object? _openingRevision, _dispatchedSeekRevision;
+  ({Object token, Object? revision})? _inFlightSeek;
   bool _pendingSeek = false;
 
   // A users-list or queue update can reuse the same playback snapshot. Do not
@@ -111,6 +112,7 @@ class RoomTimeline {
   void invalidate() {
     _lastCommand = null;
     _openingRevision = _dispatchedSeekRevision = null;
+    _inFlightSeek = null;
     _pendingSeek = false;
     _revisionJumpMs = null;
     _hardSeekAt = _lastHardSeekReadyAt = null;
@@ -252,14 +254,17 @@ class RoomTimeline {
     int? elapsedMs,
     required double currentRate,
     required double currentBaseRate,
-    required Future<void> Function(Duration) seek,
+    required Future<bool> Function(Duration) seek,
     required Future<void> Function(double, double) rate,
     required Future<void> Function() play,
     required Future<void> Function() pause,
   }) async {
     if (link.service.recovering.value) return;
-    final ticket = ++_generation;
     final room = link.current(), playback = room.playback;
+    // A manual rate change invalidates play/pause intent, not a pending seek.
+    final pending = _inFlightSeek;
+    if (pending != null && pending.revision == playback['revision']) return;
+    final ticket = ++_generation;
     bool active() =>
         ticket == _generation &&
         (isCurrent?.call() ?? true) &&
@@ -306,10 +311,6 @@ class RoomTimeline {
       } else if (changed && starting && !completed) {
         _pendingStartup = true;
         _startupCommand = room.isPlaying ? command : null;
-      }
-      if (!newTarget) {
-        _lastCommand = command;
-        _appliedPlayback = stamp;
       }
       if (completed ||
           newTarget ||
@@ -390,16 +391,31 @@ class RoomTimeline {
         VideoLog.instance.add(
           'Media3 同步跳转 · $reason · ${position.inMilliseconds}→$destination ms',
         );
-        // Consume on dispatch, before another sample can enqueue the same seek.
-        _lastCommand = command;
-        if (newTarget) _dispatchedSeekRevision = command.$1;
-        _pendingSeek = false;
-        _appliedPlayback = stamp;
-        await Future.wait([
-          seek(Duration(milliseconds: destination)),
-          ?rateChange,
-        ]);
+        final attempt = (token: Object(), revision: command.$1);
+        _inFlightSeek = attempt;
+        try {
+          final (accepted, _) = await (
+            seek(Duration(milliseconds: destination)),
+            rateChange ?? Future<void>.value(),
+          ).wait;
+          if (_inFlightSeek != attempt) return;
+          if (accepted) {
+            _lastCommand = command;
+            if (newTarget) _dispatchedSeekRevision = command.$1;
+            _pendingSeek = false;
+            _appliedPlayback = stamp;
+          } else {
+            _hardSeekAt = null;
+            if (completed) return;
+          }
+        } finally {
+          if (_inFlightSeek == attempt) _inFlightSeek = null;
+        }
       } else {
+        if (!newTarget) {
+          _lastCommand = command;
+          _appliedPlayback = stamp;
+        }
         await rateChange;
       }
     }

@@ -42,6 +42,15 @@ internal class RendererReadiness {
     }
 }
 
+// A seekable buffering item accepts an explicit room jump before its first READY.
+internal inline fun dispatchMedia3Seek(
+    state: Int, seekable: Boolean, commandAvailable: Boolean, dispatch: () -> Unit
+): Boolean {
+    if (!seekable || !commandAvailable || state == Player.STATE_IDLE) return false
+    dispatch()
+    return true
+}
+
 @UnstableApi
 internal class Media3Session(
     context: Context,
@@ -51,6 +60,7 @@ internal class Media3Session(
 ) : Player.Listener, AnalyticsListener, SurfaceHolder.Callback {
     private val handler = Handler(Looper.getMainLooper())
     private val url = args["url"] as String
+    private val isLive = args["isLive"] == true
     private val metrics = Media3DataSource.Metrics { offset, ms ->
         handler.post { emit("firstByte", mapOf("offset" to offset, "ms" to ms)) }
     }
@@ -61,7 +71,7 @@ internal class Media3Session(
     private var requests = 0
     private val source = Media3DataSource.create(
         url, args["trustedOrigin"] as? String, args["headers"] as? Map<*, *>,
-        metrics, args["isLive"] == true
+        metrics, isLive
     ) { offset, status, ms ->
         handler.post {
             if (++requests <= 6 || status >= 400 || offset > 0L && requests <= 16) {
@@ -113,10 +123,25 @@ internal class Media3Session(
         player.volume = (args["volume"] as Number).toFloat().coerceIn(0f, 1f)
         player.setPlaybackSpeed((args["speed"] as Number).toFloat())
         val item = MediaItem.fromUri(url)
-        if (args["isLive"] == true) player.setMediaItem(item)
+        if (isLive) player.setMediaItem(item)
         else player.setMediaItem(item, (args["startPositionMs"] as Number).toLong().coerceAtLeast(0))
         player.playWhenReady = args["autoPlay"] == true
         player.prepare()
+    }
+
+    fun seek(positionMs: Long): Boolean {
+        if (released || failed || suspended || isLive) return false
+        return dispatchMedia3Seek(
+            player.playbackState, player.isCurrentMediaItemSeekable,
+            player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+        ) {
+            seekAt = SystemClock.elapsedRealtime()
+            seekSerial++
+            metrics.retrying = false
+            emit("seekBaseline", mapOf("bytes" to metrics.bytes.get(),
+                "networkBytes" to metrics.networkBytes.get(), "seekSerial" to seekSerial))
+            player.seekTo(positionMs.coerceAtLeast(0))
+        }
     }
 
     fun command(method: String, args: Map<*, *>) {
@@ -130,14 +155,6 @@ internal class Media3Session(
             "clearInterruption" -> if (!suspended) {
                 interrupted = false
                 snapshot("state")
-            }
-            "seek" -> if (player.isCurrentMediaItemSeekable) {
-                seekAt = SystemClock.elapsedRealtime()
-                seekSerial++
-                metrics.retrying = false
-                emit("seekBaseline", mapOf("bytes" to metrics.bytes.get(),
-                    "networkBytes" to metrics.networkBytes.get(), "seekSerial" to seekSerial))
-                player.seekTo((args["positionMs"] as Number).toLong().coerceAtLeast(0))
             }
             "setSpeed" -> player.setPlaybackSpeed((args["speed"] as Number).toFloat())
             "setVolume" -> player.volume = (args["volume"] as Number).toFloat().coerceIn(0f, 1f)

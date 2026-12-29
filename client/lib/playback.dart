@@ -150,7 +150,7 @@ extension RoomPlayerSync on RoomTimeline {
         !native.blocked &&
         !player.seeking.hasActiveInteractiveSeek;
     await applyMedia3(
-      position: state.currentPosition,
+      position: state.playerPosition,
       wantsPlay: native.wantsPlay,
       buffering: state.isBuffering,
       starting: !native.startupComplete,
@@ -163,9 +163,11 @@ extension RoomPlayerSync on RoomTimeline {
       currentRate: native.speed,
       currentBaseRate: state.playerSpeed,
       seek: (target) async {
-        if (earlySeek) return native.seek(target);
-        await player.seek(target, enableSync: false);
-        if (completed && current()) state.completed = false;
+        final accepted = earlySeek
+            ? await state.seekMedia3(target)
+            : await player.seeking.seekTo(target, enableSync: false);
+        if (accepted && completed && current()) state.completed = false;
+        return accepted;
       },
       rate: (baseSpeed, effectiveSpeed) {
         final baseChanged = state.playerSpeed != baseSpeed;

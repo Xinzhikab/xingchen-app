@@ -64,7 +64,9 @@ class PlayerController implements Disposable {
     currentEpisode: () => currentEpisode,
     currentRoad: () => currentRoad,
     playing: () => playback.playing,
-    currentPosition: () => playback.currentPosition,
+    currentPosition: () => playback.previewingSeek
+        ? playback.playerPosition
+        : playback.currentPosition,
     playerPosition: () => playback.playerPosition,
     duration: () => playback.duration,
     pause: pause,
@@ -402,16 +404,15 @@ class PlayerController implements Disposable {
   Future<void> seekBy(Duration offset, {bool enableSync = true}) =>
       seeking.seekBy(offset, enableSync: enableSync);
 
-  Future<void> _onSeekCompleted(bool enableSync) async {
+  Future<void> _onSeekCompleted(bool enableSync, Duration target) async {
     if (enableSync && roomCommand != null) {
-      return roomCommand!(
-        'seek',
-        playback.currentPosition.inMilliseconds / 1000,
-        null,
-      );
+      // A new gesture can already be previewing a different position.
+      return roomCommand!('seek', target.inMilliseconds / 1000, null);
     }
     if (syncplay.hasSession) {
-      setSyncPlayCurrentPosition();
+      setSyncPlayCurrentPosition(
+        forceSyncPosition: target.inMilliseconds / 1000,
+      );
       if (enableSync) {
         await requestSyncPlaySync(doSeek: true);
       }

@@ -45,8 +45,7 @@ internal class Media3Plugin : FlutterPlugin, EventChannel.StreamHandler {
         methods = MethodChannel(binding.binaryMessenger, "xingchen/media3/methods")
         methods.setMethodCallHandler { call, result ->
             try {
-                handle(context, call)
-                result.success(null)
+                result.success(handle(context, call))
             } catch (_: Exception) {
                 result.error("MEDIA3_COMMAND", "Playback command failed", null)
             } catch (_: LinkageError) {
@@ -55,13 +54,13 @@ internal class Media3Plugin : FlutterPlugin, EventChannel.StreamHandler {
         }
     }
 
-    private fun handle(context: Context, call: MethodCall) {
+    private fun handle(context: Context, call: MethodCall): Boolean? {
         val args = call.arguments as Map<*, *>
         val key = PlaybackKey.read(args)
         val old = players[key.owner]
         fun view() = requireNotNull(views[(args["viewId"] as Number).toInt()]?.takeIf { it.key == key })
         if (call.method == "open") {
-            if (old != null && old.key.generation >= key.generation) return
+            if (old != null && old.key.generation >= key.generation) return null
             val output = view()
             players.remove(key.owner)?.release()
             val player = Media3Session(context, key, args) { source, event ->
@@ -75,14 +74,16 @@ internal class Media3Plugin : FlutterPlugin, EventChannel.StreamHandler {
                 player.release()
                 throw error
             }
-            return
+            return null
         }
-        if (old == null || old.key != key) return
+        if (old == null || old.key != key) return if (call.method == "seek") false else null
         when (call.method) {
+            "seek" -> return old.seek((args["positionMs"] as Number).toLong())
             "dispose" -> players.remove(key.owner)?.release()
             "attach" -> old.attach(view())
             else -> old.command(call.method, args)
         }
+        return null
     }
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink) {

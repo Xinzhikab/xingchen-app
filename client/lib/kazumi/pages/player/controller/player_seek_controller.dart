@@ -6,13 +6,12 @@ import 'package:xingchen/kazumi/utils/async_serial_queue.dart';
 class _InteractiveSeekSession {
   _InteractiveSeekSession({
     required this.pauseCompleted,
-    required this.initialPosition,
+    required this.target,
     required this.wasPlaying,
     required this.player,
-  }) : target = initialPosition;
+  });
 
   final Future<void> pauseCompleted;
-  final Duration initialPosition;
   final bool wasPlaying;
   final Object? player;
   Duration target;
@@ -25,7 +24,8 @@ class PlayerSeekController {
     required PlayerDanmakuController danmaku,
     required Future<void> Function({bool enableSync}) pause,
     required Future<void> Function({bool enableSync}) play,
-    required Future<void> Function(bool enableSync) onSeekCompleted,
+    required Future<void> Function(bool enableSync, Duration target)
+    onSeekCompleted,
   }) : _playback = playback,
        _danmaku = danmaku,
        _pause = pause,
@@ -36,42 +36,62 @@ class PlayerSeekController {
   final PlayerDanmakuController _danmaku;
   final Future<void> Function({bool enableSync}) _pause;
   final Future<void> Function({bool enableSync}) _play;
-  final Future<void> Function(bool enableSync) _onSeekCompleted;
+  final Future<void> Function(bool enableSync, Duration target)
+  _onSeekCompleted;
 
   final AsyncSerialQueue _seekQueue = AsyncSerialQueue();
   _InteractiveSeekSession? _interactiveSession;
 
   bool get hasActiveInteractiveSeek => _interactiveSession != null;
 
-  Future<void> seekTo(Duration target, {bool enableSync = true}) {
+  Future<bool> seekTo(Duration target, {bool enableSync = true}) =>
+      _enqueueSeek(() => target, enableSync: enableSync);
+
+  Future<void> seekBy(Duration offset, {bool enableSync = true}) =>
+      _enqueueSeek(
+        () => _playback.playerPosition + offset,
+        enableSync: enableSync,
+      );
+
+  Future<bool> _enqueueSeek(
+    Duration Function() target, {
+    required bool enableSync,
+    _InteractiveSeekSession? gesture,
+  }) {
     final player = _playback.mediaPlayer;
     final identity = _playback.playbackIdentity;
+    final epoch = _playback.media3?.suspensionEpoch;
     if (identity == null || !_playback.canSeek) {
-      return Future<void>.value();
+      return Future.value(false);
     }
 
-    final normalizedTarget = _normalize(target);
-    _playback.currentPosition = normalizedTarget;
-    if (_danmaku.roomCanvasReady) _danmaku.canvasController.clear();
-
     return _seekQueue.run(() async {
-      if (!identical(identity, _playback.playbackIdentity)) {
-        return;
+      if (!identical(identity, _playback.playbackIdentity) ||
+          epoch != _playback.media3?.suspensionEpoch ||
+          !_playback.canSeek ||
+          (gesture != null && !_isCurrent(gesture))) {
+        return false;
       }
+      // Resolve relative steps only after earlier seeks have been accepted.
+      final normalizedTarget = _normalize(target());
       try {
         if (player != null) {
           await player.seek(normalizedTarget);
-        } else {
-          await _playback.media3?.seek(normalizedTarget);
+        } else if (!await _playback.seekMedia3(normalizedTarget)) {
+          return false;
         }
       } catch (_) {
-        return;
+        return false;
       }
       if (!identical(identity, _playback.playbackIdentity)) {
-        return;
+        return false;
       }
+      if (player != null && !_playback.previewingSeek) {
+        _playback.currentPosition = normalizedTarget;
+      }
+      if (_danmaku.roomCanvasReady) _danmaku.canvasController.clear();
       try {
-        await _onSeekCompleted(enableSync);
+        await _onSeekCompleted(enableSync, normalizedTarget);
       } catch (e) {
         // Callers often drop this future; it must not complete with an error.
         KazumiLogger().w(
@@ -79,11 +99,9 @@ class PlayerSeekController {
           error: e,
         );
       }
+      return true;
     });
   }
-
-  Future<void> seekBy(Duration offset, {bool enableSync = true}) =>
-      seekTo(_playback.currentPosition + offset, enableSync: enableSync);
 
   void beginInteractiveSeek() {
     if (!_playback.canSeek) return;
@@ -97,7 +115,7 @@ class PlayerSeekController {
     final player = _playback.playbackIdentity;
     _interactiveSession = _InteractiveSeekSession(
       pauseCompleted: _pause(enableSync: false),
-      initialPosition: initialPosition,
+      target: initialPosition,
       wasPlaying: wasPlaying,
       player: player,
     );
@@ -125,6 +143,10 @@ class PlayerSeekController {
   }
 
   void invalidateInteractiveSeek() {
+    final session = _interactiveSession;
+    if (session != null && _isCurrent(session) && _playback.previewingSeek) {
+      _playback.currentPosition = _playback.playerPosition;
+    }
     _playback.previewingSeek = false;
     _interactiveSession = null;
   }
@@ -139,14 +161,18 @@ class PlayerSeekController {
       }
       if (cancelled) {
         // Only the preview moved; cancellation needs no native seek.
-        _playback.currentPosition = session.initialPosition;
+        _playback.currentPosition = _playback.playerPosition;
       }
       await session.pauseCompleted;
       if (!_isCurrent(session)) {
         return false;
       }
       if (!cancelled) {
-        await seekTo(session.target);
+        await _enqueueSeek(
+          () => session.target,
+          enableSync: true,
+          gesture: session,
+        );
         if (!_isCurrent(session)) {
           return false;
         }
@@ -157,6 +183,10 @@ class PlayerSeekController {
       return _isCurrent(session);
     } finally {
       if (identical(_interactiveSession, session)) {
+        // Pause/play can deliver a fresher native position while previewing.
+        if (_isCurrent(session) && _playback.usingMedia3) {
+          _playback.currentPosition = _playback.playerPosition;
+        }
         _playback.previewingSeek = false;
         _interactiveSession = null;
       }

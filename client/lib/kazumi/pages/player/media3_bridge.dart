@@ -40,6 +40,8 @@ class Media3Bridge {
   int? _view;
   bool _opened = false, _disposed = false, _failed = false;
   bool ready = false, firstFrame = false, suspended = false;
+  int _suspensionEpoch = 0;
+  int get suspensionEpoch => _suspensionEpoch;
   // Remains true during rebuffering and at EOF for manual seeks and stall checks.
   bool prepared = false;
   bool interrupted = false, suppressed = false, seekable = false;
@@ -50,6 +52,8 @@ class Media3Bridge {
   bool startupComplete = false;
   Duration position = Duration.zero;
   int seekSerial = 0;
+  // seekBaseline advances seekSerial before a position snapshot arrives.
+  int positionSeekSerial = 0;
   int _surfaceEpoch = 0;
   bool _surfaceValid = true;
   bool _surfaceExpected = true;
@@ -212,6 +216,7 @@ class Media3Bridge {
     }
     if (data['positionMs'] case final int ms) {
       position = Duration(milliseconds: ms);
+      positionSeekSerial = seekSerial;
       _lastSample = data;
       _sampleAt = now;
     }
@@ -357,15 +362,16 @@ class Media3Bridge {
     onFailure(reason);
   }
 
-  Future<void> _invoke(
+  Future<T?> _invoke<T>(
     String method, [
     Map<String, Object?> fields = const {},
   ]) async {
-    if (!_opened || !active) return;
+    if (!_opened || !active) return null;
     try {
-      await methods.invokeMethod<void>(method, {...identity, ...fields});
+      return await methods.invokeMethod<T>(method, {...identity, ...fields});
     } catch (_) {
       _fail('原生播放通道异常');
+      return null;
     }
   }
 
@@ -389,8 +395,15 @@ class Media3Bridge {
     await _invoke('clearInterruption');
   }
 
-  Future<void> seek(Duration position) =>
-      _invoke('seek', {'positionMs': position.inMilliseconds});
+  Future<bool> seek(Duration position) async {
+    if (suspended) return false;
+    final epoch = suspensionEpoch;
+    final accepted = await _invoke<bool>('seek', {
+      'positionMs': position.inMilliseconds,
+    });
+    return accepted == true && active && epoch == suspensionEpoch;
+  }
+
   Future<void> setSpeed(double value) =>
       _invoke('setSpeed', {'speed': speed = value});
   Future<void> setVolume(double gain) =>
@@ -401,6 +414,7 @@ class Media3Bridge {
     if (!active || suspended == value) return;
     suspended = value;
     if (value) {
+      _suspensionEpoch++;
       _initialBuffering = false;
       _stopStartupSampling();
       prepared = ready = false;

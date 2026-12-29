@@ -95,6 +95,15 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   bool previewingSeek = false;
+  // The HUD observes this even when the preview target stays still.
+  final _media3Position = Observable(Duration.zero);
+
+  void _setMedia3Position(Duration position) {
+    runInAction(() {
+      _media3Position.value = position;
+      if (!previewingSeek) currentPosition = position;
+    });
+  }
 
   void configureMedia3(
     PlaybackInitParams params, {
@@ -121,6 +130,11 @@ abstract class _PlayerPlaybackController with Store {
       },
       onEvent: (event) {
         if (!identical(session, media3)) return;
+        if (event['positionMs'] case final int ms) {
+          final position = Duration(milliseconds: ms);
+          _setMedia3Position(position);
+          _positions.add(position);
+        }
         final type = event['type'];
         if (type == 'decoder') {
           final kind = event['kind'] == 'video' ? '视频' : '音频';
@@ -153,10 +167,6 @@ abstract class _PlayerPlaybackController with Store {
         if (event['bufferedMs'] case final int ms) {
           buffer = Duration(milliseconds: ms);
         }
-        if (!previewingSeek && event['positionMs'] is int) {
-          currentPosition = Duration(milliseconds: event['positionMs'] as int);
-          _positions.add(currentPosition);
-        }
         if (previousPlaying != playing) onPlaying(playing);
         if (type == 'firstFrame') {
           VideoLog.instance.add(
@@ -170,6 +180,31 @@ abstract class _PlayerPlaybackController with Store {
       },
     );
     media3 = session;
+    final startMs = params.startPositionMs ?? params.offset * 1000;
+    _setMedia3Position(
+      params.isLive || startMs < 0
+          ? Duration.zero
+          : Duration(milliseconds: startMs),
+    );
+  }
+
+  Future<bool> seekMedia3(Duration target) async {
+    final session = media3;
+    if (session == null ||
+        !session.active ||
+        !session.seekable ||
+        session.suspended) {
+      return false;
+    }
+    final serial = session.seekSerial;
+    final accepted = await session.seek(target);
+    if (!accepted || !identical(session, media3) || !session.active) {
+      return false;
+    }
+    // A paused player may not send another tick. Prefer a post-seek snapshot
+    // if it already arrived over the event channel before the method reply.
+    if (session.positionSeekSerial <= serial) _setMedia3Position(target);
+    return true;
   }
 
   Future<void> detachMedia3() {
@@ -177,6 +212,8 @@ abstract class _PlayerPlaybackController with Store {
     final restore = restoreMedia3BaseSpeed();
     media3 = null;
     if (session == null) return restore;
+    previewingSeek = false;
+    _setMedia3Position(Duration.zero);
     // Both channel calls are sent in order. Disposal cannot wait for ACK.
     return Future.wait([restore, session.dispose()]);
   }
@@ -304,7 +341,8 @@ abstract class _PlayerPlaybackController with Store {
     playing = false;
     loading = true;
     isBuffering = true;
-    currentPosition = Duration.zero;
+    previewingSeek = false;
+    _setMedia3Position(Duration.zero);
     buffer = Duration.zero;
     duration = Duration.zero;
     completed = false;
@@ -327,8 +365,9 @@ abstract class _PlayerPlaybackController with Store {
     if (player == null) {
       if (usingMedia3) {
         final session = media3!;
-        await session.seek(Duration.zero);
-        if (!identical(session, media3)) return;
+        if (!await seekMedia3(Duration.zero) || !identical(session, media3)) {
+          return;
+        }
         await session.play();
         if (!identical(session, media3)) return;
         startOffset = 0;
@@ -387,7 +426,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Duration get playerPosition {
-    if (usingMedia3) return currentPosition;
+    if (usingMedia3) return _media3Position.value;
     try {
       return mediaPlayer?.state.position ?? currentPosition;
     } catch (_) {
