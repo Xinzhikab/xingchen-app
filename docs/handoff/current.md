@@ -1,23 +1,13 @@
-# Media3 起播同步与分段预读
+# v1.1.20 正式发布与后续验收
 
-- 分支 `feature/source-picker`，基线 [v1.1.19-rc.10](archive/2026-12-29-rc10-liquid-glass.md)。vivo 已确认 15.8 GB 4K HEVC 硬解和 6 声道 AAC 正常，新策略的实机效果待复测。
-- 超过 1.2 秒用临时倍速纠偏，落后用基准 ×1.08–1.35，超前用 ×0.85–0.92，450 毫秒内恢复。首帧宽限 2.5 秒。超过 8 秒可硬跳，初始前瞻 750 毫秒，按 READY 耗时自适应，READY 后冷却 8 秒。显式跳转可越过冷却。
-- 首个 1 MiB Range 同时解析总长和提供数据。维持 8 MiB 预算、4→2→1→单流降级及默认 LoadControl。已完成的向前窗口只在单字节 Range + `If-Match` 校验 URL、强 ETag 和总长后复用。无验证器的短块只在读完后交付，单流断流后禁止按已读偏移续接。
+- `v1.1.20 (+136)` 已发布为 [GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/latest)。[固定发布页](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261229-v1.1.20) · [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261229-v1.1.20/xingchen-v1.1.20-arm64-v8a.apk) · [发版记录](../releases/v1.1.20-20261229.md)。
+- `feature/source-picker` 已合入「我的」页 `e3dc908`，包含此前 Media3 起播软同步与预读修复 `8310663`。正式标签 `client-release-20261229-v1.1.20` 指向构建提交 `366bd29`。
+- Flutter 分析 0 错误、0 警告、174 条提示。全量 Flutter 测试 261 通过、3 项条件跳过。Kotlin 全量 54/54 通过，Gradle 复用验证报告。
+- APK 55,186,354 字节，仅 `arm64-v8a`。Manifest 包名、应用名、版本及网络权限通过，正式证书验签通过。GitHub 资产摘要与本地 SHA-256 一致，回下载 `cmp` 逐字节一致。
+- SHA-256 `e03816f00fea6f7efc0e99d9af02a485b2226fd76a6d06f0d42334d98588af13`。
 
-## 复审 9ae82ce8 的四项修复
+## 下一步
 
-- 仅从 200/206 媒体响应记录验证器。503 的 ETag 或 Last-Modified 不会授权后续无验证器单流断流续拼。
-- 在同一把锁内检查保留窗口并接管预读，淘汰不匹配的保留块并唤醒等待者。独立加载不等待活动窗口。
-- 本机播放意图保护的 1.4 秒内仍更新房间基准。长按维持临时原生倍速，弹幕跟随基准，松手恢复最新基准。
-- 手动调速等待 ACK 时暂停自动纠偏和倍速写回。明确的 revision 跳转照常派发并去重。
-
-## 终审补充
-
-- `resolved` 只保留 200/206 响应。503、404 的 ETag 和 Last-Modified 不进入对外响应头。
-- 调速等待 ACK 与本机播放保护期重叠时，明确的新 revision 跳转仍立即执行一次。保护期内不覆盖本机播放意图。
-
-## 本地验证与发布状态
-
-- JDK 21.0.13.1、NDK 28.2.13676358 Clang 19。`./gradlew :app:testDebugUnitTest` 共 54 项通过，无失败或跳过。
-- 提交前 `scripts/fast_check.sh` 全量验证通过。Flutter 测试 235 项通过、3 项跳过，分析为 0 error、0 warning、174 info。未执行 `flutter pub get`。
-- 独立只读终审 PASS。本次只提交修复，未运行 `release_android.sh`，未发包。计划与「我的」页前端合入后一起发布 `v1.1.20 (+136)`。
+- 「我的」页 Phase 2 后端补齐。延续账号与服务器隔离，当前资料编辑和续播偏好以本地持久化为准。
+- vivo 实机验收。安装正式 APK 后验证「我的」页、切号切服与诊断隔离、4K 起播与软同步、连续切集、后台锁屏保活、回前台及断网重连。此前 vivo 已确认 15.8 GB 4K HEVC 硬解和 6 声道 AAC 正常，本版待复测。
+- 上一任务的细节见 [Media3 起播同步与分段预读](archive/2026-12-29-media3-start-sync.md)。
