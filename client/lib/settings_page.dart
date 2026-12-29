@@ -5,6 +5,8 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_update.dart';
+import 'app_update_dialog.dart';
 import 'auth_service.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'drive_cache.dart';
@@ -56,11 +58,38 @@ class _SettingsPageState extends State<SettingsPage> {
   final auth = AuthService.instance;
   final log = NetworkLogController.instance;
   bool? resume;
+  bool? _autoCheckUpdates;
+  bool _savingUpdatePreference = false;
   String version = '读取中';
   @override
   void initState() {
     super.initState();
     load();
+    if (AppUpdate.supported) unawaited(_loadUpdatePreference());
+  }
+
+  Future<void> _loadUpdatePreference() async {
+    try {
+      final value = await AppUpdate.instance.preferences.autoCheck();
+      if (mounted) setState(() => _autoCheckUpdates = value);
+    } on Exception {
+      if (mounted) notice('无法读取自动检查更新设置');
+    }
+  }
+
+  Future<void> _setAutoCheckUpdates(bool value) async {
+    setState(() => _savingUpdatePreference = true);
+    try {
+      if (!await AppUpdate.instance.preferences.setAutoCheck(value)) {
+        if (mounted) notice('无法保存自动检查更新设置');
+      } else if (mounted) {
+        setState(() => _autoCheckUpdates = value);
+      }
+    } on Exception {
+      if (mounted) notice('无法保存自动检查更新设置');
+    } finally {
+      if (mounted) setState(() => _savingUpdatePreference = false);
+    }
   }
 
   Future<void> load() async {
@@ -899,6 +928,22 @@ class _SettingsPageState extends State<SettingsPage> {
               title: const Text('星辰客户端'),
               subtitle: Text(version == '读取中' ? '版本信息读取中' : '版本 $version'),
             ),
+            if (AppUpdate.supported) ...[
+              LiquidSwitchTile(
+                leading: const Icon(Icons.update_rounded),
+                title: const Text('自动检查更新'),
+                subtitle: const Text('仅在启动时检查，不自动下载安装'),
+                value: _autoCheckUpdates ?? true,
+                onChanged: _autoCheckUpdates == null || _savingUpdatePreference
+                    ? null
+                    : _setAutoCheckUpdates,
+              ),
+              ListTile(
+                leading: const Icon(Icons.system_update_alt_rounded),
+                title: const Text('检查更新'),
+                onTap: () => showAppUpdateDialog(context),
+              ),
+            ],
           ],
         ),
       ],

@@ -24,6 +24,7 @@ while [[ $# -gt 0 ]]; do
 用法: scripts/upload_client_apk.sh [--rc <rc.N>] [--allow-unsigned] [--universal]
   默认仅发布 ARM64，--universal 改发通用包
   无参数: 正式版校验（强验正式签名）并发布为 GitHub Latest
+  正式 ARM64 包回下载校验后生成 updates/latest.json，可用 UPDATE_MIRRORS_JSON 指定镜像
   --rc <rc.N>: 预发布校验并上传为 GitHub Pre-release（不覆盖 Latest）
 EOF
       exit 0
@@ -130,6 +131,27 @@ cmp "$tmp/$asset" "$tmp/download/$asset"
 release_url="https://github.com/$repo/releases/tag/$tag"
 download_url="https://github.com/$repo/releases/download/$tag/$asset"
 echo "下载校验通过 $download_url"
+
+if [[ "$release_type" == "latest" ]] && (( arm64 )); then
+  if latest_meta="$(gh release view -R "$repo" --json tagName,isDraft,isPrerelease,body)" &&
+      jq -e --arg tag "$tag" '.tagName == $tag and .isDraft == false and .isPrerelease == false' \
+        <<< "$latest_meta" >/dev/null &&
+      release_notes="$(jq -r '.body' <<< "$latest_meta")" &&
+      scripts/update_release_manifest.sh "$version" "$tag" "$tmp/download/$asset" "$release_notes"; then
+    echo 'updates/latest.json 已生成。请与正式发版文档一起提交到 feature/source-picker，更新 CDN 并保持工作树干净。'
+  else
+    {
+      echo '警告：GitHub Release 与回下载校验已完成，应用内更新清单未更新，原清单保持不变。'
+      echo '请确认此标签为 GitHub Latest 并修正清单生成错误。在仓库根目录执行以下命令补生成，无需重跑 release_android.sh。'
+      printf 'retry_dir="$(mktemp -d)"\n'
+      printf 'gh release download %q -R %q -p %q -D "$retry_dir" &&\n' "$tag" "$repo" "$asset"
+      printf 'printf "%%s  %%s\\n" %q "$retry_dir/%s" | sha256sum --check --status &&\n' "$digest" "$asset"
+      printf 'release_notes="$(gh release view %q -R %q --json body --jq .body)" &&\n' "$tag" "$repo"
+      printf 'scripts/update_release_manifest.sh %q %q "$retry_dir/%s" "$release_notes"\n' "$version" "$tag" "$asset"
+      echo '补生成后，请将 updates/latest.json 与正式发版文档一起提交到 feature/source-picker，再运行下一次正式发版。'
+    } >&2
+  fi
+fi
 cat <<EOF
 
 --- 标准交接证据（可直接粘贴至 docs/handoff/current.md）---

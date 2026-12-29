@@ -4,6 +4,8 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:xingchen/app_update.dart';
+import 'package:xingchen/app_update_dialog.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/main.dart';
 
@@ -358,7 +360,7 @@ void main() {
     expect(find.text('请输入有效的邮箱地址'), findsOneWidget);
   });
 
-  testWidgets('有房间时点击播放卡进入房间页', (tester) async {
+  testWidgets('进入放映室立即移除更新弹窗，保留其他弹窗', (tester) async {
     await tester.pumpWidget(const SwApp(loginAction: successfulRoomLogin));
 
     await tester.tap(find.text('未加入房间'));
@@ -381,8 +383,34 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('已加入房间'), findsOneWidget);
-    await tester.tap(find.text('已加入房间'));
+    final home = find.byType(RoomHomePage);
+    final openPlayer = tester.widget<RoomHomePage>(home).onCardTap;
+    final result = UpdateCheck(UpdateVersion.parse('1.1.20', 136)!, null);
+    final update = showAppUpdateDialog(tester.element(home), result: result);
     await tester.pumpAndSettle();
+    expect(find.byType(AppUpdateDialog), findsOneWidget);
+    final unrelated = showDialog<void>(
+      context: tester.element(find.byType(AppUpdateDialog)),
+      builder: (_) => const AlertDialog(title: Text('保留此弹窗')),
+    );
+    await tester.pumpAndSettle();
+    // An asynchronous selection holds the same callback before the dialog opens.
+    openPlayer();
+    await tester.pump();
+    expect(find.byType(AppUpdateDialog, skipOffstage: false), findsNothing);
+    expect(find.byType(RoomPlayerPage, skipOffstage: false), findsOneWidget);
+    expect(find.text('保留此弹窗'), findsOneWidget);
+    await tester.pumpAndSettle();
+    await update;
+    await showAppUpdateDialog(
+      tester.element(find.text('保留此弹窗')),
+      result: result,
+    );
+    await tester.pump();
+    expect(find.byType(AppUpdateDialog, skipOffstage: false), findsNothing);
+    Navigator.of(tester.element(find.text('保留此弹窗'))).pop();
+    await tester.pumpAndSettle();
+    await unrelated;
     expect(find.byType(RoomPlayerPage), findsOneWidget);
     await tester.tap(find.byKey(const Key('network-float')));
     await tester.pumpAndSettle();

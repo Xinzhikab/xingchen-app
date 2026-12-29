@@ -10,6 +10,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    private var appUpdate: AppUpdateBridge? = null
     private var roomKeepAlive: RoomKeepAliveBridge? = null
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -19,6 +20,7 @@ class MainActivity : FlutterActivity() {
             flutterEngine.plugins.add(Media3Plugin())
         }
         SessionVault.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
+        appUpdate = AppUpdateBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         roomKeepAlive = RoomKeepAliveBridge(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "xingchen/room")
             .setMethodCallHandler { call, result ->
@@ -97,6 +99,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        appUpdate?.close()
+        appUpdate = null
         roomKeepAlive?.close()
         roomKeepAlive = null
         super.cleanUpFlutterEngine(flutterEngine)

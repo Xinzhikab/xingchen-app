@@ -2,6 +2,8 @@ import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, MethodChannel;
 import 'package:material_ui/material_ui.dart';
 
+import 'app_update.dart';
+import 'app_update_dialog.dart';
 import 'auth_service.dart';
 import 'drive_cache.dart';
 import 'profile/profile_components.dart';
@@ -513,6 +515,18 @@ class _ProfilePageState extends State<ProfilePage> {
                 ProfileSection(
                   title: '帮助与关于',
                   rows: [
+                    if (AppUpdate.supported)
+                      ValueListenableBuilder<UpdateRelease?>(
+                        valueListenable: AppUpdate.instance.available,
+                        builder: (_, release, _) => ProfileLink(
+                          icon: Icons.system_update_alt_rounded,
+                          title: '检查更新',
+                          detail: release == null
+                              ? null
+                              : '发现新版 ${release.version.label}',
+                          onTap: () => showAppUpdateDialog(context),
+                        ),
+                      ),
                     ProfileLink(
                       icon: Icons.help_outline_rounded,
                       title: '使用帮助',

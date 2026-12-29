@@ -17,6 +17,8 @@ import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, MethodChannel;
 import 'package:material_ui/material_ui.dart';
 
+import 'app_update.dart';
+import 'app_update_dialog.dart';
 import 'auth_service.dart';
 import 'room.dart';
 import 'drive_cache.dart';
@@ -162,6 +164,34 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       _authenticated = auth.signedIn.value;
       _room = auth.room.value;
       unawaited(auth.restore());
+      if (AppUpdate.supported) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_checkForUpdateOnStartup());
+        });
+      }
+    }
+  }
+
+  Future<void> _checkForUpdateOnStartup() async {
+    final updates = AppUpdate.instance;
+    try {
+      await updates.platform.cleanup();
+    } on Exception {
+      // Cache cleanup is best effort and must not prevent a version check.
+    }
+    if (!mounted) return;
+    try {
+      final result = await updates.checkAutomatically();
+      if (result == null ||
+          !mounted ||
+          _inRoom ||
+          WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      await showAppUpdateDialog(context, result: result);
+    } on Exception {
+      // Startup checks are quiet. Manual checks show an actionable error.
     }
   }
 
@@ -218,6 +248,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    setAppUpdatePlaybackActive(this, false);
     WidgetsBinding.instance.removeObserver(this);
     LocalMetadata.shared.cleared.removeListener(libraryCache.clear);
     auth.room.removeListener(_syncRoom);
@@ -230,7 +261,13 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     setState(() => _inRoom = false);
   }
 
-  bool _inRoom = false;
+  bool _roomPlayerActive = false;
+  bool get _inRoom => _roomPlayerActive;
+  set _inRoom(bool active) {
+    if (_roomPlayerActive == active) return;
+    setAppUpdatePlaybackActive(this, active);
+    _roomPlayerActive = active;
+  }
 
   static const pages = <({String title, IconData icon})>[
     (title: '房间', icon: Icons.meeting_room_outlined),

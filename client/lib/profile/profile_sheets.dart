@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../app_update.dart';
+import '../app_update_dialog.dart';
 import '../profile_store.dart';
 import '../ui/liquid_glass/surfaces.dart';
 import 'profile_components.dart';
@@ -382,6 +384,14 @@ class _ProfileAboutState extends State<ProfileAbout> {
           },
         ),
       ),
+      if (AppUpdate.supported) ...[
+        const SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: () => showAppUpdateDialog(context),
+          icon: const Icon(Icons.system_update_alt_rounded),
+          label: const Text('检查更新'),
+        ),
+      ],
       const SizedBox(height: 12),
       const ProfileCard(
         child: Column(

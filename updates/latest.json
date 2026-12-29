@@ -1,0 +1,17 @@
+{
+  "version": "1.1.20",
+  "buildNumber": 136,
+  "tag": "client-release-20261229-v1.1.20",
+  "apkName": "xingchen-v1.1.20-arm64-v8a.apk",
+  "apkSize": 55186354,
+  "sha256": "e03816f00fea6f7efc0e99d9af02a485b2226fd76a6d06f0d42334d98588af13",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261229-v1.1.20/xingchen-v1.1.20-arm64-v8a.apk",
+  "mirrors": [],
+  "notes": [
+    "房间播放切换到 Android 原生 Media3，补充音视频轨道诊断。",
+    "四连接分段预读，支持按连接数自动降级。",
+    "起播平滑软同步，减少首帧缓冲期间的进度跳动。",
+    "支持房间后台保活与回前台快速重连。",
+    "统一 Apple 液态玻璃界面，重构「我的」页并完善会话隔离。"
+  ]
+}
