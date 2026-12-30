@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:xingchen/artwork_log.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/bilibili/bili_models.dart' show BiliException;
 import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/video_log.dart';
 
@@ -109,6 +110,44 @@ void main() {
     expect(report['playback'], isEmpty);
     expect(report['artwork'], isEmpty);
   }
+
+  testWidgets('B站存储清理失败不阻塞星辰登录和退出，下次绑定先重试清理', (tester) async {
+    const channel = MethodChannel('xingchen/bili');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var failClear = true;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'clear' && failClear) {
+        throw PlatformException(code: 'CLEAR_FAILED');
+      }
+      return null;
+    });
+    final auth = AuthService.forTest(
+      _MemoryVault(),
+      socketFactory: (url, options) =>
+          _TestSocket(url, options, null, signIn: true),
+    );
+    final result = await auth.login(
+      serverUrl: 'https://first.example.test',
+      username: 'alice',
+      password: 'test',
+    );
+    expect(result.success, isTrue);
+    await expectLater(auth.biliAuth.ready, throwsA(isA<BiliException>()));
+    expect(auth.biliAuth.nickname, isNull);
+    expect(calls, isNot(contains('read')));
+    await auth.logout();
+    expect(auth.signedIn.value, isFalse);
+    expect(auth.biliAuth.available, isFalse);
+    await expectLater(auth.biliAuth.ready, throwsA(isA<BiliException>()));
+
+    failClear = false;
+    calls.clear();
+    await auth.biliAuth.bind('another');
+    expect(calls, ['clear', 'read']);
+    expect(auth.biliAuth.nickname, isNull);
+  });
 
   testWidgets('登出、换账号和换服清空三类日志，保留新会话日志', (tester) async {
     final auth = AuthService.forTest(
@@ -291,7 +330,14 @@ void main() {
       expect(attempts, [primary, primary]);
     });
   });
-  setUp(() => SharedPreferences.setMockInitialValues({}));
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    final messenger =
+        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    const channel = MethodChannel('xingchen/bili');
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+  });
   test('退出后忽略迟到的读取结果', () async {
     final vault = _MemoryVault()
       ..reading = Completer<void>()

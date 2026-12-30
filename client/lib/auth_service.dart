@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'bilibili/bili_auth.dart';
+import 'bilibili/bili_models.dart' show BiliException;
 
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart' show ThemeMode;
@@ -637,7 +638,7 @@ class AuthService {
         _acceptRoom(response, visible: _showRoom);
       }
       _attempt = 0;
-      unawaited(biliAuth.bind(accountScope));
+      unawaited(_syncBiliAccount(accountScope));
       signedIn.value = true;
       recovering.value = false;
       unawaited(_startKeepAlive());
@@ -666,9 +667,18 @@ class AuthService {
     }
   }
 
+  Future<void> _syncBiliAccount(String? scope) async {
+    try {
+      await biliAuth.bind(scope);
+    } on BiliException {
+      // BiliAuth has detached the previous account and retains the failure
+      // on ready. Keep the room session independent until the next bind retries.
+    }
+  }
+
   Future<void> _endSession() {
     partyChoice = null;
-    final biliCleared = biliAuth.logout(detach: true);
+    final biliCleared = _syncBiliAccount(null);
     _sourceUser = null;
     _pendingServer = null;
     _epoch++;
@@ -731,7 +741,7 @@ class AuthService {
     if (username is String && username != _sourceUser) {
       final previous = _sourceUser;
       _sourceUser = username;
-      if (_adminPage != null) unawaited(biliAuth.bind(accountScope));
+      if (_adminPage != null) unawaited(_syncBiliAccount(accountScope));
       if (previous != null) RemoteDiagnostics.clearSessionLogs();
     }
     final owner =
@@ -1254,7 +1264,7 @@ class AuthService {
       sessionToken = token?.isEmpty == true ? null : token;
       final origin = Uri.parse(baseUrl);
       _adminPage = origin.scheme == 'https' ? origin.resolve('/admin') : null;
-      unawaited(biliAuth.bind(accountScope));
+      unawaited(_syncBiliAccount(accountScope));
       signedIn.value = true;
       _watchSession();
       unawaited(_startKeepAlive());

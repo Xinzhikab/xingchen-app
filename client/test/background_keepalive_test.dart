@@ -108,6 +108,8 @@ void main() {
     NetworkLogController.instance.clear();
     final messenger = binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(_vault, (_) async => null);
+    const biliVault = MethodChannel('xingchen/bili');
+    messenger.setMockMethodCallHandler(biliVault, (_) async => null);
     messenger.setMockMethodCallHandler(_channel, (call) async {
       nativeCalls.add(call.method);
       return call.method != 'isIgnoringBatteryOptimizations';

@@ -303,7 +303,15 @@ Future<void> openPartyPicker(
   final scope = auth.cacheScope(room);
   if (scope == null) return;
   final bili = auth.biliAuth;
-  await bili.ready;
+  try {
+    await bili.bind(auth.accountScope);
+  } on BiliException catch (error) {
+    if (context.mounted && scope == auth.cacheScope(room)) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(error.message)));
+    }
+    return;
+  }
   if (!context.mounted || scope != auth.cacheScope(room)) return;
   final generation = bili.accountGeneration;
   final service = bili.service();
