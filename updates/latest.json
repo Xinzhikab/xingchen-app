@@ -1,15 +1,15 @@
 {
-  "version": "1.1.22",
-  "buildNumber": 138,
-  "tag": "client-release-20261229-v1.1.22",
-  "apkName": "xingchen-v1.1.22-arm64-v8a.apk",
-  "apkSize": 55383930,
-  "sha256": "cdafcf67b4b8f72eaa44e1011830a30f1e3760c7070ce984d9a48094a74819bf",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261229-v1.1.22/xingchen-v1.1.22-arm64-v8a.apk",
+  "version": "1.1.23",
+  "buildNumber": 139,
+  "tag": "client-release-20261230-v1.1.23",
+  "apkName": "xingchen-v1.1.23-arm64-v8a.apk",
+  "apkSize": 56171278,
+  "sha256": "b99a452c86e25f4073cd4ad57164c5b1fa4d1f27e99c7ab32062873586656ced",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.23/xingchen-v1.1.23-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "「我的」页统一星海风格，观影历史和观影相册磁贴显示当前账号的真实数量，并可直接打开。",
-    "观影历史自动记录播放进度，按时间展示观看记录。符合当前房间播放权限时可继续观看。",
-    "放映室支持 Media3 截图，照片和配文按账号保存，可导出至 Android 10 及以上的系统相册。"
+    "直播广场支持 B站、虎牙、斗鱼和抖音，可搜索直播间、输入房号，并选择清晰度与线路。",
+    "B站视频一起看支持搜索、粘贴链接和选分 P。成员可在各自手机扫码登录，按个人账号权限获取画质。",
+    "视频弹幕按片源切换，B站直播显示实时弹幕，B站视频显示对应分 P 的定时弹幕。聊天室弹幕独立显示。"
   ]
 }
