@@ -1,15 +1,16 @@
 {
-  "version": "1.1.24",
-  "buildNumber": 140,
-  "tag": "client-release-20261230-v1.1.24",
-  "apkName": "xingchen-v1.1.24-arm64-v8a.apk",
-  "apkSize": 56171318,
-  "sha256": "bdf660c311ec7f370a987dd38d1bba86979c357bf536cfc30286a5232051aa01",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.24/xingchen-v1.1.24-arm64-v8a.apk",
+  "version": "1.1.25",
+  "buildNumber": 141,
+  "tag": "client-release-20261230-v1.1.25",
+  "apkName": "xingchen-v1.1.25-arm64-v8a.apk",
+  "apkSize": 56171182,
+  "sha256": "b5bba447050d45e56b5e1b2d6b0987390b5e1b0f7f00a44c26deff9ba1f60691",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.25/xingchen-v1.1.25-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "添加片源的网盘、网络、直播和 B站视频入口统一图标尺寸、底色与对齐方式，夸克网盘列表同步采用柔蓝图标。",
-    "修复片库重绘反复查询影视资料的问题。选片失败可区分权限、网络超时、连接异常和服务端不支持。",
-    "远程诊断补充版本、房间权限、片源与播放器环境，以及选片、直播、B站、弹幕和应用更新的脱敏失败记录。"
+    "首页房卡显示直播和 B 站视频封面，点击「直播」直接进入直播广场。IPTV 仍在「片源 → ＋ → 直播」。",
+    "片源页新增「哔哩哔哩」，可粘贴分享文案、视频链接或输入 BV/av 号解析。扫码登录仅保存在本机，成员也能管理自己的账号。",
+    "修复 B 站直播弹幕，新增斗鱼、虎牙直播弹幕。切换片源或关闭视频弹幕时会断开旧连接并清屏。",
+    "移除右下角网络悬浮窗。保留「我的 → 一键远程诊断」，减少横竖屏切换日志，缩小上传内容并细化失败提示。"
   ]
 }
