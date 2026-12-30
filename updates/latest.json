@@ -1,15 +1,15 @@
 {
-  "version": "1.1.29",
-  "buildNumber": 145,
-  "tag": "client-release-20261230-v1.1.29",
-  "apkName": "xingchen-v1.1.29-arm64-v8a.apk",
+  "version": "1.1.30",
+  "buildNumber": 146,
+  "tag": "client-release-20261230-v1.1.30",
+  "apkName": "xingchen-v1.1.30-arm64-v8a.apk",
   "apkSize": 56367474,
-  "sha256": "ecd1a120c599e96f419f5bac4b47c7eebaca5247956df9b593eae4fa6ef55194",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.29/xingchen-v1.1.29-arm64-v8a.apk",
+  "sha256": "1ab8c21a865405f70160f5ec8ddf5a853dadca9c06bfb04009bba9df4546dc54",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.30/xingchen-v1.1.30-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "在「设置」的「后台保持连接」中查看保活服务是否运行，检查系统通知权限和电池优化限制，并可跳转到系统设置调整。",
-    "在通知栏点「停止后台保活」可临时暂停服务并保留登录状态，下次回到应用前台时自动恢复。",
-    "切换账号或服务重启后，旧通知的暂停操作不再影响当前会话。"
+    "修复 Android 房间播放到片尾后停住的问题。开启自动连播时，房主正常看完本集会带全房播放下一集，支持片库跨季、B 站多 P 和合集跨分区。",
+    "统一追番、更多、倍速、视频比例和截图管理的玻璃菜单，横屏高度不足时可滑动查看全部追番状态。",
+    "修复全屏标题重复显示分集名的问题。"
   ]
 }
