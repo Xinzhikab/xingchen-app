@@ -5,6 +5,8 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'admin_console_page.dart';
+import 'admin_console_service.dart';
 import 'app_update.dart';
 import 'app_update_dialog.dart';
 import 'auth_service.dart';
@@ -53,8 +55,12 @@ class SettingsPage extends StatefulWidget {
     required this.scope,
     required this.room,
     this.keepAlive,
+    this.auth,
+    this.adminService,
   });
   final BackgroundKeepAlive? keepAlive;
+  final AuthService? auth;
+  final AdminConsoleService? adminService;
   final String? scope;
   final Room? room;
   @override
@@ -62,9 +68,15 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  final auth = AuthService.instance;
+  AuthService get auth => widget.auth ?? AuthService.instance;
   final log = NetworkLogController.instance;
   late final keepAlive = widget.keepAlive ?? BackgroundKeepAlive.platform();
+  AdminConsoleService get _adminService =>
+      widget.adminService ?? const AdminConsoleService();
+  late AdminAccountMonitor _adminMonitor;
+  AdminAccount? _adminCandidate;
+  AdminAccount? _eligibleAdmin;
+  int _adminRevision = 0;
   bool? resume;
   bool? _autoCheckUpdates;
   bool _savingUpdatePreference = false;
@@ -72,9 +84,74 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _watchAdminAccount();
     load();
     if (keepAlive.supported) unawaited(keepAlive.refresh());
     if (AppUpdate.supported) unawaited(_loadUpdatePreference());
+  }
+
+  void _watchAdminAccount() {
+    _adminMonitor = AdminAccountMonitor(auth)..addListener(_checkAdminAccount);
+    _checkAdminAccount();
+  }
+
+  @override
+  void didUpdateWidget(SettingsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.auth != widget.auth ||
+        oldWidget.adminService != widget.adminService) {
+      _adminMonitor.dispose();
+      _adminCandidate = null;
+      _eligibleAdmin = null;
+      _adminRevision++;
+      _watchAdminAccount();
+    }
+  }
+
+  void _checkAdminAccount() {
+    final account = _adminMonitor.current;
+    if (_adminCandidate == account) return;
+    _adminCandidate = account;
+    final revision = ++_adminRevision;
+    if (_eligibleAdmin != null) setState(() => _eligibleAdmin = null);
+    if (account != null) unawaited(_queryAdminEligibility(account, revision));
+  }
+
+  Future<void> _queryAdminEligibility(AdminAccount account, int revision) async {
+    if (await _adminService.isEligible(account) &&
+        mounted &&
+        revision == _adminRevision &&
+        _adminMonitor.current == account) {
+      setState(() => _eligibleAdmin = account);
+    }
+  }
+
+  Future<void> _openAdminConsole() async {
+    final account = _eligibleAdmin;
+    if (account == null || _adminMonitor.current != account) return;
+    final service = _adminService;
+    final accountAuth = auth;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => AdminConsolePage(
+          account: account,
+          auth: accountAuth,
+          service: service,
+        ),
+      ),
+    );
+    if (mounted &&
+        _adminCandidate == account &&
+        _adminMonitor.current == account) {
+      _adminCandidate = null;
+      _checkAdminAccount();
+    }
+  }
+
+  @override
+  void dispose() {
+    _adminMonitor.dispose();
+    super.dispose();
   }
 
   Future<void> _loadUpdatePreference() async {
@@ -718,6 +795,21 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ),
+        if (_eligibleAdmin != null && _eligibleAdmin == _adminMonitor.current)
+          Padding(
+            padding: const EdgeInsets.only(top: 20),
+            child: _SettingsCard(
+              rows: [
+                ListTile(
+                  leading: const Icon(Icons.admin_panel_settings_outlined),
+                  title: const Text('服务器管理后台'),
+                  subtitle: const Text('账号审批、房间管理与邀请码'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _openAdminConsole,
+                ),
+              ],
+            ),
+          ),
         _SettingsGroup(
           title: '连接与缓存',
           rows: [
