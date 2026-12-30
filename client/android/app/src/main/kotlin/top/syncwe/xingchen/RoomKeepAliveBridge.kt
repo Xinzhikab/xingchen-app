@@ -1,6 +1,12 @@
 package top.syncwe.xingchen
 
+import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.pm.PackageManager
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.ActivityNotFoundException
@@ -14,6 +20,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
@@ -38,12 +45,35 @@ internal fun exitReasonName(reason: Int): String = when (reason) {
     else -> "REASON_UNKNOWN"
 }
 
+private const val ALERT_PERMISSION_REQUEST = 0x5843
+
+internal data class RoomAlertNotification(val id: Int, val title: String, val body: String) {
+    companion object {
+        const val CHANNEL = "xingchen_room_alerts"
+        const val NAME = "房间动态提醒"
+        const val IMPORTANCE = NotificationManager.IMPORTANCE_HIGH
+        const val INTENT_FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+
+        fun from(id: Int?, title: String?, body: String?): RoomAlertNotification? {
+            if (id == null || id !in 0..49 || title.isNullOrBlank() || body.isNullOrBlank()) return null
+            return RoomAlertNotification(id, title, body)
+        }
+
+        fun permitted(sdk: Int, permission: Boolean, enabled: Boolean, importance: Int?): Boolean =
+            enabled && (sdk < 33 || permission) &&
+                (sdk < 26 || importance != NotificationManager.IMPORTANCE_NONE)
+    }
+}
+
 internal class RoomKeepAliveBridge(private val activity: Activity, messenger: BinaryMessenger) {
     private val context = activity.applicationContext
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private val channel = MethodChannel(messenger, "xingchen/background_keepalive")
     private var callback: ConnectivityManager.NetworkCallback? = null
+
+    private val notifications = context.getSystemService(NotificationManager::class.java)
+    private var permissionResult: MethodChannel.Result? = null
 
     private val publishState: () -> Unit = {
         channel.invokeMethod("stateChanged", status())
@@ -67,6 +97,15 @@ internal class RoomKeepAliveBridge(private val activity: Activity, messenger: Bi
                     RoomKeepAliveService.resume()
                     result.success(RoomKeepAliveService.start(context))
                 }
+                "roomAlertsEnabled" -> result.success(alertsEnabled())
+                "requestNotificationPermission" -> requestPermission(result)
+                "postRoomAlert" -> {
+                    val alert = RoomAlertNotification.from(
+                        call.argument("id"), call.argument("title"), call.argument("body"),
+                    )
+                    result.success(alert != null && postAlert(alert))
+                }
+                "clearRoomAlerts" -> result.success(clearAlerts())
                 "getStatus" -> result.success(status())
                 "lastExitReason" -> lastExitReason(result)
                 "stop" -> {
@@ -92,6 +131,103 @@ internal class RoomKeepAliveBridge(private val activity: Activity, messenger: Bi
             }
         }
     }
+
+    private fun hasPermission() = Build.VERSION.SDK_INT < 33 ||
+        activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    private fun alertsEnabled(): Boolean = runCatching {
+        RoomAlertNotification.permitted(
+            Build.VERSION.SDK_INT, hasPermission(),
+            NotificationManagerCompat.from(context).areNotificationsEnabled(),
+            if (Build.VERSION.SDK_INT >= 26) {
+                notifications.getNotificationChannel(RoomAlertNotification.CHANNEL)?.importance
+            } else null,
+        )
+    }.getOrDefault(false)
+
+    private fun requestPermission(result: MethodChannel.Result) {
+        if (permissionResult != null || activity.isFinishing || activity.isDestroyed) {
+            result.success(false)
+            return
+        }
+        if (alertsEnabled()) {
+            result.success(true)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && !hasPermission()) {
+            val permission = Manifest.permission.POST_NOTIFICATIONS
+            val prefs = context.getSharedPreferences("room_alerts", Activity.MODE_PRIVATE)
+            if (!prefs.getBoolean("requested", false) ||
+                activity.shouldShowRequestPermissionRationale(permission)
+            ) {
+                permissionResult = result
+                try {
+                    activity.requestPermissions(arrayOf(permission), ALERT_PERMISSION_REQUEST)
+                    prefs.edit().putBoolean("requested", true).apply()
+                    return
+                } catch (_: RuntimeException) {
+                    permissionResult = null
+                }
+            }
+        }
+        // A blocked channel and a permanently denied app permission have different settings.
+        val intent = if (Build.VERSION.SDK_INT >= 26 && hasPermission() &&
+            notifications.areNotificationsEnabled()
+        ) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .putExtra(Settings.EXTRA_CHANNEL_ID, RoomAlertNotification.CHANNEL)
+        } else if (Build.VERSION.SDK_INT >= 26) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        } else appSettings()
+        openSettings(intent)
+        result.success(false)
+    }
+
+    fun onPermissionResult(requestCode: Int) {
+        if (requestCode != ALERT_PERMISSION_REQUEST) return
+        val pending = permissionResult ?: return
+        permissionResult = null
+        pending.success(alertsEnabled())
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun postAlert(alert: RoomAlertNotification): Boolean = runCatching {
+        if (!alertsEnabled() || activity.isDestroyed || activity.isFinishing ||
+            (activity as? MainActivity)?.lifecycle?.currentState == androidx.lifecycle.Lifecycle.State.RESUMED
+        ) return false
+        if (Build.VERSION.SDK_INT >= 26) {
+            notifications.createNotificationChannel(NotificationChannel(
+                RoomAlertNotification.CHANNEL, RoomAlertNotification.NAME, RoomAlertNotification.IMPORTANCE,
+            ))
+        }
+        val open = PendingIntent.getActivity(
+            context, 0,
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            RoomAlertNotification.INTENT_FLAGS,
+        )
+        val notification = NotificationCompat.Builder(context, RoomAlertNotification.CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(alert.title)
+            .setContentText(alert.body)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(Notification.DEFAULT_ALL)
+            .build()
+        notifications.notify(RoomAlertNotification.CHANNEL, alert.id, notification)
+        true
+    }.getOrDefault(false)
+
+    // Tagged alerts survive engine replacement. Never cancel the untagged foreground service.
+    private fun clearAlerts(): Boolean = runCatching {
+        notifications.activeNotifications.filter { it.tag == RoomAlertNotification.CHANNEL }
+            .forEach { notifications.cancel(it.tag, it.id) }
+        true
+    }.getOrDefault(false)
 
     private fun ignoringBatteryOptimizations() = runCatching {
         context.getSystemService(PowerManager::class.java)
@@ -220,6 +356,8 @@ internal class RoomKeepAliveBridge(private val activity: Activity, messenger: Bi
     }
 
     fun close() {
+        permissionResult?.success(false)
+        permissionResult = null
         stop()
         if (RoomKeepAliveService.onStateChanged === publishState) RoomKeepAliveService.onStateChanged = null
         channel.setMethodCallHandler(null)

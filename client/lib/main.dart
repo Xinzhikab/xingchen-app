@@ -29,6 +29,7 @@ import 'app_update.dart';
 import 'app_update_dialog.dart';
 import 'auth_service.dart';
 import 'room.dart';
+import 'room_notifications.dart';
 import 'drive_cache.dart';
 import 'sources.dart';
 import 'room_dialog.dart';
@@ -68,6 +69,31 @@ typedef AccountAction = Future<LoginResult> Function({
 
 enum _AccountMode { login, register, recover }
 
+SnackBarThemeData _snackBarTheme(Color color) => SnackBarThemeData(
+  behavior: SnackBarBehavior.floating,
+  insetPadding: const EdgeInsets.fromLTRB(18, 0, 18, 16),
+  backgroundColor: color,
+  elevation: 0,
+  shape: RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(18),
+    side: const BorderSide(color: Color(0x24FFFFFF)),
+  ),
+  contentTextStyle: const TextStyle(color: Color(0xFFF3F6FF), fontSize: 14),
+  actionTextColor: const Color(0xFF8DBBFF),
+);
+
+const _dialogTheme = DialogThemeData(
+  shape: RoundedRectangleBorder(
+    borderRadius: BorderRadius.all(Radius.circular(24)),
+  ),
+);
+const _sheetTheme = BottomSheetThemeData(
+  shape: RoundedRectangleBorder(
+    borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+  ),
+  clipBehavior: Clip.antiAlias,
+);
+
 class SwApp extends StatelessWidget {
   const SwApp({super.key, this.loginAction, this.accountAction});
 
@@ -86,6 +112,9 @@ class SwApp extends StatelessWidget {
         title: '星辰',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
+          snackBarTheme: _snackBarTheme(const Color(0xEB1C2742)),
+          dialogTheme: _dialogTheme,
+          bottomSheetTheme: _sheetTheme,
           useMaterial3: true,
           colorScheme: ColorScheme.fromSeed(seedColor: primary),
           scaffoldBackgroundColor: const Color(0xFFF7F8FC),
@@ -126,6 +155,9 @@ class SwApp extends StatelessWidget {
           ),
         ),
         darkTheme: ThemeData(
+          snackBarTheme: _snackBarTheme(const Color(0xEB182238)),
+          dialogTheme: _dialogTheme,
+          bottomSheetTheme: _sheetTheme,
           useMaterial3: true,
           colorScheme: ColorScheme.fromSeed(
             seedColor: primary,
@@ -159,10 +191,14 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   int index = 0;
   bool _authenticated = false;
   late final auth = widget.auth ?? AuthService.instance;
+  late final RoomNotificationCenter notifications;
   Room? _room;
   @override
   void initState() {
     super.initState();
+    notifications = widget.auth == null
+        ? RoomNotificationCenter.instance
+        : RoomNotificationCenter(auth: auth);
     WidgetsBinding.instance.addObserver(this);
     LocalMetadata.shared.cleared.addListener(libraryCache.clear);
     auth.room.addListener(_syncRoom);
@@ -204,6 +240,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    notifications.onLifecycle(state);
     if (state == AppLifecycleState.resumed) {
       auth.retryNow();
       ArtworkCache.shared.retryNow();
@@ -258,6 +295,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     setAppUpdatePlaybackActive(this, false);
     WidgetsBinding.instance.removeObserver(this);
     LocalMetadata.shared.cleared.removeListener(libraryCache.clear);
+    if (widget.auth != null) notifications.dispose();
     auth.room.removeListener(_syncRoom);
     auth.signedIn.removeListener(_syncLogin);
     super.dispose();
@@ -396,6 +434,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                       : RoomHomePage(
                           previewLive: preview?.current.live ?? false,
                           watchAuth: auth,
+                          notifications: notifications,
                           room: _room,
                           isAuthenticated: _authenticated,
                           onJoinRoom: _joinRoom,
@@ -573,6 +612,7 @@ class RoomHomePage extends StatelessWidget {
   const RoomHomePage({
     this.previewLive = false,
     this.watchAuth,
+    this.notifications,
     super.key,
     required this.room,
     required this.isAuthenticated,
@@ -581,6 +621,9 @@ class RoomHomePage extends StatelessWidget {
     required this.onLogin,
   });
 
+  final RoomNotificationCenter? notifications;
+  RoomNotificationCenter get _notifications =>
+      notifications ?? RoomNotificationCenter.instance;
   final AuthService? watchAuth;
   AuthService get _watchAuth => watchAuth ?? AuthService.instance;
   final Room? room;
@@ -597,6 +640,7 @@ class RoomHomePage extends StatelessWidget {
       child: Column(
         children: [
           _RoomToolbar(
+            notifications: _notifications,
             isAuthenticated: isAuthenticated,
             room: room,
             onRoomTap: hasRoom ? () => _showRoomPicker(context) : onJoinRoom,
@@ -687,10 +731,49 @@ class RoomHomePage extends StatelessWidget {
     }
   }
 
+  Future<void> _shareRoom(
+    BuildContext context,
+    Room target,
+    String? scope,
+  ) async {
+    final auth = _watchAuth;
+    bool current() =>
+        scope != null &&
+        auth.accountScope == scope &&
+        auth.signedIn.value &&
+        auth.room.value?.id == target.id &&
+        auth.room.value?.data['generation'] == target.data['generation'] &&
+        auth.canControl(auth.room.value!);
+    if (!current()) return;
+    var message = '房间邀请口令已复制（7 天内一次有效）';
+    try {
+      final code = await auth.createRoomShareCode(target);
+      if (!context.mounted || !current()) return;
+      await Clipboard.setData(ClipboardData(text: code));
+    } on SourceFailure catch (error) {
+      message = switch (error.code) {
+        'FORBIDDEN' || 'NOT_OWNER' || 'PERMISSION_DENIED' => '仅房主可生成邀请口令',
+        'RATE_LIMITED' || 'LIMIT_REACHED' => '生成过于频繁，请稍后再试',
+        'NOT_CONNECTED' || 'STALE_REQUEST' => '房间连接已变化，请重新连接',
+        _ => '生成邀请口令失败，请稍后重试',
+      };
+    } on TimeoutException {
+      message = '房间响应超时，请重试';
+    } catch (_) {
+      message = '无法复制邀请口令，请稍后重试';
+    }
+    if (!context.mounted || !current()) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   void _showRoomPicker(BuildContext context) {
     final parent = context;
     final messenger = ScaffoldMessenger.of(context);
-    final id = room!.id;
+    final target = room!;
+    final id = target.id;
+    final scope = _watchAuth.accountScope;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -724,6 +807,16 @@ class RoomHomePage extends StatelessWidget {
                   }
                 },
               ),
+              if (_watchAuth.canControl(target))
+                ListTile(
+                  leading: const Icon(Icons.key_rounded),
+                  title: const Text('生成邀请口令'),
+                  subtitle: const Text('一次性有效 · 7 天内免输房号密码'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    unawaited(_shareRoom(parent, target, scope));
+                  },
+                ),
               ListTile(
                 leading: const Icon(Icons.swap_horiz),
                 title: const Text('切换房间'),
@@ -783,18 +876,146 @@ class RoomHomePage extends StatelessWidget {
     );
   }
 
-  void _showNotifications(BuildContext context) {
-    showModalBottomSheet<void>(
+  Future<void> _showNotifications(BuildContext context) async {
+    final center = _notifications;
+    center.markAllRead();
+    unawaited(center.refreshPermission());
+    final selected = await showModalBottomSheet<RoomNotification>(
       context: context,
       showDragHandle: true,
-      builder: (context) => const SafeArea(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(24, 0, 24, 28),
-          child: ListTile(
-            leading: Icon(Icons.notifications_outlined),
-            title: Text('暂无新通知'),
-            subtitle: Text('加入房间后可以收到成员和播放提醒'),
-          ),
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _RoomNotificationsSheet(center),
+    );
+    if (context.mounted &&
+        selected != null &&
+        center.items.contains(selected)) {
+      center.markAllRead();
+      onCardTap();
+    }
+  }
+}
+
+class _RoomNotificationsSheet extends StatelessWidget {
+  const _RoomNotificationsSheet(this.center);
+
+  final RoomNotificationCenter center;
+
+  String _relativeTime(DateTime time) {
+    final age = DateTime.now().difference(time);
+    if (age.inMinutes < 1) return '刚刚';
+    if (age.inHours < 1) return '${age.inMinutes} 分钟前';
+    if (age.inDays < 1) return '${age.inHours} 小时前';
+    return '${age.inDays} 天前';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      top: false,
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * .72,
+        child: ListenableBuilder(
+          listenable: center,
+          builder: (context, _) {
+            final items = center.items;
+            final unread = center.unreadCount;
+            return CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text('房间通知', style: theme.textTheme.titleLarge),
+                            Text(
+                              '$unread 条未读',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
+                        Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            TextButton(
+                              onPressed: unread > 0 ? center.markAllRead : null,
+                              child: const Text('全部已读'),
+                            ),
+                            TextButton(
+                              onPressed: items.isEmpty ? null : center.clear,
+                              child: const Text('清空'),
+                            ),
+                          ],
+                        ),
+                        if (center.supported)
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('后台系统提醒'),
+                            value: center.alertsEnabled,
+                            onChanged: center.setAlertsEnabled,
+                          ),
+                        if (center.supported && !center.systemEnabled)
+                          FilledButton.tonalIcon(
+                            onPressed: () {
+                              if (!center.alertsEnabled) {
+                                unawaited(center.setAlertsEnabled(true));
+                              }
+                              unawaited(center.requestPermission());
+                            },
+                            icon: const Icon(
+                              Icons.notifications_active_outlined,
+                            ),
+                            label: const Text('开启系统提醒'),
+                          ),
+                        const Divider(),
+                      ],
+                    ),
+                  ),
+                ),
+                if (items.isEmpty)
+                  const SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: Center(child: Text('暂无房间通知')),
+                  )
+                else
+                  SliverList.builder(
+                    itemCount: items.length,
+                    itemBuilder: (context, index) {
+                      final item = items[index];
+                      final icon = switch (item.type) {
+                        RoomNotificationType.member => Icons.people_outline,
+                        RoomNotificationType.playback =>
+                          Icons.play_circle_outline,
+                        RoomNotificationType.chat => Icons.chat_bubble_outline,
+                        RoomNotificationType.vote => Icons.how_to_vote_outlined,
+                      };
+                      return ListTile(
+                        leading: Badge(
+                          isLabelVisible: index < unread,
+                          backgroundColor: const Color(0xFF4285FF),
+                          child: Icon(icon, color: theme.colorScheme.primary),
+                        ),
+                        title: Text(item.title),
+                        subtitle: Text(item.body),
+                        trailing: Text(
+                          _relativeTime(item.time),
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        onTap: item.type == RoomNotificationType.member
+                            ? null
+                            : () => Navigator.pop(context, item),
+                      );
+                    },
+                  ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -802,7 +1023,9 @@ class RoomHomePage extends StatelessWidget {
 }
 
 class _RoomToolbar extends StatelessWidget {
+  final RoomNotificationCenter notifications;
   const _RoomToolbar({
+    required this.notifications,
     required this.isAuthenticated,
     required this.room,
     required this.onRoomTap,
@@ -856,10 +1079,17 @@ class _RoomToolbar extends StatelessWidget {
           IconButton(
             tooltip: isAuthenticated ? '通知' : '登录查看通知',
             onPressed: onBellTap,
-            icon: const Badge(
-              smallSize: 8,
-              backgroundColor: Color(0xFFFF4245),
-              child: Icon(Icons.notifications_none_rounded, size: 26),
+            icon: ListenableBuilder(
+              listenable: notifications,
+              child: const Icon(Icons.notifications_none_rounded, size: 26),
+              builder: (_, bell) =>
+                  isAuthenticated && notifications.unreadCount > 0
+                  ? Badge.count(
+                      count: notifications.unreadCount,
+                      backgroundColor: const Color(0xFFFF4245),
+                      child: bell,
+                    )
+                  : bell!,
             ),
           ),
         ],

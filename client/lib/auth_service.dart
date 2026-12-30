@@ -1070,6 +1070,17 @@ class AuthService {
   int _operation = 0;
   bool canControl(Room r) =>
       username != null && r.data['ownerUsername'] == username;
+
+  Future<String> createRoomShareCode(Room room) async {
+    if (!canControl(room)) throw const SourceFailure('FORBIDDEN');
+    final result = await playerRequest(room, 'room-share', const {});
+    final code = result['code'];
+    if (code is! String || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(code)) {
+      throw const SourceFailure('INVALID_RESPONSE');
+    }
+    return code;
+  }
+
   Future<Map<String, dynamic>> playerRequest(
     Room r,
     String event,
