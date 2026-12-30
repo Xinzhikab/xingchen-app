@@ -6,6 +6,19 @@ class BiliException implements Exception {
   String toString() => message;
 }
 
+bool isBiliHttpsAuthority(Uri uri) =>
+    uri.scheme == 'https' && uri.port == 443 && uri.userInfo.isEmpty;
+
+bool allowsBiliVideoApiCookie(Uri uri) =>
+    isBiliHttpsAuthority(uri) &&
+    uri.host == 'api.bilibili.com' &&
+    const {
+      '/x/player/wbi/playurl',
+      '/x/web-interface/view',
+      '/x/web-interface/wbi/search/type',
+      '/x/web-interface/nav',
+    }.contains(uri.path);
+
 bool isBiliBvid(String value) => RegExp(r'^BV[a-zA-Z0-9]{10}$').hasMatch(value);
 
 /// Keep only the public, unsigned Bilibili thumbnail path.
@@ -55,6 +68,30 @@ class BiliPage {
   final int duration;
 }
 
+class BiliEpisode {
+  const BiliEpisode({
+    required this.bvid,
+    required this.cid,
+    required this.page,
+    required this.title,
+    required this.duration,
+    required this.cover,
+  });
+
+  final String bvid, title, cover;
+  final int cid, page, duration;
+
+  bool matches(String bvid, int cid) => this.bvid == bvid && this.cid == cid;
+
+  BiliWatchPayload get payload => BiliWatchPayload(
+    bvid: bvid,
+    cid: cid,
+    page: page,
+    title: title,
+    cover: cover,
+  );
+}
+
 class BiliVideoDetail {
   const BiliVideoDetail({
     required this.bvid,
@@ -63,6 +100,8 @@ class BiliVideoDetail {
     required this.author,
     required this.cover,
     required this.pages,
+    this.seasonEpisodes = const [],
+    this.playCount,
   });
   final String bvid;
   final String title;
@@ -70,6 +109,31 @@ class BiliVideoDetail {
   final String author;
   final String cover;
   final List<BiliPage> pages;
+  final List<BiliEpisode> seasonEpisodes;
+  final int? playCount;
+
+  bool get usesSeason => pages.length == 1 && seasonEpisodes.isNotEmpty;
+
+  List<BiliEpisode> get episodes {
+    final parts = [
+      for (final p in pages)
+        BiliEpisode(
+          bvid: bvid,
+          cid: p.cid,
+          page: p.page,
+          title: pages.length > 1
+              ? 'P${p.page}${p.part.isEmpty ? '' : ' · ${p.part}'}'
+              : title,
+          duration: p.duration,
+          cover: cover,
+        ),
+    ];
+    if (!usesSeason) return parts;
+    final current = parts.single;
+    return seasonEpisodes.any((e) => e.matches(bvid, current.cid))
+        ? seasonEpisodes
+        : [current, ...seasonEpisodes];
+  }
 }
 
 const biliUserAgent =

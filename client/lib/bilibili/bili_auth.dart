@@ -42,7 +42,13 @@ class BiliAuth extends ChangeNotifier {
   static const _passport =
       'https://passport.bilibili.com/x/passport-login/web/qrcode';
   static const _nav = 'https://api.bilibili.com/x/web-interface/nav';
-  static const _names = ['SESSDATA', 'bili_jct', 'DedeUserID', 'buvid3'];
+  static const _names = [
+    'SESSDATA',
+    'bili_jct',
+    'DedeUserID',
+    'buvid3',
+    'buvid4',
+  ];
   String? _scope, _cookie, _nickname;
   bool _pendingClear = false;
   int _generation = 0, _attempt = 0;
@@ -132,13 +138,11 @@ class BiliAuth extends ChangeNotifier {
       if (generation != _generation ||
           _scope == null ||
           _cookie == null ||
-          uri.scheme != 'https' ||
-          uri.port != 443 ||
-          uri.userInfo.isNotEmpty) {
+          !isBiliHttpsAuthority(uri)) {
         return {};
       }
       final allowed = switch (uri.host) {
-        'api.bilibili.com' => uri.path == '/x/player/wbi/playurl',
+        'api.bilibili.com' => allowsBiliVideoApiCookie(uri),
         'api.live.bilibili.com' => const {
           '/xlive/web-room/v2/index/getRoomPlayInfo',
           '/xlive/web-room/v1/index/getDanmuInfo',
@@ -149,8 +153,11 @@ class BiliAuth extends ChangeNotifier {
     };
   }
 
-  BiliService service() =>
-      BiliService(accountScope: _scope, localHeaders: apiHeaders);
+  BiliService service({HttpClientAdapter? adapter}) => BiliService(
+    accountScope: _scope,
+    localHeaders: apiHeaders,
+    adapter: adapter,
+  );
   void cancelLogin() => _attempt++;
   void _check(int attempt) {
     if (attempt != _attempt || _scope == null) {
@@ -182,6 +189,9 @@ class BiliAuth extends ChangeNotifier {
     } catch (error) {
       if (attempt == _attempt) _logFailure(revision, stage, error);
       if (error is BiliException) rethrow;
+      if (error is DioException && error.response?.statusCode == 412) {
+        throw const BiliException('B 站暂时触发风控(412)，请稍后重试或检查 B 站登录', code: 412);
+      }
       throw const BiliException('无法连接 B站，请稍后重试');
     }
   }

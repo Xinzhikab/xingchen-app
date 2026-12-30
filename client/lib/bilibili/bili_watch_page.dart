@@ -28,7 +28,10 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
   final _input = TextEditingController();
   List<BiliSearchResult>? _results;
   BiliVideoDetail? _detail;
-  BiliPage? _page;
+  BiliEpisode? _episode;
+  List<BiliEpisode> _episodes = const [];
+  ScrollController? _parts;
+  static const _partWidth = 164.0;
   List<BiliPlaySource> _sources = const [];
   BiliPlaySource? _source;
   bool _busy = false;
@@ -51,7 +54,7 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
       });
       return;
     }
-    if (_page case final page?) _load(page);
+    if (_episode case final episode?) _load(episode);
   }
 
   @override
@@ -72,7 +75,8 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
     _request++;
     _busy = false;
     _detail = null;
-    _page = null;
+    _episode = null;
+    _episodes = const [];
     _source = null;
     _sources = const [];
     _error = null;
@@ -83,6 +87,7 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
   void dispose() {
     widget.auth?.removeListener(_authChanged);
     _input.dispose();
+    _parts?.dispose();
     super.dispose();
   }
 
@@ -136,10 +141,16 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
       }
       final video = await service.detail(bvid: id.bvid, aid: id.aid);
       if (!_current(request)) return;
-      final initial = video.pages.where((p) => p.page == id.page).firstOrNull;
-      if (initial == null) throw const BiliException('视频中没有这个分 P，请检查链接');
+      final page = video.pages.where((p) => p.page == id.page).firstOrNull;
+      if (page == null) throw const BiliException('视频中没有这个分 P，请检查链接');
+      final episodes = video.episodes;
+      final index = episodes.indexWhere((e) => e.matches(video.bvid, page.cid));
+      if (index == -1) throw const BiliException('未找到当前分集');
+      _parts?.dispose();
+      _parts = ScrollController(initialScrollOffset: index * _partWidth);
       _detail = video;
-      _load(initial);
+      _episodes = episodes;
+      _load(episodes[index]);
     } on BiliException catch (e) {
       if (_current(request)) {
         setState(() {
@@ -151,19 +162,19 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
     }
   }
 
-  Future<void> _load(BiliPage page) async {
+  Future<void> _load(BiliEpisode episode) async {
     final request = ++_request;
     setState(() {
       _busy = true;
-      _page = page;
+      _episode = episode;
       _sources = const [];
       _source = null;
       _error = null;
     });
     try {
       final items = await widget.service.playSources(
-        bvid: _detail!.bvid,
-        cid: page.cid,
+        bvid: episode.bvid,
+        cid: episode.cid,
       );
       if (_current(request)) {
         setState(() {
@@ -177,7 +188,7 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
         setState(() {
           _busy = false;
           _error = e.message;
-          _retry = () => _load(page);
+          _retry = () => _load(episode);
         });
       }
     }
@@ -193,15 +204,8 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
       });
       return;
     }
-    final video = _detail!;
     final result = BiliSelectionResult(
-      payload: BiliWatchPayload(
-        bvid: video.bvid,
-        cid: _page!.cid,
-        page: _page!.page,
-        title: video.title,
-        cover: video.cover,
-      ),
+      payload: _episode!.payload,
       source: _source!,
     );
     setState(_reset);
@@ -225,7 +229,7 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
           leading: video == null
               ? null
               : BackButton(onPressed: () => setState(_reset)),
-          title: Text(video == null ? 'B站视频一起看' : '选 P 与画质'),
+          title: Text(video == null ? 'B站视频一起看' : '选集与画质'),
         ),
         body: SafeArea(
           top: false,
@@ -286,7 +290,7 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
                     constraints: const BoxConstraints(maxWidth: 728),
                     child: SizedBox(
                       width: double.infinity,
-                      height: 48,
+                      height: 52,
                       child: FilledButton.icon(
                         onPressed: _source == null ? null : _select,
                         icon: const Icon(Icons.people_alt_outlined),
@@ -300,39 +304,97 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
     );
   }
 
-  Widget _searchBar(ColorScheme colors) => Row(
-    children: [
-      Expanded(
-        child: TextField(
-          controller: _input,
-          textInputAction: TextInputAction.search,
-          onSubmitted: (_) => _submit(),
-          onChanged: (_) {
-            _request++;
-            if (_busy || _error != null) setState(_reset);
-          },
-          decoration: InputDecoration(
-            hintText: '输入 B 站视频链接、BV/av 号或关键词搜索',
-            hintMaxLines: 2,
-            filled: true,
-            fillColor: colors.surfaceContainerLow,
-            suffixIcon: IconButton(
-              tooltip: '粘贴并解析',
-              icon: const Icon(Icons.content_paste_rounded),
-              onPressed: _paste,
-            ),
-          ),
-        ),
+  Widget _searchBar(ColorScheme colors) => TextField(
+    controller: _input,
+    textInputAction: TextInputAction.search,
+    onSubmitted: (_) => _submit(),
+    onChanged: (_) {
+      _request++;
+      if (_busy || _error != null) setState(_reset);
+    },
+    decoration: InputDecoration(
+      hintText: '关键词、视频链接或 BV/av 号',
+      hintStyle: TextStyle(color: colors.onSurfaceVariant, fontSize: 14),
+      filled: true,
+      fillColor: Color.alphaBlend(
+        colors.primary.withValues(alpha: .055),
+        colors.surfaceContainer,
       ),
-      const SizedBox(width: 8),
-      IconButton.filled(
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(24),
+        borderSide: BorderSide.none,
+      ),
+      isDense: true,
+      prefixIcon: IconButton(
         tooltip: '搜索',
         onPressed: () => _submit(),
-        style: IconButton.styleFrom(minimumSize: const Size.square(48)),
         icon: const Icon(Icons.search_rounded),
       ),
-    ],
+      suffixIcon: ValueListenableBuilder(
+        valueListenable: _input,
+        builder: (_, value, _) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: '粘贴并解析',
+              icon: const Icon(Icons.content_paste_rounded, size: 20),
+              onPressed: _paste,
+            ),
+            if (value.text.isNotEmpty)
+              IconButton(
+                tooltip: '清空搜索',
+                icon: const Icon(Icons.cancel_rounded, size: 20),
+                onPressed: () {
+                  _input.clear();
+                  setState(() {
+                    _reset();
+                    _results = null;
+                  });
+                },
+              ),
+          ],
+        ),
+      ),
+    ),
   );
+
+  Future<void> _showEpisodes() async {
+    final episodes = _episodes;
+    final selected = episodes.indexOf(_episode!);
+    final episode = await showModalBottomSheet<BiliEpisode>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => _EpisodeSheet(episodes: episodes, selected: selected),
+    );
+    if (!mounted || episode == null || _episodes != episodes) return;
+    final scroll = _parts!;
+    if (scroll.hasClients) {
+      final position = episodes.indexOf(episode) * _partWidth;
+      scroll.jumpTo(position.clamp(0.0, scroll.position.maxScrollExtent));
+    }
+    if (_episode != episode) _load(episode);
+  }
+
+  ChoiceChip _pill(
+    String label, {
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    return ChoiceChip(
+      label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      selected: selected,
+      shape: const StadiumBorder(),
+      backgroundColor: colors.surfaceContainerLow,
+      selectedColor: colors.secondaryContainer,
+      side: BorderSide(
+        color: selected ? Colors.transparent : colors.outlineVariant,
+      ),
+      showCheckmark: false,
+      onSelected: (_) => onTap(),
+    );
+  }
 
   List<Widget> _searchResults(ColorScheme colors) {
     final results = _results;
@@ -380,7 +442,9 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
         title: video.title,
         author: video.author,
         cover: video.cover,
-        duration: _page!.duration,
+        duration: _episode!.duration,
+        playCount: video.playCount,
+        aspectRatio: 16 / 10,
       ),
       if (video.description.isNotEmpty)
         Text(
@@ -391,35 +455,55 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
         ),
     ];
     final options = <Widget>[
-      Text(
-        '分 P · 共 ${video.pages.length} 集',
-        style: theme.textTheme.titleMedium,
-      ),
-      const SizedBox(height: 8),
-      Wrap(
-        spacing: 8,
-        runSpacing: 4,
+      Row(
         children: [
-          for (final p in video.pages)
-            ChoiceChip(
-              label: Text(
-                'P${p.page}  ${p.part}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              selected: p == _page,
-              onSelected: (_) {
-                if (p != _page) _load(p);
-              },
+          Expanded(
+            child: Text(
+              '${video.usesSeason ? '合集' : '分 P'} · 第 ${_episodes.indexOf(_episode!) + 1} / ${_episodes.length} 集',
+              style: theme.textTheme.titleMedium,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
+          ),
+          if (_episodes.length > 1)
+            TextButton(onPressed: _showEpisodes, child: const Text('全部选集')),
         ],
       ),
-      const SizedBox(height: 20),
+      SizedBox(
+        height: 48,
+        child: ListView.builder(
+          key: const ValueKey('bili-episode-strip'),
+          controller: _parts,
+          scrollDirection: Axis.horizontal,
+          itemExtent: _partWidth,
+          itemCount: _episodes.length,
+          itemBuilder: (_, index) {
+            final episode = _episodes[index];
+            return Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Tooltip(
+                  message: episode.title,
+                  child: _pill(
+                    episode.title,
+                    selected: episode == _episode,
+                    onTap: () {
+                      if (episode != _episode) _load(episode);
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+      const SizedBox(height: 12),
       Text('播放画质', style: theme.textTheme.titleMedium),
       if (selected != null) ...[
         const SizedBox(height: 8),
         Text(
-          selected.isDash ? '高清 DASH 音画合流 · ${selected.codec}' : '标准 MP4',
+          selected.isDash ? 'DASH 音视频 · ${selected.codec}' : '标准 MP4',
           style: TextStyle(color: colors.onSurfaceVariant),
         ),
         const SizedBox(height: 8),
@@ -428,10 +512,10 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
           runSpacing: 4,
           children: [
             for (final item in _sources)
-              ChoiceChip(
-                label: Text(item.label),
+              _pill(
+                '${item.label} · ${item.codec}',
                 selected: item == selected,
-                onSelected: (_) => setState(() => _source = item),
+                onTap: () => setState(() => _source = item),
               ),
           ],
         ),
@@ -463,6 +547,73 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
   }
 }
 
+class _EpisodeSheet extends StatefulWidget {
+  const _EpisodeSheet({required this.episodes, required this.selected});
+  final List<BiliEpisode> episodes;
+  final int selected;
+
+  @override
+  State<_EpisodeSheet> createState() => _EpisodeSheetState();
+}
+
+class _EpisodeSheetState extends State<_EpisodeSheet> {
+  static const _rowHeight = 52.0;
+  late final _scroll = ScrollController(
+    initialScrollOffset: widget.selected * _rowHeight,
+  );
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    child: SizedBox(
+      height: MediaQuery.sizeOf(context).height * .56,
+      child: Column(
+        children: [
+          Text(
+            '全部选集 · 共 ${widget.episodes.length} 集',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: Scrollbar(
+              controller: _scroll,
+              thumbVisibility: true,
+              interactive: true,
+              child: ListView.builder(
+                controller: _scroll,
+                itemExtent: _rowHeight,
+                itemCount: widget.episodes.length,
+                itemBuilder: (context, index) {
+                  final episode = widget.episodes[index];
+                  return ListTile(
+                    selected: index == widget.selected,
+                    leading: Text('${index + 1}'),
+                    title: Text(
+                      episode.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: index == widget.selected
+                        ? const Icon(Icons.check_rounded)
+                        : null,
+                    onTap: () => Navigator.pop(context, episode),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 class _VideoCard extends StatelessWidget {
   const _VideoCard({
     required this.cover,
@@ -470,11 +621,13 @@ class _VideoCard extends StatelessWidget {
     required this.author,
     required this.duration,
     this.playCount,
+    this.aspectRatio = 16 / 9,
     this.onTap,
   });
   final String cover, title, author;
   final int duration;
   final int? playCount;
+  final double aspectRatio;
   final VoidCallback? onTap;
 
   String get _time {
@@ -507,7 +660,7 @@ class _VideoCard extends StatelessWidget {
               Flexible(
                 flex: 2,
                 child: AspectRatio(
-                  aspectRatio: 16 / 9,
+                  aspectRatio: aspectRatio,
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(10),
                     child: Stack(

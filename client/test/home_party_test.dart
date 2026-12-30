@@ -2,10 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/bilibili/bili_auth.dart';
+import 'package:xingchen/bilibili/bili_service.dart';
 import 'package:xingchen/bilibili/bili_models.dart';
 import 'package:xingchen/bilibili/bili_watch_page.dart';
 import 'package:xingchen/live/live_hub_page.dart';
@@ -14,8 +17,19 @@ import 'package:xingchen/party_covers.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/sources.dart';
 
+import 'bilibili_watch_test.dart' show MockHttp;
+
+class _CoverAuth extends BiliAuth {
+  _CoverAuth(this.transport);
+  final MockHttp transport;
+  @override
+  BiliService service({HttpClientAdapter? adapter}) =>
+      super.service(adapter: transport);
+}
+
 class _Auth extends AuthService {
-  _Auth(this.owner) : super.forTest(const MethodChannel('test/home')) {
+  _Auth(this.owner, {BiliAuth? biliAuth})
+    : super.forTest(const MethodChannel('test/home'), biliAuth: biliAuth) {
     room.value = Room.parse({'id': 'R', 'ownerUsername': 'one'});
     signedIn.value = true;
   }
@@ -135,6 +149,48 @@ void main() {
     await t.pumpAndSettle();
     expect(image, findsNothing);
   });
+  testWidgets('首页懒加载通过本机 B 站服务取详情，图片只带公开头', (t) async {
+    final http = MockHttp()..cover = '$url?signature=discard';
+    final bili = _CoverAuth(http);
+    final auth = _Auth(true, biliAuth: bili);
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      vault,
+      (call) async => call.method == 'read'
+          ? jsonEncode({
+              'scope': 'local',
+              'nickname': '本机用户',
+              'values': {'SESSDATA': 'fixture-login'},
+            })
+          : null,
+    );
+    addTearDown(() => messenger.setMockMethodCallHandler(vault, null));
+    await bili.bind('local');
+    expect(bili.isLoggedIn, isTrue);
+    await t.pumpWidget(_home(first, auth: auth));
+    await t.pumpAndSettle();
+    expect(http.requests.map((r) => r.uri.path), [
+      '/x/frontend/finger/spi',
+      '/x/web-interface/view',
+    ]);
+    expect(http.requests.first.headers['Cookie'], isNull);
+    expect(
+      http.requests.last.headers['Cookie'],
+      'SESSDATA=fixture-login; buvid3=guest-three; buvid4=guest-four',
+    );
+    final image =
+        t
+                .widget<Image>(
+                  find.byWidgetPredicate(
+                    (w) => w is Image && w.image is NetworkImage,
+                  ),
+                )
+                .image
+            as NetworkImage;
+    expect(image.url, url);
+    expect(image.headers!.keys, unorderedEquals(['Referer', 'User-Agent']));
+  });
+
   testWidgets('首页直播直达广场，预览和未加入仍展示原提示', (t) async {
     final auth = _Auth(true);
     final messenger = t.binding.defaultBinaryMessenger;
@@ -211,7 +267,7 @@ void main() {
         find.textContaining('房间选片由房主发起'),
         owner ? findsNothing : findsOneWidget,
       );
-      expect(find.text('输入 B 站视频链接、BV/av 号或关键词搜索'), findsOneWidget);
+      expect(find.text('关键词、视频链接或 BV/av 号'), findsOneWidget);
       await t.tap(find.text('退出 B站登录'));
       await t.pumpAndSettle();
       expect(find.text('扫码登录解锁原画'), findsOneWidget);

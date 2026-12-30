@@ -1,6 +1,7 @@
 import 'kazumi/navigation.dart' as kazumi;
 import 'party_source.dart';
 import 'party_covers.dart';
+import 'bilibili/bili_auth.dart';
 import 'providers.dart' show openPartyPicker;
 import 'remote_diagnostics.dart';
 import 'local_metadata.dart';
@@ -628,6 +629,7 @@ class RoomHomePage extends StatelessWidget {
                           SizedBox(
                             height: heroHeight,
                             child: _NowPlayingCard(
+                              auth: _watchAuth,
                               isAuthenticated: isAuthenticated,
                               room: room,
                               onTap: onCardTap,
@@ -914,14 +916,19 @@ class _HomeArtworkState extends State<_HomeArtwork> {
 }
 
 class _HomePartyArtwork extends StatefulWidget {
-  const _HomePartyArtwork({required super.key, required this.source});
+  const _HomePartyArtwork({
+    required super.key,
+    required this.source,
+    required this.auth,
+  });
+  final BiliAuth auth;
   final PartySource source;
   @override
   State<_HomePartyArtwork> createState() => _HomePartyArtworkState();
 }
 
 class _HomePartyArtworkState extends State<_HomePartyArtwork> {
-  late final cover = PartyCovers.shared.watch(widget.source);
+  late final cover = PartyCovers.shared.watch(widget.source, auth: widget.auth);
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<String>(
     valueListenable: cover,
@@ -938,11 +945,13 @@ class _HomePartyArtworkState extends State<_HomePartyArtwork> {
 
 class _NowPlayingCard extends StatelessWidget {
   const _NowPlayingCard({
+    required this.auth,
     required this.isAuthenticated,
     required this.room,
     required this.onTap,
   });
 
+  final AuthService auth;
   final bool isAuthenticated;
   final Room? room;
   bool get hasRoom => room != null;
@@ -1017,11 +1026,13 @@ class _NowPlayingCard extends StatelessWidget {
                 Positioned.fill(
                   child: _HomePartyArtwork(
                     key: ValueKey((
+                      auth,
                       room!.id,
                       room!.data['generation'],
                       party.descriptor,
                     )),
                     source: party,
+                    auth: auth.biliAuth,
                   ),
                 )
               else if (file != null)

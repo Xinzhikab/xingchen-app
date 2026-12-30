@@ -140,6 +140,17 @@ void main() {
         ['SESSDATA', 'bili_jct', 'DedeUserID'],
       );
       for (final path in [
+        '/x/player/wbi/playurl',
+        '/x/web-interface/view',
+        '/x/web-interface/wbi/search/type',
+        '/x/web-interface/nav',
+      ]) {
+        expect(
+          headers(Uri.https('api.bilibili.com:443', path, {'p': '1'})),
+          headers(play),
+        );
+      }
+      for (final path in [
         '/xlive/web-room/v2/index/getRoomPlayInfo',
         '/xlive/web-room/v1/index/getDanmuInfo',
       ]) {
@@ -150,6 +161,11 @@ void main() {
       }
       for (final uri in [
         play.replace(host: 'api.bilibili.com.invalid'),
+        play.replace(host: 'example.org'),
+        play.replace(host: 'www.bilibili.com'),
+        play.replace(userInfo: 'user'),
+        play.replace(path: '/x/web-interface/nav/'),
+        play.replace(path: '/x/frontend/finger/spi'),
         play.replace(scheme: 'http'),
         play.replace(host: 'cdn.bilivideo.com'),
         play.replace(port: 8443),
@@ -258,7 +274,7 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('扫码登录解锁原画'));
+    await tester.tap(find.text('登录'));
     await tester.pumpAndSettle();
     expect(api.paths, ['generate']);
     expect(find.text('复制扫码链接'), findsOneWidget);

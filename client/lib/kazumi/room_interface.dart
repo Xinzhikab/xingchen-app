@@ -4,6 +4,7 @@ import '../auth_service.dart';
 import '../room.dart';
 import '../live/live_site.dart';
 import '../bilibili/bili_service.dart';
+import '../bilibili/bili_models.dart';
 import '../party_source.dart';
 import 'pages/player/controller/player_models.dart';
 import 'modules/roads/road_module.dart';
@@ -29,6 +30,9 @@ class RoomInterface {
 
   LiveRoomDetail? liveDetail;
   BiliService? _video;
+  List<BiliEpisode> _videoEpisodes = const [];
+  int _videoIndex = 0;
+  bool _switchingVideo = false;
   void dispose() {
     _disposed = true;
     _video?.close();
@@ -50,6 +54,76 @@ class RoomInterface {
     }
     if (control && !service.canControl(r)) throw StateError('无播放权限');
     return r;
+  }
+
+  Future<({Road road, int episode})?> loadVideoEpisodes() async {
+    final video = current().party?.video;
+    if (video == null) return null;
+    final client = await _biliClient();
+    final detail = await client.detail(bvid: video.bvid);
+    current();
+    final episodes = detail.episodes;
+    final index = episodes.indexWhere((e) => e.matches(video.bvid, video.cid));
+    if (index == -1) return null;
+    _videoEpisodes = episodes;
+    _videoIndex = index + 1;
+    return (
+      road: Road(
+        name: detail.usesSeason ? 'B 站合集' : 'B 站视频',
+        data: [for (final e in episodes) 'bili://${e.bvid}/${e.cid}/${e.page}'],
+        identifier: [for (final e in episodes) e.title],
+      ),
+      episode: _videoIndex,
+    );
+  }
+
+  Future<BiliService> _biliClient() async {
+    final auth = service.biliAuth;
+    await auth.ready;
+    current();
+    return _video ??= auth.service();
+  }
+
+  Future<void> selectVideoEpisode(
+    int episode,
+    int roadIndex,
+    Future<void> Function(AuthService, Room, PartySource) playParty,
+  ) async {
+    final r = current();
+    if (!service.canControl(r)) throw const SourceFailure('FORBIDDEN');
+    if (roadIndex != 0 || episode < 1 || episode > _videoEpisodes.length) {
+      throw RangeError('选集无效');
+    }
+    if (episode == _videoIndex || _switchingVideo) return;
+    final source = PartySource.video(_videoEpisodes[episode - 1].payload);
+    final previous = service.partyChoice;
+    final preference =
+        previous?.scope == scope && previous?.descriptor == r.party?.descriptor
+        ? previous
+        : null;
+    final nextChoice = preference == null
+        ? null
+        : (
+            scope: scope!,
+            descriptor: source.descriptor,
+            quality: preference.quality,
+            line: preference.line,
+          );
+    _switchingVideo = true;
+    if (nextChoice != null) service.partyChoice = nextChoice;
+    try {
+      await playParty(service, r, source);
+    } catch (_) {
+      if (nextChoice != null &&
+          service.partyChoice == nextChoice &&
+          service.cacheScope(r) == scope &&
+          service.room.value?.party?.descriptor == r.party?.descriptor) {
+        service.partyChoice = previous;
+      }
+      rethrow;
+    } finally {
+      _switchingVideo = false;
+    }
   }
 
   Road get road => Road(
@@ -139,7 +213,9 @@ class RoomInterface {
     if (local && (token == null || token.isEmpty)) {
       throw StateError('登录状态已失效');
     }
-    final episode = files.indexWhere(r.isCurrent) + 1;
+    final episode = _videoIndex > 0
+        ? _videoIndex
+        : files.indexWhere(r.isCurrent) + 1;
     if (episode == 0) throw StateError('当前影片不在播放列表');
     delayMs = (response['delayMs'] as num?)?.round() ?? 0;
     final isLive =
@@ -183,16 +259,13 @@ class RoomInterface {
 
   Future<Map<String, dynamic>> _resolveParty(PartySource source) async {
     final auth = service.biliAuth;
-    await auth.ready;
-    current();
     final choice = service.partyChoice;
     final selected =
         choice?.scope == scope && choice?.descriptor == source.descriptor
         ? choice
         : null;
     if (source.video case final video?) {
-      _video?.close();
-      final client = _video = auth.service();
+      final client = await _biliClient();
       final tracks = await client.playSources(
         bvid: video.bvid,
         cid: video.cid,
@@ -209,6 +282,8 @@ class RoomInterface {
         'headers': track.headers,
       };
     }
+    await auth.ready;
+    current();
     final site =
         (sites ??
         LiveSiteRegistry.defaults(

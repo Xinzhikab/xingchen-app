@@ -2,8 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'bilibili/bili_auth.dart';
 import 'bilibili/bili_models.dart';
-import 'bilibili/bili_service.dart';
 import 'live/live_site.dart';
 import 'party_source.dart';
 
@@ -42,17 +42,25 @@ Map<String, String>? publicCoverHeaders(String url) =>
     : null;
 
 class PartyCovers {
-  PartyCovers({Future<String> Function(PartySource)? load})
-    : _load = load ?? _fetch;
+  PartyCovers({Future<String> Function(PartySource)? load}) : _load = load;
   static final shared = PartyCovers();
-  final Future<String> Function(PartySource) _load;
+  final Future<String> Function(PartySource)? _load;
   final _entries = <String, ValueNotifier<String>>{};
 
-  static Future<String> _fetch(PartySource source) async {
+  static Future<String> _fetch(PartySource source, BiliAuth? auth) async {
     if (source.video case final video?) {
-      final client = BiliService();
+      if (auth == null) return '';
+      final generation = auth.accountGeneration;
       try {
-        return (await client.detail(bvid: video.bvid)).cover;
+        await auth.ready;
+      } on BiliException {
+        // A local vault failure must not block public artwork.
+      }
+      if (auth.accountGeneration != generation) return '';
+      final client = auth.service();
+      try {
+        final detail = await client.detail(bvid: video.bvid);
+        return auth.accountGeneration == generation ? detail.cover : '';
       } finally {
         client.close();
       }
@@ -66,7 +74,11 @@ class PartyCovers {
       urls.map(publicCover).firstWhere((s) => s.isNotEmpty, orElse: () => '');
 
   // Multiple parts of one BV share the same /view response and pending fetch.
-  ValueNotifier<String> _entry(PartySource source, {required bool fetch}) {
+  ValueNotifier<String> _entry(
+    PartySource source, {
+    required bool fetch,
+    BiliAuth? auth,
+  }) {
     final key = source.descriptor;
     final existing = _entries[key];
     if (existing != null) return existing;
@@ -79,13 +91,19 @@ class PartyCovers {
               ?.value;
     if (_entries.length >= 48) _entries.remove(_entries.keys.first);
     final entry = _entries[key] = other ?? ValueNotifier('');
-    if (other == null && fetch) unawaited(_resolve(source, entry));
+    if (other == null && fetch) unawaited(_resolve(source, entry, auth));
     return entry;
   }
 
-  Future<void> _resolve(PartySource source, ValueNotifier<String> entry) async {
+  Future<void> _resolve(
+    PartySource source,
+    ValueNotifier<String> entry,
+    BiliAuth? auth,
+  ) async {
     try {
-      final url = publicCover(await _load(source));
+      final url = publicCover(
+        await (_load?.call(source) ?? _fetch(source, auth)),
+      );
       if (entry.value.isEmpty && _entries.containsValue(entry))
         entry.value = url;
     } catch (_) {
@@ -98,7 +116,7 @@ class PartyCovers {
     if (url.isNotEmpty) _entry(source, fetch: false).value = url;
   }
 
-  ValueListenable<String> watch(PartySource source) =>
-      _entry(source, fetch: true);
+  ValueListenable<String> watch(PartySource source, {BiliAuth? auth}) =>
+      _entry(source, fetch: true, auth: auth);
   void clear() => _entries.clear();
 }

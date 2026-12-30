@@ -15,29 +15,53 @@ class BiliAccount extends StatelessWidget {
     listenable: auth,
     builder: (context, _) {
       final name = auth.nickname;
-      return ListTile(
-        contentPadding: EdgeInsets.zero,
-        leading: Icon(
-          name == null ? Icons.qr_code : Icons.account_circle_outlined,
+      final colors = Theme.of(context).colorScheme;
+      final dark = colors.brightness == Brightness.dark;
+      const pink = Color(0xfff286ad);
+      final login = auth.available && name == null
+          ? () =>
+                showDialog<void>(context: context, builder: (_) => _Login(auth))
+          : null;
+      return Card(
+        elevation: 0,
+        color: colors.surfaceContainerLow,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        margin: const EdgeInsets.only(bottom: 12),
+        child: ListTile(
+          dense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+          onTap: login,
+          leading: Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: pink.withValues(alpha: dark ? .18 : .24),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+              Icons.live_tv_rounded,
+              color: dark ? const Color(0xffffa8c9) : const Color(0xffa52b60),
+              size: 20,
+            ),
+          ),
+          title: Text(
+            name ?? 'B站账号',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            name == null ? '扫码登录解锁原画' : '本机保存 · 原画已解锁',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: name == null
+              ? TextButton(onPressed: login, child: const Text('登录'))
+              : TextButton(
+                  onPressed: () => auth.logout(),
+                  child: const Text('退出 B站登录'),
+                ),
         ),
-        title: Text(
-          name ?? 'B站账号',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        subtitle: Text(name == null ? '扫码登录解锁原画' : '原画已解锁 · 以账号权限为准'),
-        trailing: name == null
-            ? const Icon(Icons.chevron_right)
-            : TextButton(
-                onPressed: () => auth.logout(),
-                child: const Text('退出 B站登录'),
-              ),
-        onTap: name != null || !auth.available
-            ? null
-            : () => showDialog<void>(
-                context: context,
-                builder: (_) => _Login(auth),
-              ),
       );
     },
   );

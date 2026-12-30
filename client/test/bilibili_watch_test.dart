@@ -14,6 +14,8 @@ import 'package:xingchen/bilibili/bili_watch_page.dart';
 import 'package:xingchen/bilibili/bili_wbi.dart';
 
 const bv = 'BV1xx411c7mD';
+const secondBv = 'BV1xx411c7mE';
+const spi = '/x/frontend/finger/spi';
 const img = '7cd084941338484aae1ad9425b84077c';
 const sub = '4932caff0ff746eab6f01bf08b70ac45';
 const images = {
@@ -80,6 +82,38 @@ Map dash(String cid) => {
   'accept_description': ['4K', '1080P', '720P'],
 };
 
+Map<String, Object> seasonDetail(int count, {bool multiPart = false}) => {
+  'bvid': bv,
+  'title': '合集样本',
+  'owner': {'name': '作者'},
+  'stat': {'view': 25000},
+  'pages': [
+    {'cid': 100, 'page': 1, 'part': '首集', 'duration': 45},
+    if (multiPart) {'cid': 101, 'page': 2, 'part': '返航', 'duration': 50},
+  ],
+  'ugc_season': {
+    'sections': [
+      {
+        'episodes': [
+          {'bvid': '', 'cid': 1, 'title': '无效'},
+          for (var i = 0; i < count; i++)
+            {
+              'bvid': i == 0 ? bv : secondBv,
+              'cid': i + 100,
+              'title': '合集第 ${i + 1} 集',
+              'arc': {'duration': i + 110},
+            },
+        ],
+      },
+      {
+        'episodes': [
+          {'bvid': bv, 'cid': 100, 'title': '重复'},
+        ],
+      },
+    ],
+  },
+};
+
 class MockHttp implements HttpClientAdapter {
   final requests = <RequestOptions>[];
   FutureOr<ResponseBody>? Function(Uri uri)? overrideResponse;
@@ -98,6 +132,7 @@ class MockHttp implements HttpClientAdapter {
       return redirect('https://www.bilibili.com/video/$bv?p=2');
     }
     return switch (uri.path) {
+      spi => api({'b_3': 'guest-three', 'b_4': 'guest-four'}),
       '/x/web-interface/nav' => api({'wbi_img': images}, code: -101),
       '/x/web-interface/wbi/search/type' => api({
         'result': [
@@ -278,7 +313,7 @@ void main() {
   });
   test('av 详情、分 P、实际 DASH 画质与音轨', () async {
     final detail = await service.detail(aid: 170001);
-    expect(http.requests.single.uri.queryParameters['aid'], '170001');
+    expect(http.requests.last.uri.queryParameters['aid'], '170001');
     expect(
       (detail.bvid, detail.author, detail.description),
       (bv, '小星', '夜空漫游'),
@@ -358,10 +393,12 @@ void main() {
           })
         : null;
     final source = (await service.playSources(bvid: bv, cid: 101)).single;
-    expect(http.requests.skip(1).map((r) => r.uri.queryParameters['fnval']), [
-      '4048',
-      '1',
-    ]);
+    expect(
+      http.requests
+          .where((r) => r.uri.path.endsWith('/playurl'))
+          .map((r) => r.uri.queryParameters['fnval']),
+      ['4048', '1'],
+    );
     expect(source.isDash, isFalse);
     expect(source.videoUrl, endsWith('movie.mp4'));
     expect(source.audioUrl, isNull);
@@ -394,10 +431,12 @@ void main() {
       });
     };
     final source = (await service.playSources(bvid: bv, cid: 101)).single;
-    expect(http.requests.skip(1).map((r) => r.uri.queryParameters['fnval']), [
-      '4048',
-      '1',
-    ]);
+    expect(
+      http.requests
+          .where((r) => r.uri.path.endsWith('/playurl'))
+          .map((r) => r.uri.queryParameters['fnval']),
+      ['4048', '1'],
+    );
     expect(source.codec, 'MP4');
     expect(source.audioUrl, isNull);
     expect(source.videoUrl, endsWith('movie.mp4'));
@@ -559,12 +598,28 @@ void main() {
     addTearDown(other.close);
     await other.detail(bvid: bv);
     final authenticated = http.requests
-        .where((r) => r.headers.containsKey('Cookie'))
-        .single;
-    expect(authenticated.uri.origin, 'https://api.bilibili.com');
-    expect(authenticated.uri.path, '/x/player/wbi/playurl');
-    expect(authenticated.headers['Cookie'], 'mock=local');
-    expect(http.requests.last.headers.containsKey('Cookie'), isFalse);
+        .where(
+          (r) =>
+              (r.headers['Cookie'] as String?)?.contains('mock=local') == true,
+        )
+        .toList();
+    expect(authenticated.map((r) => r.uri.origin).toSet(), {
+      'https://api.bilibili.com',
+    });
+    expect(authenticated.map((r) => r.uri.path), [
+      '/x/web-interface/nav',
+      '/x/web-interface/wbi/search/type',
+      '/x/web-interface/view',
+      '/x/player/wbi/playurl',
+    ]);
+    expect(
+      http.requests.take(3).every((r) => !r.headers.containsKey('Cookie')),
+      isTrue,
+    );
+    expect(
+      http.requests.last.headers['Cookie'],
+      'buvid3=guest-three; buvid4=guest-four',
+    );
     http.overrideResponse = (_) => redirect('https://example.org/');
     await expectLater(
       service.playSources(bvid: bv, cid: 101),
@@ -663,10 +718,10 @@ void widgetTests(BiliService Function() service, MockHttp Function() http) {
       expect(find.text('2.4万 次播放'), findsOneWidget);
       expect(find.text('03:05'), findsOneWidget);
       await tap(tester, '星空 & 海');
-      expect(find.text('高清 DASH 音画合流 · AVC'), findsOneWidget);
-      await tap(tester, 'P2  返航');
-      await tap(tester, '720P');
-      expect(find.text('高清 DASH 音画合流 · HEVC'), findsOneWidget);
+      expect(find.text('DASH 音视频 · AVC'), findsOneWidget);
+      await tap(tester, 'P2 · 返航');
+      await tap(tester, '720P · HEVC');
+      expect(find.text('DASH 音视频 · HEVC'), findsOneWidget);
       await tap(tester, '一起看');
       final result = selected.single;
       expect(
@@ -677,6 +732,49 @@ void widgetTests(BiliService Function() service, MockHttp Function() http) {
       expect(tester.takeException(), isNull);
     });
   }
+  testWidgets('500 集合集按需构建，画质始终可见，全列表可切到末尾', (tester) async {
+    http().overrideResponse = (uri) =>
+        uri.path.endsWith('/view') ? api(seasonDetail(500)) : null;
+    await mount(tester);
+    final field = tester.widget<TextField>(find.byType(TextField));
+    final border = field.decoration!.border! as OutlineInputBorder;
+    expect(border.borderRadius, BorderRadius.circular(24));
+    await tester.enterText(find.byType(TextField), '旧关键词');
+    await tester.pump();
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pumpAndSettle();
+    expect(field.controller!.text, isEmpty);
+    await tester.enterText(find.byType(TextField), bv);
+    await tester.tap(find.byTooltip('搜索'));
+    await tester.pumpAndSettle();
+    expect(find.text('合集 · 第 1 / 500 集'), findsOneWidget);
+    expect(find.text('播放画质').hitTestable(), findsOneWidget);
+    expect(find.byType(ChoiceChip).evaluate().length, lessThan(20));
+    await tap(tester, '全部选集');
+    final list = tester.widget<ListView>(
+      find.descendant(
+        of: find.byType(Scrollbar),
+        matching: find.byType(ListView),
+      ),
+    );
+    expect(list.childrenDelegate.estimatedChildCount, 500);
+    list.controller!.jumpTo(list.controller!.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    await tap(tester, '合集第 500 集');
+    expect(find.text('合集 · 第 500 / 500 集'), findsOneWidget);
+    expect(find.text('播放画质').hitTestable(), findsOneWidget);
+    await tap(tester, '一起看');
+    expect(
+      (
+        selected.single.payload.bvid,
+        selected.single.payload.cid,
+        selected.single.payload.page,
+      ),
+      (secondBv, 599, 1),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('粘贴短链直达 P2，MP4 标识与回调', (tester) async {
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
@@ -719,11 +817,11 @@ void widgetTests(BiliService Function() service, MockHttp Function() http) {
         uri.queryParameters['cid'] == '202' ? delayed.future : null;
     await mount(tester);
     await submit(tester, bv);
-    await tester.tap(find.text('P2  返航'));
+    await tester.tap(find.text('P2 · 返航'));
     await tester.pump();
     await tester.tap(find.text('一起看'));
     expect(selected, isEmpty);
-    await tester.tap(find.text('P1  启程'));
+    await tester.tap(find.text('P1 · 启程'));
     await tester.pump();
     delayed.complete(api(dash('202')));
     await tester.pumpAndSettle();

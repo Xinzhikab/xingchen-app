@@ -120,22 +120,25 @@ class AuthService {
     : _vault = const MethodChannel('xingchen/session'),
       _socketFactory = io.io,
       _keepAlive = BackgroundKeepAlive.platform(),
-      _now = DateTime.now;
+      _now = DateTime.now,
+      biliAuth = BiliAuth();
   @visibleForTesting
   AuthService.forTest(
     this._vault, {
     io.Socket Function(String, Map<String, dynamic>)? socketFactory,
     BackgroundKeepAlive? keepAlive,
     DateTime Function()? now,
+    BiliAuth? biliAuth,
   }) : _socketFactory = socketFactory ?? io.io,
        _keepAlive = keepAlive ?? BackgroundKeepAlive(null),
-       _now = now ?? DateTime.now;
+       _now = now ?? DateTime.now,
+       biliAuth = biliAuth ?? BiliAuth();
 
   final io.Socket Function(String, Map<String, dynamic>) _socketFactory;
   final BackgroundKeepAlive _keepAlive;
   final DateTime Function() _now;
 
-  final biliAuth = BiliAuth();
+  final BiliAuth biliAuth;
   ({String scope, String descriptor, String quality, int line})? partyChoice;
   final MethodChannel _vault;
   int _epoch = 0;

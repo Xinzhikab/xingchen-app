@@ -1,6 +1,10 @@
 import '../my/my_controller.dart';
+
 import 'dart:async';
+
 import 'package:flutter_modular/flutter_modular.dart';
+import 'package:xingchen/auth_service.dart' show SourceFailure;
+import 'package:xingchen/bilibili/bili_models.dart' show BiliException;
 import 'package:xingchen/kazumi/modules/roads/road_module.dart';
 import 'package:xingchen/kazumi/pages/video/video_playback_args.dart';
 import 'package:xingchen/kazumi/plugins/plugins.dart';
@@ -99,6 +103,21 @@ abstract class _VideoPageController with Store implements Disposable {
     selectedEpisode = selection;
     playingEpisode = null;
     commentsEpisode = commentEpisodeForSelection(selection);
+  }
+
+  void replaceRoomEpisodeList(Road road, {required int current}) {
+    if (_playbackSessions.isClosed) return;
+    runInAction(() {
+      roadList.replaceRange(0, roadList.length, [road]);
+      final selection = VideoEpisodeSelection(episode: current, road: 0);
+      selectedEpisode = selection;
+      if (playingEpisode != null) playingEpisode = selection;
+      final comments = commentEpisodeForSelection(selection);
+      if (comments != commentsEpisode) {
+        commentsEpisode = comments;
+        _resetEpisodeComments();
+      }
+    });
   }
 
   VideoEpisodeSelection get playbackEpisode =>
@@ -453,9 +472,13 @@ abstract class _VideoPageController with Store implements Disposable {
       // load alive until the room actually changes selection.
       try {
         await roomOpen!(target.episode, target.road);
-      } catch (_) {
+      } catch (error) {
         if (!_playbackSessions.isClosed) {
-          KazumiDialog.showToast(message: '切集失败，请重试');
+          KazumiDialog.showToast(
+            message: error is SourceFailure && error.code == 'FORBIDDEN'
+                ? '请房主切集，大家会同步播放'
+                : '切集失败，请重试',
+          );
         }
       }
       return;
@@ -474,10 +497,14 @@ abstract class _VideoPageController with Store implements Disposable {
         }
         _finishLoading();
       }
-    } catch (_) {
+    } catch (error) {
       if (session.isStale) return;
       playerController.playback.loading = true;
-      _failLoading('房间播放请求失败，请重试');
+      _failLoading(
+        error is BiliException && error.code == 412
+            ? error.message
+            : '房间播放请求失败，请重试',
+      );
     }
   }
 

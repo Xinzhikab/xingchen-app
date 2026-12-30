@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:xingchen/kazumi/room_interface.dart';
 import 'package:xingchen/kazumi/room_timeline.dart';
 import 'package:xingchen/kazumi/pages/player/player_adjustment_hud.dart';
@@ -8,6 +9,10 @@ import 'package:xingchen/kazumi/pages/player/player_controller.dart';
 import 'package:xingchen/kazumi/pages/player/player_item.dart';
 import 'package:xingchen/kazumi/services/player/audio_controller.dart';
 import 'package:xingchen/kazumi/services/shaders/shader_asset_service.dart';
+import 'package:xingchen/kazumi/pages/video/video_controller.dart';
+import 'package:xingchen/kazumi/pages/history/history_controller.dart';
+import 'package:xingchen/kazumi/services/download/download_manager.dart';
+import 'package:xingchen/kazumi/repositories/download_repository.dart';
 import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
 import 'package:media_kit/media_kit.dart' show Player, PlayerState;
 
@@ -31,6 +36,12 @@ import 'package:xingchen/bilibili/bili_service.dart';
 import 'package:xingchen/party_source.dart';
 import 'package:xingchen/live/live_site.dart';
 
+class _History extends Fake implements HistoryController {}
+
+class _Repo extends Fake implements IDownloadRepository {}
+
+class _DownloadManager extends Fake implements IDownloadManager {}
+
 class _Downloads extends Fake implements DownloadController {}
 
 class _PlaybackPlayer extends PlayerController {
@@ -49,6 +60,9 @@ class _Clock extends Fake implements Stopwatch {
 }
 
 class _Video extends Fake implements BiliService {
+  Future<BiliVideoDetail>? detailResult;
+  @override
+  Future<BiliVideoDetail> detail({String? bvid, int? aid}) => detailResult!;
   @override
   Future<List<BiliPlaySource>> playSources({
     required String bvid,
@@ -74,8 +88,9 @@ class _Video extends Fake implements BiliService {
 }
 
 class _LocalBili extends BiliAuth {
+  final video = _Video();
   @override
-  BiliService service() => _Video();
+  BiliService service({HttpClientAdapter? adapter}) => video;
 }
 
 class _LiveSite extends LiveSite {
@@ -113,7 +128,7 @@ class _LiveSite extends LiveSite {
 
 class _RoomService extends Fake implements AuthService {
   @override
-  final biliAuth = _LocalBili();
+  final _LocalBili biliAuth = _LocalBili();
   @override
   ({String scope, String descriptor, String quality, int line})? partyChoice;
   @override
@@ -349,6 +364,142 @@ void main() {
       expect(auth.room.value!.playback['currentTime'], 42);
     }
   });
+  for (final collection in [false, true]) {
+    test('B 站多 P/合集后台加载，当前项高亮并同步下一集 (合集=$collection)', () async {
+      const first = 'BV1xx411c7mD', second = 'BV1xx411c7mE';
+      final detail = Completer<BiliVideoDetail>();
+      auth.biliAuth.video.detailResult = detail.future;
+      final initial = PartySource.video(
+        BiliWatchPayload(
+          bvid: first,
+          cid: 202,
+          page: collection ? 1 : 2,
+          title: '当前集',
+          cover: '',
+        ),
+      );
+      await playParty(auth, auth.room.value!, initial);
+      final r = auth.room.value!;
+      link = RoomInterface(auth, r, r.files);
+      addTearDown(link.dispose);
+      auth.partyChoice = (
+        scope: 'scope',
+        descriptor: initial.descriptor,
+        quality: '80',
+        line: 0,
+      );
+      final pending = link.loadVideoEpisodes();
+      // A stalled metadata endpoint cannot delay playback or change quality.
+      expect(
+        (await link.resolve(bangumiId: 0)).videoUrl,
+        'https://video.example/202/80',
+      );
+      expect(detail.isCompleted, isFalse);
+
+      detail.complete(
+        BiliVideoDetail(
+          bvid: first,
+          title: '样本',
+          description: '',
+          author: '',
+          cover: '',
+          pages: collection
+              ? const [BiliPage(cid: 202, page: 1, part: '当前集', duration: 40)]
+              : const [
+                  BiliPage(cid: 101, page: 1, part: '开场', duration: 40),
+                  BiliPage(cid: 202, page: 2, part: '当前集', duration: 40),
+                  BiliPage(cid: 303, page: 3, part: '下一集', duration: 40),
+                ],
+          seasonEpisodes: collection
+              ? const [
+                  BiliEpisode(
+                    bvid: second,
+                    cid: 202,
+                    page: 1,
+                    title: '同 CID',
+                    duration: 40,
+                    cover: '',
+                  ),
+                  BiliEpisode(
+                    bvid: first,
+                    cid: 202,
+                    page: 1,
+                    title: '当前集',
+                    duration: 40,
+                    cover: '',
+                  ),
+                  BiliEpisode(
+                    bvid: second,
+                    cid: 303,
+                    page: 1,
+                    title: '下一集',
+                    duration: 40,
+                    cover: '',
+                  ),
+                ]
+              : const [],
+        ),
+      );
+      final list = (await pending)!;
+      const desktop = MethodChannel('window_manager');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(desktop, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(desktop, null));
+      final page = VideoPageController(_History(), _Repo(), _DownloadManager());
+      addTearDown(page.dispose);
+      page.roadList.add(link.road);
+      page.replaceRoomEpisodeList(list.road, current: list.episode);
+      expect(page.roadList.single.data, hasLength(3));
+      expect(page.selectedEpisode.episode, 2);
+      expect(
+        page.roadList.single.identifier,
+        collection
+            ? ['同 CID', '当前集', '下一集']
+            : ['P1 · 开场', 'P2 · 当前集', 'P3 · 下一集'],
+      );
+      auth.requests.clear();
+      auth.owner = false;
+      final next = page.selectedEpisode.episode + 1;
+      await expectLater(
+        link.selectVideoEpisode(next, 0, playParty),
+        throwsA(
+          isA<SourceFailure>().having((e) => e.code, 'code', 'FORBIDDEN'),
+        ),
+      );
+      expect(auth.requests, isEmpty);
+      auth.owner = true;
+
+      await expectLater(
+        link.selectVideoEpisode(next, 0, (_, _, _) async {
+          throw const SourceFailure('UPSTREAM_ERROR');
+        }),
+        throwsA(isA<SourceFailure>()),
+      );
+      expect(auth.partyChoice!.descriptor, initial.descriptor);
+      final player = _PlaybackPlayer();
+      addTearDown(player.dispose);
+      page.roomOpen = (episode, road) =>
+          link.selectVideoEpisode(episode, road, playParty);
+      await page.changeEpisode(next, playerController: player);
+      final expected =
+          'bili://${collection ? second : first}/303/${collection ? 1 : 3}';
+      expect(auth.room.value!.party!.descriptor, expected);
+      expect(auth.partyChoice!.descriptor, expected);
+      expect(auth.partyChoice!.quality, '80');
+      expect(auth.requests.first.$1, 'play-remote');
+      expect(auth.requests.first.$2['quarkPath'], expected);
+      expect(
+        auth.requests.first.$2.keys,
+        unorderedEquals(['quarkPath', 'url', 'name', 'isLive']),
+      );
+      await expectLater(
+        link.selectVideoEpisode(1, 0, playParty),
+        throwsStateError,
+      );
+    });
+  }
+
   test('聊天室发送固定走 chat，空内容、超长和失败不会误发', () async {
     await link.send('测试', chat: true);
     expect(auth.sent, [('测试', 'chat')]);

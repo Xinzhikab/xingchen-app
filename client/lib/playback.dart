@@ -669,17 +669,21 @@ class _SessionState extends State<_Session> {
       _finishHistory();
       widget.onBack();
     };
-    final index = items.indexWhere(r.isCurrent) + 1;
+    var index = items.indexWhere(r.isCurrent) + 1;
     page.applyPlaybackArgs(args);
     page.resetEpisodeState(episode: index);
     page.roomOpen = (episode, road) async {
       if (episode != index || road != 0) {
         _flushHistory();
-        await link.select(
-          episode,
-          road,
-          (room, file) => playFile(room, file, service: link.service),
-        );
+        if (r.party?.video != null) {
+          await link.selectVideoEpisode(episode, road, playParty);
+        } else {
+          await link.select(
+            episode,
+            road,
+            (room, file) => playFile(room, file, service: link.service),
+          );
+        }
         return;
       }
       _finishHistory();
@@ -864,6 +868,18 @@ class _SessionState extends State<_Session> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         unawaited(page.changeEpisode(index, playerController: player));
+        if (r.party?.video != null) {
+          unawaited(() async {
+            try {
+              final list = await link.loadVideoEpisodes();
+              if (!mounted || list == null) return;
+              index = list.episode;
+              page.replaceRoomEpisodeList(list.road, current: index);
+            } catch (_) {
+              // Detail is optional. Playback can already open from the room ID.
+            }
+          }());
+        }
       }
     });
     player.roomCommand = (action, seconds, rate) async {

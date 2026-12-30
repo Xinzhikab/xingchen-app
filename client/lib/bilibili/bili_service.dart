@@ -49,7 +49,18 @@ class BiliService {
     final data = await _api('/x/web-interface/nav');
     return data['wbi_img'] as Map;
   });
+  static final _spi = Uri.https('api.bilibili.com', '/x/frontend/finger/spi');
+  static const _fingerKeys = {'buvid3': 'b_3', 'buvid4': 'b_4'};
+  static final _fingerValue = RegExp(r"^[a-zA-Z0-9._%+=/~-]{1,512}$");
+  static const _riskControl = BiliException(
+    'B 站暂时触发风控(412)，请稍后重试或检查 B 站登录',
+    code: 412,
+  );
+  static const _expired = BiliException('账号已切换，请重新打开页面');
+
   String? _cookie;
+  Future<Map<String, String>>? _fingerLookup;
+  bool _fingerRefreshed = false;
   bool _closed = false;
   bool get isClosed => _closed;
 
@@ -67,6 +78,7 @@ class BiliService {
   void close() {
     _closed = true;
     _cookie = null;
+    _fingerLookup = null;
     _wbi.invalidate();
     if (!identical(_comments, _http.httpClientAdapter)) {
       _comments.close(force: true);
@@ -77,11 +89,10 @@ class BiliService {
   // Keep transport exceptions, request headers and server messages private.
   Future<T> _safe<T>(String stage, Future<T> Function() work) async {
     final revision = RemoteDiagnostics.sessionRevision;
-    const expired = BiliException('账号已切换，请重新打开页面');
-    if (_closed) throw expired;
+    if (_closed) throw _expired;
     try {
       final value = await work();
-      if (_closed) throw expired;
+      if (_closed) throw _expired;
       return value;
     } catch (error) {
       if (!_closed && revision == RemoteDiagnostics.sessionRevision) {
@@ -93,6 +104,89 @@ class BiliService {
       if (error is BiliException) rethrow;
       throw const BiliException('请求失败，请检查网络后重试');
     }
+  }
+
+  Future<Map<String, String>> _fetchFinger() async {
+    try {
+      // This public endpoint never receives an account or visitor cookie.
+      final response = await _http.getUri<String>(
+        _spi,
+        options: Options(responseType: ResponseType.plain),
+      );
+      if (_closed) return const {};
+      if (jsonDecode(response.data!) case {'code': 0, 'data': Map data}) {
+        return {
+          for (final entry in _fingerKeys.entries)
+            if (data[entry.value] case final String value
+                when _fingerValue.hasMatch(value))
+              entry.key: value,
+        };
+      }
+    } catch (_) {
+      // Metadata may still work without a visitor ID. Keep this request private.
+    }
+    return const {};
+  }
+
+  Map<String, String> _localApiHeaders(Uri uri) => {
+    ...?localHeaders?.call(uri),
+    if (_cookie != null) 'Cookie': _cookie!,
+  };
+
+  static Set<String> _cookieKeys(String? cookie) => {
+    for (final field in (cookie ?? '').split(';'))
+      if (field.contains('=')) field.split('=').first.trim(),
+  };
+
+  Future<Response<String>> _getApi(Uri uri) async {
+    Future<Response<String>> send(Map<String, String> headers) {
+      if (_closed) throw _expired;
+      return _http.getUri<String>(
+        uri,
+        options: Options(
+          responseType: ResponseType.plain,
+          validateStatus: (status) =>
+              status == 200 || status == 403 || status == 412,
+          headers: headers,
+        ),
+      );
+    }
+
+    if (!allowsBiliVideoApiCookie(uri)) return send(const {});
+    Map<String, String> headersWithFinger(Map<String, String> finger) {
+      final headers = _localApiHeaders(uri);
+      final cookie = headers['Cookie'];
+      final keys = _cookieKeys(cookie);
+      final extra = [
+        for (final entry in finger.entries)
+          if (!keys.contains(entry.key)) '${entry.key}=${entry.value}',
+      ];
+      if (extra.isNotEmpty) {
+        headers['Cookie'] = [if (cookie != null) cookie, ...extra].join('; ');
+      }
+      return headers;
+    }
+
+    final keys = _cookieKeys(_localApiHeaders(uri)['Cookie']);
+    final lookup = keys.containsAll(_fingerKeys.keys)
+        ? null
+        : (_fingerLookup ??= _fetchFinger());
+    final headers = headersWithFinger(await lookup ?? const {});
+    final response = await send(headers);
+    if (response.statusCode != 412) return response;
+    if (_closed) throw _expired;
+    if (!_cookieKeys(headers['Cookie']).contains('buvid3')) {
+      // Concurrent failures for the initial lookup share one refresh.
+      if (!_fingerRefreshed) {
+        _fingerRefreshed = true;
+        _fingerLookup = _fetchFinger();
+      }
+      if (!identical(lookup, _fingerLookup)) {
+        final retry = await send(headersWithFinger(await _fingerLookup!));
+        if (retry.statusCode != 412) return retry;
+      }
+    }
+    throw _riskControl;
   }
 
   Future<Map> _api(
@@ -108,19 +202,7 @@ class BiliService {
               queryParameters: params.map((k, v) => MapEntry(k, v.toString())),
             ).query;
       final uri = Uri.https('api.bilibili.com', path).replace(query: query);
-      final response = await _http.getUri<String>(
-        uri,
-        options: Options(
-          responseType: ResponseType.plain,
-          validateStatus: (status) => status == 200 || status == 403,
-          headers: {
-            if (uri.path == '/x/player/wbi/playurl')
-              ...?localHeaders?.call(uri),
-            if (_cookie != null && uri.path == '/x/player/wbi/playurl')
-              'Cookie': _cookie,
-          },
-        ),
-      );
+      final response = await _getApi(uri);
       final body = response.statusCode == 403
           ? {'code': -403}
           : jsonDecode(response.data!) as Map;
@@ -130,11 +212,12 @@ class BiliService {
         continue;
       }
       // Guest nav returns -101 with usable wbi_img keys.
+      if (code == -412) throw _riskControl;
       if (code != 0 && !(path == nav && code == -101)) {
         throw BiliException(switch (code) {
           -404 || 62002 => '视频不存在或已下架',
           -101 => 'B 站登录已失效',
-          -352 || -412 || -403 => 'B 站暂时限制访问，请稍后重试',
+          -352 || -403 => 'B 站暂时限制访问，请稍后重试',
           _ => 'B 站暂时无法提供此内容，请重试',
         }, code: int.tryParse(safeDiagnosticCode(code) ?? ''));
       }
@@ -209,7 +292,11 @@ class BiliService {
           description: _text(data['desc']),
           author: _text(data['owner']?['name']),
           cover: biliCover(_text(data['pic'])),
-          pages: pages,
+          pages: List.unmodifiable(pages),
+          seasonEpisodes: _seasonEpisodes(data['ugc_season']),
+          playCount: data['stat'] is Map
+              ? int.tryParse('${data['stat']['view']}')
+              : null,
         );
       });
 
@@ -240,6 +327,7 @@ class BiliService {
         if (dash.isNotEmpty) return dash;
       } catch (error) {
         if (_closed ||
+            error == _riskControl ||
             (error is! BiliException &&
                 error is! DioException &&
                 error is! FormatException))
@@ -304,6 +392,41 @@ class BiliService {
 }
 
 String _text(dynamic value) => value is String ? value : '';
+List<BiliEpisode> _seasonEpisodes(Object? season) {
+  if (season is! Map) return const [];
+  final seen = <(String, int)>{};
+  final episodes = <BiliEpisode>[];
+  for (final section in _rows(season['sections'])) {
+    for (final row in _rows(section['episodes'])) {
+      final bvid = _text(row['bvid']);
+      final arc = row['arc'] is Map ? row['arc'] as Map : const {};
+      final page = row['page'] is Map ? row['page'] as Map : const {};
+      final cid = _number(row['cid'] ?? page['cid'] ?? arc['first_cid']);
+      if (!isBiliBvid(bvid) || cid <= 0 || !seen.add((bvid, cid))) continue;
+      final title = _text(row['title']).trim();
+      final duration = _number(
+        arc['duration'] ?? page['duration'] ?? row['duration'],
+      );
+      episodes.add(
+        BiliEpisode(
+          bvid: bvid,
+          cid: cid,
+          page: 1,
+          title: title.isNotEmpty
+              ? title
+              : switch (_text(arc['title']).trim()) {
+                  '' => '第 ${episodes.length + 1} 集',
+                  final fallback => fallback,
+                },
+          duration: duration < 0 ? 0 : duration,
+          cover: biliCover(_text(arc['pic'] ?? row['pic'])),
+        ),
+      );
+    }
+  }
+  return List.unmodifiable(episodes);
+}
+
 int _number(dynamic value) => int.tryParse('$value') ?? 0;
 Iterable<Map> _rows(dynamic value) =>
     value is List ? value.whereType<Map>() : const [];
