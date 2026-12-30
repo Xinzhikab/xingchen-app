@@ -413,6 +413,8 @@ class _ImageViewState extends State<_ImageView> {
     return Image.memory(
       data.bytes,
       fit: BoxFit.cover,
+      gaplessPlayback: true,
+      filterQuality: FilterQuality.low,
       cacheWidth: width,
       color: widget.shade ? const Color(0x80081430) : null,
       colorBlendMode: BlendMode.srcOver,

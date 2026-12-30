@@ -36,8 +36,8 @@ typedef ArtworkData = ({Uint8List bytes, DateTime expires});
 /// images when widgets use the same bytes and decode width.
 class ArtworkCache {
   ArtworkCache({
-    this.maxBytes = 32 * 1024 * 1024,
-    this.maxEntries = 128,
+    this.maxBytes = 48 * 1024 * 1024,
+    this.maxEntries = 256,
     this.read = _read,
     this.remove = _remove,
   });
@@ -73,20 +73,30 @@ class ArtworkCache {
   // A room snapshot on the home tab can omit the metadata URL known to
   // the library. Retain only work-level mappings, never episode thumbnails.
   final _urls = <String, String>{};
+  Timer? _urlTimer;
   String? resolve(String? scope, String? work, String slot, String? url) {
     if (scope == null || work == null) return url;
     final key = jsonEncode([scope, work, slot]);
     if (url == null) return _urls[key];
+    if (_urls[key] == url) return url;
     _urls.remove(key);
     _urls[key] = url;
     if (_urls.length > maxEntries) _urls.remove(_urls.keys.first);
-    unawaited(_persistUrls());
+    _urlTimer?.cancel();
+    _urlTimer = Timer(const Duration(milliseconds: 1500), flushUrls);
     return url;
   }
 
-  Future<void> _persistUrls() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('artwork_url_aliases', jsonEncode(_urls));
+  Future<void> flushUrls() async {
+    if (_urlTimer == null) return;
+    _urlTimer!.cancel();
+    _urlTimer = null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('artwork_url_aliases', jsonEncode(_urls));
+    } catch (_) {
+      // Missing disk aliases only affect the next cold start.
+    }
   }
 
   // A short retry window avoids repeatedly fetching a missing backdrop

@@ -42,6 +42,76 @@ List<List<Map>> _movies(List<Map> files) {
   return groups.values.toList();
 }
 
+bool _sameJson(Object? a, Object? b) {
+  if (a == b) return true;
+  if (a is Map && b is Map && a.length == b.length) {
+    return a.keys.every((k) => b.containsKey(k) && _sameJson(a[k], b[k]));
+  }
+  if (a is List && b is List && a.length == b.length) {
+    for (var i = 0; i < a.length; i++) {
+      if (!_sameJson(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+class _LibraryIndex {
+  _LibraryIndex(Room room)
+    : roomId = room.id,
+      generation = room.data['generation'],
+      files = room.data['files'],
+      groups = _movies(_files(room)) {
+    final source = files;
+    length = source is List ? source.length : 0;
+    for (final (i, group) in groups.indexed) {
+      final work = group.first['work'];
+      if (work is String) byWork[work] = i;
+      for (final file in group) {
+        final id = file['id']?.toString();
+        if (id != null && id.isNotEmpty) byFile.putIfAbsent(id, () => i);
+      }
+    }
+  }
+
+  final String roomId;
+  final Object? generation;
+  Object? files;
+  late final int length;
+  final List<List<Map>> groups;
+  final byWork = <String, int>{};
+  final byFile = <String, int>{};
+  final entries = <List<Map>, (Map, Map?, LibraryEntry)>{};
+  final _matches = <LibraryEntry, bool>{};
+  String _query = '';
+
+  bool matchesQuery(LibraryEntry entry, String query) {
+    if (_query != query) {
+      _query = query;
+      _matches.clear();
+    }
+    return _matches.putIfAbsent(entry, () => entry.matches(query));
+  }
+
+  bool matches(Room room) {
+    // Room.apply shares the immutable files list for playback-only updates.
+    // A replacement snapshot may change a middle episode without changing size.
+    final next = room.data['files'];
+    if (room.id != roomId ||
+        room.data['generation'] != generation ||
+        (next is List ? next.length : 0) != length ||
+        !_sameJson(files, next)) {
+      return false;
+    }
+    files = next;
+    return true;
+  }
+
+  int? historyIndex(Map row) => row['work'] != null
+      ? byWork[row['work']]
+      : byFile[row['resourceId']?.toString()];
+}
+
 String _name(Map file) =>
     (file['title'] ?? file['originalName'] ?? file['name'] ?? '未命名').toString();
 Future<void> _sheet(BuildContext context, String title, List<Widget> rows) =>
@@ -110,7 +180,9 @@ class LibraryMetadataCache {
   LibraryMetadataCache({
     SharedPreferences? preferences,
     WatchHistoryStore? watchHistory,
+    LocalMetadata? store,
   }) : _preferences = preferences ?? _prepared,
+       _store = store ?? LocalMetadata.shared,
        _watchHistory = watchHistory ?? WatchHistoryStore.instance;
 
   static SharedPreferences? _prepared;
@@ -129,6 +201,12 @@ class LibraryMetadataCache {
   List<Map> _serverHistory = const [];
   List<Map> history = const [];
   String? _scope;
+  final LocalMetadata _store;
+  _LibraryIndex? _index;
+  final _hydrated = <String>{};
+  final _lookedUp = <String, String>{};
+  Map<String, Map>? _seeds;
+  bool _migrated = false;
   final metadata = <String, Map>{};
   final local = <String, Map>{};
   final corrections = <String, Map>{};
@@ -137,6 +215,11 @@ class LibraryMetadataCache {
 
   void clear() {
     _scope = null;
+    _index = null;
+    _hydrated.clear();
+    _lookedUp.clear();
+    _seeds = null;
+    _migrated = false;
     metadata.clear();
     local.clear();
     corrections.clear();
@@ -150,6 +233,8 @@ class LibraryMetadataCache {
   void bind(String? scope, Set<String> works) {
     if (scope == null || scope != _scope) clear();
     _scope = scope;
+    _hydrated.retainAll(works);
+    _lookedUp.removeWhere((id, _) => !works.contains(id));
     metadata.removeWhere((id, _) => !works.contains(id));
     corrections.removeWhere((id, _) => !works.contains(id));
     resolved.retainAll(works);
@@ -257,10 +342,13 @@ class LibraryMetadataCache {
     );
   }
 
-  void _setServerHistory(String scope, Iterable<Map> rows) {
+  bool _setServerHistory(String scope, Iterable<Map> rows) {
     _restoredHistory = true;
-    _serverHistory = _summaries(rows);
+    final next = _summaries(rows);
+    if (_sameJson(_serverHistory, next)) return false;
+    _serverHistory = next;
     _mergeHistory(scope);
+    return true;
   }
 
   Future<void> _persistHistory(String scope) async {
@@ -343,16 +431,16 @@ class _SourceTabState extends State<SourceTab> {
   Map<String, Map> get metadata => catalog.metadata;
   bool loadingMetadata = false;
   int libraryRead = 0;
-  final _automaticLookups = <(String, String)>{};
+  final _automaticLookups = <String, Map>{};
   void scheduleLookup(LibraryEntry entry) {
     final work = entry.work;
     if (work == null || catalog._scope == null) return;
-    final base = baseEntry(entry.files);
+    final meta = _baseMeta(entry.files);
+    if (identical(_automaticLookups[work], meta)) return;
+    _automaticLookups[work] = meta;
+    final base = LibraryEntry(entry.files, meta);
     if (LocalMetadata.titleOf(base) == null) return;
-    final key = (work, LocalMetadata.lookupIdentity(base));
-    // Cache reads and metadata updates can rebuild this card. Keep the marker
-    // for this catalog read so the rebuild cannot schedule the same work again.
-    if (!_automaticLookups.add(key)) return;
+    if (catalog._lookedUp[work] == LocalMetadata.lookupIdentity(base)) return;
     final read = libraryRead;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && read == libraryRead) {
@@ -421,15 +509,13 @@ class _SourceTabState extends State<SourceTab> {
   void didUpdateWidget(SourceTab oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.library || widget.room == null) return;
-    if (widget.room!.data['generation'] != oldWidget.room?.data['generation'] ||
-        widget.room!.files.any(
-          (file) => file['work'] is String && !_works.contains(file['work']),
-        )) {
+    if (auth.cacheScope(widget.room!) != catalog._scope ||
+        catalog._index?.matches(widget.room!) != true) {
       readLibrary();
     }
   }
 
-  Set<String> _works = {};
+  late _LibraryIndex _index;
 
   void _progressChanged() {
     final current = widget.room;
@@ -443,11 +529,15 @@ class _SourceTabState extends State<SourceTab> {
     if (!mounted) return;
     final current = widget.room!;
     final scope = auth.cacheScope(current);
-    final works = current.files
-        .map((f) => f['work'])
-        .whereType<String>()
-        .toSet();
-    _works = works;
+    final previous = catalog._index;
+    _index =
+        scope != null &&
+            catalog._scope == scope &&
+            previous != null &&
+            previous.matches(current)
+        ? previous
+        : _LibraryIndex(current);
+    final works = _index.byWork.keys.toSet();
     final readId = ++libraryRead;
     _automaticLookups.clear();
     bool valid() =>
@@ -456,7 +546,9 @@ class _SourceTabState extends State<SourceTab> {
         catalog._scope == scope &&
         auth.cacheScope(current) == scope;
     catalog.bind(scope, works);
-    loadingMetadata = scope != null && works.isNotEmpty;
+    catalog._index = _index;
+    final pending = works.difference(catalog._hydrated);
+    loadingMetadata = scope != null && pending.isNotEmpty;
     if (scope == null) return;
     if (catalog._preferences == null) {
       unawaited(() async {
@@ -473,103 +565,142 @@ class _SourceTabState extends State<SourceTab> {
       }());
     }
     if (hasCatalog) unawaited(_readHistory(current, scope, valid));
-    final store = LocalMetadata.shared;
-    bool migratedBefore = false;
+    final store = catalog._store;
     if (catalog.favorites == null) loadingFavorites = loadFavorites(scope);
-    try {
-      migratedBefore = await store.migrated(scope);
-      final seeds = await store.seeds(scope);
+    if (pending.isNotEmpty) {
+      await _hydrate(scope, pending, valid);
       if (!valid()) return;
-      metadata.addAll({
-        for (final k in works)
-          if (seeds.containsKey(k)) k: seeds[k]!,
-      });
-    } catch (_) {
-      /* The catalog remains usable without a database. */
     }
+    // A tab switch can interrupt the one-time server migration after local
+    // hydration. Resume that request without repeating local reads.
+    final missing = catalog._migrated
+        ? <String>{}
+        : works.difference(metadata.keys.toSet());
+    if (!hasCatalog || missing.isEmpty) {
+      if (loadingMetadata) {
+        setState(() {
+          loadingMetadata = false;
+          catalog.resolved.addAll(works);
+        });
+      }
+      return;
+    }
+    final migrated = <String, Map>{};
+    final cursors = <String>{};
+    final seen = <String>{};
+    String? after;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      if (!valid()) return;
-      for (final w in works) {
-        final raw = prefs.getString('match.$scope.$w');
-        if (raw == null) {
-          corrections.remove(w);
-        } else {
-          corrections[w] = jsonDecode(raw);
+      do {
+        final result = await auth.libraryRequest(current, {
+          'op': 'search',
+          'after': ?after,
+        });
+        if (!valid()) return;
+        final items = (result['items'] as List).whereType<Map>();
+        setState(() {
+          for (final m in items) {
+            final id = m['uid'];
+            if (id is String && works.contains(id)) {
+              if (missing.contains(id)) {
+                metadata[id] = m;
+                migrated[id] = m;
+              }
+              seen.add(id);
+            }
+          }
+        });
+        after = result['next'] as String?;
+      } while (after != null && cursors.add(after));
+      if (after == null && valid()) {
+        for (final id in missing.difference(seen)) {
+          migrated[id] = const {};
+        }
+        await store.seed(scope, migrated);
+        if (valid()) {
+          catalog._migrated = true;
+          catalog._seeds = {...?catalog._seeds, ...migrated};
         }
       }
+    } catch (_) {
+      // The room snapshot remains available when enrichment is offline.
+    } finally {
+      if (valid()) {
+        setState(() {
+          loadingMetadata = false;
+          catalog.resolved.addAll(works);
+        });
+      }
+    }
+  }
+
+  Future<void> _hydrate(
+    String scope,
+    Set<String> pending,
+    bool Function() valid,
+  ) async {
+    final store = catalog._store;
+    if (catalog._seeds == null) {
+      try {
+        final migrated = await store.migrated(scope);
+        final seeds = await store.seeds(scope);
+        if (!valid()) return;
+        catalog._migrated = migrated;
+        catalog._seeds = seeds;
+      } catch (_) {
+        /* The catalog remains usable without a database. */
+      }
+    }
+    if (!valid()) return;
+    final seeds = catalog._seeds;
+    for (final w in pending) {
+      if (seeds?[w] case final seed?) metadata.putIfAbsent(w, () => seed);
+    }
+    var matchesRead = false;
+    try {
+      final prefs =
+          catalog._preferences ?? await SharedPreferences.getInstance();
+      if (!valid()) return;
+      for (final w in pending) {
+        final raw = prefs.getString('match.$scope.$w');
+        corrections.remove(w);
+        if (raw == null) continue;
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) corrections[w] = decoded;
+        } on FormatException {
+          // A damaged correction should not hide the remaining works.
+        }
+      }
+      matchesRead = true;
       setState(() {});
     } catch (_) {
       /* Catalog access does not depend on local storage. */
     }
     if (!valid()) return;
     try {
-      final snapshot = await store.snapshot(
-        scope,
-        _movies(current.files).map(baseEntry),
+      final entries = pending.map(
+        (w) => baseEntry(_index.groups[_index.byWork[w]!]),
       );
+      // snapshot queries every row in the scope. Use indexed single-work
+      // reads for additions to a catalog that has already been hydrated.
+      final snapshot = <String, Map>{};
+      if (catalog._hydrated.isEmpty) {
+        snapshot.addAll(await store.snapshot(scope, entries));
+      } else {
+        for (final entry in entries) {
+          final data = await store.cached(scope, entry);
+          if (!valid()) return;
+          if (data != null) snapshot[entry.work!] = data;
+        }
+      }
       if (!valid()) return;
-      setState(() => catalog.local.addAll(snapshot));
+      for (final row in snapshot.entries) {
+        catalog.local.putIfAbsent(row.key, () => row.value);
+      }
+      if (matchesRead && seeds != null) catalog._hydrated.addAll(pending);
     } catch (_) {
       /* A cold cache must not block the library. */
     }
-    if (!valid()) return;
-    final missing = migratedBefore
-        ? <String>{}
-        : works.difference(metadata.keys.toSet());
-    final migrated = <String, Map>{};
-    if (!hasCatalog || missing.isEmpty) {
-      setState(() {
-        loadingMetadata = false;
-        catalog.resolved.addAll(works);
-      });
-    }
-    if (!hasCatalog || works.isEmpty) return;
-    Future<void> readMetadata() async {
-      final cursors = <String>{};
-      final seen = <String>{};
-      String? after;
-      try {
-        do {
-          final result = await auth.libraryRequest(current, {
-            'op': 'search',
-            'after': ?after,
-          });
-          if (!valid()) return;
-          final items = (result['items'] as List).whereType<Map>();
-          setState(() {
-            for (final m in items) {
-              final id = m['uid'];
-              if (id is String && works.contains(id)) {
-                if (missing.contains(id)) {
-                  metadata[id] = m;
-                  migrated[id] = m;
-                }
-                seen.add(id);
-              }
-            }
-          });
-          after = result['next'] as String?;
-        } while (after != null && cursors.add(after));
-        if (after == null && valid()) {
-          for (final id in missing.difference(seen)) {
-            migrated[id] = const {};
-          }
-          await store.seed(scope, migrated);
-        }
-      } catch (_) {
-        // The room snapshot remains available when enrichment is offline.
-      } finally {
-        if (valid()) {
-          setState(() {
-            loadingMetadata = false;
-            catalog.resolved.addAll(works);
-          });
-        }
-      }
-    }
-
-    if (missing.isNotEmpty) await readMetadata();
   }
 
   Future<void> _readHistory(
@@ -584,7 +715,8 @@ class _SourceTabState extends State<SourceTab> {
       });
       final rows = result['items'];
       if (!valid() || rows is! List) return;
-      setState(() => catalog._setServerHistory(scope, rows.whereType<Map>()));
+      if (!catalog._setServerHistory(scope, rows.whereType<Map>())) return;
+      setState(() {});
       await catalog._persistHistory(scope);
     } catch (_) {
       // Keep showing the last local snapshot when the server is unavailable.
@@ -631,27 +763,47 @@ class _SourceTabState extends State<SourceTab> {
     }
   }
 
-  LibraryEntry baseEntry(List<Map> files) {
+  Map _baseMeta(List<Map> files) {
     final w = files.first['work'];
-    return LibraryEntry(
-      files,
-      corrections[w]?.isNotEmpty == true
-          ? corrections[w]!
-          : metadata[w] ?? const {},
-    );
+    return corrections[w]?.isNotEmpty == true
+        ? corrections[w]!
+        : metadata[w] ?? const {};
   }
 
+  LibraryEntry baseEntry(List<Map> files) =>
+      LibraryEntry(files, _baseMeta(files));
+
   LibraryEntry displayEntry(List<Map> files) {
-    final base = baseEntry(files);
-    final merged = {...base.meta, ...?catalog.local[base.work]};
+    final base = _baseMeta(files);
+    final local = catalog.local[files.first['work']];
+    final cached = _index.entries[files];
+    if (cached != null &&
+        identical(cached.$1, base) &&
+        identical(cached.$2, local)) {
+      return cached.$3;
+    }
+    final merged = {...base, ...?local};
     for (final slot in ['poster', 'backdrop']) {
-      final original = base.meta[slot];
+      final original = base[slot];
       if (original != null && original.toString().isNotEmpty) {
         merged['fallback${slot[0].toUpperCase()}${slot.substring(1)}'] =
             original;
       }
     }
-    return LibraryEntry(files, merged);
+    final entry = LibraryEntry(files, merged);
+    if (cached != null) _index._matches.remove(cached.$3);
+    _index.entries[files] = (base, local, entry);
+    return entry;
+  }
+
+  Timer? _localUpdate;
+  void _applyLocal(String work, Map data) {
+    if (_sameJson(catalog.local[work], data)) return;
+    catalog.local[work] = data;
+    _localUpdate ??= Timer(const Duration(milliseconds: 80), () {
+      _localUpdate = null;
+      if (mounted) setState(() {});
+    });
   }
 
   Future<Map?> fetchLocal(LibraryEntry entry, {bool force = false}) async {
@@ -666,13 +818,15 @@ class _SourceTabState extends State<SourceTab> {
         libraryRead == read &&
         auth.cacheScope(r) == scope &&
         catalog._scope == scope &&
-        identical(baseEntry(entry.files).meta, base.meta);
-    final store = LocalMetadata.shared;
+        identical(_baseMeta(entry.files), base.meta);
+    final store = catalog._store;
     try {
-      final disk = await store.cached(scope, base);
-      if (!valid()) return null;
-      if (disk != null && catalog.local[work] == null) {
-        setState(() => catalog.local[work] = disk);
+      if (catalog.local[work] == null && !catalog._hydrated.contains(work)) {
+        final disk = await store.cached(scope, base);
+        if (!valid()) return null;
+        if (disk != null && catalog.local[work] == null) {
+          _applyLocal(work, disk);
+        }
       }
       final data = await store.resolve(
         scope,
@@ -680,7 +834,10 @@ class _SourceTabState extends State<SourceTab> {
         force: force,
         current: valid,
       );
-      if (valid() && data != null) setState(() => catalog.local[work] = data);
+      if (valid() && data != null) {
+        catalog._lookedUp[work] = LocalMetadata.lookupIdentity(base);
+        _applyLocal(work, data);
+      }
       return valid() ? data : null;
     } catch (_) {
       if (force) rethrow;
@@ -747,6 +904,7 @@ class _SourceTabState extends State<SourceTab> {
         setState(() {
           corrections[item.key] = chosen;
           catalog.local.remove(item.key);
+          catalog._lookedUp.remove(item.key);
         });
         await fetchLocal(item, force: true);
       }
@@ -824,6 +982,7 @@ class _SourceTabState extends State<SourceTab> {
   @override
   void dispose() {
     catalog._watchHistory.removeListener(_progressChanged);
+    _localUpdate?.cancel();
     debounce?.cancel();
     request++;
     searchText.dispose();
@@ -1169,22 +1328,26 @@ class _SourceTabState extends State<SourceTab> {
     );
   }
 
-  Widget library({bool embedded = true}) {
+  Widget library({bool compact = false}) {
     final all = demo
         ? room.items.values.map(LibraryEntry.example).toList()
-        : [
-            for (final group in _movies(_files(widget.room)))
-              displayEntry(group),
-          ];
+        : _index.groups.map(displayEntry).toList(growable: false);
+    LibraryEntry? fromHistory(Map row) {
+      final i = demo ? null : _index.historyIndex(row);
+      return i == null ? null : all[i];
+    }
+
     if (widget.activity == '观看历史') {
       return ListView(
-        shrinkWrap: !embedded,
-        physics: embedded ? null : const NeverScrollableScrollPhysics(),
         children: [
+          if (compact) ...[
+            _tabHeader(compact: true),
+            const SizedBox(height: 12),
+          ],
           label('观看历史'),
           if (history.isEmpty) const ListTile(title: Text('当前房间暂无观看记录')),
           for (final h in history)
-            for (final item in all.where((e) => _matchesHistory(e, h)))
+            if (fromHistory(h) case final item?)
               ListTile(
                 title: Text(item.title),
                 subtitle: Text('已观看 ${h["seconds"] ?? 0} 秒'),
@@ -1197,7 +1360,8 @@ class _SourceTabState extends State<SourceTab> {
     final films = all.reversed
         .where(
           (f) =>
-              f.matches(query) &&
+              (query.isEmpty ||
+                  (demo ? f.matches(query) : _index.matchesQuery(f, query))) &&
               (category == 0 || f.genre == category) &&
               (!favoritesOnly ||
                   (demo
@@ -1206,24 +1370,28 @@ class _SourceTabState extends State<SourceTab> {
         )
         .toList();
     final playback = widget.room?.playback;
-    final active = widget.room == null
+    final activeIndex = demo
         ? null
-        : all.where((f) => f.files.any(widget.room!.isCurrent)).firstOrNull;
-    final last = history
-        .where(
-          (h) =>
-              h['completed'] != true &&
-              h['seconds'] is num &&
-              h['seconds'] > 0 &&
-              all.any((f) => _matchesHistory(f, h)),
-        )
-        .firstOrNull;
-    final resume = demo
+        : _index.byFile[playback?['fileId']?.toString()];
+    final active = activeIndex == null ? null : all[activeIndex];
+    Map? last;
+    LibraryEntry? resume = demo
         ? all.where((f) => f.sample!.id == room.resume).firstOrNull
-        : active ??
-              all
-                  .where((f) => last != null && _matchesHistory(f, last))
-                  .firstOrNull;
+        : active;
+    if (!demo && active == null) {
+      for (final row in history) {
+        if (row['completed'] == true ||
+            row['seconds'] is! num ||
+            row['seconds'] <= 0) {
+          continue;
+        }
+        resume = fromHistory(row);
+        if (resume != null) {
+          last = row;
+          break;
+        }
+      }
+    }
     final seconds = active != null
         ? (playback == null ? null : playback['currentTime'])
         : (last == null ? null : last['seconds']);
@@ -1231,11 +1399,30 @@ class _SourceTabState extends State<SourceTab> {
         ? (playback?['duration'])
         : last?['duration'];
     if (byYear) films.sort((a, b) => b.year.compareTo(a.year));
+    final searchField = TextField(
+      controller: searchText,
+      onChanged: search,
+      maxLength: 64,
+      textInputAction: TextInputAction.search,
+      decoration: InputDecoration(
+        counterText: '',
+        prefixIcon: const Icon(Icons.search),
+        hintText: favoritesOnly
+            ? '搜索我的收藏'
+            : network
+            ? '搜索片库和网络片源'
+            : '搜索片库',
+      ),
+    );
     final resultsView = CustomScrollView(
-      key: ValueKey(query),
-      shrinkWrap: !embedded,
-      physics: embedded ? null : const NeverScrollableScrollPhysics(),
+      key: compact ? null : ValueKey(query),
+      scrollCacheExtent: const ScrollCacheExtent.pixels(320),
       slivers: [
+        if (compact) ...[
+          SliverToBoxAdapter(child: _tabHeader(compact: true)),
+          const SliverToBoxAdapter(child: SizedBox(height: 12)),
+          SliverToBoxAdapter(child: searchField),
+        ],
         SliverToBoxAdapter(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1342,24 +1529,11 @@ class _SourceTabState extends State<SourceTab> {
         ),
       ],
     );
+    if (compact) return resultsView;
     return Column(
       children: [
-        TextField(
-          controller: searchText,
-          onChanged: search,
-          maxLength: 64,
-          textInputAction: TextInputAction.search,
-          decoration: InputDecoration(
-            counterText: '',
-            prefixIcon: const Icon(Icons.search),
-            hintText: favoritesOnly
-                ? '搜索我的收藏'
-                : network
-                ? '搜索片库和网络片源'
-                : '搜索片库',
-          ),
-        ),
-        if (embedded) Expanded(child: resultsView) else resultsView,
+        searchField,
+        Expanded(child: resultsView),
       ],
     );
   }
@@ -1483,17 +1657,25 @@ class _SourceTabState extends State<SourceTab> {
     bool wide = false,
   }) {
     if (f.sample == null) scheduleLookup(f);
-    // Use the bundled scenic artwork when the server has no cover.
-    const scenes = [0, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13];
-    final seed = f.title.runes.fold<int>(
-      0,
-      (h, c) => (31 * h + c) & 0x7fffffff,
-    );
-    final fallback = Image.asset(
-      'assets/media/${scenes[seed % scenes.length]}.jpg',
-      fit: BoxFit.cover,
-      cacheWidth: wide ? 780 : 342,
-    );
+    Widget fallbackBuilder(BuildContext context) {
+      const scenes = [0, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13];
+      final seed = f.title.runes.fold<int>(
+        0,
+        (h, c) => (31 * h + c) & 0x7fffffff,
+      );
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          Image.asset(
+            'assets/media/${scenes[seed % scenes.length]}.jpg',
+            fit: BoxFit.cover,
+            cacheWidth: 342,
+          ),
+          _posterTitle(f),
+        ],
+      );
+    }
+
     return ClipRRect(
       borderRadius: BorderRadius.circular(radius),
       child: Stack(
@@ -1513,10 +1695,7 @@ class _SourceTabState extends State<SourceTab> {
               room: widget.room!,
               entry: f,
               slot: 'poster',
-              fallback: Stack(
-                fit: StackFit.expand,
-                children: [fallback, _posterTitle(f)],
-              ),
+              fallback: Builder(builder: fallbackBuilder),
             ),
           const DecoratedBox(
             decoration: BoxDecoration(
@@ -2089,55 +2268,68 @@ class _SourceTabState extends State<SourceTab> {
     ]);
   }
 
-  Widget _tabHeader() => Row(
-    children: [
-      if (browsing)
-        IconButton(
-          tooltip: '返回片源列表',
-          onPressed: () => setState(() {
-            review = false;
-            browsing = false;
-          }),
-          icon: const Icon(Icons.arrow_back),
-        ),
-      Expanded(
-        child: _tabTitle(
-          widget.library
-              ? '片库'
-              : browsing
-              ? '选择文件'
-              : '片源',
-        ),
-      ),
-      if ((demo || widget.room != null) && !browsing) ...[
-        if (demo)
+  Widget _tabHeader({bool compact = false}) {
+    final title = _tabTitle(
+      widget.library
+          ? '片库'
+          : browsing
+          ? '选择文件'
+          : '片源',
+    );
+    return Row(
+      children: [
+        if (browsing)
           IconButton(
-            tooltip: '切换示例房间',
-            onPressed: switchRoom,
-            icon: const Icon(Icons.swap_horiz_rounded),
+            tooltip: '返回片源列表',
+            onPressed: () => setState(() {
+              review = false;
+              browsing = false;
+            }),
+            icon: const Icon(Icons.arrow_back),
           ),
-        if (widget.library)
-          IconButton.filled(
-            tooltip: '我的收藏',
-            style: IconButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.secondaryContainer,
-              foregroundColor: Theme.of(context)
-                  .colorScheme
-                  .onSecondaryContainer,
+        // Keep the action visible with large text in a narrow split screen.
+        Expanded(
+          child: compact
+              ? SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: title,
+                )
+              : title,
+        ),
+        if ((demo || widget.room != null) && !browsing) ...[
+          if (demo)
+            IconButton(
+              tooltip: '切换示例房间',
+              onPressed: switchRoom,
+              icon: const Icon(Icons.swap_horiz_rounded),
             ),
-            onPressed: () {
-              favoritesOnly = !favoritesOnly;
-              category = 0;
-              searchText.clear();
-              search('');
-            },
-            icon: Icon(favoritesOnly ? Icons.favorite : Icons.favorite_border),
-          )
-        else if (owner)
-          addSourceButton(addSource),
+          if (widget.library)
+            IconButton.filled(
+              tooltip: '我的收藏',
+              style: IconButton.styleFrom(
+                backgroundColor: Theme.of(context)
+                    .colorScheme
+                    .secondaryContainer,
+                foregroundColor: Theme.of(context)
+                    .colorScheme
+                    .onSecondaryContainer,
+              ),
+              onPressed: () {
+                favoritesOnly = !favoritesOnly;
+                category = 0;
+                searchText.clear();
+                search('');
+              },
+              icon: Icon(
+                favoritesOnly ? Icons.favorite : Icons.favorite_border,
+              ),
+            )
+          else if (owner)
+            addSourceButton(addSource),
+        ],
       ],
-    ],
-  );
+    );
+  }
 
   Widget _libraryPage() => LayoutBuilder(
     builder: (context, constraints) {
@@ -2155,18 +2347,7 @@ class _SourceTabState extends State<SourceTab> {
           ],
         );
       }
-      return SingleChildScrollView(
-        padding: EdgeInsets.only(
-          bottom: 40 + MediaQuery.paddingOf(context).bottom,
-        ),
-        child: Column(
-          children: [
-            _tabHeader(),
-            const SizedBox(height: 12),
-            library(embedded: false),
-          ],
-        ),
-      );
+      return library(compact: true);
     },
   );
 

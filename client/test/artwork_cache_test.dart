@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/artwork_log.dart';
 import 'package:xingchen/douban.dart';
@@ -91,6 +92,74 @@ Widget _gallery(
 }
 
 void main() {
+  testWidgets('海报映射只合并变化，重复命中不延期也不重写', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    const key = 'artwork_url_aliases';
+    final cache = ArtworkCache();
+    String? resolve(String work, String? url) =>
+        cache.resolve('A', work, 'poster', url);
+    resolve('0', 'old');
+    await t.pump(const Duration(seconds: 1));
+    for (var i = 0; i < 30; i++) {
+      resolve('$i', 'cover$i');
+    }
+    expect(resolve('0', null), 'cover0');
+    await t.pump(const Duration(milliseconds: 1499));
+    expect(prefs.containsKey(key), isFalse);
+    expect(resolve('0', 'cover0'), 'cover0');
+    await t.pump(const Duration(milliseconds: 1));
+    final urls = jsonDecode(prefs.getString(key)!) as Map;
+    expect(urls.length, 30);
+    expect(urls.values.first, 'cover0');
+    await prefs.remove(key);
+    for (var i = 0; i < 30; i++) {
+      resolve('$i', 'cover$i');
+    }
+    await t.pump(const Duration(seconds: 2));
+    expect(prefs.containsKey(key), isFalse);
+    resolve('0', 'corrected');
+    await cache.flushUrls();
+    expect(prefs.getString(key), contains('corrected'));
+  });
+
+  test('默认缓存可保留 167 部作品的海报', () async {
+    final cache = ArtworkCache(read: (_) async => pixel());
+    expect(cache.maxEntries, 256);
+    expect(cache.maxBytes, 48 * 1024 * 1024);
+    for (var i = 0; i < 167; i++) {
+      await cache.load(request('poster', work: '$i'));
+    }
+    expect(cache.peek(request('poster', work: '0').key), isNotNull);
+  });
+
+  testWidgets('海报命中内存时跳过占位图并低成本无缝显示', (t) async {
+    final cache = ArtworkCache(read: (_) async => pixel());
+    final item = entry('1', poster: '/cached.jpg');
+    await cache.load(request(item.poster(false)!));
+    var builds = 0;
+    await t.pumpWidget(
+      MaterialApp(
+        home: Artwork(
+          room: room,
+          entry: item,
+          slot: 'poster',
+          cache: cache,
+          fallback: Builder(
+            builder: (_) {
+              builds++;
+              return const SizedBox();
+            },
+          ),
+        ),
+      ),
+    );
+    expect(builds, 0);
+    final image = t.widget<Image>(find.byType(Image));
+    expect(image.gaplessPlayback, isTrue);
+    expect(image.filterQuality, FilterQuality.low);
+  });
+
   testWidgets('旧海报解码错误的帧后回调不会写入新会话或触发重读', (t) async {
     var reads = 0;
     var removes = 0;
@@ -299,6 +368,7 @@ void main() {
   });
   test('首页缺元数据时使用同房间片库直链，缩略图按文件保留', () {
     final cache = ArtworkCache();
+    addTearDown(cache.flushUrls);
     final series = entry(
       '1',
       backdrop: '/wide.jpg',
