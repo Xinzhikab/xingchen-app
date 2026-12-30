@@ -1,15 +1,15 @@
 {
-  "version": "1.1.23",
-  "buildNumber": 139,
-  "tag": "client-release-20261230-v1.1.23",
-  "apkName": "xingchen-v1.1.23-arm64-v8a.apk",
-  "apkSize": 56171278,
-  "sha256": "b99a452c86e25f4073cd4ad57164c5b1fa4d1f27e99c7ab32062873586656ced",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.23/xingchen-v1.1.23-arm64-v8a.apk",
+  "version": "1.1.24",
+  "buildNumber": 140,
+  "tag": "client-release-20261230-v1.1.24",
+  "apkName": "xingchen-v1.1.24-arm64-v8a.apk",
+  "apkSize": 56171318,
+  "sha256": "bdf660c311ec7f370a987dd38d1bba86979c357bf536cfc30286a5232051aa01",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.24/xingchen-v1.1.24-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "直播广场支持 B站、虎牙、斗鱼和抖音，可搜索直播间、输入房号，并选择清晰度与线路。",
-    "B站视频一起看支持搜索、粘贴链接和选分 P。成员可在各自手机扫码登录，按个人账号权限获取画质。",
-    "视频弹幕按片源切换，B站直播显示实时弹幕，B站视频显示对应分 P 的定时弹幕。聊天室弹幕独立显示。"
+    "添加片源的网盘、网络、直播和 B站视频入口统一图标尺寸、底色与对齐方式，夸克网盘列表同步采用柔蓝图标。",
+    "修复片库重绘反复查询影视资料的问题。选片失败可区分权限、网络超时、连接异常和服务端不支持。",
+    "远程诊断补充版本、房间权限、片源与播放器环境，以及选片、直播、B站、弹幕和应用更新的脱敏失败记录。"
   ]
 }
