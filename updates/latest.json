@@ -1,15 +1,15 @@
 {
-  "version": "1.1.27",
-  "buildNumber": 143,
-  "tag": "client-release-20261230-v1.1.27",
-  "apkName": "xingchen-v1.1.27-arm64-v8a.apk",
-  "apkSize": 56302034,
-  "sha256": "ea1852ef1a204188c97ac66e7a1a2ff0f08539355778d10571c863b29b6ede5c",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.27/xingchen-v1.1.27-arm64-v8a.apk",
+  "version": "1.1.28",
+  "buildNumber": 144,
+  "tag": "client-release-20261230-v1.1.28",
+  "apkName": "xingchen-v1.1.28-arm64-v8a.apk",
+  "apkSize": 56367366,
+  "sha256": "affae996f148f578d6b8e0136262e916a77fbeabbf93d16e0bfb920c7b8698a4",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.28/xingchen-v1.1.28-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "加固 B 站封面、搜索、详情与播放接口的访问。访客标识只在本机内存中使用，持续遇到 412 时给出明确提示。",
-    "播放器后台加载 B 站多 P 或 UP 主合集，显示实际选集并高亮当前集。房主可从选集或「下一集」切换，房间成员同步播放。",
-    "更新「B站视频一起看」页面的胶囊搜索、账号卡与画质选择。大合集可横向浏览，也能展开全部选集快速定位。"
+    "全屏和横屏的弹幕设置从右侧滑出，时间校准与屏蔽规则可在侧栏内返回。竖屏非全屏继续使用底部弹窗。",
+    "片库多季和 B 站多分区合集在竖屏与全屏选集均显示可滚动 Tab。定位按钮返回播放中的季与集，房间支持跨季和跨分区切集。",
+    "官方信令默认连接阿里云杭州，建连失败时尝试香港备用入口。旧官方会话自动迁移，保留已有账号的本机资料和 B 站登录。"
   ]
 }
