@@ -1,16 +1,16 @@
 {
-  "version": "1.1.25",
-  "buildNumber": 141,
-  "tag": "client-release-20261230-v1.1.25",
-  "apkName": "xingchen-v1.1.25-arm64-v8a.apk",
-  "apkSize": 56171182,
-  "sha256": "b5bba447050d45e56b5e1b2d6b0987390b5e1b0f7f00a44c26deff9ba1f60691",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.25/xingchen-v1.1.25-arm64-v8a.apk",
+  "version": "1.1.26",
+  "buildNumber": 142,
+  "tag": "client-release-20261230-v1.1.26",
+  "apkName": "xingchen-v1.1.26-arm64-v8a.apk",
+  "apkSize": 56236714,
+  "sha256": "0088f8122e50a9eb2e8f521dc7cd17d20a9f37e23a120a52fb5cf69cc50feb27",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.26/xingchen-v1.1.26-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "首页房卡显示直播和 B 站视频封面，点击「直播」直接进入直播广场。IPTV 仍在「片源 → ＋ → 直播」。",
-    "片源页新增「哔哩哔哩」，可粘贴分享文案、视频链接或输入 BV/av 号解析。扫码登录仅保存在本机，成员也能管理自己的账号。",
-    "修复 B 站直播弹幕，新增斗鱼、虎牙直播弹幕。切换片源或关闭视频弹幕时会断开旧连接并清屏。",
-    "移除右下角网络悬浮窗。保留「我的 → 一键远程诊断」，减少横竖屏切换日志，缩小上传内容并细化失败提示。"
+    "片库切回或冷启动时优先显示本机的「继续观看」，后台同步服务端进度。本机进度与历史按账号、房间和房主隔离。",
+    "B 站直播登录横幅仅在 B 站直播分类显示。",
+    "抖音直播使用官方首页下发的匿名访客会话。平台要求验证时保留原提示。",
+    "修复 B 站视频 DASH 起播。音视频优先使用官方 HTTPS CDN，跨 HTTPS 重定向保留公开播放请求头并剥离凭据。"
   ]
 }

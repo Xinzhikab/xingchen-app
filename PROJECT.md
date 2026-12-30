@@ -7,10 +7,10 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本** `v1.1.25 (+141)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/latest)，[发版记录](docs/releases/v1.1.25-20261230.md)）
-- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.25/xingchen-v1.1.25-arm64-v8a.apk)，56,171,182 字节。标签 `client-release-20261230-v1.1.25`，SHA-256 `b5bba447050d45e56b5e1b2d6b0987390b5e1b0f7f00a44c26deff9ba1f60691`。
+- **当前版本** `v1.1.26 (+142)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/latest)，[发版记录](docs/releases/v1.1.26-20261230.md)）
+- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.26/xingchen-v1.1.26-arm64-v8a.apk)，56,236,714 字节。标签 `client-release-20261230-v1.1.26`，SHA-256 `0088f8122e50a9eb2e8f521dc7cd17d20a9f37e23a120a52fb5cf69cc50feb27`。
 - **开发分支** `feature/source-picker`，稳定分支 `main`。
-- **下一步** [vivo 实机升级与诊断回归](docs/handoff/current.md)
+- **下一步** [vivo 实机升级与播放回归](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
@@ -21,12 +21,12 @@
 - 决策与交接归档：[docs/decisions/README.md](docs/decisions/README.md) / [docs/handoff/archive/](docs/handoff/archive/)
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
+- [x] `v1.1.26 (+142)` 正式发布。片库首帧恢复观影进度，直播横幅按平台显示，抖音接入匿名访客会话，修复 B 站 DASH 起播和跨 CDN 播放请求头。
 - [x] `v1.1.25 (+141)` 正式发布。首页显示一起看封面并直达直播广场，片源页管理本机 B 站账号，接入三平台直播弹幕，精简诊断日志与上传内容。
 - [x] `v1.1.24 (+140)` 正式发布。统一添加片源图标，修复片库资料重复查询，扩展脱敏诊断与选片错误提示。正式验签、回下载和[更新清单](updates/latest.json)校验通过。
 - [x] `v1.1.23 (+139)` 正式发布。加入四平台直播广场与 B站视频一起看，视频弹幕随片源切换。正式签名、回下载和[更新清单](updates/latest.json)校验通过。
 - [x] `v1.1.22 (+138)` 正式发布。统一「我的」页星海风格，接入观影历史和 Media3 观影相册。正式包验签、回下载和[更新清单](updates/latest.json)核对通过。
 - [x] `v1.1.21 (+137)` 正式发布。修正 Media3 快进偏移与房间跳转同步，加入应用内更新检查和 Android 系统安装校验。正式包验签、回下载和[更新清单](updates/latest.json)核对通过。
-- [x] `v1.1.20 (+136)` 正式发版。Android 原生 Media3、四连接分段预读、起播软同步、前台房间保活、液态玻璃界面和「我的」页合流，ARM64 已通过正式证书验签并回下载校验。
 
 ## 当前风险与外部待办
 - [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。
