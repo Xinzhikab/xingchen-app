@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_update.dart';
 import 'app_update_dialog.dart';
 import 'auth_service.dart';
+import 'background_keepalive.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'drive_cache.dart';
 import 'room.dart';
@@ -47,7 +48,13 @@ String formatFeedbackTime(Object? value) {
 }
 
 class SettingsPage extends StatefulWidget {
-  const SettingsPage({super.key, required this.scope, required this.room});
+  const SettingsPage({
+    super.key,
+    required this.scope,
+    required this.room,
+    this.keepAlive,
+  });
+  final BackgroundKeepAlive? keepAlive;
   final String? scope;
   final Room? room;
   @override
@@ -57,6 +64,7 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   final auth = AuthService.instance;
   final log = NetworkLogController.instance;
+  late final keepAlive = widget.keepAlive ?? BackgroundKeepAlive.platform();
   bool? resume;
   bool? _autoCheckUpdates;
   bool _savingUpdatePreference = false;
@@ -65,6 +73,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     load();
+    if (keepAlive.supported) unawaited(keepAlive.refresh());
     if (AppUpdate.supported) unawaited(_loadUpdatePreference());
   }
 
@@ -505,6 +514,68 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  Future<void> _openSystemSettings(Future<bool> Function() open) async {
+    if (!await open() && mounted) notice('无法打开系统设置，请在应用信息中手动调整');
+  }
+
+  Widget _backgroundSettings(KeepAliveStatus status) {
+    final notifications = status.notificationsEnabled;
+    final service = switch (status) {
+      KeepAliveStatus(userPaused: true) => '已手动暂停，下次回到前台时恢复',
+      KeepAliveStatus(active: true) => '运行中',
+      KeepAliveStatus(lastFailure: 'backgroundStartRestricted') =>
+        '未运行，系统限制后台启动',
+      KeepAliveStatus(lastFailure: 'securityException') => '未运行，系统拒绝启动服务',
+      KeepAliveStatus(lastFailure: 'timeout') => '未运行，服务已超时',
+      _ => '未运行',
+    };
+    return _SettingsGroup(
+      title: '后台保持连接',
+      rows: [
+        LiquidSwitchTile(
+          leading: const Icon(Icons.sync_rounded),
+          title: const Text('后台保活服务'),
+          subtitle: Text(service),
+          value: status.active,
+          onChanged: (enabled) async {
+            if (!await keepAlive.setEnabled(enabled) && mounted) {
+              notice(enabled ? '未能启动后台保活，请稍后重试' : '未能暂停后台保活，请稍后重试');
+            }
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.notifications_outlined),
+          title: const Text('系统通知权限'),
+          subtitle: Text(switch (notifications) {
+            true => '已开启',
+            false => '未开启',
+            null => '无法读取，请在系统设置中确认',
+          }),
+          trailing: Icon(
+            notifications == true
+                ? Icons.check_circle_outline_rounded
+                : Icons.chevron_right,
+          ),
+          onTap: notifications == true
+              ? null
+              : () => _openSystemSettings(keepAlive.openNotificationSettings),
+        ),
+        ListTile(
+          leading: const Icon(Icons.battery_charging_full_rounded),
+          title: const Text('电池优化豁免'),
+          subtitle: Text(switch (status.ignoringBatteryOptimizations) {
+            true => '已允许后台高耗电',
+            false => '受系统限制（vivo 等机型退后台约 45 秒可能断连）',
+            null => '无法读取，请在系统设置中确认',
+          }),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () =>
+              _openSystemSettings(keepAlive.openBatteryOptimizationSettings),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
@@ -589,6 +660,11 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
           ],
         ),
+        if (keepAlive.supported)
+          ValueListenableBuilder<KeepAliveStatus>(
+            valueListenable: keepAlive.status,
+            builder: (_, status, _) => _backgroundSettings(status),
+          ),
         _SettingsGroup(
           title: '播放设置',
           rows: [

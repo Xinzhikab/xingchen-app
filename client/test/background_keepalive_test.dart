@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -77,14 +79,14 @@ class _Socket extends io.Socket {
   }
 }
 
-Future<void> _network(bool usable) async {
+Future<void> _network(bool usable) => _event('networkChanged', usable);
+
+Future<void> _event(String method, Object data) async {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   await messenger.handlePlatformMessage(
     _channel.name,
-    const StandardMethodCodec().encodeMethodCall(
-      MethodCall('networkChanged', usable),
-    ),
+    const StandardMethodCodec().encodeMethodCall(MethodCall(method, data)),
     (_) {},
   );
 }
@@ -92,6 +94,11 @@ Future<void> _network(bool usable) async {
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   late AuthService auth;
+  late BackgroundKeepAlive bridge;
+  late Map<String, Object?> snapshot;
+  late String exitReason;
+  Completer<Object?>? pendingSnapshot;
+  const loginCalls = ['watchNetwork', 'getStatus', 'lastExitReason', 'start'];
   late List<_Socket> sockets;
   late List<bool> predecessorDisposed;
   late List<String> nativeCalls;
@@ -103,6 +110,16 @@ void main() {
     sockets = [];
     predecessorDisposed = [];
     nativeCalls = [];
+    snapshot = {
+      'running': false,
+      'promoted': false,
+      'userPaused': false,
+      'notificationsEnabled': false,
+      'ignoringBatteryOptimizations': false,
+    };
+    exitReason = 'REASON_LOW_MEMORY';
+    pendingSnapshot = null;
+    bridge = BackgroundKeepAlive(_channel);
     holdNextResume = false;
     now = DateTime.utc(2026, 12, 29);
     NetworkLogController.instance.clear();
@@ -112,11 +129,29 @@ void main() {
     messenger.setMockMethodCallHandler(biliVault, (_) async => null);
     messenger.setMockMethodCallHandler(_channel, (call) async {
       nativeCalls.add(call.method);
+      switch (call.method) {
+        case 'lastExitReason':
+          return exitReason;
+        case 'getStatus':
+          return pendingSnapshot?.future ?? snapshot;
+        case 'pause':
+          snapshot.addAll({
+            'running': false,
+            'promoted': false,
+            'userPaused': true,
+          });
+        case 'resume':
+          snapshot.addAll({
+            'running': true,
+            'promoted': true,
+            'userPaused': false,
+          });
+      }
       return call.method != 'isIgnoringBatteryOptimizations';
     });
     auth = AuthService.forTest(
       _vault,
-      keepAlive: BackgroundKeepAlive(_channel),
+      keepAlive: bridge,
       now: () => now,
       socketFactory: (url, options) {
         final socket = _Socket(url, options, sockets.length + 1)
@@ -144,7 +179,7 @@ void main() {
     );
     expect(result.success, isTrue);
     await tester.pump();
-    expect(nativeCalls, ['watchNetwork', 'start']);
+    expect(nativeCalls, loginCalls);
     await _network(true);
   }
 
@@ -230,7 +265,7 @@ void main() {
     expect(socket.probes, 1);
     await auth.logout();
     await auth.logout();
-    expect(nativeCalls, ['watchNetwork', 'start', 'stop']);
+    expect(nativeCalls, [...loginCalls, 'stop']);
     socket.pendingProbe!({'success': true});
     await _network(true);
     binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
@@ -269,9 +304,124 @@ void main() {
     expect(auth.recovering.value, isTrue);
     await auth.logout();
     await tester.pump(const Duration(seconds: 31));
-    expect(nativeCalls, ['watchNetwork', 'start', 'stop']);
+    expect(nativeCalls, [...loginCalls, 'stop']);
     expect(sockets, hasLength(1));
     expect(auth.recovering.value, isFalse);
+  });
+
+  testWidgets('只在提升成功后标记为运行，并按状态变化记录诊断', (tester) async {
+    await login(tester);
+    expect(bridge.status.value.active, isFalse);
+    snapshot['running'] = true;
+    await _event('stateChanged', snapshot);
+    expect(bridge.status.value.serviceRunning, isTrue);
+    expect(bridge.status.value.active, isFalse);
+    snapshot['promoted'] = true;
+    await _event('stateChanged', snapshot);
+    await bridge.refresh();
+    expect(bridge.status.value.active, isTrue);
+    snapshot.addAll({
+      'running': false,
+      'promoted': false,
+      'lastFailure': 'backgroundStartRestricted',
+    });
+    await _event('stateChanged', snapshot);
+    expect(bridge.status.value.lastFailure, 'backgroundStartRestricted');
+    final messages = NetworkLogController.instance.entries.map(
+      (entry) => entry.message,
+    );
+    for (final marker in [
+      'REASON_LOW_MEMORY',
+      '已提升',
+      'backgroundStartRestricted',
+      '电池优化豁免未开启',
+    ]) {
+      expect(
+        messages.where((message) => message.contains(marker)),
+        hasLength(1),
+      );
+    }
+    await auth.logout();
+  });
+
+  testWidgets('通知停止保留会话，晚到查询、回调和收起通知栏都不能拉起，回前台恢复', (tester) async {
+    await login(tester);
+    pendingSnapshot = Completer<Object?>();
+    final stale = bridge.refresh();
+    snapshot['userPaused'] = true;
+    await _event('stateChanged', snapshot);
+    pendingSnapshot!.complete({
+      ...snapshot,
+      'running': true,
+      'promoted': true,
+      'userPaused': false,
+    });
+    pendingSnapshot = null;
+    await stale;
+    expect(bridge.status.value.userPaused, isTrue);
+    expect(auth.signedIn.value, isTrue);
+    expect(auth.room.value?.id, 'TESTROOM');
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await bridge.start();
+    sockets.single.disconnectFromServer();
+    await tester.pump();
+    await _network(true);
+    await tester.pump();
+    expect(sockets, hasLength(2));
+    expect(nativeCalls.where((m) => m == 'start'), hasLength(1));
+    expect(nativeCalls, isNot(contains('resume')));
+    expect(nativeCalls, isNot(contains('stop')));
+    expect(bridge.status.value.userPaused, isTrue);
+    expect(
+      NetworkLogController.instance.entries.any(
+        (e) => e.message.contains('手动暂停'),
+      ),
+      isTrue,
+    );
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    snapshot.addAll({
+      'notificationsEnabled': true,
+      'ignoringBatteryOptimizations': true,
+    });
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(bridge.status.value.active, isTrue);
+    expect(bridge.status.value.notificationsEnabled, isTrue);
+    expect(bridge.status.value.ignoringBatteryOptimizations, isTrue);
+    expect(nativeCalls.where((m) => m == 'resume'), hasLength(1));
+    expect(nativeCalls.where((m) => m == 'lastExitReason'), hasLength(1));
+    await auth.logout();
+  });
+
+  testWidgets('登出丢弃在途状态快照及后续原生事件', (tester) async {
+    await login(tester);
+    pendingSnapshot = Completer<Object?>();
+    final request = bridge.refresh();
+    await auth.logout();
+    snapshot.addAll({'running': true, 'promoted': true});
+    pendingSnapshot!.complete(snapshot);
+    await request;
+    await _event('stateChanged', snapshot);
+    expect(bridge.status.value.active, isFalse);
+    expect(bridge.status.value.notificationsEnabled, isNull);
+    expect(await bridge.setEnabled(true), isFalse);
+    expect(nativeCalls.last, 'stop');
+  });
+
+  testWidgets('非白名单退出原因与异常细节不会进入状态或日志', (tester) async {
+    exitReason = 'REASON_CRASH private details';
+    snapshot['lastFailure'] = 'securityException private details';
+    await login(tester);
+    expect(bridge.status.value.lastFailure, isNull);
+    expect(
+      NetworkLogController.instance.entries.any(
+        (e) => e.message.contains('private'),
+      ),
+      isFalse,
+    );
+    await auth.logout();
   });
 
   testWidgets('电池优化查询与设置入口只按调用执行', (_) async {
