@@ -12,6 +12,7 @@ import 'package:xingchen/main.dart';
 import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/room_notifications.dart';
+import 'package:xingchen/ui/liquid_glass/surfaces.dart';
 
 const _channel = MethodChannel('test/alerts');
 
@@ -63,6 +64,7 @@ class _ShareSocket extends io.Socket {
     : super(io.io(url, options).io, '/', options);
   Map? envelope;
   String code = 'ab' * 32;
+  Map<String, dynamic>? failure;
   @override
   io.Socket connect() {
     connected = true;
@@ -83,6 +85,10 @@ class _ShareSocket extends io.Socket {
     Function? ack,
     bool binary = false,
   }) {
+    if (failure != null) {
+      ack?.call(failure);
+      return;
+    }
     if (event == 'room-share') envelope = data;
     ack?.call({
       'success': true,
@@ -406,5 +412,132 @@ void main() {
     await t.tap(find.text('房间 TEST').first);
     await t.pumpAndSettle();
     expect(find.text('生成邀请口令'), findsNothing);
+  });
+
+  for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+    testWidgets('账号弹窗复用玻璃表面，360dp 注册与重置完整展示 8 位数字（$mode）', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(360, 780);
+      addTearDown(t.view.reset);
+      final current = AuthService.instance.themeMode;
+      final previous = current.value;
+      current.value = mode;
+      addTearDown(() => current.value = previous);
+      await t.pumpWidget(
+        SwApp(
+          loginAction: ({
+            required serverUrl,
+            required username,
+            required password,
+            required roomId,
+            required roomPassword,
+          }) async => const LoginResult(success: false),
+          accountAction:
+              ({
+                required kind,
+                required serverUrl,
+                required username,
+                required email,
+                required password,
+                required verificationCode,
+                required inviteCode,
+              }) async => const LoginResult(
+                success: false,
+                message: 'VERIFICATION_INVALID',
+              ),
+        ),
+      );
+      await t.pumpAndSettle();
+      Future<void> tap(String label) async {
+        final target = find.text(label);
+        await t.ensureVisible(target);
+        await t.pumpAndSettle();
+        await t.tap(target);
+        await t.pumpAndSettle();
+      }
+
+      await tap('未加入房间');
+      final glass = find.descendant(
+        of: find.byType(LoginDialog),
+        matching: find.byType(GlassSurface),
+      );
+      expect(t.widget<GlassSurface>(glass).radius, 24);
+      expect(t.widget<GlassSurface>(glass).useBackdropBlur, isTrue);
+      expect(
+        Theme.of(t.element(glass)).brightness,
+        mode == ThemeMode.dark ? Brightness.dark : Brightness.light,
+      );
+      expect(find.text('登录星辰'), findsOneWidget);
+      expect(find.byTooltip('关闭'), findsOneWidget);
+      Finder field(String id) => find.byKey(ValueKey('$id-field'));
+      for (final action in ['注册账号', '找回密码']) {
+        await tap(action);
+        expect(glass, findsOneWidget);
+        await t.enterText(field('account-action-username'), 'demo');
+        await t.enterText(field('email'), 'demo@example.invalid');
+        final code = field('verification');
+        await t.ensureVisible(code);
+        await t.enterText(code, '03264290');
+        await t.pumpAndSettle();
+        final editable = find.descendant(
+          of: code,
+          matching: find.byType(EditableText),
+        );
+        final state = t.state<EditableTextState>(editable);
+        final render = state.renderEditable;
+        expect(state.widget.controller.text, '03264290');
+        expect(render.offset.pixels, 0);
+        final first = render.getLocalRectForCaret(
+          const TextPosition(offset: 0),
+        );
+        final last = render.getLocalRectForCaret(const TextPosition(offset: 8));
+        expect(first.left, greaterThanOrEqualTo(0));
+        expect(last.right, lessThanOrEqualTo(render.size.width));
+        expect(last.top, first.top);
+        expect(
+          t.getTopLeft(find.text('发送验证码')).dy,
+          greaterThan(t.getBottomLeft(code).dy),
+        );
+        await tap('发送验证码');
+        expect(find.text('验证码已失效或与当前用户名/邮箱不匹配，请重新获取'), findsOneWidget);
+        expect(find.text('VERIFICATION_INVALID'), findsNothing);
+        await tap('返回登录');
+        expect(t.takeException(), isNull);
+      }
+    });
+  }
+
+  test('账号响应优先翻译 code，并兼容 message 和 error 中的协议码', () async {
+    const cases = {
+      'VERIFICATION_INVALID': '验证码已失效或与当前用户名/邮箱不匹配，请重新获取',
+      'VERIFICATION_INCORRECT': '验证码不正确，请核对邮件中的 8 位数字',
+      'RESET_INVALID': '重置密码验证码无效或已过期，请重新获取',
+      'ACCOUNT_EXISTS': '用户名已存在',
+      'EMAIL_EXISTS': '邮箱已被注册',
+      'INVALID_CREDENTIALS': '账号或密码错误',
+      'ACCOUNT_INACTIVE': '账号正在审核中或已被禁用',
+      'RATE_LIMITED': '操作频繁，请稍后再试',
+      'UNTRANSLATED_CODE': '账号操作失败，请稍后重试',
+    };
+    for (final entry in cases.entries) {
+      for (final key in ['code', 'message', 'error']) {
+        final service = AuthService.forTest(
+          const MethodChannel('test/account'),
+          socketFactory: (url, options) => _ShareSocket(url, options)
+            ..failure = {
+              'success': false,
+              key: entry.key,
+              if (key == 'code') 'message': 'API_ERROR',
+            },
+        );
+        final result = await service.requestPasswordReset(
+          serverUrl: 'https://example.invalid',
+          username: 'demo',
+          email: 'demo@example.invalid',
+        );
+        expect(result.success, isFalse);
+        expect(result.message, entry.value);
+      }
+    }
   });
 }

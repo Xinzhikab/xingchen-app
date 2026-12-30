@@ -1608,7 +1608,10 @@ class AuthService {
       final response = await _emitAck(socket, event, payload);
       if (response['success'] != true) {
         logs.add('账号请求被拒绝', level: NetworkLogLevel.warning);
-        return LoginResult(success: false, message: _messageFor(response));
+        return LoginResult(
+          success: false,
+          message: _messageFor(response, fallback: '账号操作失败，请稍后重试'),
+        );
       }
       logs.add('账号请求响应成功', level: NetworkLogLevel.success);
       return LoginResult(success: true, status: response['status']?.toString());
@@ -1845,32 +1848,53 @@ class AuthService {
     Map<String, dynamic> response, {
     String fallback = '登录失败，请检查账号、密码和房间信息',
   }) {
-    final code = response['code']?.toString();
-    final message = response['message'] ?? response['error'];
-    if (message is String && message.trim().isNotEmpty) return message;
-    return switch (code) {
-      'INVALID_USERNAME' => '用户名需为 1-32 位字母、数字、下划线或中文',
-      'INVALID_EMAIL' => '请输入有效的邮箱地址',
-      'ACCOUNT_EXISTS' => '用户名已存在',
-      'EMAIL_EXISTS' => '邮箱已被注册',
-      'INVALID_CREDENTIALS' => '账号或密码错误',
-      'ACCOUNT_INACTIVE' => '账号正在审核中或已被禁用',
-      'VERIFICATION_INVALID' => '验证码已过期，请重新获取',
-      'VERIFICATION_INCORRECT' => '验证码错误，请检查后重试',
-      'VERIFICATION_SUPERSEDED' => '验证码已失效，请重新获取',
-      'RESET_INVALID' => '验证码无效或已过期，请重新获取',
-      'RATE_LIMITED' => '操作频繁，请稍后再试',
-      'MAIL_NOT_CONFIGURED' => '服务器未配置邮件服务',
-      'MAIL_SEND_FAILED' => '验证码发送失败，请稍后再试',
-      'STORE_UNAVAILABLE' => '服务器暂时不可用，请稍后再试',
-      'MAINTENANCE' => '服务器正在维护，请稍后再试',
-      'ROOM_FULL' => '房间人数已满',
-      'ROOM_NOT_FOUND' => '房间不存在',
-      'ROOM_PASSWORD_REQUIRED' => '该房间需要密码',
-      'ROOM_PASSWORD_INVALID' => '房间密码错误',
-      _ => fallback,
-    };
+    // Some server versions echo the protocol code in message or error.
+    final fields = [response['code'], response['message'], response['error']];
+    for (final field in fields.whereType<String>()) {
+      final translated = _translateCode(field);
+      if (translated != null) return translated;
+    }
+    return fields
+            .skip(1)
+            .whereType<String>()
+            .where(_isChineseMessage)
+            .firstOrNull ??
+        fallback;
   }
+
+  static bool _isChineseMessage(String value) =>
+      RegExp(r'[一-鿿]').hasMatch(value) &&
+      !RegExp(r'[A-Z]+_[A-Z_]+').hasMatch(value);
+
+  static String accountErrorMessage(String? message, String fallback) {
+    if (message == null) return fallback;
+    return _translateCode(message) ??
+        (_isChineseMessage(message) ? message : fallback);
+  }
+
+  static String? _translateCode(String value) =>
+      switch (value.trim().toUpperCase()) {
+        'INVALID_USERNAME' => '用户名需为 1-32 位字母、数字、下划线或中文',
+        'INVALID_EMAIL' => '请输入有效的邮箱地址',
+        'ACCOUNT_EXISTS' => '用户名已存在',
+        'EMAIL_EXISTS' => '邮箱已被注册',
+        'INVALID_CREDENTIALS' => '账号或密码错误',
+        'ACCOUNT_INACTIVE' => '账号正在审核中或已被禁用',
+        'VERIFICATION_INVALID' => '验证码已失效或与当前用户名/邮箱不匹配，请重新获取',
+        'VERIFICATION_INCORRECT' => '验证码不正确，请核对邮件中的 8 位数字',
+        'VERIFICATION_SUPERSEDED' => '验证码已失效，请重新获取',
+        'RESET_INVALID' => '重置密码验证码无效或已过期，请重新获取',
+        'RATE_LIMITED' => '操作频繁，请稍后再试',
+        'MAIL_NOT_CONFIGURED' => '服务器未配置邮件服务',
+        'MAIL_SEND_FAILED' => '验证码发送失败，请稍后再试',
+        'STORE_UNAVAILABLE' => '服务器暂时不可用，请稍后再试',
+        'MAINTENANCE' => '服务器正在维护，请稍后再试',
+        'ROOM_FULL' => '房间人数已满',
+        'ROOM_NOT_FOUND' => '房间不存在',
+        'ROOM_PASSWORD_REQUIRED' => '该房间需要密码',
+        'ROOM_PASSWORD_INVALID' => '房间密码错误',
+        _ => null,
+      };
 }
 
 class SourceFailure implements Exception {

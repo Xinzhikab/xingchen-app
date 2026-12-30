@@ -22,7 +22,12 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart'
-    show Clipboard, ClipboardData, MethodChannel;
+    show
+        Clipboard,
+        ClipboardData,
+        FilteringTextInputFormatter,
+        LengthLimitingTextInputFormatter,
+        MethodChannel;
 import 'package:material_ui/material_ui.dart';
 
 import 'app_update.dart';
@@ -1851,7 +1856,7 @@ class _LoginDialogState extends State<LoginDialog> {
     if (!result.success) {
       setState(() {
         _busy = false;
-        _error = result.message ?? '登录失败，请稍后重试';
+        _error = AuthService.accountErrorMessage(result.message, '登录失败，请稍后重试');
       });
       return;
     }
@@ -1893,7 +1898,7 @@ class _LoginDialogState extends State<LoginDialog> {
     if (!result.success) {
       setState(() {
         _busy = false;
-        _error = result.message ?? '操作失败，请稍后重试';
+        _error = AuthService.accountErrorMessage(result.message, '操作失败，请稍后重试');
       });
       return;
     }
@@ -1960,7 +1965,10 @@ class _LoginDialogState extends State<LoginDialog> {
     } else {
       setState(() {
         _sendingCode = false;
-        _error = result.message ?? '验证码发送失败，请稍后重试';
+        _error = AuthService.accountErrorMessage(
+          result.message,
+          '验证码发送失败，请稍后重试',
+        );
       });
     }
   }
@@ -2072,7 +2080,7 @@ class _LoginDialogState extends State<LoginDialog> {
     required String key,
     required String label,
     required String hint,
-    required Icon prefixIcon,
+    Icon? prefixIcon,
     Widget? suffixIcon,
   }) {
     final error = _fieldErrors[key];
@@ -2119,28 +2127,133 @@ class _LoginDialogState extends State<LoginDialog> {
     });
   }
 
+  Widget _verificationSection(ColorScheme colors) {
+    final field = TextFormField(
+      key: const ValueKey('verification-field'),
+      controller: _verificationController,
+      keyboardType: TextInputType.number,
+      textInputAction: TextInputAction.done,
+      autofillHints: const [AutofillHints.oneTimeCode],
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(8),
+      ],
+      style: const TextStyle(fontSize: 17, letterSpacing: 1.5),
+      onChanged: (_) => _clearFieldError('verification'),
+      decoration: _fieldDecoration(
+        errorColor: colors.error,
+        key: 'verification',
+        label: '邮箱验证码',
+        hint: '8 位验证码',
+      ),
+    );
+    final send = OutlinedButton(
+      onPressed: _busy || _sendingCode || _codeCooldown > 0 ? null : _sendCode,
+      child: _sendingCode
+          ? const SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Text(_codeCooldown > 0 ? '重新发送（${_codeCooldown}s）' : '发送验证码'),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final scale = MediaQuery.textScalerOf(context).scale(17) / 17;
+        if (constraints.maxWidth < 370 * scale) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [field, const SizedBox(height: 8), send],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: field),
+            const SizedBox(width: 12),
+            send,
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = colors.brightness == Brightness.dark;
+    final tint = dark
+        ? Colors.white.withValues(alpha: .08)
+        : Colors.white.withValues(alpha: .68);
+    final rim = BorderSide(
+      color: dark ? Colors.white24 : const Color(0x306984B5),
+    );
+    final radius = BorderRadius.circular(14);
+    final shape = RoundedRectangleBorder(borderRadius: radius);
+    final border = OutlineInputBorder(borderRadius: radius, borderSide: rim);
     return PopScope<LoginResult>(
       canPop: !_busy,
-      child: _buildDialog(colors, textTheme),
+      child: Theme(
+        data: theme.copyWith(
+          inputDecorationTheme: InputDecorationThemeData(
+            filled: true,
+            fillColor: tint,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 14,
+            ),
+            border: border,
+            enabledBorder: border,
+            focusedBorder: border.copyWith(
+              borderSide: BorderSide(color: colors.primary, width: 1.5),
+            ),
+          ),
+          filledButtonTheme: FilledButtonThemeData(
+            style: FilledButton.styleFrom(
+              shape: shape,
+              side: const BorderSide(color: Colors.white24),
+              backgroundColor: dark
+                  ? const Color(0xF5A9C8FF)
+                  : const Color(0xF52C5FD0),
+              foregroundColor: dark ? const Color(0xFF0E2446) : Colors.white,
+              textStyle: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          outlinedButtonTheme: OutlinedButtonThemeData(
+            style: OutlinedButton.styleFrom(
+              shape: shape,
+              side: rim,
+              backgroundColor: tint,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              minimumSize: const Size(48, 48),
+            ),
+          ),
+          textButtonTheme: TextButtonThemeData(
+            style: TextButton.styleFrom(
+              shape: shape,
+              backgroundColor: colors.primary.withValues(alpha: .07),
+              minimumSize: const Size(48, 44),
+            ),
+          ),
+        ),
+        child: _buildDialog(colors, theme.textTheme),
+      ),
     );
   }
 
   Widget _buildDialog(ColorScheme colors, TextTheme textTheme) {
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
       backgroundColor: Colors.transparent,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 460, maxHeight: 720),
+      surfaceTintColor: Colors.transparent,
+      constraints: const BoxConstraints(maxWidth: 460, maxHeight: 720),
+      child: GlassSurface(
         child: Material(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(24),
-          clipBehavior: Clip.antiAlias,
+          type: MaterialType.transparency,
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+            padding: const EdgeInsets.all(20),
             child: Form(
               key: _formKey,
               child: Column(
@@ -2166,7 +2279,9 @@ class _LoginDialogState extends State<LoginDialog> {
                             Text(
                               _mode == _AccountMode.login
                                   ? '登录后进入观影房间'
-                                  : '在当前窗口完成账号操作',
+                                  : _mode == _AccountMode.register
+                                  ? '使用邮箱验证新账号'
+                                  : '验证注册邮箱后重置密码',
                               style: textTheme.bodyMedium?.copyWith(
                                 color: colors.onSurfaceVariant,
                               ),
@@ -2176,6 +2291,12 @@ class _LoginDialogState extends State<LoginDialog> {
                       ),
                       IconButton(
                         tooltip: '关闭',
+                        style: IconButton.styleFrom(
+                          foregroundColor: colors.onSurface,
+                          backgroundColor: colors.onSurface.withValues(
+                            alpha: .07,
+                          ),
+                        ),
                         onPressed: _busy ? null : () => Navigator.pop(context),
                         icon: const Icon(Icons.close),
                       ),
@@ -2281,13 +2402,13 @@ class _LoginDialogState extends State<LoginDialog> {
                       contentPadding: EdgeInsets.zero,
                       dense: true,
                       controlAffinity: ListTileControlAffinity.leading,
-                      title: const Wrap(
+                      title: Wrap(
                         spacing: 8,
                         children: [
-                          Text('记住账号'),
+                          const Text('记住账号'),
                           Text(
                             '下次自动登录',
-                            style: TextStyle(color: Color(0xFF53627A)),
+                            style: TextStyle(color: colors.onSurfaceVariant),
                           ),
                         ],
                       ),
@@ -2365,45 +2486,7 @@ class _LoginDialogState extends State<LoginDialog> {
                       ),
                     ],
                     const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: TextFormField(
-                            key: const ValueKey('verification-field'),
-                            controller: _verificationController,
-                            keyboardType: TextInputType.number,
-                            textInputAction: TextInputAction.done,
-                            onChanged: (_) => _clearFieldError('verification'),
-                            decoration: _fieldDecoration(
-                              errorColor: colors.error,
-                              key: 'verification',
-                              label: '邮箱验证码',
-                              hint: '8 位验证码',
-                              prefixIcon: const Icon(Icons.pin_outlined),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        OutlinedButton(
-                          onPressed: _sendingCode || _codeCooldown > 0
-                              ? null
-                              : _sendCode,
-                          child: _sendingCode
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : Text(
-                                  _codeCooldown > 0
-                                      ? '重新发送（${_codeCooldown}s）'
-                                      : '发送验证码',
-                                ),
-                        ),
-                      ],
-                    ),
+                    _verificationSection(colors),
                   ],
                   if (_error != null) ...[
                     const SizedBox(height: 8),
@@ -2417,7 +2500,9 @@ class _LoginDialogState extends State<LoginDialog> {
                     Text(
                       _notice!,
                       style: TextStyle(
-                        color: Colors.green.shade700,
+                        color: colors.brightness == Brightness.dark
+                            ? Colors.greenAccent.shade100
+                            : Colors.green.shade900,
                         fontSize: 13,
                       ),
                     ),
@@ -2444,8 +2529,10 @@ class _LoginDialogState extends State<LoginDialog> {
                   ),
                   const SizedBox(height: 12),
                   if (_mode == _AccountMode.login)
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 12,
+                      runSpacing: 4,
                       children: [
                         TextButton(
                           onPressed: _busy
@@ -2453,7 +2540,6 @@ class _LoginDialogState extends State<LoginDialog> {
                               : () => _showAccountHelp(register: false),
                           child: const Text('找回密码'),
                         ),
-                        Text(' · ', style: TextStyle(color: colors.outline)),
                         TextButton(
                           onPressed: _busy
                               ? null
