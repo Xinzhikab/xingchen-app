@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:xingchen/kazumi/room_interface.dart';
 import 'package:xingchen/kazumi/room_timeline.dart';
+import 'package:xingchen/kazumi/services/storage/settings_keys.dart';
 import 'package:xingchen/kazumi/pages/player/player_adjustment_hud.dart';
 import 'package:xingchen/kazumi/pages/player/player_gesture_detector.dart';
 import 'package:xingchen/kazumi/pages/download/download_controller.dart';
@@ -403,8 +404,203 @@ void main() {
     expect(link.filePosition, (road: 0, episode: 1));
   });
 
+  Future<void> playToEnd(
+    VideoPageController page, {
+    bool enabled = true,
+    bool started = true,
+    bool live = false,
+    int endMs = 90000,
+    int endSeek = 0,
+    void Function(PlayerController, RoomPlaybackAttempt)? beforeEnd,
+    bool repeat = false,
+  }) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final events = MethodChannel(Media3Bridge.events.name);
+    for (final channel in [Media3Bridge.methods, events]) {
+      messenger.setMockMethodCallHandler(channel, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+    final player = _PlaybackPlayer();
+    addTearDown(player.dispose);
+    final attempt = RoomPlaybackAttempt(
+      page: page,
+      player: player,
+      progress: RoomProgress(),
+      isMounted: () => true,
+      onTick: (_) {},
+    );
+    addTearDown(attempt.cancel);
+    Future<void>? request;
+    player.roomCommand = (_, _, _) async => fail('不应下发本地播放命令');
+    player.playback.configureMedia3(
+      (await link.resolve(bangumiId: 1)).copyWith(useMedia3: true),
+      onFailure: fail,
+      onSync: () {},
+      onPlaying: (_) {},
+      onProgress: (_) {
+        request = attempt.handleMedia3Progress(
+          link,
+          autoPlayNext: () => enabled,
+        );
+      },
+    );
+    player.playback.loading = false;
+    final native = player.playback.media3!;
+    await native.attach(1, 'contain');
+    var sequence = 0;
+    Future<void> emit({required bool end}) async {
+      await messenger.handlePlatformMessage(
+        Media3Bridge.events.name,
+        const StandardMethodCodec().encodeSuccessEnvelope({
+          ...native.identity,
+          'viewId': 1,
+          'seq': ++sequence,
+          'type': end ? 'completed' : 'firstFrame',
+          'ready': !end,
+          'playing': !end,
+          'playWhenReady': true,
+          'completed': end,
+          'positionMs': end ? endMs : 12000,
+          'durationMs': 90000,
+          'isLive': live,
+          'seekable': !live,
+          'seekSerial': end ? endSeek : 0,
+        }),
+        null,
+      );
+      await Future<void>.delayed(Duration.zero);
+      await request;
+    }
+
+    if (started) await emit(end: false);
+    beforeEnd?.call(player, attempt);
+    await emit(end: true);
+    expect(player.playback.completed, isTrue);
+    expect(PlayerItem.shouldHandleLocalCompletion(player), isFalse);
+    if (auth.recovering.value || !auth.owner) {
+      auth.recovering.value = false;
+      auth.owner = true;
+      await emit(end: true);
+    }
+    if (repeat) {
+      await emit(end: true);
+      await emit(end: false);
+      await emit(end: true);
+    }
+    await player.stop();
+  }
+
+  VideoPageController filePage() {
+    const desktop = MethodChannel('window_manager');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(desktop, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(desktop, null));
+    final page = VideoPageController(_History(), _Repo(), _DownloadManager());
+    addTearDown(page.dispose);
+    page.roadList.addAll(link.fileRoads);
+    page.resetEpisodeState(
+      episode: link.filePosition.episode,
+      road: link.filePosition.road,
+    );
+    page.roomOpen = (episode, road) =>
+        link.select(episode, road, (r, f) => playFile(r, f, service: auth));
+    return page;
+  }
+
+  for (final crossSeason in [false, true]) {
+    test('房主 Media3 完播自动选中片库下一集并全房起播，跨季=$crossSeason', () async {
+      expect(SettingsKeys.autoPlayNext.defaultValue, isTrue);
+      if (crossSeason) {
+        final original = link.current();
+        final room = Room.parse({
+          ...original.data,
+          'files': [
+            ...original.files,
+            {'id': 's2e1', 'season': 2, 'episode': 1, 'work': 'w'},
+          ],
+          'playback': {...original.playback, 'fileId': 'episode'},
+        })!;
+        auth.room.value = room;
+        link = RoomInterface(auth, room, room.files);
+      }
+      await playToEnd(filePage());
+      expect(auth.requests.map((e) => e.$1), [
+        'select-file',
+        'playback-command',
+      ]);
+      expect(
+        auth.requests.first.$2['fileId'],
+        crossSeason ? 's2e1' : 'episode',
+      );
+      expect(auth.requests.last.$2['action'], 'play');
+      expect(auth.room.value!.isPlaying, isTrue);
+    });
+  }
+
+  test('Media3 同一代次重复完播或请求未生效也只尝试切集一次', () async {
+    final page = filePage();
+    var attempts = 0;
+    page.roomOpen = (_, _) async {
+      attempts++;
+    };
+    await playToEnd(page, repeat: true);
+    expect(attempts, 1);
+  });
+
+  for (final reason in [
+    '普通成员',
+    '关闭连播',
+    '直播',
+    '房间直播',
+    '房间暂停',
+    '片尾续播',
+    '恢复连接',
+    '手动拖动',
+    '跳转到结尾',
+    '未就绪',
+    '提前结束',
+    '代次失效',
+    '房间已切集',
+    '全剧结束',
+  ]) {
+    test('Media3 完播不自动切集：$reason', () async {
+      if (reason == '全剧结束') {
+        update({'fileId': 'episode'});
+        final room = auth.room.value!;
+        link = RoomInterface(auth, room, room.files);
+      }
+      final page = filePage();
+      var attempts = 0;
+      page.roomOpen = (_, _) async {
+        attempts++;
+      };
+      await playToEnd(
+        page,
+        enabled: reason != '关闭连播',
+        live: reason == '直播',
+        started: reason != '未就绪',
+        endMs: reason == '提前结束' ? 40000 : 90000,
+        endSeek: reason == '跳转到结尾' ? 1 : 0,
+        beforeEnd: (player, attempt) {
+          if (reason == '普通成员') auth.owner = false;
+          if (reason == '房间暂停') update({'isPlaying': false});
+          if (reason == '房间直播') update({'isLive': true});
+          if (reason == '片尾续播') player.playback.startOffset = 86;
+          if (reason == '恢复连接') auth.recovering.value = true;
+          if (reason == '手动拖动') player.seeking.beginInteractiveSeek();
+          if (reason == '代次失效') attempt.cancel();
+          if (reason == '房间已切集') update({'selectionVersion': 1});
+        },
+      );
+      expect(attempts, 0);
+      expect(auth.requests, isEmpty);
+    });
+  }
+
   for (final collection in [false, true]) {
-    test('B 站多 P/合集后台加载，当前项高亮并同步下一集 (合集=$collection)', () async {
+    test('B 站多 P/合集后台加载，当前项高亮并在 Media3 完播后同步下一集 (合集=$collection)', () async {
       const first = 'BV1xx411c7mD', second = 'BV1xx411c7mE';
       final detail = Completer<BiliVideoDetail>();
       auth.biliAuth.video.detailResult = detail.future;
@@ -551,8 +747,6 @@ void main() {
         throwsA(isA<SourceFailure>()),
       );
       expect(auth.partyChoice!.descriptor, initial.descriptor);
-      final player = _PlaybackPlayer();
-      addTearDown(player.dispose);
       page.roomOpen = (episode, road) =>
           link.selectVideoEpisode(episode, road, playParty);
       final adjacent = page.adjacentEpisode(
@@ -560,11 +754,8 @@ void main() {
         forward: true,
       );
       expect(adjacent, VideoEpisodeSelection(episode: next, road: road));
-      await page.changeEpisode(
-        next,
-        currentRoad: road,
-        playerController: player,
-      );
+      await playToEnd(page);
+      expect(auth.room.value!.isPlaying, isTrue);
       final expected =
           'bili://${collection ? second : first}/303/${collection ? 1 : 3}';
       expect(auth.room.value!.party!.descriptor, expected);

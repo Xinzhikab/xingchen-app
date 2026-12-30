@@ -69,7 +69,7 @@ class PlayerItem extends StatefulWidget {
   final bool disableAnimations;
   final VoidCallback pauseForTimedShutdown;
 
-  // Media3 room playback waits for a room command at EOF, even on late joins.
+  // RoomPlaybackAttempt owns Media3 EOF and checks room control permission.
   static bool shouldHandleLocalCompletion(PlayerController player) =>
       player.playback.completed &&
       !(player.playback.usingMedia3 && player.roomCommand != null);

@@ -1,5 +1,5 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:xingchen/ui/liquid_glass/surfaces.dart';
+import 'package:xingchen/kazumi/bean/widget/player_glass_menu.dart';
 import 'package:xingchen/kazumi/bean/widget/collect_button.dart';
 import 'package:xingchen/kazumi/bean/widget/kazumi_menu.dart';
 import 'package:xingchen/kazumi/modules/bangumi/bangumi_item.dart';
@@ -170,57 +170,12 @@ class _PlayerPanelHoldMenuAnchorState extends State<PlayerPanelHoldMenuAnchor> {
   }
 
   @override
-  Widget build(BuildContext context) {
-    // Keep text legible on the dark video glass in either app theme.
-    final theme = Theme.of(context);
-    final colors = theme.brightness == Brightness.dark
-        ? theme.colorScheme
-        : _darkMenuColors;
-    return Theme(
-      data: theme.copyWith(colorScheme: colors),
-      child: MenuTheme(
-        data: MenuThemeData(
-          style: MenuStyle(
-            backgroundColor: WidgetStatePropertyAll(colors.surfaceContainerHigh),
-            shape: WidgetStatePropertyAll(
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            ),
-            side: WidgetStatePropertyAll(BorderSide(color: colors.outlineVariant)),
-          ),
-        ),
-        child: KazumiMenuButton(
-          onOpen: _handleOpen,
-          onClose: _handleClose,
-          builder: widget.builder,
-          style: const MenuStyle(
-            padding: WidgetStatePropertyAll(EdgeInsets.zero),
-            backgroundColor: WidgetStatePropertyAll(Colors.transparent),
-            elevation: WidgetStatePropertyAll(0),
-            side: WidgetStatePropertyAll(BorderSide.none),
-            shape: WidgetStatePropertyAll(RoundedRectangleBorder()),
-          ),
-          menuChildren: [
-            GlassPopup(
-              fromBottom: widget.fromBottom,
-              useBackdropBlur: false,
-              child: Padding(
-                padding: const EdgeInsets.all(6),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: widget.menuChildren,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  static final _darkMenuColors = ColorScheme.fromSeed(
-    seedColor: const Color(0xffa6b8f7),
-    brightness: Brightness.dark,
+  Widget build(BuildContext context) => PlayerGlassMenuButton(
+    onOpen: _handleOpen,
+    onClose: _handleClose,
+    builder: widget.builder,
+    fromBottom: widget.fromBottom,
+    menuChildren: widget.menuChildren,
   );
 }
 

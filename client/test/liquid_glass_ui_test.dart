@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/kazumi/bean/widget/kazumi_menu.dart';
+import 'package:xingchen/kazumi/bean/widget/player_glass_menu.dart';
 import 'package:xingchen/kazumi/pages/player/player_adjustment_hud.dart';
 import 'package:xingchen/kazumi/pages/player/player_panel_hold.dart';
 import 'package:xingchen/kazumi/pages/player/player_progress_bar.dart';
@@ -833,7 +834,7 @@ void main() {
                 onPressed: toggle,
               ),
               menuChildren: [
-                SubmenuButton(
+                PlayerGlassSubmenuButton(
                   menuChildren: [
                     KazumiMenuItem(label: '1.5x', onPressed: () => speed = 1.5),
                   ],
@@ -864,6 +865,8 @@ void main() {
     expect(Theme.of(t.element(find.text('倍速'))).brightness, Brightness.dark);
     await t.tap(find.text('倍速'));
     await t.pumpAndSettle();
+    expect(find.byType(GlassPopup), findsNWidgets(2));
+    expect(find.byType(BackdropFilter), findsNothing);
     await t.tap(find.text('1.5x'));
     await t.pumpAndSettle();
     expect(speed, 1.5);

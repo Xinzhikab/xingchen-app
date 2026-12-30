@@ -454,6 +454,72 @@ class RoomPlaybackAttempt {
   bool mpvFrameReady = false;
   final _historySubscriptions = <StreamSubscription<dynamic>>[];
 
+  int? _playingSeekSerial;
+  bool _requestedNext = false;
+
+  // Media3 reports STATE_ENDED on multiple snapshots. Only a playing sample
+  // from the same seek can arm EOF. A rejected EOF stays inert until playback
+  // actually resumes, even if permissions or connectivity change.
+  Future<void>? handleMedia3Progress(
+    RoomInterface link, {
+    required bool Function() autoPlayNext,
+  }) {
+    if (_requestedNext || !active) return null;
+    final state = player.playback;
+    final native = state.media3;
+    if (native == null ||
+        native.blocked ||
+        native.isLive ||
+        !native.wantsPlay ||
+        !native.frameReady ||
+        !native.startupComplete ||
+        state.loading ||
+        player.seeking.hasActiveInteractiveSeek ||
+        link.service.recovering.value) {
+      _playingSeekSerial = null;
+      return null;
+    }
+    if (!state.completed) {
+      if (native.ready && state.playing) _playingSeekSerial = native.seekSerial;
+      return null;
+    }
+    final playingSerial = _playingSeekSerial;
+    _playingSeekSerial = null;
+    if (playingSerial != native.seekSerial ||
+        state.resumedNearEnd ||
+        native.position <= Duration.zero ||
+        state.duration - native.position > const Duration(seconds: 1) ||
+        !autoPlayNext()) {
+      return null;
+    }
+
+    final Room room;
+    try {
+      // Revalidate the account, selection generation and control permission.
+      room = link.current(control: true);
+    } on StateError {
+      return null;
+    }
+    if (!room.isPlaying ||
+        room.playback['isLive'] == true ||
+        room.currentFile?['isLive'] == true) {
+      return null;
+    }
+    final current = page.playbackEpisode;
+    if ((road: current.road, episode: current.episode) != link.currentEpisode) {
+      return null;
+    }
+    final next = page.adjacentEpisode(current, forward: true);
+    if (next == null) return null;
+    _requestedNext = true;
+    // The shared roomOpen callback flushes history before playFile/playParty.
+    return page.changeEpisode(
+      next.episode,
+      currentRoad: next.road,
+      playerController: player,
+    );
+  }
+
   void watchMpvProgress(void Function({bool paused, bool completed}) sample) {
     final mpv = player.playback.mediaPlayer;
     if (mpv == null) return;
@@ -810,7 +876,15 @@ class _SessionState extends State<_Session> {
             attempt.failMedia3(reason);
           };
           player.onMedia3Progress = (paused) {
-            if (active()) _sampleHistory(attempt, paused: paused);
+            if (!active()) return;
+            _sampleHistory(attempt, paused: paused);
+            unawaited(
+              attempt.handleMedia3Progress(
+                link,
+                autoPlayNext: () =>
+                    GStorage.getSetting(SettingsKeys.autoPlayNext),
+              ),
+            );
           };
           player.onMedia3Sync = () {
             if (!active()) return;

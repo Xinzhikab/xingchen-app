@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:xingchen/kazumi/bean/widget/kazumi_menu.dart';
+import 'package:xingchen/kazumi/bean/widget/player_glass_menu.dart';
 import 'package:xingchen/kazumi/bean/widget/state_presentation.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_screenshot_controller.dart';
 import 'package:xingchen/kazumi/pages/player/player_screenshot_image.dart';
@@ -491,11 +492,11 @@ class _PlayerScreenshotSheetState extends State<_PlayerScreenshotSheet> {
           ),
         ),
         if (current != null)
-          KazumiMenuButton(
-            animated: true,
+          PlayerGlassMenuButton(
             enabled: !collection.busy,
-            builder: (context, toggle) => IconButton(
+            builder: (_, toggle) => IconButton(
               tooltip: '管理截图',
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
               icon: const Icon(Icons.more_vert_rounded),
               onPressed: toggle,
             ),

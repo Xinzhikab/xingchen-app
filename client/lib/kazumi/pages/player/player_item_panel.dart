@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:xingchen/kazumi/bean/widget/kazumi_menu.dart';
+import 'package:xingchen/kazumi/bean/widget/player_glass_menu.dart';
 import 'package:xingchen/kazumi/bean/widget/play_pause_icon.dart';
 import 'package:xingchen/kazumi/pages/player/player_adjustment_hud.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_aspect_ratio.dart';
@@ -807,6 +808,21 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     );
   }
 
+  String get _panelTitle {
+    final title = videoPageController.title.trim();
+    final episode = videoPageController.selectedEpisode;
+    if (episode.road < 0 || episode.episode < 1) return title;
+    final identifier = videoPageController.roadList
+        .elementAtOrNull(episode.road)
+        ?.identifier
+        .elementAtOrNull(episode.episode - 1)
+        ?.trim();
+    if (identifier == null || identifier.isEmpty || title.contains(identifier)) {
+      return title;
+    }
+    return title.isEmpty ? identifier : '$title [$identifier]';
+  }
+
   Widget _buildTopControls(bool compact) {
     return EmbeddedNativeControlArea(
       requireOffset: compact || !videoPageController.isFullscreen,
@@ -835,7 +851,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   child: compact
                       ? const SizedBox(height: 40)
                       : Text(
-                          ' ${videoPageController.title} [${videoPageController.roadList[videoPageController.selectedEpisode.road].identifier[videoPageController.selectedEpisode.episode - 1]}]',
+                          _panelTitle,
+                          maxLines: 1,
                           style: TextStyle(
                             color: Colors.white,
                             fontSize: Theme.of(context)
@@ -910,11 +927,11 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                       label: '记录此刻',
                     ),
                   if (compact) ...[
-                    SubmenuButton(
+                    PlayerGlassSubmenuButton(
                       menuChildren: _aspectRatioItems,
                       child: const Text('视频比例'),
                     ),
-                    SubmenuButton(
+                    PlayerGlassSubmenuButton(
                       menuChildren: _speedItems,
                       child: const Text('倍速'),
                     ),
@@ -930,7 +947,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                     onPressed: widget.showVideoInfo,
                     label: '视频详情',
                   ),
-                  SubmenuButton(
+                  PlayerGlassSubmenuButton(
                     menuChildren: [
                       KazumiMenuItem(
                         onPressed: TimedShutdownService().cancel,

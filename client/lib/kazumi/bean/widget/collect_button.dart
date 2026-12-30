@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:xingchen/kazumi/bean/widget/kazumi_menu.dart';
+import 'package:xingchen/kazumi/bean/widget/player_glass_menu.dart';
 import 'package:xingchen/kazumi/modules/bangumi/bangumi_item.dart';
 import 'package:xingchen/kazumi/modules/collect/collect_type.dart';
 import 'package:xingchen/kazumi/pages/collect/collect_controller.dart';
@@ -61,10 +62,9 @@ class _CollectButtonState extends State<CollectButton> {
     final collectType = CollectType.fromValue(
       _collectController.getCollectType(widget.bangumiItem),
     );
-    return KazumiMenuButton(
+    return PlayerGlassMenuButton(
       onClose: widget.onClose,
       onOpen: widget.onOpen,
-      crossAxisUnconstrained: false,
       builder: (context, toggle) => widget._isExtended
           ? FilledButton.icon(
               onPressed: toggle,
