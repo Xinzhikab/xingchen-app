@@ -6,8 +6,23 @@ import 'live_site.dart';
 /// Douyin web partition and room/enter APIs. A public web_rid is distinct
 /// from the current broadcast's id_str. Search embeds room JSON in rawdata.
 class DouyinLiveSite extends LiveSite {
-  DouyinLiveSite({Dio? dio}) : _http = LiveHttp('$_base/', dio: dio);
+  DouyinLiveSite({Dio? dio}) {
+    _http = LiveHttp(
+      '$_base/',
+      dio: dio,
+      localHeaders: (url) => {
+        if (_ttwid case final cookie?
+            when url.origin == _base &&
+                (url.path == _recommend || url.path == _enter))
+          'Cookie': 'ttwid=$cookie',
+      },
+    );
+  }
+
   static const _base = 'https://live.douyin.com';
+  static const _recommend = '/webcast/web/partition/detail/room/v2/';
+  static const _enter = '/webcast/room/web/enter/';
+  static final _cookieValue = RegExp(r'^[A-Za-z0-9%._~|+/-]{1,1024}$');
   static const _web = {
     'aid': '6383',
     'app_name': 'douyin_web',
@@ -19,7 +34,46 @@ class DouyinLiveSite extends LiveSite {
     'browser_name': 'Chrome',
     'browser_version': '131.0.0.0',
   };
-  final LiveHttp _http;
+  late final LiveHttp _http;
+  String? _ttwid;
+  Future<void>? _initializing;
+
+  Future<void> _visitorSession() async {
+    if (_ttwid != null) return;
+    final request = _initializing ??= _loadVisitorSession();
+    try {
+      await request;
+    } finally {
+      if (identical(_initializing, request)) _initializing = null;
+    }
+  }
+
+  Future<void> _loadVisitorSession() async {
+    String? visitor;
+    final body = await _http.read(
+      '$_base/',
+      onResponseHeaders: (headers) {
+        for (final header in headers['set-cookie'] ?? const <String>[]) {
+          final pair = header.split(';').first.trim();
+          if (!pair.startsWith('ttwid=')) continue;
+          final value = pair.substring('ttwid='.length);
+          if (_cookieValue.hasMatch(value)) {
+            visitor = value;
+            break;
+          }
+        }
+      },
+    );
+    if (RegExp(
+      r'^\s*(captcha|verify|验证|访问受限|blocked)\b|'
+      r'<title[^>]*>[^<]*(captcha|verify|验证|访问受限|blocked)',
+      caseSensitive: false,
+    ).hasMatch(body)) {
+      throw const LiveException(LiveError.verification);
+    }
+    _ttwid = visitor;
+  }
+
   @override
   LivePlatform get platform => LivePlatform.douyin;
 
@@ -63,8 +117,9 @@ class DouyinLiveSite extends LiveSite {
     int page = 1,
     LiveCategory? category,
   }) async {
+    await _visitorSession();
     final root = await _http.json(
-      '$_base/webcast/web/partition/detail/room/v2/',
+      '$_base$_recommend',
       query: {
         ..._web,
         'partition': category?.id ?? '720',
@@ -149,8 +204,9 @@ class DouyinLiveSite extends LiveSite {
   @override
   Future<LiveRoomDetail> getRoomDetail(String roomId) async {
     final id = numericId(roomId);
+    await _visitorSession();
     final root = await _http.json(
-      '$_base/webcast/room/web/enter/',
+      '$_base$_enter',
       query: {..._web, 'web_rid': id},
       ref: '$_base/$id',
     );

@@ -83,7 +83,7 @@ class Media3DataSourceTest {
 
     @Test fun externalHeadersAreAllowlistedAndRecomputedOnEveryHop() {
         val video = "https://video.bilivideo.com/fixture.m4s".toHttpUrl()
-        val policy = Media3RequestHeaders(video, null, origin.toString(), mapOf(
+        val policy = Media3RequestHeaders(video, origin.toString(), mapOf(
             "Authorization" to "Bearer fixture",
             "Cookie" to "fixture",
             "X-Session-Token" to "fixture",
@@ -112,29 +112,39 @@ class Media3DataSourceTest {
         }
     }
 
-    @Test fun explicitExternalHeadersReachBothTrackOriginsAndSameOriginSegments() {
+    @Test fun explicitExternalHeadersSurviveHttpsCdnRedirectWithoutCredentials() {
         val video = "https://video.invalid/fixture.m4s".toHttpUrl()
-        val audio = "https://audio.invalid:8443/fixture.m4s".toHttpUrl()
-        val policy = Media3RequestHeaders(video, audio, video.toString(), mapOf(
+        val headers = mapOf(
             "Authorization" to "Bearer fixture",
             "Cookie" to "fixture",
-            "Referer" to "https://player.invalid/",
-        ), true)
-        for ((url, expected) in listOf(
-            video.toString() to true, audio.toString() to true,
-            "https://video.invalid/live/segment.ts" to true,
-            "https://audio.invalid/fixture.m4s" to false,
-            "https://redirect.invalid/fixture.m4s" to false
-        )) {
-            val hop = policy.apply(Request.Builder().url(url).build())
-            assertNull(hop.header("Authorization"))
-            assertNull(hop.header("Cookie"))
-            assertEquals(if (expected) "https://player.invalid/" else null, hop.header("Referer"))
+            "Referer" to "https://www.bilibili.com/video/BV1xx411c7mD",
+            "User-Agent" to "Fixture Chrome",
+            "Origin" to "https://www.bilibili.com"
+        )
+        val policy = Media3RequestHeaders(video, video.toString(), headers, true)
+        val requests = listOf("Authorization", "Cookie", "Proxy-Authorization")
+        for (track in listOf(video.toString(), "https://audio.invalid:8443/fixture.m4s")) {
+            val first = Request.Builder().url(track).header("Range", "bytes=0-").build()
+            val redirect = response(302).request(first)
+                .header("Location", "https://edge.akamaized.net/fixture.m4s").build()
+            redirect.use {
+                val followUp = first.newBuilder().url(it.header("Location")!!)
+                requests.forEach { name -> followUp.header(name, "fixture") }
+                val hop = policy.apply(followUp.build())
+                requests.forEach { name -> assertNull(hop.header(name)) }
+                for (name in listOf("Referer", "User-Agent", "Origin")) {
+                    assertEquals(headers[name], hop.header(name))
+                }
+                assertEquals("bytes=0-", hop.header("Range"))
+            }
+        }
+        assertThrows(MediaResponseFailure::class.java) {
+            policy.apply(Request.Builder().url("http://edge.akamaized.net/fixture.m4s").build())
         }
     }
 
     @Test fun authenticatedSourceNeverPromotesCredentialsToCdn() {
-        val policy = Media3RequestHeaders(origin, null, origin.toString(), mapOf(
+        val policy = Media3RequestHeaders(origin, origin.toString(), mapOf(
             "Authorization" to "Bearer fixture", "Cookie" to "fixture",
             "Referer" to "https://www.bilibili.com/"
         ), false)
@@ -148,7 +158,7 @@ class Media3DataSourceTest {
     }
 
     @Test fun rejectsInjectedAmbiguousAndCredentialBearingHeaderValues() {
-        val policy = Media3RequestHeaders(origin, null, null, mapOf(
+        val policy = Media3RequestHeaders(origin, null, mapOf(
             "Referer" to "https://player.invalid/\r\nCookie: fixture",
             "User-Agent" to "Fixture\nInjected",
             "Origin" to "https://player.invalid/\r",
@@ -160,7 +170,7 @@ class Media3DataSourceTest {
 
         for (bad in listOf("https://name:fixture@player.invalid/",
             "https://player.invalid/?session=fixture", "https://player.invalid/#fixture")) {
-            val rejected = Media3RequestHeaders(origin, null, null, mapOf(
+            val rejected = Media3RequestHeaders(origin, null, mapOf(
                 "Referer" to bad, "User-Agent" to "One", "user-agent" to "Two",
                 "Origin" to "https://player.invalid/path"
             ), true).apply(request)

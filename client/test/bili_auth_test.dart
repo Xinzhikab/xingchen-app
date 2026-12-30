@@ -71,8 +71,9 @@ class _Api implements HttpClientAdapter {
 }
 
 class _Site extends Fake implements LiveSite {
+  _Site(this.platform);
   @override
-  LivePlatform get platform => LivePlatform.bilibili;
+  final LivePlatform platform;
   @override
   List<LiveCategory> get categories => [];
   @override
@@ -270,11 +271,25 @@ void main() {
       MaterialApp(
         home: LiveHubPage(
           auth: auth,
-          registry: LiveSiteRegistry([_Site()]),
+          registry: LiveSiteRegistry(LivePlatform.values.map(_Site.new)),
           onPlayLive: (_) {},
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    expect(find.byType(BiliAccount), findsOneWidget);
+    expect(find.text('星光'), findsOneWidget);
+    for (final platform in [
+      LivePlatform.douyin,
+      LivePlatform.huya,
+      LivePlatform.douyu,
+    ]) {
+      await tester.tap(find.text(platform.label));
+      await tester.pumpAndSettle();
+      expect(find.byType(BiliAccount), findsNothing);
+      expect(find.text('退出 B站登录'), findsNothing);
+    }
+    await tester.tap(find.text(LivePlatform.bilibili.label));
     await tester.pumpAndSettle();
     expect(find.byType(BiliAccount), findsOneWidget);
     expect(find.text('星光'), findsOneWidget);

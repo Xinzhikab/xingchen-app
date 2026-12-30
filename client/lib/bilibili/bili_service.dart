@@ -311,12 +311,15 @@ int _duration(dynamic value) =>
     '$value'.split(':').fold<int>(0, (n, v) => n * 60 + _number(v));
 
 String? _trackUrl(Map track) {
-  final backups = track['backup_url'] ?? track['backupUrl'];
+  String? fallback, peer;
+  bool inDomain(String host, String domain) =>
+      host == domain || host.endsWith('.$domain');
   for (final raw in [
     track['baseUrl'],
     track['base_url'],
     track['url'],
-    if (backups is List) ...backups,
+    for (final key in ['backup_url', 'backupUrl'])
+      if (track[key] is List) ...track[key],
   ]) {
     if (raw is! String || raw.isEmpty) continue;
     final uri = Uri.tryParse(raw.startsWith('//') ? 'https:$raw' : raw);
@@ -324,10 +327,22 @@ String? _trackUrl(Map track) {
         uri.host.isNotEmpty &&
         uri.userInfo.isEmpty &&
         (uri.scheme == 'http' || uri.scheme == 'https')) {
-      return uri.replace(scheme: 'https').toString();
+      final host = uri.host.toLowerCase();
+      final url = uri.replace(scheme: 'https').toString();
+      if (inDomain(host, 'bilivideo.cn') ||
+          inDomain(host, 'szbdyd.com') ||
+          host.split('.').first.startsWith('mcdn')) {
+        peer ??= url;
+      } else if (uri.scheme == 'https' &&
+          (inDomain(host, 'bilivideo.com') ||
+              (host.startsWith('upos-') && inDomain(host, 'akamaized.net')))) {
+        return url;
+      } else {
+        fallback ??= url;
+      }
     }
   }
-  return null;
+  return fallback ?? peer;
 }
 
 String _label(Map data, int qn) {

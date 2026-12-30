@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/live/bilibili_live_danmaku.dart';
 import 'package:xingchen/live/live_http.dart';
 import 'package:xingchen/live/douyu_live_danmaku.dart';
@@ -23,6 +25,7 @@ class _Adapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     final result = reply(options);
+    if (result is ResponseBody) return result;
     if (result is int) return ResponseBody.fromString('', result);
     return ResponseBody.fromString(
       result is String ? result : jsonEncode(result),
@@ -863,7 +866,13 @@ void _siteTests() {
       expect(calls, isEmpty);
       final detail = await site.getRoomDetail('  123  ');
       expect(detail.roomId, '123');
-      final call = calls.single;
+      if (platform == LivePlatform.douyin) {
+        expect(calls, hasLength(2));
+        expect(calls.first.uri.path, '/');
+      } else {
+        expect(calls, hasLength(1));
+      }
+      final call = calls.last;
       expect(call.headers['Referer'], 'https://${call.uri.host}/123');
       if (platform == LivePlatform.douyu) {
         expect(call.uri.pathSegments.last, '123');
@@ -1006,7 +1015,10 @@ void _siteTests() {
     expect(calls.last.data['rate'], '0');
   });
 
-  test('抖音分区、搜索 rawdata、SDK 内嵌线路及旧版 HLS', () async {
+  test('抖音访客会话并发初始化，仅用于直播接口且不落盘或泄露', () async {
+    SharedPreferences.setMockInitialValues({});
+    NetworkLogController.instance.clear();
+    final requests = <RequestOptions>[];
     final owner = {'nickname': '丙', 'web_rid': '88'};
     final data = {
       'owner': owner,
@@ -1036,8 +1048,21 @@ void _siteTests() {
         'hls_pull_url_map': {'sd': 'https://cdn.test/b.m3u8'},
       },
     };
-    final site = LiveSiteRegistry.defaults(
+    final sites = LiveSiteRegistry.defaults(
       dio: _mock((r) {
+        requests.add(r);
+        if (r.uri.host == 'live.douyin.com' && r.uri.path == '/') {
+          return ResponseBody.fromString(
+            '<html>Public live</html>',
+            200,
+            headers: {
+              'set-cookie': [
+                'unrelated=fixture-other; Path=/',
+                'ttwid=fixture-visitor; Secure; HttpOnly; Path=/',
+              ],
+            },
+          );
+        }
         if (r.path.contains('partition')) {
           return {
             'data': {
@@ -1062,15 +1087,79 @@ void _siteTests() {
           },
         };
       }),
-    )[LivePlatform.douyin];
-    expect((await site.getRecommendRooms()).items.single.title, '晨间');
+    );
+    final site = sites[LivePlatform.douyin];
+    final (page, room) = await (
+      site.getRecommendRooms(),
+      site.getRoomDetail('88'),
+    ).wait;
+    expect(page.items.single.title, '晨间');
     expect((await site.searchRooms('丙')).items.single.roomId, '88');
-    final room = await site.getRoomDetail('88');
+    await site.getRoomDetail('88');
     expect(room.roomId, '1234');
     final qs = await site.getPlayQualities(room);
     expect(qs.map((q) => q.name), ['高清', 'sd']);
     final urls = await site.getPlayUrls(room, qs.first);
     expect(urls.urls, ['https://cdn.test/a.m3u8', 'http://cdn.test/a.flv']);
+    expect(
+      urls.headers.keys.map((key) => key.toLowerCase()),
+      isNot(contains('cookie')),
+    );
+    expect(requests.where((r) => r.uri.path == '/'), hasLength(1));
+    for (final request in requests) {
+      expect(request.followRedirects, isFalse);
+      final cookie = request.headers.entries
+          .where((h) => h.key.toLowerCase() == 'cookie')
+          .firstOrNull
+          ?.value;
+      expect(
+        cookie,
+        request.uri.host == 'live.douyin.com' && request.uri.path != '/'
+            ? 'ttwid=fixture-visitor'
+            : null,
+      );
+    }
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getKeys(), isEmpty);
+    expect(NetworkLogController.instance.entries, isEmpty);
+  });
+
+  test('抖音首页出现挑战时不请求 API，也不跟随重定向', () async {
+    var requests = 0;
+    for (final response in [
+      ResponseBody.fromString(
+        '<title>Verify</title>',
+        200,
+        headers: {
+          'set-cookie': ['ttwid=fixture-visitor; Path=/'],
+        },
+      ),
+      ResponseBody.fromString(
+        '',
+        302,
+        headers: {
+          'location': ['https://third-party.invalid/'],
+        },
+      ),
+    ]) {
+      final site = LiveSiteRegistry.defaults(
+        dio: _mock((r) {
+          requests++;
+          expect(r.uri.path, '/');
+          expect(
+            r.headers.keys.map((key) => key.toLowerCase()),
+            isNot(contains('cookie')),
+          );
+          expect(r.followRedirects, isFalse);
+          return response;
+        }),
+      )[LivePlatform.douyin];
+      await expectLater(
+        site.getRecommendRooms(),
+        _error(LiveError.verification),
+      );
+    }
+    expect(requests, 2);
   });
 
   for (final p in LivePlatform.values) {
@@ -1111,7 +1200,16 @@ void _siteTests() {
     test('${p.label} 验证、异常响应与网络错误均可控且无重试', () async {
       var requests = 0;
       final site = LiveSiteRegistry.defaults(
-        dio: _mock((_) {
+        dio: _mock((r) {
+          if (p == LivePlatform.douyin && r.uri.path == '/') {
+            return ResponseBody.fromString(
+              '<html>Public live</html>',
+              200,
+              headers: {
+                'set-cookie': ['ttwid=fixture-visitor; Path=/'],
+              },
+            );
+          }
           requests++;
           return switch (requests) {
             1 => 403,

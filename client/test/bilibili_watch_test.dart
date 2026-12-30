@@ -295,11 +295,61 @@ void main() {
     expect(sources.map((e) => e.codec), ['AVC', 'HEVC']);
     expect(sources.first.videoUrl, contains('/202/avc?deadline=1&sign=local'));
     expect(sources.last.audioUrl, 'https://cdn.example/best');
+    const desktop =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+        '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    expect(http.requests.last.headers['User-Agent'], desktop);
     expect(sources.last.headers, {
       'Referer': 'https://www.bilibili.com/video/$bv',
-      'User-Agent': biliUserAgent,
+      'User-Agent': desktop,
     });
     expect(http.requests.last.uri.queryParameters['w_rid'], hasLength(32));
+  });
+  test('DASH 合并两个备用地址字段，优先官方 HTTPS，PCDN 仅兜底', () async {
+    http.overrideResponse = (uri) => uri.queryParameters['fnval'] != '4048'
+        ? null
+        : api({
+            'dash': {
+              'video': [
+                {
+                  'id': 80,
+                  'codecs': 'avc1.640028',
+                  'baseUrl': 'https://mcdn.bilivideo.cn/video',
+                  'base_url': 'https://bilivideo.com.foreign.invalid/video',
+                  'url': 'https://szbdyd.com/video',
+                  'backup_url': ['https://user:fixture@upos-a.bilivideo.com/v'],
+                  'backupUrl': ['https://upos-a.bilivideo.com/video'],
+                },
+                {
+                  'id': 64,
+                  'codecs': 'avc1.640028',
+                  'baseUrl': 'https://mcdn.bilivideo.cn/video-64',
+                  'backup_url': ['https://cdn.example/video-64'],
+                },
+                {
+                  'id': 32,
+                  'codecs': 'avc1.640028',
+                  'baseUrl': 'https://szbdyd.com/video-32',
+                },
+              ],
+              'audio': [
+                {
+                  'base_url': 'https://mcdn.bilivideo.cn/audio',
+                  'backup_url': ['//upos-b.akamaized.net/audio'],
+                },
+              ],
+            },
+          });
+    final sources = await service.playSources(bvid: bv, cid: 101);
+    expect(sources.map((source) => source.videoUrl), [
+      'https://upos-a.bilivideo.com/video',
+      'https://cdn.example/video-64',
+      'https://szbdyd.com/video-32',
+    ]);
+    expect(
+      sources.map((source) => source.audioUrl),
+      everyElement('https://upos-b.akamaized.net/audio'),
+    );
   });
   test('DASH 缺音频时请求 MP4 单流', () async {
     http.overrideResponse = (uri) => uri.queryParameters['fnval'] == '4048'

@@ -19,6 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'room_drive.dart';
 import 'source_list.dart';
 import 'media_preview.dart';
+import 'watch_history.dart';
 export 'media_preview.dart';
 
 List<Map> _files(Room? room) {
@@ -106,6 +107,27 @@ Future<void> showLive(
 
 /// Preserve the last rendered catalog across tabs, scoped to one membership.
 class LibraryMetadataCache {
+  LibraryMetadataCache({
+    SharedPreferences? preferences,
+    WatchHistoryStore? watchHistory,
+  }) : _preferences = preferences ?? _prepared,
+       _watchHistory = watchHistory ?? WatchHistoryStore.instance;
+
+  static SharedPreferences? _prepared;
+  static Future<void> prepare() async {
+    try {
+      _prepared = await SharedPreferences.getInstance();
+    } catch (_) {
+      // The library can still load if preferences are unavailable at startup.
+    }
+  }
+
+  static const _historyLimit = 30;
+  final WatchHistoryStore _watchHistory;
+  SharedPreferences? _preferences;
+  bool _restoredHistory = false;
+  List<Map> _serverHistory = const [];
+  List<Map> history = const [];
   String? _scope;
   final metadata = <String, Map>{};
   final local = <String, Map>{};
@@ -120,6 +142,9 @@ class LibraryMetadataCache {
     corrections.clear();
     resolved.clear();
     favorites = null;
+    _restoredHistory = false;
+    _serverHistory = const [];
+    history = const [];
   }
 
   void bind(String? scope, Set<String> works) {
@@ -129,6 +154,126 @@ class LibraryMetadataCache {
     corrections.removeWhere((id, _) => !works.contains(id));
     resolved.retainAll(works);
     local.removeWhere((id, _) => !works.contains(id));
+    if (scope != null) _restoreHistory(scope);
+  }
+
+  static Object? _historyId(Object? id) => switch (id) {
+    int() => id,
+    String()
+        when id.isNotEmpty &&
+            id.length <= 160 &&
+            !id.contains(RegExp(r'[/\\?&#=]')) &&
+            watchDisplayTitle(id, fallback: '') == id =>
+      id,
+    _ => null,
+  };
+
+  static num? _historyNumber(Object? value) =>
+      value is num && value.isFinite && value >= 0 ? value : null;
+
+  static int? _updatedMs(Object? value) {
+    final number = _historyNumber(value);
+    if (number != null && number <= 8640000000000000) {
+      return number < 100000000000 ? (number * 1000).round() : number.round();
+    }
+    return value is String && value.length <= 40
+        ? DateTime.tryParse(value)?.millisecondsSinceEpoch
+        : null;
+  }
+
+  static List<Map> _summaries(Iterable<Map> rows) =>
+      rows.map(_summary).nonNulls.take(_historyLimit).toList(growable: false);
+
+  static Map? _summary(Map row) {
+    final work = _historyId(row['work']);
+    final resource = _historyId(row['resourceId'] ?? row['fileId']);
+    final seconds = _historyNumber(row['seconds']);
+    if ((work == null && resource == null) || seconds == null) return null;
+    final episode = _historyId(row['episodeId']);
+    final number = _historyNumber(row['episode']);
+    final duration = _historyNumber(row['duration']);
+    final updated = _updatedMs(row['updatedAt']);
+    return <String, Object>{
+      'work': ?work,
+      'resourceId': ?resource,
+      'episodeId': ?episode,
+      'episode': ?number,
+      'seconds': seconds,
+      'duration': ?duration,
+      'updatedAt': ?updated,
+    };
+  }
+
+  void _restoreHistory(String scope) {
+    final prefs = _preferences;
+    if (prefs == null || _scope != scope) return;
+    if (!_restoredHistory) {
+      _restoredHistory = true;
+      try {
+        final raw = prefs.getString('library.history.$scope');
+        final rows = raw == null ? null : jsonDecode(raw);
+        if (rows is List) _serverHistory = _summaries(rows.whereType<Map>());
+      } catch (_) {
+        // A damaged summary must not hide the room catalog.
+      }
+    }
+    _mergeHistory(scope);
+  }
+
+  void _mergeHistory(String scope) {
+    final prefs = _preferences;
+    final entries = prefs == null
+        ? const <WatchHistoryEntry>[]
+        : _watchHistory.roomEntries(prefs, scope);
+    Object? key(Map row) => row['work'] == null
+        ? ('file', row['resourceId'])
+        : ('work', row['work']);
+    final remote = {for (final row in _serverHistory.reversed) key(row): row};
+    final recent = <Map>[];
+    final seen = <Object?>{};
+    for (final entry in entries) {
+      final row = _summary({
+        'work': entry.media.work,
+        'resourceId': entry.media.fileId,
+        'episodeId': entry.media.episodeId,
+        'episode': entry.media.episodeNumber,
+        'seconds': entry.positionMs / 1000,
+        'duration': entry.durationMs / 1000,
+      });
+      if (row == null || !seen.add(key(row))) continue;
+      final previous = remote[key(row)];
+      final updated = previous?['updatedAt'];
+      if (updated is int && updated > entry.watchedAtMs) continue;
+      remote.remove(key(row));
+      recent.add({...row, if (entry.completed) 'completed': true});
+      if (recent.length == _historyLimit) break;
+    }
+    history = List.unmodifiable(
+      [
+        ...recent,
+        for (final row in _serverHistory)
+          if (remote.remove(key(row)) != null) row,
+      ].take(_historyLimit),
+    );
+  }
+
+  void _setServerHistory(String scope, Iterable<Map> rows) {
+    _restoredHistory = true;
+    _serverHistory = _summaries(rows);
+    _mergeHistory(scope);
+  }
+
+  Future<void> _persistHistory(String scope) async {
+    try {
+      final prefs = _preferences ?? await SharedPreferences.getInstance();
+      if (_scope != scope) return;
+      await prefs.setString(
+        'library.history.$scope',
+        jsonEncode(_serverHistory),
+      );
+    } catch (_) {
+      // The in-memory history still works if disk is unavailable.
+    }
   }
 }
 
@@ -227,7 +372,11 @@ class _SourceTabState extends State<SourceTab> {
       awaitingDetails(item) ? ' ' : item.caption;
 
   Set<String> get saved => catalog.favorites ?? const <String>{};
-  List<Map> history = [];
+  List<Map> get history => catalog.history;
+  bool _matchesHistory(LibraryEntry entry, Map row) => row['work'] != null
+      ? entry.work == row['work']
+      : row['resourceId'] != null &&
+            entry.files.any((file) => file['id'] == row['resourceId']);
   Future<void>? loadingFavorites;
   bool savingFavorite = false;
   bool favoriteReadFailed = false;
@@ -262,6 +411,7 @@ class _SourceTabState extends State<SourceTab> {
   void initState() {
     super.initState();
     favoritesOnly = widget.activity == "我的收藏";
+    catalog._watchHistory.addListener(_progressChanged);
     if (widget.library && widget.room != null) {
       readLibrary();
     }
@@ -280,6 +430,15 @@ class _SourceTabState extends State<SourceTab> {
   }
 
   Set<String> _works = {};
+
+  void _progressChanged() {
+    final current = widget.room;
+    if (!widget.library || current == null) return;
+    final scope = auth.cacheScope(current);
+    if (scope == null || catalog._scope != scope) return;
+    setState(() => catalog._mergeHistory(scope));
+  }
+
   Future<void> readLibrary() async {
     if (!mounted) return;
     final current = widget.room!;
@@ -292,10 +451,28 @@ class _SourceTabState extends State<SourceTab> {
     final readId = ++libraryRead;
     _automaticLookups.clear();
     bool valid() =>
-        mounted && libraryRead == readId && auth.cacheScope(current) == scope;
+        mounted &&
+        libraryRead == readId &&
+        catalog._scope == scope &&
+        auth.cacheScope(current) == scope;
     catalog.bind(scope, works);
     loadingMetadata = scope != null && works.isNotEmpty;
     if (scope == null) return;
+    if (catalog._preferences == null) {
+      unawaited(() async {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          if (!valid()) return;
+          setState(() {
+            catalog._preferences = prefs;
+            catalog._restoreHistory(scope);
+          });
+        } catch (_) {
+          // A cold cache must not block the library.
+        }
+      }());
+    }
+    if (hasCatalog) unawaited(_readHistory(current, scope, valid));
     final store = LocalMetadata.shared;
     bool migratedBefore = false;
     if (catalog.favorites == null) loadingFavorites = loadFavorites(scope);
@@ -348,38 +525,33 @@ class _SourceTabState extends State<SourceTab> {
       });
     }
     if (!hasCatalog || works.isEmpty) return;
-    Future<void> read(String op) async {
+    Future<void> readMetadata() async {
       final cursors = <String>{};
       final seen = <String>{};
       String? after;
       try {
         do {
           final result = await auth.libraryRequest(current, {
-            'op': op,
-            if (op == 'history') 'scope': 'personal',
+            'op': 'search',
             'after': ?after,
           });
           if (!valid()) return;
           final items = (result['items'] as List).whereType<Map>();
           setState(() {
-            if (op == 'search') {
-              for (final m in items) {
-                final id = m['uid'];
-                if (id is String && works.contains(id)) {
-                  if (missing.contains(id)) {
-                    metadata[id] = m;
-                    migrated[id] = m;
-                  }
-                  seen.add(id);
+            for (final m in items) {
+              final id = m['uid'];
+              if (id is String && works.contains(id)) {
+                if (missing.contains(id)) {
+                  metadata[id] = m;
+                  migrated[id] = m;
                 }
+                seen.add(id);
               }
-            } else {
-              history = items.toList();
             }
           });
           after = result['next'] as String?;
-        } while (op != 'history' && after != null && cursors.add(after));
-        if (op == 'search' && after == null && valid()) {
+        } while (after != null && cursors.add(after));
+        if (after == null && valid()) {
           for (final id in missing.difference(seen)) {
             migrated[id] = const {};
           }
@@ -388,7 +560,7 @@ class _SourceTabState extends State<SourceTab> {
       } catch (_) {
         // The room snapshot remains available when enrichment is offline.
       } finally {
-        if (op == 'search' && valid()) {
+        if (valid()) {
           setState(() {
             loadingMetadata = false;
             catalog.resolved.addAll(works);
@@ -397,10 +569,26 @@ class _SourceTabState extends State<SourceTab> {
       }
     }
 
-    await Future.wait([
-      if (missing.isNotEmpty) read('search'),
-      read('history'),
-    ]);
+    if (missing.isNotEmpty) await readMetadata();
+  }
+
+  Future<void> _readHistory(
+    Room room,
+    String scope,
+    bool Function() valid,
+  ) async {
+    try {
+      final result = await auth.libraryRequest(room, {
+        'op': 'history',
+        'scope': 'personal',
+      });
+      final rows = result['items'];
+      if (!valid() || rows is! List) return;
+      setState(() => catalog._setServerHistory(scope, rows.whereType<Map>()));
+      await catalog._persistHistory(scope);
+    } catch (_) {
+      // Keep showing the last local snapshot when the server is unavailable.
+    }
   }
 
   Future<bool> toggleSaved(LibraryEntry item, String scope) async {
@@ -616,11 +804,9 @@ class _SourceTabState extends State<SourceTab> {
                   item: entry,
                   room: roomAtOpen,
                   favorite: null,
-                  personal: item.work == null
-                      ? null
-                      : history
-                            .where((h) => h['work'] == item.work)
-                            .firstOrNull,
+                  personal: history
+                      .where((row) => _matchesHistory(item, row))
+                      .firstOrNull,
                   refresh: () {
                     Navigator.pop(page);
                     if (mounted) readLibrary();
@@ -637,6 +823,7 @@ class _SourceTabState extends State<SourceTab> {
 
   @override
   void dispose() {
+    catalog._watchHistory.removeListener(_progressChanged);
     debounce?.cancel();
     request++;
     searchText.dispose();
@@ -997,9 +1184,7 @@ class _SourceTabState extends State<SourceTab> {
           label('观看历史'),
           if (history.isEmpty) const ListTile(title: Text('当前房间暂无观看记录')),
           for (final h in history)
-            for (final item in all.where(
-              (e) => e.work != null && e.work == h['work'],
-            ))
+            for (final item in all.where((e) => _matchesHistory(e, h)))
               ListTile(
                 title: Text(item.title),
                 subtitle: Text('已观看 ${h["seconds"] ?? 0} 秒'),
@@ -1027,23 +1212,24 @@ class _SourceTabState extends State<SourceTab> {
     final last = history
         .where(
           (h) =>
+              h['completed'] != true &&
               h['seconds'] is num &&
               h['seconds'] > 0 &&
-              all.any((f) => f.work == h['work']),
+              all.any((f) => _matchesHistory(f, h)),
         )
         .firstOrNull;
     final resume = demo
         ? all.where((f) => f.sample!.id == room.resume).firstOrNull
         : active ??
               all
-                  .where((f) => last != null && f.work == last['work'])
+                  .where((f) => last != null && _matchesHistory(f, last))
                   .firstOrNull;
     final seconds = active != null
         ? (playback == null ? null : playback['currentTime'])
         : (last == null ? null : last['seconds']);
-    final duration = active != null && playback != null
-        ? playback['duration']
-        : null;
+    final duration = active != null
+        ? (playback?['duration'])
+        : last?['duration'];
     if (byYear) films.sort((a, b) => b.year.compareTo(a.year));
     final resultsView = CustomScrollView(
       key: ValueKey(query),
@@ -1062,8 +1248,8 @@ class _SourceTabState extends State<SourceTab> {
                 hero(
                   resume,
                   seconds is num ? seconds : 0,
-                  active != null && duration is num ? duration : 0,
-                  last?['resourceId'] ?? last?['fileId'],
+                  duration is num ? duration : 0,
+                  active == null ? (last?['resourceId']) : null,
                 ),
               Row(
                 children: [

@@ -334,6 +334,21 @@ class WatchHistoryStore extends ChangeNotifier {
   Iterable<String> _accountKeys(SharedPreferences prefs, String account) =>
       prefs.getKeys().where((key) => _ownsKey(account, key));
 
+  /// Read the prepared preferences for one membership without waiting for I/O.
+  List<WatchHistoryEntry> roomEntries(SharedPreferences prefs, String scope) {
+    final prefix = '$_progressPrefix[${jsonEncode(scope)},';
+    final rows =
+        prefs
+            .getKeys()
+            .where((key) => key.startsWith(prefix))
+            .map((key) => _readEntry(prefs, key))
+            .nonNulls
+            .where((entry) => entry.media.cacheScope == scope)
+            .toList()
+          ..sort((a, b) => b.watchedAtMs.compareTo(a.watchedAtMs));
+    return rows;
+  }
+
   Future<List<WatchHistoryEntry>> entries(String account) =>
       _queue.run(() async {
         final prefs = await _preferences();

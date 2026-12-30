@@ -86,7 +86,7 @@ internal class Media3Session(
     private var loadCancels = 0
     private var requests = 0
     private val source = Media3DataSource.create(
-        media, Media3RequestHeaders(media.video, media.audio, args["trustedOrigin"] as? String,
+        media, Media3RequestHeaders(media.video, args["trustedOrigin"] as? String,
             args["headers"] as? Map<*, *>, args["external"] == true), metrics
     ) { offset, status, ms ->
         handler.post {

@@ -33,7 +33,7 @@ class Media3OpenSourceTest {
             assertEquals(expectedHls, source.hls)
             assertNull(source.startPosition(42_000))
             val factory = Media3DataSource.create(source,
-                Media3RequestHeaders(source.video, source.audio, null, null, false),
+                Media3RequestHeaders(source.video, null, null, false),
                 Media3DataSource.Metrics { _, _ -> }) { _, _, _ -> }
             try {
                 assertNull(factory.initial)

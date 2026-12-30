@@ -46,8 +46,7 @@ private fun sameOrigin(target: HttpUrl, trusted: HttpUrl?) =
         target.host == trusted.host && target.port == trusted.port
 
 internal class Media3RequestHeaders(
-    private val video: HttpUrl,
-    private val audio: HttpUrl?,
+    video: HttpUrl,
     trustedOrigin: String?,
     headers: Map<*, *>?,
     private val external: Boolean
@@ -76,11 +75,12 @@ internal class Media3RequestHeaders(
 
     fun apply(request: Request): Request {
         val target = request.url
-        val externalHop = !sameOrigin(target, trusted) && (
-            externalMediaDomains.any { target.host == it || target.host.endsWith(".$it") } ||
-                external && (sameOrigin(target, video) || sameOrigin(target, audio))
-        )
+        // scopedRequest rejects insecure hops and strips credentials before
+        // external playback can reapply the allowlisted public headers.
         val scoped = Media3DataSource.scopedRequest(request, trusted, auth)
+        val externalHop = !sameOrigin(target, trusted) && (
+            external || externalMediaDomains.any { target.host == it || target.host.endsWith(".$it") }
+        )
         if (!externalHop || safe.isEmpty()) return scoped
         return scoped.newBuilder().apply {
             safe.forEach { (name, value) -> header(name, value) }

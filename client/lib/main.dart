@@ -39,6 +39,7 @@ Future<void> main() async {
     unawaited(GlassShader.preload());
   });
   await DriveCache.prepare();
+  await LibraryMetadataCache.prepare();
   await ArtworkCache.prepare();
   await LocalMetadata.loadPreference();
   await AuthService.instance.restoreDanmakuSettings();
@@ -403,6 +404,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                 : index == 1 || index == 2
                 ? SourceTab(
                     libraryCache: libraryCache,
+                    service: auth,
                     activity: activity,
                     library: index == 1,
                     preview: preview,

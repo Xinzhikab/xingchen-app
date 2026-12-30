@@ -107,6 +107,7 @@ class LiveHttp {
     String? ref,
     CancelToken? cancelToken,
     String? requestCookie,
+    void Function(Headers)? onResponseHeaders,
   }) async {
     if (requestCookie != null && url != danmuInfoUrl) {
       throw const LiveException(LiveError.verification);
@@ -147,6 +148,7 @@ class LiveHttp {
               throw TimeoutException('直播接口超时');
             },
           );
+      onResponseHeaders?.call(response.headers);
       return response.data ?? '';
     } catch (e) {
       if (revision == RemoteDiagnostics.sessionRevision &&

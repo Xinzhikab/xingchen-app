@@ -343,11 +343,11 @@ class _LiveHubPageState extends State<LiveHubPage> {
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
                   SliverToBoxAdapter(child: _header(colors, wide)),
-                  if (widget.auth case final auth?)
+                  if (_platform == LivePlatform.bilibili && widget.auth != null)
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: BiliAccount(auth),
+                        child: BiliAccount(widget.auth!),
                       ),
                     ),
                   SliverPadding(
