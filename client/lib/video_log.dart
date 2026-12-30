@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 
 import 'auth_service.dart';
+import 'diagnostic_error.dart';
 
 // Only controlled messages and numeric telemetry may enter the copyable log.
 class VideoLog extends ChangeNotifier {
@@ -17,12 +18,25 @@ class VideoLog extends ChangeNotifier {
   void add(String message, {NetworkLogLevel level = NetworkLogLevel.info}) {
     _entries.add(NetworkLogEntry(message, level));
     if (_entries.length > 120) _entries.removeAt(0);
-    if (SchedulerBinding.instance.schedulerPhase ==
-        SchedulerPhase.persistentCallbacks) {
-      SchedulerBinding.instance.addPostFrameCallback((_) => notifyListeners());
+    // Unit tests and background callers can log before a binding is installed.
+    SchedulerBinding? binding;
+    try {
+      binding = SchedulerBinding.instance;
+    } catch (_) {
+      // There is no widget tree to protect from synchronous notification.
+    }
+    if (binding?.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      binding!.addPostFrameCallback((_) => notifyListeners());
     } else {
       notifyListeners();
     }
+  }
+
+  void addFailure(String operation, Object error) {
+    add(
+      '$operation 失败 · ${diagnosticError(error)}',
+      level: NetworkLogLevel.warning,
+    );
   }
 
   static String media3Issue(Map<Object?, Object?> event) {

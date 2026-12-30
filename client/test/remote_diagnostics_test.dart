@@ -4,8 +4,11 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:xingchen/artwork_log.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/diagnostic_error.dart';
+import 'package:xingchen/room.dart';
 import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/video_log.dart';
 
@@ -13,6 +16,9 @@ class _UploadAuth extends AuthService {
   _UploadAuth() : super.forTest(const MethodChannel('test/diagnostic-upload')) {
     sessionToken = 'fixture';
   }
+
+  @override
+  bool canControl(Room room) => true;
 
   @override
   Uri? get adminPage => Uri.https('upload.example.test', '/admin');
@@ -74,6 +80,16 @@ class _RequestHeaders extends Fake implements HttpHeaders {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  PackageInfo.setMockInitialValues(
+    appName: '星辰',
+    packageName: 'top.syncwe.xingchen',
+    version: '1.1.24',
+    buildNumber: '140',
+    buildSignature: '',
+    installerStore: null,
+  );
+  setUp(RemoteDiagnostics.clearSessionLogs);
+  tearDown(RemoteDiagnostics.clearSessionLogs);
   test('会话变更后，等待连接的诊断上传不会写入请求', () async {
     final client = _PendingClient();
     final auth = _UploadAuth();
@@ -125,6 +141,128 @@ void main() {
       expect(client.forcedCloses, [true]);
     }
   });
+  test('概要首行包含安全环境字段，并保留每通道 60 条上限', () async {
+    await RemoteDiagnostics.loadEnvironment();
+    final auth = _UploadAuth();
+    for (final (fileId, live, expected) in [
+      (null, false, 'empty'),
+      ('fixture-drive', false, 'drive'),
+      ('fixture-live', true, 'live'),
+      ('remote:bili://BV1234567890/1/1', false, 'bili'),
+    ]) {
+      auth.room.value = Room.parse({
+        'id': 'private-room-name',
+        'capabilities': {'sourceV2': true},
+        'playback': {'fileId': fileId, 'isLive': live},
+      });
+      final summary =
+          (RemoteDiagnostics.build(auth: auth)['network'] as List).first;
+      expect(summary['level'], 'info');
+      for (final value in [
+        'version=1.1.24+140',
+        'platform=${Platform.operatingSystem}',
+        'role=owner',
+        'selection=$expected',
+        'sourceV2=true',
+        'engine=${Platform.isAndroid ? 'Media3' : 'MPV'}',
+        'biliLogin=false',
+      ]) {
+        expect(summary['message'], contains(value));
+      }
+      expect(summary['message'], isNot(contains('private-room-name')));
+    }
+    for (var i = 0; i < 80; i++) {
+      NetworkLogController.instance.add('network $i');
+      VideoLog.instance.add('playback $i');
+      ArtworkLog.instance.add('artwork $i');
+    }
+    final snapshot = RemoteDiagnostics.build(auth: auth);
+    for (final channel in ['network', 'playback', 'artwork']) {
+      expect(snapshot[channel], hasLength(60));
+      expect((snapshot[channel] as List).last['message'], '$channel 79');
+    }
+    expect((snapshot['network'] as List)[1]['message'], 'network 21');
+  });
+
+  test('UTF-8 与 JSON 转义后的快照不超过 64 KiB', () {
+    for (var i = 0; i < 80; i++) {
+      final message = '编号$i ${'星🌟\u0000' * 100}';
+      NetworkLogController.instance.add(message);
+      VideoLog.instance.add(message);
+      ArtworkLog.instance.add(message);
+    }
+    final payload = RemoteDiagnostics.encode();
+    expect(utf8.encode(payload).length, lessThanOrEqualTo(65536));
+    final snapshot = jsonDecode(payload) as Map;
+    expect(snapshot['schema'], 1);
+    expect((snapshot['network'] as List).first['message'], startsWith('环境'));
+    for (final channel in ['network', 'playback', 'artwork']) {
+      expect((snapshot[channel] as List).last['message'], startsWith('编号79'));
+    }
+  });
+
+  test('选片提示和失败日志只使用已知类型、状态和错误码', () {
+    expect(
+      selectionErrorMessage(const SourceFailure('FORBIDDEN')),
+      contains('权限'),
+    );
+    expect(
+      selectionErrorMessage(TimeoutException('fixture-secret')),
+      contains('超时'),
+    );
+    expect(
+      selectionErrorMessage(const SourceFailure(null, status: 501)),
+      contains('不支持'),
+    );
+    final network = NetworkLogController.instance;
+    network.addFailure(
+      'play-remote',
+      const SourceFailure('FORBIDDEN', status: 403),
+    );
+    network.addFailure(
+      'play-remote',
+      const SourceFailure('FORBIDDEN', status: 403),
+    );
+    VideoLog.instance.addFailure(
+      'playParty',
+      const SourceFailure('FIXTURE_SECRET'),
+    );
+    expect(
+      network.entries.single.message,
+      contains('HTTP 403 · code=FORBIDDEN'),
+    );
+    expect(RemoteDiagnostics.encode(), isNot(contains('FIXTURE_SECRET')));
+  });
+
+  test('清除多种凭据、签名 URL 和裸查询参数', () {
+    final network = NetworkLogController.instance;
+    network.add('Cookie: arbitrary=fixture_1; SESSDATA=fixture_2,part,part');
+    network.add(
+      'SESSDATA=fixture_3,part,part; bili_jct=fixture_4; DedeUserID=fixture_5',
+    );
+    network.add(
+      'media_ticket=fixture_6 sign="fixture_7 with spaces" access_key=fixture_8',
+    );
+    network.add('复现 /media?custom=fixture_9&key=fixture_10');
+    network.add(
+      'https://cdn.example.com/path(foo);id?sign=fixture_11&extra=fixture_12',
+    );
+    network.add(r'https:\/\/cdn.example.com/a?opaque=fixture_13%20suffix');
+    network.add('//cdn.example.com/file?opaque=fixture_14');
+    network.add('%68ttps%3A%2F%2Fcdn.example.com%2Ffile%3Fsign%3Dfixture_15');
+    network.add(
+      'https://fixture_16@cdn.example.com/fixture_17?arbitrary=fixture_18',
+    );
+    network.add('Set-Cookie: opaque=fixture_19; others=fixture_20');
+    final payload = RemoteDiagnostics.encode();
+    expect(payload, isNot(contains('fixture_')));
+    expect(payload, isNot(contains('with spaces')));
+    expect(payload, isNot(contains('suffix')));
+    expect(payload, isNot(contains('part,part')));
+    expect(payload, isNot(contains('cdn.example.com/')));
+    expect(payload, contains('cdn.example.com'));
+  });
+
   test('远程诊断只保留有限日志并脱敏凭据和 URL', () {
     final network = NetworkLogController.instance;
     final video = VideoLog.instance;

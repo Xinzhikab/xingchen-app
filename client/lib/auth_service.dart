@@ -9,6 +9,7 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 
 import 'background_keepalive.dart';
+import 'diagnostic_error.dart';
 import 'remote_diagnostics.dart';
 import 'room.dart';
 
@@ -60,6 +61,16 @@ class NetworkLogController extends ChangeNotifier {
     _entries.add(NetworkLogEntry(message, level));
     if (_entries.length > 120) _entries.removeAt(0);
     notifyListeners();
+  }
+
+  void addFailure(String operation, Object error) {
+    final message = '$operation 失败 · ${diagnosticError(error)}';
+    final cutoff = DateTime.now().subtract(const Duration(seconds: 5));
+    if (_entries.reversed
+        .takeWhile((e) => e.time.isAfter(cutoff))
+        .any((e) => e.message == message))
+      return;
+    add(message, level: NetworkLogLevel.warning);
   }
 
   void clear() {
@@ -831,13 +842,16 @@ class AuthService {
   Future<Map<String, dynamic>> _sourceRequest(
     String endpoint,
     Map<String, dynamic> fields,
-    bool Function() allowed,
-  ) async {
+    bool Function() allowed, {
+    String Function()? deniedCode,
+  }) async {
     final origin = _adminPage,
         token = sessionToken,
         socket = _socket,
         generation = _generation,
-        id = room.value?.id;
+        id = room.value?.id,
+        revision = RemoteDiagnostics.sessionRevision;
+    final label = _sourceLogLabel(endpoint, fields);
     bool current() =>
         allowed() &&
         !_changing &&
@@ -847,39 +861,84 @@ class AuthService {
         generation == _generation &&
         room.value?.id == id &&
         token == sessionToken;
-    if (origin == null ||
-        token == null ||
-        id == null ||
-        generation == null ||
-        !current()) {
-      throw StateError('未连接');
-    }
-    final http = HttpClient()..connectionTimeout = const Duration(seconds: 8);
-    Future<Map<String, dynamic>> send() async {
-      final request = await http.postUrl(
-        origin.resolve('/api/source-v2/$endpoint'),
-      );
-      if (!current()) throw StateError('房间已变化');
-      request.followRedirects = false;
-      request.headers.contentType = ContentType.json;
-      request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-      request.write(
-        jsonEncode({...fields, 'roomId': id, 'generation': generation}),
-      );
-      final response = await request.close();
-      final data = _map(jsonDecode(await utf8.decoder.bind(response).join()));
-      if (!current()) throw StateError('房间已变化');
-      if (response.statusCode != 200 || data['success'] != true) {
-        throw SourceFailure(data['code']?.toString());
-      }
-      return data;
-    }
-
+    HttpClient? http;
     try {
+      if (origin == null ||
+          token == null ||
+          id == null ||
+          generation == null ||
+          !current()) {
+        throw SourceFailure(
+          allowed() ? 'NOT_CONNECTED' : deniedCode?.call() ?? 'FORBIDDEN',
+        );
+      }
+      final client = http = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 8);
+      Future<Map<String, dynamic>> send() async {
+        final request = await client.postUrl(
+          origin.resolve('/api/source-v2/$endpoint'),
+        );
+        if (!current()) throw const SourceFailure('STALE_REQUEST');
+        request.followRedirects = false;
+        request.headers.contentType = ContentType.json;
+        request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+        request.write(
+          jsonEncode({...fields, 'roomId': id, 'generation': generation}),
+        );
+        final response = await request.close();
+        Map<String, dynamic> data;
+        try {
+          data = _map(jsonDecode(await utf8.decoder.bind(response).join()));
+        } on FormatException {
+          throw SourceFailure('INVALID_RESPONSE', status: response.statusCode);
+        }
+        if (!current()) throw const SourceFailure('STALE_REQUEST');
+        if (response.statusCode != 200 || data['success'] != true) {
+          throw _sourceFailure(data, status: response.statusCode);
+        }
+        return data;
+      }
+
       return await send().timeout(const Duration(seconds: 22));
+    } catch (error) {
+      _logRequestFailure(revision, label, error);
+      rethrow;
     } finally {
-      http.close(force: true);
+      http?.close(force: true);
     }
+  }
+
+  static SourceFailure _sourceFailure(Map result, {int? status}) =>
+      SourceFailure(
+        safeDiagnosticCode(result['code']) ??
+            safeDiagnosticCode(result['error']),
+        status: status,
+      );
+
+  static String _sourceLogLabel(String endpoint, Map fields) {
+    final route =
+        const {
+          'tmdb-key',
+          'room-drive',
+          'providers',
+          'browse',
+          'import',
+          'catalog',
+          'resolve',
+          'resolve-version',
+          'kazumi-plus',
+          'library',
+        }.contains(endpoint)
+        ? endpoint
+        : '请求';
+    final action = fields['action'] ?? fields['op'];
+    return '/api/source-v2/$route${const {'rules', 'ruleSearch', 'rulePlay', 'search', 'history', 'bind', 'status', 'list', 'scan', 'refresh', 'save', 'delete', 'pair', 'poll'}.contains(action) ? ' · $action' : ''}';
+  }
+
+  // Repeated background requests should leave space for other failure stages.
+  void _logRequestFailure(int revision, String operation, Object error) {
+    if (revision != RemoteDiagnostics.sessionRevision) return;
+    NetworkLogController.instance.addFailure(operation, error);
   }
 
   Future<Map<String, dynamic>> provider(
@@ -893,6 +952,11 @@ class AuthService {
         cacheScope(r) != null &&
         r.data['capabilities']?['sourceV2'] == true &&
         canControl(r),
+    deniedCode: () => cacheScope(r) == null
+        ? 'NOT_CONNECTED'
+        : !canControl(r)
+        ? 'FORBIDDEN'
+        : 'SOURCE_V2_UNAVAILABLE',
   );
   void mergeEntries(Room r, List entries) {
     if (cacheScope(r) == null) return;
@@ -918,31 +982,48 @@ class AuthService {
     Map<String, dynamic> fields,
   ) async {
     final socket = _socket;
-    bool valid() =>
-        socket == _socket &&
-        socket?.connected == true &&
-        !_changing &&
-        !recovering.value &&
-        cacheScope(r) != null;
-    if (!valid()) throw StateError('未连接');
-    final result = await _emitAck(socket!, event, {
-      'roomId': r.id,
-      'generation': _generation,
-      'selectionVersion': r.selection,
-      if (event != 'playback-progress' && event != 'queue-action')
-        'operationId': 'mobile.${++_operation}',
-      ...fields,
-    });
-    if (!valid()) throw StateError('房间已变化');
-    if (result['playback'] is Map) {
-      room.value = room.value!.apply(
-        'playback-state',
-        result['playback'],
-        envelope: false,
-      );
+    final revision = RemoteDiagnostics.sessionRevision;
+    final label =
+        const {
+          'play-remote',
+          'select-file',
+          'playback-command',
+          'playback-progress',
+          'queue-action',
+          'resolve-stream',
+        }.contains(event)
+        ? event
+        : 'player-request';
+    try {
+      bool valid() =>
+          socket == _socket &&
+          socket?.connected == true &&
+          !_changing &&
+          !recovering.value &&
+          cacheScope(r) != null;
+      if (!valid()) throw const SourceFailure('NOT_CONNECTED');
+      final result = await _emitAck(socket!, event, {
+        'roomId': r.id,
+        'generation': _generation,
+        'selectionVersion': r.selection,
+        if (event != 'playback-progress' && event != 'queue-action')
+          'operationId': 'mobile.${++_operation}',
+        ...fields,
+      });
+      if (!valid()) throw const SourceFailure('STALE_REQUEST');
+      if (result['playback'] is Map) {
+        room.value = room.value!.apply(
+          'playback-state',
+          result['playback'],
+          envelope: false,
+        );
+      }
+      if (result['success'] != true) throw _sourceFailure(result);
+      return result;
+    } catch (error) {
+      _logRequestFailure(revision, label, error);
+      rethrow;
     }
-    if (result['success'] != true) throw StateError('请求被拒绝');
-    return result;
   }
 
   Future<String> submitFeedback(String text) async {
@@ -1654,6 +1735,7 @@ class AuthService {
 }
 
 class SourceFailure implements Exception {
-  const SourceFailure(this.code);
+  const SourceFailure(this.code, {this.status});
   final String? code;
+  final int? status;
 }

@@ -8,6 +8,8 @@ Widget box(List<Widget> rows) => Material(
   clipBehavior: Clip.antiAlias,
   child: Column(children: rows),
 );
+const _cloudBlue = Color(0xff4a88ff);
+
 Widget get cloud => Container(
   width: 50,
   height: 50,
@@ -73,7 +75,7 @@ Widget sourceRow(
 );
 
 Widget sourceIcon(String s) => switch (s) {
-  '夸克网盘' => cloud,
+  '网盘' || '夸克网盘' => _badge(Icons.cloud_rounded, _cloudBlue),
   'UC 网盘' => _badge(Icons.cloud_rounded, const Color(0xffec761b)),
   '天翼云盘' || '115 网盘' => _badge(Icons.cloud_rounded, const Color(0xff138e89)),
   'Kazumi' || 'TVBox' => _badge(Icons.auto_awesome, const Color(0xff7550c5)),
@@ -175,7 +177,13 @@ Future<String?> showSourceMenu(
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
                       ),
-                      item('drive', '网盘', cloud, 'OpenList · 夸克网盘', drive),
+                      item(
+                        'drive',
+                        '网盘',
+                        sourceIcon('网盘'),
+                        'OpenList · 夸克网盘',
+                        drive,
+                      ),
                       item(
                         'network',
                         '网络',
@@ -198,7 +206,10 @@ Future<String?> showSourceMenu(
                         item(
                           'bili',
                           'B站视频一起看',
-                          const Icon(Icons.smart_display_outlined),
+                          _badge(
+                            Icons.smart_display_rounded,
+                            const Color(0xfffb7299),
+                          ),
                           '搜索视频 · 扫码登录解锁原画',
                           true,
                         ),

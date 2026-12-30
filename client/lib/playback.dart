@@ -1,5 +1,6 @@
 import 'kazumi/room_danmaku.dart';
 import 'video_log.dart';
+import 'remote_diagnostics.dart';
 import 'watch_album.dart';
 import 'watch_history.dart';
 import 'kazumi/bean/widget/collect_button.dart';
@@ -197,11 +198,39 @@ Future<void> playFile(
   Map file, {
   AuthService? service,
   double? resumeAt,
-}) async {
-  final auth = service ?? AuthService.instance;
+}) => _logSelection(
+  'playFile · ${file['isLive'] == true ? 'live' : 'drive'}',
+  () => _playFile(service ?? AuthService.instance, r, file, resumeAt),
+);
+
+Future<void> _logSelection(String stage, Future<void> Function() select) async {
+  final revision = RemoteDiagnostics.sessionRevision;
+  final log = VideoLog.instance;
+  log.add('$stage · 请求');
+  try {
+    await select();
+    if (revision == RemoteDiagnostics.sessionRevision) {
+      log.add('$stage · 已确认', level: NetworkLogLevel.success);
+    }
+  } catch (error) {
+    if (revision == RemoteDiagnostics.sessionRevision) {
+      log.addFailure(stage, error);
+    }
+    rethrow;
+  }
+}
+
+Future<void> _playFile(
+  AuthService auth,
+  Room r,
+  Map file,
+  double? resumeAt,
+) async {
   final scope = auth.cacheScope(r), account = auth.accountScope;
   if (scope == null || account == null || !auth.canControl(r)) {
-    throw StateError('无播放权限');
+    throw SourceFailure(
+      scope == null || account == null ? 'NOT_CONNECTED' : 'FORBIDDEN',
+    );
   }
   final id = file['id'];
   if (r.playback['fileId'] == id) {
@@ -223,7 +252,7 @@ Future<void> playFile(
     if (ready.isCompleted) return;
     final next = auth.room.value;
     if (next == null || auth.cacheScope(r) != scope || auth.recovering.value) {
-      ready.completeError(StateError('房间切换'));
+      ready.completeError(const SourceFailure('STALE_REQUEST'));
       return;
     }
     if (next.selection > r.selection && next.playback['fileId'] == id) {
@@ -232,7 +261,7 @@ Future<void> playFile(
     }
     if (next.selection != r.selection ||
         (vote != null && next.data['activeVote']?['voteId'] != vote)) {
-      ready.completeError(StateError('未通过'));
+      ready.completeError(const SourceFailure('VOTE_REJECTED'));
     }
   }
 
@@ -1227,9 +1256,16 @@ class _SessionState extends State<_Session> {
   late final collection = CollectController(CollectCrudRepository());
 }
 
-Future<void> playParty(AuthService auth, Room room, PartySource source) async {
+Future<void> playParty(AuthService auth, Room room, PartySource source) =>
+    _logSelection(
+      'playParty · ${source.platform?.name ?? 'bili'}',
+      () => _playParty(auth, room, source),
+    );
+
+Future<void> _playParty(AuthService auth, Room room, PartySource source) async {
   final scope = auth.cacheScope(room);
-  if (scope == null || !auth.canControl(room)) throw StateError('无播放权限');
+  if (scope == null) throw const SourceFailure('NOT_CONNECTED');
+  if (!auth.canControl(room)) throw const SourceFailure('FORBIDDEN');
   final accepted = Completer<Room>();
   void check() {
     if (accepted.isCompleted) return;
@@ -1238,12 +1274,12 @@ Future<void> playParty(AuthService auth, Room room, PartySource source) async {
         auth.cacheScope(room) != scope ||
         auth.recovering.value ||
         !auth.canControl(next)) {
-      accepted.completeError(StateError('房间已变化'));
+      accepted.completeError(const SourceFailure('STALE_REQUEST'));
     } else if (next.party?.descriptor == source.descriptor &&
         next.selection >= room.selection) {
       accepted.complete(next);
     } else if (next.selection > room.selection) {
-      accepted.completeError(StateError('片源已变化'));
+      accepted.completeError(const SourceFailure('STALE_SELECTION'));
     }
   }
 

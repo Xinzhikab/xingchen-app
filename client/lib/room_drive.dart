@@ -443,7 +443,7 @@ class _RoomDriveState extends State<RoomDrive> {
             onTap: () => Navigator.pop(c, false),
           ),
         ListTile(
-          leading: cloud,
+          leading: sourceIcon('夸克网盘'),
           title: const Text('夸克网盘'),
           subtitle: Text('添加到房间 ${widget.roomId}'),
           trailing: const Icon(Icons.chevron_right),
@@ -590,7 +590,7 @@ class _RoomDriveState extends State<RoomDrive> {
         return [
           box([
             ListTile(
-              leading: cloud,
+              leading: sourceIcon('夸克网盘'),
               title: Text(
                 drive!['name'],
                 maxLines: 1,

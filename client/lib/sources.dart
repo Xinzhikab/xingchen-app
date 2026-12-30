@@ -198,14 +198,21 @@ class _SourceTabState extends State<SourceTab> {
   Map<String, Map> get metadata => catalog.metadata;
   bool loadingMetadata = false;
   int libraryRead = 0;
-  final _scheduled = <String>{};
+  final _automaticLookups = <(String, String)>{};
   void scheduleLookup(LibraryEntry entry) {
-    if (entry.work == null || !_scheduled.add(entry.key)) {
-      return;
-    }
+    final work = entry.work;
+    if (work == null || catalog._scope == null) return;
+    final base = baseEntry(entry.files);
+    if (LocalMetadata.titleOf(base) == null) return;
+    final key = (work, LocalMetadata.lookupIdentity(base));
+    // Cache reads and metadata updates can rebuild this card. Keep the marker
+    // for this catalog read so the rebuild cannot schedule the same work again.
+    if (!_automaticLookups.add(key)) return;
     final read = libraryRead;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && read == libraryRead) unawaited(fetchLocal(entry));
+      if (mounted && read == libraryRead) {
+        unawaited(fetchLocal(entry));
+      }
     });
   }
 
@@ -283,7 +290,7 @@ class _SourceTabState extends State<SourceTab> {
         .toSet();
     _works = works;
     final readId = ++libraryRead;
-    _scheduled.clear();
+    _automaticLookups.clear();
     bool valid() =>
         mounted && libraryRead == readId && auth.cacheScope(current) == scope;
     catalog.bind(scope, works);
@@ -490,8 +497,6 @@ class _SourceTabState extends State<SourceTab> {
     } catch (_) {
       if (force) rethrow;
       return null;
-    } finally {
-      _scheduled.remove(entry.key);
     }
   }
 

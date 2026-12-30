@@ -7,7 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'auth_service.dart';
 import 'media_preview.dart';
+import 'remote_diagnostics.dart';
 
 const _repository = 'Xinzhikab/xingchen-app';
 const _maxApkSize = 1024 * 1024 * 1024;
@@ -368,7 +370,7 @@ Future<UpdateHttpResponse> _getWithRedirects(
         location == null ||
         location.isEmpty ||
         RegExp(r'[\s\\]').hasMatch(location)) {
-      throw const HttpException('Update request failed');
+      throw SourceFailure('UPSTREAM_ERROR', status: response.status);
     }
     if (hops == 5) break;
     final next = _httpsUrl(uri.resolve(location).toString());
@@ -496,8 +498,27 @@ class AppUpdate {
     }
   }
 
-  Future<UpdateCheck> check() =>
-      _checking ??= _check().whenComplete(() => _checking = null);
+  Future<UpdateCheck> check() => _checking ??= _diagnose(
+    '检查',
+    _check,
+  ).whenComplete(() => _checking = null);
+
+  void _logFailure(int revision, String stage, Object error) {
+    if (revision != RemoteDiagnostics.sessionRevision ||
+        error is UpdateCancelled)
+      return;
+    NetworkLogController.instance.addFailure('应用更新 · $stage', error);
+  }
+
+  Future<T> _diagnose<T>(String stage, Future<T> Function() action) async {
+    final revision = RemoteDiagnostics.sessionRevision;
+    try {
+      return await action();
+    } catch (error) {
+      _logFailure(revision, stage, error);
+      rethrow;
+    }
+  }
 
   Future<UpdateCheck?> checkAutomatically() async {
     if (!await preferences.autoCheck()) return null;
@@ -512,6 +533,7 @@ class AppUpdate {
   }
 
   Future<UpdateCheck> _check() async {
+    final revision = RemoteDiagnostics.sessionRevision;
     final info = await _packageInfo();
     final installed = UpdateVersion.parse(
       info.version,
@@ -530,13 +552,17 @@ class AppUpdate {
         final release = index == metadataSources.length - 1
             ? UpdateRelease.fromGitHub(data)
             : UpdateRelease.fromManifest(data);
-        if (release == null) continue;
+        if (release == null) {
+          _logFailure(revision, '检查来源 ${index + 1}', const FormatException());
+          continue;
+        }
         hasValidMetadata = true;
         if (release.version.canUpdate(installed)) {
           available.value = release;
           return UpdateCheck(installed, release);
         }
-      } on Exception {
+      } on Exception catch (error) {
+        _logFailure(revision, '检查来源 ${index + 1}', error);
         // A bad or inaccessible source must not prevent checking the next one.
       } finally {
         client.close();
@@ -580,10 +606,9 @@ class AppUpdate {
     }
     final job = UpdateDownload();
     _downloading = job;
-    job.result = _download(
-      job,
-      release,
-      onProgress,
+    job.result = _diagnose(
+      '下载',
+      () => _download(job, release, onProgress),
     ).whenComplete(() => _downloading = null);
     return job;
   }
@@ -593,6 +618,7 @@ class AppUpdate {
     UpdateRelease release,
     void Function(UpdateDownloadProgress)? onProgress,
   ) async {
+    final revision = RemoteDiagnostics.sessionRevision;
     final directory = await platform.cacheDir();
     job._throwIfCancelled();
     final file = File('$directory/${release.apkName}');
@@ -687,8 +713,9 @@ class AppUpdate {
         }
         job._throwIfCancelled();
         return await part.rename(file.path);
-      } on Exception {
+      } on Exception catch (error) {
         job._throwIfCancelled();
+        _logFailure(revision, '下载线路 ${index + 1}', error);
         // The next mirror starts with a clean partial file, even after a bad hash.
       } finally {
         if (!job._cancelled) client.close();

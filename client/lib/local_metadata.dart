@@ -64,6 +64,9 @@ class LocalMetadata {
           },
         ),
       );
+  final _loggedHits = <(String, String?)>{};
+  int? _logGeneration;
+
   final _memory = <String, Map>{};
   final _pending = <String, Future<Map?>>{};
   final _waiting = Queue<Completer<void>>();
@@ -90,14 +93,14 @@ class LocalMetadata {
     return title.trim();
   }
 
-  static String _identity(LibraryEntry e) => jsonEncode([
+  static String lookupIdentity(LibraryEntry e) => jsonEncode([
     kind(e),
     TitleCleaner.normalizeKey(titleOf(e) ?? ''),
     e.year,
     e.meta['doubanId'],
   ]);
   String _key(String scope, LibraryEntry e) =>
-      jsonEncode([scope, e.work, _identity(e)]);
+      jsonEncode([scope, e.work, lookupIdentity(e)]);
   void _keep(String key, Map row) {
     _memory.remove(key);
     _memory[key] = row;
@@ -111,7 +114,7 @@ class LocalMetadata {
       final rows = await (await db).query(
         'media',
         where: 'scope=? AND work=? AND identity=?',
-        whereArgs: [scope, e.work, _identity(e)],
+        whereArgs: [scope, e.work, lookupIdentity(e)],
       );
       row = rows.firstOrNull;
     }
@@ -156,8 +159,13 @@ class LocalMetadata {
     final old = await _read(scope, e);
     if (!current()) return null;
     final fallback = _data(old);
-    if (fallback != null && !force) {
-      ArtworkLog.instance.add('本地影视资料命中 · ${e.work}');
+    final log = ArtworkLog.instance;
+    if (_logGeneration != log.generation) {
+      _logGeneration = log.generation;
+      _loggedHits.clear();
+    }
+    if (fallback != null && !force && _loggedHits.add((scope, e.work))) {
+      log.add('本地影视资料命中');
     }
     if (!force && !automatic) return fallback;
     if (!force &&
@@ -206,7 +214,7 @@ class LocalMetadata {
       final row = {
         'scope': scope,
         'work': e.work,
-        'identity': _identity(e),
+        'identity': lookupIdentity(e),
         'payload': data == null ? null : jsonEncode(data),
         'saved': now.millisecondsSinceEpoch,
         'expires': now
@@ -273,7 +281,7 @@ class LocalMetadata {
     final result = <String, Map>{};
     for (final row in rows) {
       final work = row['work'] as String, e = byWork[work];
-      if (e == null || _identity(e) != row['identity']) continue;
+      if (e == null || lookupIdentity(e) != row['identity']) continue;
       result[work] = _data(row)!;
     }
     return result;

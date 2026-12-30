@@ -11,6 +11,7 @@ import 'package:xingchen/douban.dart';
 import 'package:xingchen/local_metadata.dart';
 import 'package:xingchen/library_entry.dart';
 import 'package:xingchen/artwork.dart';
+import 'package:xingchen/artwork_log.dart';
 
 const poster = 'https://img1.doubanio.com/view/photo/l/public/p1.jpg';
 const wide = 'https://img9.doubanio.com/view/photo/l/public/p2.jpg';
@@ -100,6 +101,36 @@ void main() {
     LocalMetadata.automatic = true;
     await dir.delete(recursive: true);
   });
+  test('缓存命中按会话、房间范围和作品去重，手动刷新仍可执行', () async {
+    final store = open();
+    addTearDown(() async => (await store.db).close());
+    final log = ArtworkLog.instance..clear();
+    addTearDown(log.clear);
+    int hits() => log.entries.where((e) => e.message == '本地影视资料命中').length;
+    for (final (scope, work) in [('a', 'w'), ('a', 'other'), ('b', 'w')]) {
+      expect(
+        await store.resolve(scope, entry(work), current: current),
+        isNotNull,
+      );
+      final count = requests.length;
+      for (var frame = 0; frame < 60; frame++) {
+        expect(
+          await store.resolve(scope, entry(work), current: current),
+          isNotNull,
+        );
+      }
+      expect(requests, hasLength(count));
+    }
+    expect(hits(), 3);
+    final count = requests.length;
+    await store.resolve('a', entry(), force: true, current: current);
+    expect(requests.length, greaterThan(count));
+    expect(hits(), 3);
+    log.clear();
+    await store.resolve('a', entry(), current: current);
+    expect(hits(), 1);
+  });
+
   test('迁移保留合法演员图，丢弃未授权地址', () async {
     final store = open();
     await store.seed('a', {

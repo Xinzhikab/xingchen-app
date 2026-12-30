@@ -5,6 +5,9 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../auth_service.dart';
+import '../diagnostic_error.dart';
+import '../remote_diagnostics.dart';
 import 'bili_models.dart';
 import 'bili_service.dart';
 
@@ -44,6 +47,7 @@ class BiliAuth extends ChangeNotifier {
   bool _pendingClear = false;
   int _generation = 0, _attempt = 0;
   String? get nickname => _nickname;
+  bool get isLoggedIn => _cookie != null;
   bool get available => _scope != null;
   int get accountGeneration => _generation;
   Future<void> _ready = Future.value();
@@ -75,11 +79,13 @@ class BiliAuth extends ChangeNotifier {
   }
 
   Future<void> _clear() async {
+    final revision = RemoteDiagnostics.sessionRevision;
     try {
       await _vault.invokeMethod<void>('clear');
       _pendingClear = false;
-    } catch (_) {
+    } catch (error) {
       _pendingClear = true;
+      _logFailure(revision, '本机登录资料清理', error);
       throw const BiliException('B站登录信息清理失败，请重试');
     }
   }
@@ -137,8 +143,14 @@ class BiliAuth extends ChangeNotifier {
   }
 
   Future<Response> _request(String url, {String? key, String? cookie}) async {
+    final revision = RemoteDiagnostics.sessionRevision;
+    final attempt = _attempt;
+    final stage = switch (url) {
+      _nav => '验证',
+      _ => key == null ? '生成二维码' : '扫码检查',
+    };
     try {
-      return await _http.get(
+      final response = await _http.get(
         url,
         queryParameters: {'qrcode_key': ?key},
         options: Options(
@@ -146,8 +158,21 @@ class BiliAuth extends ChangeNotifier {
           headers: {if (url == _nav && cookie != null) 'Cookie': cookie},
         ),
       );
-    } catch (_) {
+      if (response.data case {'code': 0, 'data': Map()}) return response;
+      final code = response.data is Map
+          ? safeDiagnosticCode(response.data['code'])
+          : null;
+      throw BiliException('B站登录信息无效，请重试', code: int.tryParse(code ?? ''));
+    } catch (error) {
+      if (attempt == _attempt) _logFailure(revision, stage, error);
+      if (error is BiliException) rethrow;
       throw const BiliException('无法连接 B站，请稍后重试');
+    }
+  }
+
+  void _logFailure(int revision, String stage, Object error) {
+    if (revision == RemoteDiagnostics.sessionRevision) {
+      NetworkLogController.instance.addFailure('B站登录 · $stage', error);
     }
   }
 
@@ -158,6 +183,7 @@ class BiliAuth extends ChangeNotifier {
 
   Future<BiliQr> generate() async {
     final attempt = ++_attempt;
+    final revision = RemoteDiagnostics.sessionRevision;
     await ready;
     _check(attempt);
     final data = _data(await _request('$_passport/generate'));
@@ -170,6 +196,7 @@ class BiliAuth extends ChangeNotifier {
         !uri.host.endsWith('.bilibili.com') ||
         key is! String ||
         key.isEmpty) {
+      _logFailure(revision, '二维码格式', const FormatException());
       throw const BiliException('二维码无效，请刷新');
     }
     return BiliQr._(url, key, attempt);
@@ -177,6 +204,7 @@ class BiliAuth extends ChangeNotifier {
 
   Future<BiliPoll> poll(BiliQr qr) async {
     _check(qr._attempt);
+    final revision = RemoteDiagnostics.sessionRevision;
     final response = await _request('$_passport/poll', key: qr._key);
     _check(qr._attempt);
     final data = _data(response);
@@ -213,7 +241,12 @@ class BiliAuth extends ChangeNotifier {
         await _verify(values, qr._attempt);
         return BiliPoll.confirmed;
       default:
-        throw const BiliException('扫码失败，请刷新');
+        final error = BiliException(
+          '扫码失败，请刷新',
+          code: int.tryParse(safeDiagnosticCode(data['code']) ?? ''),
+        );
+        _logFailure(revision, '扫码检查', error);
+        throw error;
     }
   }
 
@@ -238,12 +271,21 @@ class BiliAuth extends ChangeNotifier {
 
   Future<void> _verify(Map<String, String> values, int attempt) async {
     _check(attempt);
-    final cookie = _header(values);
+    final revision = RemoteDiagnostics.sessionRevision;
+    final String cookie;
+    try {
+      cookie = _header(values);
+    } on BiliException catch (error) {
+      _logFailure(revision, '登录资料校验', error);
+      rethrow;
+    }
     final data = _data(await _request(_nav, cookie: cookie));
     _check(attempt);
     final name = data['uname'];
     if (data['isLogin'] != true || name is! String || name.trim().isEmpty) {
-      throw const BiliException('请检查 B站登录状态');
+      const error = BiliException('请检查 B站登录状态', code: -101);
+      _logFailure(revision, '验证', error);
+      throw error;
     }
     if (data['mid'] is int) values['DedeUserID'] = data['mid'].toString();
     final verified = _header(values);
@@ -259,7 +301,8 @@ class BiliAuth extends ChangeNotifier {
     notifyListeners();
     try {
       await saved;
-    } catch (_) {
+    } catch (error) {
+      _logFailure(revision, '本机登录资料保存', error);
       // Keystore unavailable: keep only in this account's memory.
     }
   }

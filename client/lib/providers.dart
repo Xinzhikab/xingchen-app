@@ -1,13 +1,17 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
+import 'diagnostic_error.dart';
+import 'remote_diagnostics.dart';
+import 'video_log.dart';
 import 'room.dart';
 import 'folder_import.dart';
 import 'playback.dart';
 import 'party_source.dart';
 import 'live/live_hub_page.dart';
-import 'bilibili/bili_models.dart';
 import 'bilibili/bili_watch_page.dart';
+import 'bilibili/bili_service.dart';
+import 'bilibili/bili_models.dart' show BiliSelectionResult;
 
 List<Map> availableProviders(List providers, String action) => providers
     .whereType<Map>()
@@ -51,6 +55,11 @@ Future<void> chooseStream(
   VoidCallback open,
 ) async {
   final auth = AuthService.instance;
+  final revision = RemoteDiagnostics.sessionRevision;
+  final stage = item['ruleId'] == null
+      ? 'chooseStream · 房间片源'
+      : 'chooseStream · 网络规则';
+  VideoLog.instance.add('$stage · 开始');
   try {
     final file = item['ruleId'] == null
         ? item
@@ -63,10 +72,12 @@ Future<void> chooseStream(
     if (!context.mounted) return;
     await playFile(room, file);
     if (context.mounted) open();
-  } catch (_) {
+  } catch (error) {
+    if (revision != RemoteDiagnostics.sessionRevision) return;
+    VideoLog.instance.addFailure(stage, error);
     if (context.mounted) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('片源不可用或选片未通过，请刷新后重试')));
+          .showSnackBar(SnackBar(content: Text(selectionErrorMessage(error))));
     }
   }
 }
@@ -301,21 +312,31 @@ Future<void> openPartyPicker(
 }) async {
   final auth = AuthService.instance;
   final scope = auth.cacheScope(room);
-  if (scope == null) return;
+  final revision = RemoteDiagnostics.sessionRevision;
+  final stage = 'openPartyPicker · ${live ? 'live' : 'bili'}';
   final bili = auth.biliAuth;
-  try {
-    await bili.bind(auth.accountScope);
-  } on BiliException catch (error) {
-    if (context.mounted && scope == auth.cacheScope(room)) {
+  bool current() =>
+      revision == RemoteDiagnostics.sessionRevision &&
+      scope != null &&
+      scope == auth.cacheScope(room);
+  final initial = auth.room.value;
+  if (scope == null || initial == null) {
+    const error = SourceFailure('NOT_CONNECTED');
+    VideoLog.instance.addFailure(stage, error);
+    if (context.mounted) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(error.message)));
+          .showSnackBar(SnackBar(content: Text(selectionErrorMessage(error))));
     }
     return;
   }
-  if (!context.mounted || scope != auth.cacheScope(room)) return;
-  final generation = bili.accountGeneration;
-  final service = bili.service();
+  VideoLog.instance.add('$stage · 打开');
+  BiliService? service;
   try {
+    if (!auth.canControl(initial)) throw const SourceFailure('FORBIDDEN');
+    await bili.bind(auth.accountScope);
+    if (!context.mounted || !current()) return;
+    final generation = bili.accountGeneration;
+    final client = service = bili.service();
     final selection = await Navigator.push<Object>(
       context,
       MaterialPageRoute(
@@ -325,7 +346,7 @@ Future<void> openPartyPicker(
                 onPlayLive: (item) => Navigator.pop(pageContext, item),
               )
             : BiliWatchPage(
-                service: service,
+                service: client,
                 auth: bili,
                 onSelectVideo: (item) => Navigator.pop(pageContext, item),
               ),
@@ -334,14 +355,12 @@ Future<void> openPartyPicker(
     if (selection == null ||
         !context.mounted ||
         generation != bili.accountGeneration ||
-        scope != auth.cacheScope(room))
-      return;
-    final current = auth.room.value!;
-    if (!auth.canControl(current)) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('请由房主选择房间片源')));
+        !current()) {
       return;
     }
+    final activeRoom = auth.room.value!;
+    if (!auth.canControl(activeRoom)) throw const SourceFailure('FORBIDDEN');
+    VideoLog.instance.add('$stage · 用户确认');
     final (target, quality, line) = switch (selection) {
       LivePlaybackRequest item => (
         PartySource.live(
@@ -365,17 +384,21 @@ Future<void> openPartyPicker(
       quality: quality,
       line: line,
     );
-    await playParty(auth, current, target);
+    await playParty(auth, activeRoom, target);
     if (context.mounted &&
-        auth.cacheScope(room) == scope &&
-        auth.room.value?.party?.descriptor == target.descriptor)
+        current() &&
+        auth.room.value?.party?.descriptor == target.descriptor) {
       open();
-  } catch (_) {
-    if (context.mounted && auth.cacheScope(room) == scope) {
+    }
+  } catch (error) {
+    if (!current()) return;
+    NetworkLogController.instance.addFailure(stage, error);
+    VideoLog.instance.addFailure(stage, error);
+    if (context.mounted) {
       ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('房间选片失败，请重试')));
+          .showSnackBar(SnackBar(content: Text(selectionErrorMessage(error))));
     }
   } finally {
-    service.close();
+    service?.close();
   }
 }

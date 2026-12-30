@@ -1,5 +1,6 @@
 import 'kazumi/navigation.dart' as kazumi;
 import 'diagnostics.dart';
+import 'remote_diagnostics.dart';
 import 'local_metadata.dart';
 import 'artwork.dart';
 import 'artwork_cache.dart';
@@ -31,6 +32,7 @@ import 'room_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(RemoteDiagnostics.loadEnvironment());
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(GlassShader.preload());
   });
@@ -662,7 +664,8 @@ class RoomHomePage extends StatelessWidget {
     final proceed = await showGlassConfirmation(
       context,
       title: '删除房间',
-      message: '当前房号 $id\n\n仅管理员可删除。请在管理页核对房号后确认。删除后房号无法复用，房内成员将离开该房间。\n\n$destination',
+      message:
+          '当前房号 $id\n\n仅管理员可删除。请在管理页核对房号后确认。删除后房号无法复用，房内成员将离开该房间。\n\n$destination',
       confirm: page == null ? null : '前往管理页',
     );
     if (!context.mounted || proceed != true || page == null) return;
@@ -763,8 +766,10 @@ class RoomHomePage extends StatelessWidget {
                     confirm: '退出登录',
                     destructive: true,
                   );
-                  if (confirmed == true && parent.mounted &&
-                      auth.accountScope == scope && auth.room.value?.id == id) {
+                  if (confirmed == true &&
+                      parent.mounted &&
+                      auth.accountScope == scope &&
+                      auth.room.value?.id == id) {
                     await auth.logout();
                   }
                 },

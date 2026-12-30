@@ -6,6 +6,10 @@ import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:html/parser.dart' show parseFragment;
 
+import '../auth_service.dart';
+import '../diagnostic_error.dart';
+import '../remote_diagnostics.dart';
+import '../video_log.dart';
 import 'bili_danmaku.dart';
 import 'bili_models.dart';
 import 'bili_parser.dart';
@@ -71,16 +75,22 @@ class BiliService {
   }
 
   // Keep transport exceptions, request headers and server messages private.
-  Future<T> _safe<T>(Future<T> Function() work) async {
+  Future<T> _safe<T>(String stage, Future<T> Function() work) async {
+    final revision = RemoteDiagnostics.sessionRevision;
     const expired = BiliException('账号已切换，请重新打开页面');
     if (_closed) throw expired;
     try {
       final value = await work();
       if (_closed) throw expired;
       return value;
-    } on BiliException {
-      rethrow;
-    } catch (_) {
+    } catch (error) {
+      if (!_closed && revision == RemoteDiagnostics.sessionRevision) {
+        VideoLog.instance.addFailure('B站 · $stage', error);
+        if (error is DioException && error.type != DioExceptionType.cancel) {
+          NetworkLogController.instance.addFailure('B站 · $stage', error);
+        }
+      }
+      if (error is BiliException) rethrow;
       throw const BiliException('请求失败，请检查网络后重试');
     }
   }
@@ -126,7 +136,7 @@ class BiliService {
           -101 => 'B 站登录已失效',
           -352 || -412 || -403 => 'B 站暂时限制访问，请稍后重试',
           _ => 'B 站暂时无法提供此内容，请重试',
-        });
+        }, code: int.tryParse(safeDiagnosticCode(code) ?? ''));
       }
       final data = body['data'];
       if (data is! Map) throw const BiliException('B 站返回的数据不完整，请重试');
@@ -135,6 +145,7 @@ class BiliService {
   }
 
   Future<BiliVideoId?> parse(String input) => _safe(
+    '链接解析',
     () => BiliParser((uri) async {
       final res = await _http.getUri<List<int>>(
         uri,
@@ -148,57 +159,59 @@ class BiliService {
     }).parse(input),
   );
 
-  Future<List<BiliSearchResult>> search(String keyword) => _safe(() async {
-    final data = await _api(
-      '/x/web-interface/wbi/search/type',
-      signed: true,
-      params: {'keyword': keyword.trim(), 'search_type': 'video'},
-    );
-    return [
-      for (final row in _rows(data['result']))
-        if (isBiliBvid(_text(row['bvid'])))
-          BiliSearchResult(
-            bvid: row['bvid'],
-            title: parseFragment(_text(row['title'])).text ?? '',
-            author: _text(row['author']),
-            cover: biliCover(_text(row['pic'])),
-            playCount: _number(row['play']),
-            duration: _duration(row['duration']),
-          ),
-    ];
-  });
+  Future<List<BiliSearchResult>> search(String keyword) =>
+      _safe('搜索', () async {
+        final data = await _api(
+          '/x/web-interface/wbi/search/type',
+          signed: true,
+          params: {'keyword': keyword.trim(), 'search_type': 'video'},
+        );
+        return [
+          for (final row in _rows(data['result']))
+            if (isBiliBvid(_text(row['bvid'])))
+              BiliSearchResult(
+                bvid: row['bvid'],
+                title: parseFragment(_text(row['title'])).text ?? '',
+                author: _text(row['author']),
+                cover: biliCover(_text(row['pic'])),
+                playCount: _number(row['play']),
+                duration: _duration(row['duration']),
+              ),
+        ];
+      });
 
-  Future<BiliVideoDetail> detail({String? bvid, int? aid}) => _safe(() async {
-    if (bvid != null ? !isBiliBvid(bvid) : (aid ?? 0) < 1) {
-      throw const BiliException('视频编号无效');
-    }
-    final data = await _api(
-      '/x/web-interface/view',
-      params: bvid != null ? {'bvid': bvid} : {'aid': aid!},
-    );
-    final bv = _text(data['bvid']);
-    final pages = [
-      for (final p in _rows(data['pages']))
-        if (_number(p['cid']) > 0 && _number(p['page']) > 0)
-          BiliPage(
-            cid: _number(p['cid']),
-            page: _number(p['page']),
-            part: _text(p['part']),
-            duration: _number(p['duration']),
-          ),
-    ];
-    if (!isBiliBvid(bv) || (bvid != null && bv != bvid) || pages.isEmpty) {
-      throw const BiliException('未找到可播放的分 P');
-    }
-    return BiliVideoDetail(
-      bvid: bv,
-      title: _text(data['title']),
-      description: _text(data['desc']),
-      author: _text(data['owner']?['name']),
-      cover: biliCover(_text(data['pic'])),
-      pages: pages,
-    );
-  });
+  Future<BiliVideoDetail> detail({String? bvid, int? aid}) =>
+      _safe('详情', () async {
+        if (bvid != null ? !isBiliBvid(bvid) : (aid ?? 0) < 1) {
+          throw const BiliException('视频编号无效');
+        }
+        final data = await _api(
+          '/x/web-interface/view',
+          params: bvid != null ? {'bvid': bvid} : {'aid': aid!},
+        );
+        final bv = _text(data['bvid']);
+        final pages = [
+          for (final p in _rows(data['pages']))
+            if (_number(p['cid']) > 0 && _number(p['page']) > 0)
+              BiliPage(
+                cid: _number(p['cid']),
+                page: _number(p['page']),
+                part: _text(p['part']),
+                duration: _number(p['duration']),
+              ),
+        ];
+        if (!isBiliBvid(bv) || (bvid != null && bv != bvid) || pages.isEmpty) {
+          throw const BiliException('未找到可播放的分 P');
+        }
+        return BiliVideoDetail(
+          bvid: bv,
+          title: _text(data['title']),
+          description: _text(data['desc']),
+          author: _text(data['owner']?['name']),
+          cover: biliCover(_text(data['pic'])),
+          pages: pages,
+        );
+      });
 
   /// Resolve the actual tracks for this member. Advertised VIP-only quality
   /// numbers without a playable track are intentionally not offered.
@@ -206,7 +219,7 @@ class BiliService {
     required String bvid,
     required int cid,
     bool mp4Only = false,
-  }) => _safe(() async {
+  }) => _safe('播放流', () async {
     if (!isBiliBvid(bvid) || cid <= 0) throw const BiliException('视频编号无效');
     Future<Map> load(int fnval) => _api(
       '/x/player/wbi/playurl',
@@ -221,15 +234,19 @@ class BiliService {
       },
     );
     if (!mp4Only) {
+      final revision = RemoteDiagnostics.sessionRevision;
       try {
         final dash = _dash(bvid, await load(4048));
         if (dash.isNotEmpty) return dash;
-      } on BiliException {
-        if (_closed) rethrow;
-      } on DioException {
-        if (_closed) rethrow;
-      } on FormatException {
-        // A broken DASH response may still have a working MP4 variant.
+      } catch (error) {
+        if (_closed ||
+            (error is! BiliException &&
+                error is! DioException &&
+                error is! FormatException))
+          rethrow;
+        if (revision == RemoteDiagnostics.sessionRevision) {
+          VideoLog.instance.addFailure('B站 DASH · 改试 MP4', error);
+        }
       }
     }
     final mp4 = await load(1);
@@ -250,7 +267,7 @@ class BiliService {
     ];
   });
 
-  Future<List<BiliDanmakuItem>> danmaku(int cid) => _safe(() async {
+  Future<List<BiliDanmakuItem>> danmaku(int cid) => _safe('弹幕', () async {
     if (cid <= 0) throw const BiliException('弹幕编号无效');
     // Consume the raw adapter stream so cancellation reaches the socket and
     // the wire limit applies before any automatic gzip decompression.
@@ -277,7 +294,8 @@ class BiliService {
     if (response.statusCode != 200 ||
         (length ?? 0) > BiliDanmaku.maxWireBytes) {
       await response.stream.listen(null).cancel();
-      if (response.statusCode != 200) throw const BiliException('弹幕请求失败，请重试');
+      if (response.statusCode != 200)
+        throw BiliException('弹幕请求失败，请重试', code: response.statusCode);
       throw BiliDanmaku.wireLimitError;
     }
     final xml = await BiliDanmaku.readXml(response.stream.timeout(timeout));

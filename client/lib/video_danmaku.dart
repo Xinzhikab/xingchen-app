@@ -4,11 +4,11 @@ import 'dart:ui';
 import 'package:dio/dio.dart' show CancelToken;
 
 import 'bilibili/bili_service.dart';
+import 'remote_diagnostics.dart';
 import 'cupo_matching.dart';
 import 'kazumi/modules/danmaku/danmaku_episode_response.dart';
 import 'kazumi/modules/danmaku/danmaku_module.dart';
 import 'kazumi/request/apis/danmaku_api.dart';
-import 'kazumi/request/core/network_exception.dart';
 import 'kazumi/utils/dandan_credentials.dart';
 import 'live/live_site.dart';
 import 'room.dart';
@@ -198,7 +198,11 @@ class VideoDanmaku {
   Future<bool> load(Room room, {int? manual}) async {
     stop();
     final revision = _revision;
-    bool active() => revision == _revision && current();
+    final session = RemoteDiagnostics.sessionRevision;
+    bool active() =>
+        revision == _revision &&
+        session == RemoteDiagnostics.sessionRevision &&
+        current();
     final identity = (
       room.id,
       room.data['generation'],
@@ -212,8 +216,13 @@ class VideoDanmaku {
     final lane = laneFor(room);
     if (lane == VideoLane.none) return false;
     final cancel = _cancel = CancelToken();
-    void report(String reason) {
-      if (active()) VideoLog.instance.add('视频弹幕 · $reason');
+    void report(String reason, [Object? error]) {
+      if (!active()) return;
+      if (error == null) {
+        VideoLog.instance.add('视频弹幕 · $reason');
+      } else {
+        VideoLog.instance.addFailure('视频弹幕 · $reason', error);
+      }
     }
 
     Future<List<DanmakuEntry>> native(BiliService client, int cid) async => [
@@ -226,6 +235,7 @@ class VideoDanmaku {
           source: 'BiliBili',
         ),
     ];
+    var stage = lane.name;
     try {
       List<DanmakuEntry> entries = [];
       switch (lane) {
@@ -233,7 +243,10 @@ class VideoDanmaku {
           return false;
         case VideoLane.live:
           final socket = await live(room.party!.roomId!);
-          if (socket == null) return false;
+          if (socket == null) {
+            report('直播弹幕无可用连接');
+            return false;
+          }
           if (!active()) {
             await socket.close();
             return false;
@@ -241,7 +254,7 @@ class VideoDanmaku {
           _socket = socket;
           _events = socket.messages.listen((event) {
             if (active()) message(event);
-          }, onError: (Object _) => report('直播连接中断'));
+          }, onError: (Object error) => report('直播连接中断', error));
           await socket.connect();
           return active();
         case VideoLane.native:
@@ -249,6 +262,7 @@ class VideoDanmaku {
         case VideoLane.library:
           final id = manual ?? _locked;
           if (id != null) {
+            stage = '手动匹配';
             entries =
                 await (fetchManual?.call(id, cancel) ??
                     DanmakuApi.getDanDanmakuByEpisodeID(
@@ -271,17 +285,14 @@ class VideoDanmaku {
                   await (lookup?.call(query, cancel) ?? query.dandan(cancel));
               if (entries.isEmpty) report('弹弹play 未匹配，尝试 B站');
             } catch (e) {
-              report(
-                e is NetworkException && [401, 403].contains(e.statusCode)
-                    ? '弹弹play 鉴权失败，尝试 B站'
-                    : '弹弹play 请求失败，尝试 B站',
-              );
+              report('弹弹play · 改试 B站', e);
             }
           } else {
             report('未配置弹弹play，尝试 B站');
           }
           if (!active()) return false;
           if (entries.isEmpty) {
+            stage = 'B站兜底匹配';
             final client = _client = bili();
             final cid = await query.fallbackCid(client);
             if (!active()) return false;
@@ -289,6 +300,7 @@ class VideoDanmaku {
               report('B站未匹配分集');
               return false;
             }
+            stage = 'B站兜底拉取';
             entries = await native(client, cid);
           }
       }
@@ -298,9 +310,10 @@ class VideoDanmaku {
         return false;
       }
       apply(entries);
+      if (stage == 'B站兜底拉取') report('B站兜底加载成功');
       return true;
-    } catch (_) {
-      report('加载失败');
+    } catch (error) {
+      report(stage, error);
       if (manual != null && active()) rethrow;
       return false;
     }

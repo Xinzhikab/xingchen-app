@@ -1,6 +1,7 @@
 class BiliException implements Exception {
-  const BiliException(this.message);
+  const BiliException(this.message, {this.code});
   final String message;
+  final int? code;
   @override
   String toString() => message;
 }

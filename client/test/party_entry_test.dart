@@ -41,9 +41,48 @@ void main() {
     );
     await tester.tap(find.byTooltip('添加片源'));
     await tester.pumpAndSettle();
-    for (final title in ['网盘', '网络', '直播', 'B站视频一起看']) {
-      expect(find.text(title), findsOneWidget);
+    final titles = ['网盘', '网络', '直播', 'B站视频一起看'];
+    final badges = [
+      (Icons.cloud_rounded, const Color(0xff4a88ff)),
+      (Icons.auto_awesome, const Color(0xff7550c5)),
+      (Icons.live_tv, const Color(0xffcf4069)),
+      (Icons.smart_display_rounded, const Color(0xfffb7299)),
+    ];
+    double? titleX, badgeX;
+    for (final (index, title) in titles.indexed) {
+      final text = find.text(title);
+      final tile = tester.widget<ListTile>(
+        find.ancestor(of: text, matching: find.byType(ListTile)),
+      );
+      final badge = tile.leading! as Container;
+      final decoration = badge.decoration! as BoxDecoration;
+      final (glyph, color) = badges[index];
+      expect(tester.getSize(find.byWidget(badge)), const Size(48, 48));
+      expect(decoration.borderRadius, BorderRadius.circular(16));
+      expect(decoration.color, color.withValues(alpha: .11));
+      expect(decoration.gradient, isNull);
+      final icon = badge.child! as Icon;
+      expect((icon.icon, icon.color, icon.size), (glyph, color, 26));
+      titleX ??= tester.getTopLeft(text).dx;
+      badgeX ??= tester.getTopLeft(find.byWidget(badge)).dx;
+      expect(tester.getTopLeft(text).dx, titleX);
+      expect(tester.getTopLeft(find.byWidget(badge)).dx, badgeX);
     }
+    final quark = sourceIcon('夸克网盘') as Container;
+    expect(quark.constraints, BoxConstraints.tight(const Size(48, 48)));
+    expect(
+      quark.decoration,
+      (tester
+                  .widget<ListTile>(
+                    find.ancestor(
+                      of: find.text('网盘'),
+                      matching: find.byType(ListTile),
+                    ),
+                  )
+                  .leading!
+              as Container)
+          .decoration,
+    );
     await tester.tap(find.text('直播'));
     await tester.pumpAndSettle();
     expect(find.text('SimpleLive 直播广场'), findsOneWidget);

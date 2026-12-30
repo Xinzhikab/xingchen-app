@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../bilibili/bili_account.dart';
 import '../bilibili/bili_auth.dart';
+import '../remote_diagnostics.dart';
+import '../video_log.dart';
 import 'live_site.dart';
 
 export 'live_models.dart' show LivePlaybackRequest;
@@ -114,6 +116,7 @@ class _LiveHubPageState extends State<LiveHubPage> {
   Future<void> _load({bool reset = false}) async {
     if (!reset && (_loading || !_more)) return;
     final epoch = ++_epoch;
+    final session = RemoteDiagnostics.sessionRevision;
     final page = reset ? 1 : _page + 1;
     final site = _sites[_platform];
     setState(() {
@@ -149,6 +152,9 @@ class _LiveHubPageState extends State<LiveHubPage> {
       });
     } catch (e) {
       if (!mounted || epoch != _epoch) return;
+      if (session == RemoteDiagnostics.sessionRevision) {
+        VideoLog.instance.addFailure('直播列表 · ${site.platform.name}', e);
+      }
       setState(() {
         _loading = false;
         _failure = _error(e);

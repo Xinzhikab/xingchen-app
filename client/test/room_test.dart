@@ -2,10 +2,33 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
+
+// The client still enforces its HTTPS-only origin rule. Only the local fixture
+// transport is replaced, so tests can inspect actual source request handling.
+class _SourceClient extends Fake implements HttpClient {
+  _SourceClient(this.client, this.port);
+  final HttpClient client;
+  final int port;
+
+  @override
+  set connectionTimeout(Duration? timeout) =>
+      client.connectionTimeout = timeout;
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) {
+    expect(url.scheme, 'https');
+    return client.postUrl(Uri.http('127.0.0.1:$port', url.path));
+  }
+
+  @override
+  void close({bool force = false}) => client.close(force: force);
+}
 
 void main() {
   test('房间快照与推送只接受当前房号和代次', () {
@@ -29,7 +52,21 @@ void main() {
   test('本地 Socket.IO 登录、加入、错误密码、邀请切房、建房、成员更新及断线', () async {
     SharedPreferences.setMockInitialValues({});
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final auth = AuthService.instance;
+    final auth = AuthService.forTest(
+      const MethodChannel('test/room-session'),
+      socketFactory: (_, options) =>
+          io.io('http://127.0.0.1:${server.port}', options),
+    );
+    Future<Map<String, dynamic>> httpRequest(
+      Future<Map<String, dynamic>> Function() request,
+    ) {
+      final client = HttpClient();
+      return HttpOverrides.runZoned(
+        request,
+        createHttpClient: (_) => _SourceClient(client, server.port),
+      );
+    }
+
     final peer = Completer<WebSocket>();
     final restored = Completer<void>();
     final expired = Completer<void>();
@@ -69,6 +106,23 @@ void main() {
       await server.close(force: true);
     });
     server.listen((req) async {
+      if (req.uri.path.startsWith('/api/source-v2/')) {
+        await req.drain<void>();
+        req.response.statusCode = req.uri.path.endsWith('/room-drive')
+            ? 403
+            : 501;
+        req.response.write(
+          jsonEncode({
+            'success': false,
+            'error': req.response.statusCode == 403
+                ? 'FORBIDDEN'
+                : 'NOT_IMPLEMENTED',
+            'message': 'fixture-must-not-appear',
+          }),
+        );
+        await req.response.close();
+        return;
+      }
       final ws = await WebSocketTransformer.upgrade(req);
       latest = ws;
       if (!peer.isCompleted) peer.complete(ws);
@@ -115,9 +169,15 @@ void main() {
           'user-login' => {
             'token': 'initial',
             'success': true,
+            'user': {'username': 'test'},
             'roomEventEnvelope': 1,
             'generation': 1,
             'room': {'id': 'OLD'},
+          },
+          'play-remote' => {
+            'success': false,
+            'error': 'FORBIDDEN',
+            'message': 'fixture-must-not-appear',
           },
           'room-switch' when body['roomId'] == 'EMPTY' => {'success': true},
           'room-switch' when body['roomId'] == 'BAD' => {
@@ -131,7 +191,11 @@ void main() {
             {
               'success': true,
               'generation': 2,
-              'roomState': {'id': 'A'},
+              'roomState': {
+                'id': 'A',
+                'ownerUsername': 'test',
+                'capabilities': {'sourceV2': true, 'drivePairing': true},
+              },
             },
           'room-switch'
               when body['inviteCode'] == 'invite' && body['generation'] == 2 =>
@@ -154,13 +218,46 @@ void main() {
       });
     });
     final login = await auth.login(
-      serverUrl: 'http://127.0.0.1:${server.port}',
+      serverUrl: 'https://fixture.example.test',
       username: 'test',
       password: '',
     );
     expect(login.success, isTrue);
     expect(auth.room.value, isNull);
     expect(await auth.changeRoom('a', 'sample'), isNull);
+    final activeRoom = auth.room.value!;
+    await expectLater(
+      auth.playerRequest(activeRoom, 'play-remote', {}),
+      throwsA(isA<SourceFailure>().having((e) => e.code, 'code', 'FORBIDDEN')),
+    );
+    await expectLater(
+      httpRequest(() => auth.provider(activeRoom, 'providers', {})),
+      throwsA(isA<SourceFailure>().having((e) => e.status, 'status', 501)),
+    );
+    await expectLater(
+      httpRequest(() => auth.driveRequest(activeRoom, {'action': 'rulePlay'})),
+      throwsA(isA<SourceFailure>().having((e) => e.status, 'status', 403)),
+    );
+    final messages = NetworkLogController.instance.entries.map(
+      (e) => e.message,
+    );
+    expect(
+      messages,
+      contains('play-remote 失败 · SourceFailure · code=FORBIDDEN'),
+    );
+    expect(
+      messages,
+      contains(
+        '/api/source-v2/providers 失败 · SourceFailure · HTTP 501 · code=NOT_IMPLEMENTED',
+      ),
+    );
+    expect(
+      messages,
+      contains(
+        '/api/source-v2/room-drive · rulePlay 失败 · SourceFailure · HTTP 403 · code=FORBIDDEN',
+      ),
+    );
+    expect(messages.join(), isNot(contains('fixture-must-not-appear')));
     expect(await auth.changeRoom('bad', ''), '房间密码错误');
     expect(auth.room.value?.id, 'A');
     expect(await auth.changeRoom('empty', ''), contains('未返回房间号'));
@@ -227,7 +324,7 @@ void main() {
     expect(auth.room.value, isNull);
     expect(auth.signedIn.value, isFalse);
     await auth.login(
-      serverUrl: 'http://127.0.0.1:${server.port}',
+      serverUrl: 'https://fixture.example.test',
       username: 'test',
       password: '',
     );

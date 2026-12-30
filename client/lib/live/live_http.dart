@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
 import 'package:html/parser.dart' as html;
 
+import '../auth_service.dart';
+import '../diagnostic_error.dart';
+import '../remote_diagnostics.dart';
 import 'live_site.dart';
 
 typedef Json = Map<String, dynamic>;
@@ -103,6 +107,7 @@ class LiveHttp {
   }) async {
     const timeout = Duration(seconds: 10);
     final cancel = cancelToken ?? CancelToken();
+    final revision = RemoteDiagnostics.sessionRevision;
     try {
       final response = await _dio
           .request<String>(
@@ -130,20 +135,21 @@ class LiveHttp {
             timeout,
             onTimeout: () {
               cancel.cancel();
-              throw const LiveException(LiveError.network);
+              throw TimeoutException('直播接口超时');
             },
           );
       return response.data ?? '';
-    } on LiveException {
-      rethrow;
-    } on DioException catch (e) {
-      throw LiveException(switch (e.response?.statusCode) {
+    } catch (e) {
+      if (revision == RemoteDiagnostics.sessionRevision &&
+          !(e is DioException && e.type == DioExceptionType.cancel)) {
+        NetworkLogController.instance.addFailure('直播接口', e);
+      }
+      final status = e is DioException ? e.response?.statusCode : null;
+      throw LiveException(switch (status) {
         404 => LiveError.notFound,
         301 || 302 || 401 || 403 || 412 || 418 || 429 => LiveError.verification,
         _ => LiveError.network,
       });
-    } catch (_) {
-      throw const LiveException(LiveError.network);
     }
   }
 
@@ -154,6 +160,7 @@ class LiveHttp {
     String? ref,
     CancelToken? cancelToken,
   }) async {
+    final revision = RemoteDiagnostics.sessionRevision;
     final raw = await read(
       url,
       query: query,
@@ -175,6 +182,12 @@ class LiveHttp {
     final code = str(data['code'] ?? data['error'] ?? data['status_code']);
     if ((code.isNotEmpty && code != '0' && code != '200') ||
         data['verify_center_decision_conf'] != null) {
+      if (revision == RemoteDiagnostics.sessionRevision) {
+        NetworkLogController.instance.addFailure(
+          '直播接口',
+          SourceFailure(safeDiagnosticCode(code)),
+        );
+      }
       throw LiveException(switch (code) {
         '404' || '-404' || '60004' => LiveError.notFound,
         '60002' || '102' => LiveError.offline,

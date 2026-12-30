@@ -24,6 +24,7 @@ class _PlaySheetState extends State<_PlaySheet> {
 
   Future<void> _fetch() async {
     final epoch = ++_epoch;
+    final session = RemoteDiagnostics.sessionRevision;
     setState(() {
       _failure = null;
       _room = null;
@@ -31,23 +32,41 @@ class _PlaySheetState extends State<_PlaySheet> {
       _qualities = const [];
       _selected = null;
     });
+    var stage = '直播详情';
     try {
       final room = await widget.site.getRoomDetail(widget.id);
       if (!mounted || _epoch != epoch) return;
       setState(() => _room = room);
-      if (!room.isLive) return;
+      if (!room.isLive) {
+        if (session == RemoteDiagnostics.sessionRevision) {
+          VideoLog.instance.add(
+            '直播详情 · ${widget.site.platform.name} · offline',
+          );
+        }
+        return;
+      }
+      stage = '直播清晰度';
       final qualities = await widget.site.getPlayQualities(room);
       if (!mounted || _epoch != epoch) return;
       if (qualities.isEmpty) throw const LiveException(LiveError.unavailable);
       _qualities = qualities;
       await _choose(qualities.first);
     } catch (e) {
-      if (mounted && _epoch == epoch) setState(() => _failure = _error(e));
+      if (mounted && _epoch == epoch) {
+        if (session == RemoteDiagnostics.sessionRevision) {
+          VideoLog.instance.addFailure(
+            '$stage · ${widget.site.platform.name}',
+            e,
+          );
+        }
+        setState(() => _failure = _error(e));
+      }
     }
   }
 
   Future<void> _choose(LivePlayQuality quality) async {
     final epoch = ++_epoch;
+    final session = RemoteDiagnostics.sessionRevision;
     setState(() {
       _selected = quality;
       _source = null;
@@ -58,7 +77,15 @@ class _PlaySheetState extends State<_PlaySheet> {
       final source = await widget.site.getPlayUrls(_room!, quality);
       if (mounted && _epoch == epoch) setState(() => _source = source);
     } catch (e) {
-      if (mounted && _epoch == epoch) setState(() => _failure = _error(e));
+      if (mounted && _epoch == epoch) {
+        if (session == RemoteDiagnostics.sessionRevision) {
+          VideoLog.instance.addFailure(
+            '直播线路 · ${widget.site.platform.name}',
+            e,
+          );
+        }
+        setState(() => _failure = _error(e));
+      }
     }
   }
 
