@@ -1,16 +1,15 @@
 {
-  "version": "1.1.26",
-  "buildNumber": 142,
-  "tag": "client-release-20261230-v1.1.26",
-  "apkName": "xingchen-v1.1.26-arm64-v8a.apk",
-  "apkSize": 56236714,
-  "sha256": "0088f8122e50a9eb2e8f521dc7cd17d20a9f37e23a120a52fb5cf69cc50feb27",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.26/xingchen-v1.1.26-arm64-v8a.apk",
+  "version": "1.1.27",
+  "buildNumber": 143,
+  "tag": "client-release-20261230-v1.1.27",
+  "apkName": "xingchen-v1.1.27-arm64-v8a.apk",
+  "apkSize": 56302034,
+  "sha256": "ea1852ef1a204188c97ac66e7a1a2ff0f08539355778d10571c863b29b6ede5c",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.27/xingchen-v1.1.27-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "片库切回或冷启动时优先显示本机的「继续观看」，后台同步服务端进度。本机进度与历史按账号、房间和房主隔离。",
-    "B 站直播登录横幅仅在 B 站直播分类显示。",
-    "抖音直播使用官方首页下发的匿名访客会话。平台要求验证时保留原提示。",
-    "修复 B 站视频 DASH 起播。音视频优先使用官方 HTTPS CDN，跨 HTTPS 重定向保留公开播放请求头并剥离凭据。"
+    "加固 B 站封面、搜索、详情与播放接口的访问。访客标识只在本机内存中使用，持续遇到 412 时给出明确提示。",
+    "播放器后台加载 B 站多 P 或 UP 主合集，显示实际选集并高亮当前集。房主可从选集或「下一集」切换，房间成员同步播放。",
+    "更新「B站视频一起看」页面的胶囊搜索、账号卡与画质选择。大合集可横向浏览，也能展开全部选集快速定位。"
   ]
 }
