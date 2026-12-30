@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xingchen/admin_console_page.dart';
 import 'package:xingchen/admin_console_service.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/settings_page.dart';
@@ -45,10 +46,11 @@ typedef _Call = ({
 class _Server {
   _Server() {
     client = _Transport((request) async {
-      expect(request.method, 'POST');
-      expect(request.url.path, startsWith('/api/admin/'));
-      expect(request.followRedirects, isFalse);
-      expect(request.headers['Content-Type'], 'application/json');
+      // A response can dispatch another request during a widget pump.
+      expectSync(request.method, 'POST');
+      expectSync(request.url.path, startsWith('/api/admin/'));
+      expectSync(request.followRedirects, isFalse);
+      expectSync(request.headers['Content-Type'], 'application/json');
       final call = (
         action: request.url.pathSegments.last,
         authorization: request.headers['Authorization'],
@@ -65,14 +67,14 @@ class _Server {
         return ok({'isAdmin': root, 'username': root ? 'root' : 'viewer'});
       }
       if (call.action == 'session-from-account') {
-        expect(call.authorization, 'Bearer $_accountToken');
+        expectSync(call.authorization == 'Bearer $_accountToken', isTrue);
         return ok({
           'username': 'root',
           'token': _adminToken,
           'expiresAt': expiry,
         });
       }
-      expect(call.authorization, 'Bearer $_adminToken');
+      expectSync(call.authorization == 'Bearer $_adminToken', isTrue);
       return switch (call.action) {
         'accounts' => ok({
           'accounts': [
@@ -135,19 +137,19 @@ class _Server {
       );
 
   http.Response _approve(Map<String, dynamic> body) {
-    expect(body, {'username': 'z-pending'});
+    expectSync(body, {'username': 'z-pending'});
     approved = true;
     return ok();
   }
 
   http.Response _changeLimit(Map<String, dynamic> body) {
-    expect(body['roomId'], 'FILM');
+    expectSync(body['roomId'], 'FILM');
     limit = body['maxUsers'] as int;
     return ok();
   }
 
   http.Response _deleteRoom(Map<String, dynamic> body) {
-    expect(body, {'roomId': 'FILM'});
+    expectSync(body, {'roomId': 'FILM'});
     deleted = true;
     return ok();
   }
@@ -398,10 +400,11 @@ void main() {
   testWidgets('复制注册码，日志无令牌和邀请码，退出吊销后台会话', (tester) async {
     final clipboard = <String>[];
     binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
+      const MethodChannel('xingchen/background_keepalive'),
       (call) async {
-        if (call.method == 'Clipboard.setData') {
+        if (call.method == 'copySensitiveText') {
           clipboard.add((call.arguments as Map)['text'] as String);
+          return true;
         }
         return null;
       },
@@ -415,7 +418,8 @@ void main() {
     expect(find.text(_invite), findsOneWidget);
     expect(find.textContaining('过期时间'), findsOneWidget);
     await tap(tester, find.text('复制邀请码'));
-    expect(clipboard, [_invite]);
+    expect(clipboard.length, 1);
+    expect(clipboard.single == _invite, isTrue);
     final nav = tester.state<NavigatorState>(find.byType(Navigator));
     nav.pop();
     await tester.pumpAndSettle();
@@ -441,6 +445,93 @@ void main() {
     expect(server.requests('logout'), hasLength(1));
     await tap(tester, find.text('返回设置'));
     expect(find.text(_entry), findsNothing);
+  });
+
+  void lifecycle(WidgetTester tester, AppLifecycleState state) {
+    final observer =
+        tester.state(find.byType(AdminConsolePage)) as WidgetsBindingObserver;
+    observer.didChangeAppLifecycleState(state);
+  }
+
+  testWidgets('隐藏立即清除邀请码，暂停不重复注销，恢复重新核验并换取', (tester) async {
+    await openConsole(tester);
+    await tap(tester, find.text('邀请码'));
+    await tap(tester, find.text('生成注册码（免审批开通）'));
+    expect(find.text(_invite), findsOneWidget);
+    addTearDown(
+      () => binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+    );
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    // Flutter stops rendering hidden frames. Inspect the first visible frame
+    // before resume is allowed to start the next exchange.
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(find.text(_invite), findsNothing);
+    expect(find.byTooltip('刷新'), findsNothing);
+    expect(server.requests('logout'), hasLength(1));
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(server.requests('logout'), hasLength(1));
+    expect(server.requests('eligibility'), hasLength(2));
+    expect(server.requests('session-from-account').length, 2);
+    expect(server.requests('accounts').length, 2);
+    expect(find.text(_invite), findsNothing);
+    expect(find.byTooltip('刷新'), findsOneWidget);
+  });
+
+  testWidgets('暂停关闭确认弹窗，恢复时权限撤销不能重新换取', (tester) async {
+    await openConsole(tester);
+    await tap(tester, inCard('z-pending', '封禁'));
+    lifecycle(tester, AppLifecycleState.paused);
+    await tester.pumpAndSettle();
+    expect(find.text('确认封禁'), findsNothing);
+    expect(find.text('当前管理员'), findsNothing);
+    expect(server.requests('logout'), hasLength(1));
+    server.override = (call) async => call.action == 'eligibility'
+        ? _Server.ok({'isAdmin': false, 'username': 'root'})
+        : null;
+    lifecycle(tester, AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('管理员权限已失效'), findsOneWidget);
+    expect(server.requests('session-from-account'), hasLength(1));
+    expect(server.requests('ban'), isEmpty);
+  });
+
+  testWidgets('分离前在途的换取晚于恢复返回，只注销旧会话', (tester) async {
+    final delayed = Completer<http.Response>();
+    server.override = (call) async =>
+        call.action == 'session-from-account' ? delayed.future : null;
+    auth.signIn();
+    await settings(tester);
+    await tester.ensureVisible(find.text(_entry));
+    await tester.tap(find.text(_entry));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(server.requests('session-from-account'), hasLength(1));
+    lifecycle(tester, AppLifecycleState.detached);
+    server.override = null;
+    lifecycle(tester, AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(server.calls.map((call) => call.action).take(4), [
+      'eligibility',
+      'session-from-account',
+      'eligibility',
+      'session-from-account',
+    ]);
+    expect(server.requests('accounts').length, 1);
+    expect(server.requests('logout'), isEmpty);
+    delayed.complete(
+      _Server.ok({
+        'username': 'root',
+        'token': _adminToken,
+        'expiresAt': server.expiry,
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(server.requests('logout'), hasLength(1));
+    expect(server.requests('accounts'), hasLength(1));
+    expect(find.text('当前管理员'), findsOneWidget);
   });
 
   testWidgets('退出后迟到的后台会话仍会被注销', (tester) async {

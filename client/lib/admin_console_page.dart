@@ -1,10 +1,10 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import 'admin_console_service.dart';
 import 'auth_service.dart';
+import 'sensitive_clipboard.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'ui/liquid_glass/surfaces.dart';
 
@@ -35,7 +35,8 @@ class AdminConsolePage extends StatefulWidget {
   State<AdminConsolePage> createState() => _AdminConsolePageState();
 }
 
-class _AdminConsolePageState extends State<AdminConsolePage> {
+class _AdminConsolePageState extends State<AdminConsolePage>
+    with WidgetsBindingObserver {
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   late final AdminAccountMonitor _monitor;
   AdminSession? _session;
@@ -43,6 +44,8 @@ class _AdminConsolePageState extends State<AdminConsolePage> {
   DialogRoute<dynamic>? _dialogRoute;
   _Section _section = _Section.accounts;
   bool _accountEnded = false;
+  bool _suspended = false;
+  int _generation = 0;
   bool _connecting = false;
   bool _working = false;
   AdminError? _connectionError;
@@ -59,7 +62,31 @@ class _AdminConsolePageState extends State<AdminConsolePage> {
   void initState() {
     super.initState();
     _monitor = AdminAccountMonitor(widget.auth)..addListener(_checkAccount);
-    unawaited(_connect());
+    WidgetsBinding.instance.addObserver(this);
+    _suspended = _isBackground(WidgetsBinding.instance.lifecycleState);
+    if (!_suspended) unawaited(_connect(verified: true));
+  }
+
+  bool _isBackground(AppLifecycleState? state) =>
+      state == AppLifecycleState.hidden ||
+      state == AppLifecycleState.paused ||
+      state == AppLifecycleState.detached;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_isBackground(state) && !_suspended) {
+      _suspended = true;
+      final dialog = _dialogRoute;
+      _dialogRoute = null;
+      if (dialog != null && dialog.isActive) {
+        dialog.navigator?.removeRoute(dialog);
+      }
+      _endSession();
+    } else if (state == AppLifecycleState.resumed && _suspended) {
+      setState(() => _suspended = false);
+      _checkAccount();
+      unawaited(_connect());
+    }
   }
 
   void _checkAccount() {
@@ -68,15 +95,27 @@ class _AdminConsolePageState extends State<AdminConsolePage> {
     _endSession();
   }
 
-  Future<void> _connect() async {
-    if (!_current || _connecting || _session != null) return;
+  bool _active(int generation) =>
+      mounted && generation == _generation && !_suspended && _current;
+
+  Future<void> _connect({bool verified = false}) async {
+    if (!_current || _suspended || _connecting || _session != null) return;
+    final generation = ++_generation;
+    final account = widget.account;
+    final service = widget.service;
     setState(() {
       _connecting = true;
       _connectionError = null;
     });
     try {
-      final session = await widget.service.open(widget.account);
-      if (!_current) {
+      // Settings checks eligibility for the initial visit only.
+      final eligible = verified || await service.isEligible(account);
+      if (!eligible) {
+        throw AdminError.forbidden;
+      }
+      if (!_active(generation)) return;
+      final session = await service.open(account);
+      if (!_active(generation)) {
         unawaited(session.revoke());
         return;
       }
@@ -89,13 +128,14 @@ class _AdminConsolePageState extends State<AdminConsolePage> {
       _expiry = Timer(remaining, () => _endSession(AdminError.forbidden));
       _refresh();
     } on AdminError catch (error) {
-      if (_current) setState(() => _connectionError = error);
+      if (_active(generation)) setState(() => _connectionError = error);
     } finally {
-      if (_current) setState(() => _connecting = false);
+      if (_active(generation)) setState(() => _connecting = false);
     }
   }
 
   void _endSession([AdminError? error]) {
+    _generation++;
     final session = _session;
     _expiry?.cancel();
     _messenger.currentState?.removeCurrentSnackBar();
@@ -121,6 +161,8 @@ class _AdminConsolePageState extends State<AdminConsolePage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _generation++;
     _monitor.dispose();
     _expiry?.cancel();
     final session = _session;
@@ -282,7 +324,7 @@ class _AdminConsolePageState extends State<AdminConsolePage> {
   Future<void> _copyInvite(AdminSession session, AdminInvite invite) async {
     if (!_owns(session) || !identical(_invite, invite)) return;
     try {
-      await Clipboard.setData(ClipboardData(text: invite.code));
+      await copySensitiveText(invite.code);
       if (_owns(session)) _notice('邀请码已复制');
     } catch (_) {
       if (_owns(session)) _notice('复制失败，请重试');
@@ -311,7 +353,11 @@ class _AdminConsolePageState extends State<AdminConsolePage> {
         ),
         body: SafeArea(
           top: false,
-          child: session == null ? _sessionStatus() : _console(session),
+          child: _suspended
+              ? const SizedBox.shrink()
+              : session == null
+              ? _sessionStatus()
+              : _console(session),
         ),
       ),
     );
@@ -352,6 +398,7 @@ class _AdminConsolePageState extends State<AdminConsolePage> {
   );
 
   Widget _console(AdminSession session) => Center(
+    key: ObjectKey(session),
     child: ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 760),
       child: Column(

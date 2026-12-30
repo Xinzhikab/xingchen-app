@@ -163,7 +163,7 @@ class RoomNotificationCenter extends ChangeNotifier {
     notifyListeners();
   }
 
-  (String, String, Object?)? _scope;
+  (String, String, String, Object?)? _scope;
   Set<String>? _members;
   String _title = '';
   bool _playing = false;
@@ -177,7 +177,13 @@ class RoomNotificationCenter extends ChangeNotifier {
     final scope =
         !_auth.signedIn.value || room == null || account == null || me == null
         ? null
-        : (account, room.id, room.data['generation']);
+        // Primary and backup servers share account storage, but not alerts.
+        : (
+            account,
+            _auth.adminPage?.origin ?? account,
+            room.id,
+            room.data['generation'],
+          );
     if (_scope != scope) {
       _scope = scope;
       _members = null;

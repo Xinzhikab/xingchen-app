@@ -35,6 +35,7 @@ import 'app_update_dialog.dart';
 import 'auth_service.dart';
 import 'room.dart';
 import 'room_notifications.dart';
+import 'sensitive_clipboard.dart';
 import 'drive_cache.dart';
 import 'sources.dart';
 import 'room_dialog.dart';
@@ -754,7 +755,7 @@ class RoomHomePage extends StatelessWidget {
     try {
       final code = await auth.createRoomShareCode(target);
       if (!context.mounted || !current()) return;
-      await Clipboard.setData(ClipboardData(text: code));
+      await copySensitiveText(code);
     } on SourceFailure catch (error) {
       message = switch (error.code) {
         'FORBIDDEN' || 'NOT_OWNER' || 'PERMISSION_DENIED' => '仅房主可生成邀请口令',

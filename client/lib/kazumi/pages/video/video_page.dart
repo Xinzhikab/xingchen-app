@@ -590,11 +590,9 @@ class _VideoPageState extends State<VideoPage>
   );
 
   Widget _buildTabBody({VoidCallback? onClose}) {
-    final colors = Theme.of(context).colorScheme;
     final int episodeNum = videoPageController.commentsEpisode;
 
-    Widget body = ColoredBox(
-      color: colors.surface,
+    Widget body = buildVideoTabSurface(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -636,3 +634,11 @@ class _VideoPageState extends State<VideoPage>
     return body;
   }
 }
+
+// Resolve the surface below VideoSidePanelSurface's local dark theme.
+Widget buildVideoTabSurface({required Widget child}) => Builder(
+  builder: (context) {
+    final colors = Theme.of(context).colorScheme;
+    return ColoredBox(color: colors.surface, child: child);
+  },
+);

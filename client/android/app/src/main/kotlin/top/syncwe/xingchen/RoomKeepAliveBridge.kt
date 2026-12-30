@@ -10,6 +10,9 @@ import android.content.pm.PackageManager
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
@@ -18,6 +21,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
@@ -46,6 +50,15 @@ internal fun exitReasonName(reason: Int): String = when (reason) {
 }
 
 private const val ALERT_PERMISSION_REQUEST = 0x5843
+
+internal fun copySensitiveText(text: String?, sdk: Int, write: (String, String?) -> Unit): Boolean {
+    if (text.isNullOrBlank()) return false
+    return runCatching {
+        val flag = if (sdk >= Build.VERSION_CODES.TIRAMISU) ClipDescription.EXTRA_IS_SENSITIVE else null
+        write(text, flag)
+        true
+    }.getOrDefault(false)
+}
 
 internal data class RoomAlertNotification(val id: Int, val title: String, val body: String) {
     companion object {
@@ -87,6 +100,15 @@ internal class RoomKeepAliveBridge(private val activity: Activity, messenger: Bi
                 return@setMethodCallHandler
             }
             when (call.method) {
+                "copySensitiveText" -> result.success(
+                    copySensitiveText(call.argument("text"), Build.VERSION.SDK_INT) { text, flag ->
+                        val clip = ClipData.newPlainText("", text)
+                        if (flag != null) {
+                            clip.description.extras = PersistableBundle().apply { putBoolean(flag, true) }
+                        }
+                        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+                    },
+                )
                 "watchNetwork" -> result.success(watchNetwork())
                 "start" -> result.success(RoomKeepAliveService.start(context))
                 "pause" -> {

@@ -21,6 +21,8 @@ class _Auth extends AuthService {
   @override
   String accountScope = 'scope';
   @override
+  Uri? adminPage;
+  @override
   String username = '我';
 }
 
@@ -229,6 +231,43 @@ void main() {
     expect(center.items, isEmpty);
   });
 
+  testWidgets('同账号同房切换主备服务器清理系统提醒和未读，首帧只建基线', (t) async {
+    final calls = <String>[];
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (
+      call,
+    ) async {
+      calls.add(call.method);
+      return true;
+    });
+    final keepAlive = BackgroundKeepAlive(_channel);
+    final alerts = RoomNotificationCenter(
+      auth: auth,
+      keepAlive: keepAlive,
+      channel: _channel,
+    );
+    addTearDown(alerts.dispose);
+    auth.adminPage = Uri.parse('https://primary.test/admin');
+    auth.room.value = _room();
+    await t.pumpAndSettle();
+    keepAlive.didChangeAppLifecycleState(AppLifecycleState.paused);
+    alerts.onLifecycle(AppLifecycleState.paused);
+    auth.danmaku.value = [_chat(1)];
+    await t.pump();
+    expect(alerts.unreadCount, 1);
+    expect(calls, contains('postRoomAlert'));
+    calls.clear();
+    auth.adminPage = Uri.parse('https://backup.test/admin');
+    auth.room.value = _room(users: ['新成员'], title: '新片', vote: '新投票');
+    await t.pump();
+    expect(alerts.items, isEmpty);
+    expect(alerts.unreadCount, 0);
+    expect(calls, ['clearRoomAlerts']);
+    auth.danmaku.value = [_chat(1), _chat(2)];
+    await t.pump();
+    expect(alerts.unreadCount, 1);
+    expect(calls.last, 'postRoomAlert');
+  });
+
   testWidgets('后台、授权和偏好同时满足才发提醒，回前台和登出只清理提醒', (t) async {
     final calls = <MethodCall>[];
     var allowed = true;
@@ -376,9 +415,12 @@ void main() {
     expect(result.success, isTrue);
     String? copied;
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
+      const MethodChannel('xingchen/background_keepalive'),
       (call) async {
-        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        if (call.method == 'copySensitiveText') {
+          copied = call.arguments['text'];
+          return true;
+        }
         return null;
       },
     );
