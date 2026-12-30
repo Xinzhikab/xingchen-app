@@ -185,6 +185,11 @@ void main() {
       'https://m.bilibili.com/video/av170001?p=2',
     );
     expect((mobile!.aid, mobile.page), (170001, 2));
+    expect((await service.parse('【标题】 $bv?p=2 复制观看'))!.page, 2);
+    expect(
+      (await service.parse('【标题】 https://www.bilibili.com/video/$bv'))!.bvid,
+      bv,
+    );
     expect(await service.parse('星空'), isNull);
     expect(http.requests, isEmpty);
   });

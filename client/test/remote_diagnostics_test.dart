@@ -50,8 +50,14 @@ class _SentClient extends _PendingClient {
   @override
   void close({bool force = false}) {
     super.close(force: force);
-    if (force) sent.response.completeError(const SocketException('closed'));
+    if (force && !sent.response.isCompleted)
+      sent.response.completeError(const SocketException('closed'));
   }
+}
+
+class _Rejected extends Fake implements HttpClientResponse {
+  @override
+  int get statusCode => 413;
 }
 
 class _SentRequest extends Fake implements HttpClientRequest {
@@ -112,6 +118,24 @@ void main() {
     // Fake has no writable headers or body. Any attempt to send fails the test.
     client.request.complete(_UnwritableRequest());
     await expected;
+    expect(client.forcedCloses, [true]);
+  });
+
+  test('413 非 JSON 响应不读取错误正文，仍能提示内容过大', () async {
+    final client = _SentClient();
+    final pending = HttpOverrides.runZoned(
+      () => RemoteDiagnostics.upload(_UploadAuth()),
+      createHttpClient: (_) => client,
+    );
+    await client.sent.sent.future;
+    final check = expectLater(
+      pending,
+      throwsA(
+        isA<DiagnosticUploadFailure>().having((e) => e.status, 'status', 413),
+      ),
+    );
+    client.sent.response.complete(_Rejected());
+    await check;
     expect(client.forcedCloses, [true]);
   });
 
@@ -184,7 +208,7 @@ void main() {
     expect((snapshot['network'] as List)[1]['message'], 'network 21');
   });
 
-  test('UTF-8 与 JSON 转义后的快照不超过 64 KiB', () {
+  test('UTF-8 与 JSON 转义后的快照不超过 60000 字节和字符', () {
     for (var i = 0; i < 80; i++) {
       final message = '编号$i ${'星🌟\u0000' * 100}';
       NetworkLogController.instance.add(message);
@@ -192,13 +216,34 @@ void main() {
       ArtworkLog.instance.add(message);
     }
     final payload = RemoteDiagnostics.encode();
-    expect(utf8.encode(payload).length, lessThanOrEqualTo(65536));
+    expect(utf8.encode(payload).length, lessThanOrEqualTo(60000));
+    expect(payload.length, lessThanOrEqualTo(60000));
     final snapshot = jsonDecode(payload) as Map;
     expect(snapshot['schema'], 1);
     expect((snapshot['network'] as List).first['message'], startsWith('环境'));
     for (final channel in ['network', 'playback', 'artwork']) {
       expect((snapshot[channel] as List).last['message'], startsWith('编号79'));
     }
+  });
+
+  test('诊断上传失败区分体积、超时与登录，绝不回显异常内容', () {
+    expect(
+      RemoteDiagnostics.failureMessage(const DiagnosticUploadFailure(413)),
+      contains('HTTP 413'),
+    );
+    expect(
+      RemoteDiagnostics.failureMessage(TimeoutException('private')),
+      contains('超时'),
+    );
+    expect(RemoteDiagnostics.failureMessage(StateError('未登录')), contains('登录'));
+    expect(
+      RemoteDiagnostics.failureMessage(const DiagnosticUploadFailure(401)),
+      contains('登录'),
+    );
+    expect(
+      RemoteDiagnostics.failureMessage(StateError('private')),
+      isNot(contains('private')),
+    );
   });
 
   test('选片提示和失败日志只使用已知类型、状态和错误码', () {

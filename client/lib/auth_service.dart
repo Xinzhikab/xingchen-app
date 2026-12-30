@@ -12,6 +12,7 @@ import 'background_keepalive.dart';
 import 'diagnostic_error.dart';
 import 'remote_diagnostics.dart';
 import 'room.dart';
+import 'party_covers.dart';
 
 import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
 
@@ -32,6 +33,21 @@ const _alternate = {
   'https://watch.xzkb0703.xyz': 'https://xc-smoke.xzkb0703.xyz',
   'https://xc-smoke.xzkb0703.xyz': 'https://watch.xzkb0703.xyz',
 };
+
+// Only the two known aliases share an account database. Keep all other
+// servers isolated, even when the username is identical.
+String biliScope(String scope) {
+  try {
+    final parts = jsonDecode(scope);
+    if (parts case [String origin, String user]
+        when _alternate.containsKey(origin)) {
+      return jsonEncode([_alternate.keys.first, user]);
+    }
+  } on FormatException {
+    // Opaque account scopes are already unique.
+  }
+  return scope;
+}
 
 class NetworkLogEntry {
   NetworkLogEntry(this.message, this.level) : time = DateTime.now();
@@ -647,6 +663,8 @@ class AuthService {
           response.containsKey('room') ||
           response.containsKey('roomId')) {
         _acceptRoom(response, visible: _showRoom);
+      } else {
+        _acceptUsername(response);
       }
       _attempt = 0;
       unawaited(_syncBiliAccount(accountScope));
@@ -678,6 +696,14 @@ class AuthService {
     }
   }
 
+  Future<void> _clearBiliAccount() async {
+    try {
+      await biliAuth.logout(detach: true);
+    } on BiliException {
+      // BiliAuth retries a failed vault clear before the next restore.
+    }
+  }
+
   Future<void> _syncBiliAccount(String? scope) async {
     try {
       await biliAuth.bind(scope);
@@ -687,9 +713,11 @@ class AuthService {
     }
   }
 
-  Future<void> _endSession() {
+  Future<void> _endSession({bool signOut = false}) {
     partyChoice = null;
-    final biliCleared = _syncBiliAccount(null);
+    PartyCovers.shared.clear();
+    final biliCleared = signOut ? _clearBiliAccount() : Future<void>.value();
+    if (!signOut) biliAuth.detach();
     _sourceUser = null;
     _pendingServer = null;
     _epoch++;
@@ -728,6 +756,17 @@ class AuthService {
     return cleared.then((_) {});
   }
 
+  void _acceptUsername(Map response) {
+    final user = _map(response['user']);
+    final username = user['username'] ?? response['username'];
+    if (username is String && username != _sourceUser) {
+      final previous = _sourceUser;
+      _sourceUser = username;
+      if (_adminPage != null) unawaited(_syncBiliAccount(accountScope));
+      if (previous != null) RemoteDiagnostics.clearSessionLogs();
+    }
+  }
+
   bool _acceptRoom(
     Map<String, dynamic> response, {
     bool visible = true,
@@ -744,17 +783,13 @@ class AuthService {
     if (next?.id != room.value?.id ||
         next?.data['generation'] != room.value?.data['generation']) {
       danmaku.value = const [];
+      PartyCovers.shared.clear();
     }
     _serverRoom = next?.id;
     // A login without a room can still return the owner's last room.
+    _acceptUsername(response);
     final user = _map(response['user']);
     final username = user['username'] ?? response['username'];
-    if (username is String && username != _sourceUser) {
-      final previous = _sourceUser;
-      _sourceUser = username;
-      if (_adminPage != null) unawaited(_syncBiliAccount(accountScope));
-      if (previous != null) RemoteDiagnostics.clearSessionLogs();
-    }
     final owner =
         state['ownerUsername'] ?? state['owner'] ?? user['ownerUsername'];
     if (response.containsKey('ownedRoomId')) {
@@ -776,6 +811,7 @@ class AuthService {
     final lobby = response['inLobby'] == true || next?.id == 'LOBBY';
     _showRoom = visible && next != null && !lobby;
     if (!_showRoom) _playerOpen = false;
+    if (!_showRoom) PartyCovers.shared.clear();
     room.value = _showRoom ? next : null;
     return true;
   }
@@ -1568,7 +1604,7 @@ class AuthService {
       _stopTracking(socket);
       _cancelSocketOperations(socket);
     }
-    final cleared = _endSession();
+    final cleared = _endSession(signOut: true);
     final epoch = _epoch;
     if (notify) {
       NetworkLogController.instance.setConnected(false);

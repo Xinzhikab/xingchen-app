@@ -112,6 +112,13 @@ class BilibiliLiveSite extends LiveSite {
       isLive: str(info['live_status'] ?? init['live_status']) == '1',
       title: plain(info['title']),
       anchor: str(anchor['uname'] ?? info['uname']),
+      cover: [
+        info['user_cover'],
+        info['keyframe'],
+        info['cover'],
+        info['system_cover'],
+      ].map(coverUrl).firstWhere((s) => s.isNotEmpty, orElse: () => ''),
+      userAvatar: coverUrl(anchor['face'] ?? info['face']),
       description: plain(info['description']),
       danmakuParams: {'id': id, 'type': '0'},
     );

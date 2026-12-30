@@ -15,7 +15,7 @@ String biliCover(String raw) {
       !['https', 'http'].contains(uri.scheme) ||
       uri.userInfo.isNotEmpty ||
       uri.hasPort ||
-      !RegExp(r'^i\d+\.hdslb\.com$').hasMatch(uri.host) ||
+      !RegExp(r'^(?:[a-z0-9-]+\.)+hdslb\.com$').hasMatch(uri.host) ||
       !RegExp(
         r'^/[\w./-]+\.(?:jpg|webp|jpeg|png|avif)$',
         caseSensitive: false,

@@ -412,8 +412,6 @@ void main() {
     await tester.pumpAndSettle();
     await unrelated;
     expect(find.byType(RoomPlayerPage), findsOneWidget);
-    await tester.tap(find.byKey(const Key('network-float')));
-    await tester.pumpAndSettle();
-    expect(find.text('视频加载'), findsOneWidget);
+    expect(find.byKey(const Key('network-float')), findsNothing);
   });
 }

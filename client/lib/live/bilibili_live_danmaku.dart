@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -8,6 +7,8 @@ import 'package:dio/dio.dart' show CancelToken;
 
 import 'live_http.dart';
 import 'live_models.dart';
+import 'live_socket.dart';
+export 'live_socket.dart' show LiveSocketFactory;
 
 /// Bilibili WebSocket protocol (bilibili-API-collect, live message stream).
 /// 16-byte big-endian header: size, header size, version, op, sequence.
@@ -28,11 +29,17 @@ abstract final class BilibiliFrames {
     return bytes;
   }
 
-  static Uint8List auth(int roomId, String key) => packet(
+  static Uint8List auth(
+    int roomId,
+    String key, {
+    required int uid,
+    required String buvid,
+  }) => packet(
     7,
     utf8.encode(
       jsonEncode({
-        'uid': 0,
+        'uid': uid,
+        'buvid': buvid,
         'roomid': roomId,
         'protover': 2,
         'platform': 'web',
@@ -145,197 +152,92 @@ class _LimitedSink implements Sink<List<int>> {
   void close() {}
 }
 
-typedef LiveSocketFactory = Future<WebSocket> Function(Uri uri);
-
-/// One client per room. Subscribe before connect. Close before replacing the
-/// room. Cancellation of the last listener also releases the connection.
-class BilibiliLiveDanmaku implements LiveDanmakuClient {
-  BilibiliLiveDanmaku(
-    this._http,
-    this.roomId, {
-    LiveSocketFactory? socketFactory,
-  }) : _factory = socketFactory {
-    _messages.onCancel = () => unawaited(close());
-  }
+class BilibiliLiveDanmaku extends LiveSocket {
+  BilibiliLiveDanmaku(this._http, this.roomId, {super.socketFactory});
   final LiveHttp _http;
   final String roomId;
-  final LiveSocketFactory? _factory;
-  final _cancel = CancelToken();
-  final _messages = StreamController<LiveDanmakuMessage>.broadcast();
-  @override
-  Stream<LiveDanmakuMessage> get messages => _messages.stream;
-  WebSocket? _socket;
-  HttpClient? _handshake;
-  StreamSubscription<dynamic>? _listener;
-  Timer? _pulse;
-  Timer? _watchdog;
-  bool _authenticated = false;
-  Future<void>? _connecting;
-  Future<void>? _closing;
-  bool _closed = false;
 
   @override
-  Future<void> connect() => _closed
-      ? Future.error(const LiveException(LiveError.danmaku))
-      : _connecting ??= _open();
-
-  Future<WebSocket?> _dial(Uri uri) async {
-    const timeout = Duration(seconds: 10);
-    final client = _handshake = HttpClient()..connectionTimeout = timeout;
-    try {
-      final pending =
-          _factory?.call(uri) ??
-          WebSocket.connect(
-            uri.toString(),
-            // Only the bounded application-level zlib decoder should inflate.
-            compression: CompressionOptions.compressionOff,
-            maxPayloadLength: BilibiliFrames._limit,
-            headers: {
-              'Origin': 'https://live.bilibili.com',
-              'User-Agent': liveUserAgent,
-            },
-            customClient: client,
-          );
-      return await pending
-          .then((socket) async {
-            if (_closed) {
-              await _shutdown(socket);
-              return null;
-            }
-            return socket;
-          })
-          .timeout(timeout);
-    } finally {
-      client.close(force: true);
-      _handshake = null;
-    }
-  }
-
-  Future<void> _open() async {
-    try {
-      final id = int.tryParse(numericId(roomId));
-      if (id == null) throw const LiveException(LiveError.notFound);
-      final query = await _danmuQuery(_http, roomId, _cancel);
-      if (_closed) return;
-      final root = await _http.json(
-        'https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo',
-        query: query,
-        cancelToken: _cancel,
-      );
-      if (_closed) return;
-      final data = object(root['data']);
-      final key = str(data['token']);
-      final host = array(data['host_list']).whereType<Json>().where((row) {
-        final name = str(row['host']).toLowerCase();
-        return RegExp(
-          r'^[a-z0-9.-]+\.(bilibili\.com|bilivideo\.com|chat\.bilibili\.com)$',
-        ).hasMatch(name);
-      }).firstOrNull;
-      if (host == null || key.isEmpty) {
-        throw const LiveException(LiveError.verification);
-      }
-      final port = int.tryParse(str(host['wss_port'])) ?? 443;
-      if (port < 1 || port > 65535) throw const LiveException(LiveError.format);
-      final socket = await _dial(
-        Uri(scheme: 'wss', host: str(host['host']), port: port, path: '/sub'),
-      );
-      if (socket == null) return;
-      if (_closed) {
-        await _shutdown(socket);
-        return;
-      }
-      _socket = socket;
-      _listener = socket.listen(
-        _receive,
-        onError: (Object _) => _fail(LiveError.danmaku),
-        onDone: () => unawaited(close()),
-        cancelOnError: true,
-      );
-      _watch(const Duration(seconds: 10));
-      socket.add(BilibiliFrames.auth(id, key));
-      if (_closed) return;
-      _pulse = Timer.periodic(const Duration(seconds: 30), (_) {
-        if (_closed) return;
-        try {
-          socket.add(BilibiliFrames.heartbeat());
-        } catch (_) {
-          _fail(LiveError.danmaku);
-        }
-      });
-    } catch (e) {
-      if (_closed) return;
-      await close();
-      throw e is LiveException ? e : const LiveException(LiveError.danmaku);
-    }
-  }
-
-  void _watch(Duration timeout) {
-    _watchdog?.cancel();
-    _watchdog = Timer(timeout, () => _fail(LiveError.danmaku));
-  }
-
-  void _receive(dynamic data) {
-    if (_closed || data is! List<int>) return;
-    var active = false;
-    for (final msg in BilibiliFrames.decode(
-      data,
-      onRejected: () => _fail(LiveError.verification),
-      onAuthenticated: () {
-        _authenticated = true;
-        active = true;
-      },
-      onActivity: () => active = true,
-    )) {
-      if (_closed) return;
-      if (_authenticated) _messages.add(msg);
-    }
-    // No traffic other than a successful op 8 can lift the auth deadline.
-    // Sending a heartbeat never proves that the peer is still reachable.
-    if (!_closed && _authenticated && active) {
-      _watch(const Duration(seconds: 75));
-    }
-  }
-
-  void _fail(LiveError code) {
-    if (_closed) return;
-    _messages.addError(LiveException(code));
-    unawaited(close());
-  }
-
-  static Future<void> _shutdown(WebSocket socket) async {
-    try {
-      await socket
-          .close(WebSocketStatus.normalClosure)
-          .timeout(const Duration(seconds: 2));
-    } catch (_) {}
-  }
+  String get origin => 'https://live.bilibili.com';
+  @override
+  int get maxFrame => BilibiliFrames._limit;
+  @override
+  Duration get heartbeatInterval => const Duration(seconds: 30);
+  @override
+  List<int> heartbeat() => BilibiliFrames.heartbeat();
+  @override
+  Iterable<LiveDanmakuMessage> decode(List<int> data) => BilibiliFrames.decode(
+    data,
+    onAuthenticated: acknowledge,
+    onRejected: reject,
+    onActivity: activity,
+  );
 
   @override
-  Future<void> close() {
-    _closed = true;
-    return _closing ??= _release();
-  }
+  Future<LiveHandshake> prepare() async {
+    final id = int.tryParse(numericId(roomId));
+    if (id == null) throw const LiveException(LiveError.notFound);
+    final query = await _danmuQuery(_http, roomId, cancelToken);
+    String local() =>
+        _http.localHeaders?.call(Uri.parse(danmuInfoUrl))['Cookie'] ?? '';
+    final cookie = local();
+    final parts = cookie
+        .split(';')
+        .map((v) => v.trim())
+        .where((v) => v.isNotEmpty);
+    String field(String name) =>
+        parts
+            .where((v) => v.startsWith('$name='))
+            .firstOrNull
+            ?.substring(name.length + 1) ??
+        '';
+    final uid = int.tryParse(field('DedeUserID')) ?? 0;
+    final valid = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
+    var buvid = field('buvid3');
+    if (!valid.hasMatch(buvid)) {
+      final spi = await _http.json(
+        'https://api.bilibili.com/x/frontend/finger/spi',
+        cancelToken: cancelToken,
+      );
+      buvid = str(object(spi['data'])['b_3']);
+    }
+    if (!valid.hasMatch(buvid) || local() != cookie || closed || uid < 0) {
+      throw const LiveException(LiveError.verification);
+    }
+    final root = await _http.json(
+      danmuInfoUrl,
+      query: query,
+      cancelToken: cancelToken,
+      requestCookie: [
+        ...parts.where((v) => !v.startsWith('buvid3=')),
+        'buvid3=$buvid',
+      ].join('; '),
+    );
+    if (closed || local() != cookie)
+      throw const LiveException(LiveError.verification);
+    final data = object(root['data']);
+    final key = str(data['token']);
+    final host = array(data['host_list']).whereType<Json>().where((row) {
+      final name = str(row['host']).toLowerCase();
+      return RegExp(
+        r'^[a-z0-9.-]+\.(bilibili\.com|bilivideo\.com|chat\.bilibili\.com)$',
+      ).hasMatch(name);
+    }).firstOrNull;
+    if (host == null || key.isEmpty) {
+      throw const LiveException(LiveError.verification);
+    }
+    final port = int.tryParse(str(host['wss_port'])) ?? 443;
+    if (port < 1 || port > 65535) throw const LiveException(LiveError.format);
 
-  Future<void> _release() async {
-    _cancel.cancel();
-    _pulse?.cancel();
-    _pulse = null;
-    _watchdog?.cancel();
-    _watchdog = null;
-    _handshake?.close(force: true);
-    final socket = _socket;
-    _socket = null;
-    final listener = _listener;
-    _listener = null;
-    // A paused consumer must not keep the socket or the timer alive.
-    unawaited(_messages.close());
-    // Do not wait for the subscription's cleanup future before initiating
-    // the close handshake on a half-open connection.
-    final shutdown = socket == null ? null : _shutdown(socket);
-    try {
-      await listener?.cancel();
-    } catch (_) {}
-    await shutdown;
+    return (
+      uri: Uri(
+        scheme: 'wss',
+        host: str(host['host']),
+        port: port,
+        path: '/sub',
+      ),
+      registration: BilibiliFrames.auth(id, key, uid: uid, buvid: buvid),
+    );
   }
 }
 

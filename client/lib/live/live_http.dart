@@ -85,6 +85,8 @@ LiveRoomPage roomPage(
   return LiveRoomPage(rooms, hasMore: rooms.isNotEmpty && (more ?? true));
 }
 
+const danmuInfoUrl =
+    'https://api.live.bilibili.com/xlive/web-room/v1/index/getDanmuInfo';
 const liveUserAgent =
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
@@ -104,7 +106,11 @@ class LiveHttp {
     Json? form,
     String? ref,
     CancelToken? cancelToken,
+    String? requestCookie,
   }) async {
+    if (requestCookie != null && url != danmuInfoUrl) {
+      throw const LiveException(LiveError.verification);
+    }
     const timeout = Duration(seconds: 10);
     final cancel = cancelToken ?? CancelToken();
     final revision = RemoteDiagnostics.sessionRevision;
@@ -119,7 +125,10 @@ class LiveHttp {
               headers: {
                 ...headers,
                 'Referer': ?ref,
-                ...?localHeaders?.call(Uri.parse(url)),
+                if (requestCookie == null)
+                  ...?localHeaders?.call(Uri.parse(url))
+                else
+                  'Cookie': requestCookie,
               },
               contentType: form == null
                   ? null
@@ -159,6 +168,7 @@ class LiveHttp {
     Json? form,
     String? ref,
     CancelToken? cancelToken,
+    String? requestCookie,
   }) async {
     final revision = RemoteDiagnostics.sessionRevision;
     final raw = await read(
@@ -167,6 +177,7 @@ class LiveHttp {
       form: form,
       ref: ref,
       cancelToken: cancelToken,
+      requestCookie: requestCookie,
     );
     final data = decodeObject(raw);
     if (data.isEmpty) {

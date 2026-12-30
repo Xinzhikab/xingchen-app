@@ -1671,6 +1671,7 @@ class _SourceTabState extends State<SourceTab> {
       current,
       widget.openPlayer ?? widget.openRoom,
       live: false,
+      serviceOverride: auth,
     );
     void openLive() => showLive(
       context,
@@ -1685,6 +1686,19 @@ class _SourceTabState extends State<SourceTab> {
       builder: (context, recovering, _) {
         final manager = auth.canManageDrive && !recovering;
         final rows = [
+          ListenableBuilder(
+            listenable: auth.biliAuth,
+            builder: (_, _) {
+              final bili = auth.biliAuth;
+              return sourceRow(
+                sourceIcon('哔哩哔哩'),
+                '哔哩哔哩',
+                '本机保存 · ${bili.nickname ?? '扫码解锁原画'} · 链接解析观看',
+                bili.isLoggedIn ? '已绑定' : '未登录',
+                openBili,
+              );
+            },
+          ),
           if (auth.canSearchAnime && !recovering)
             sourceRow(
               sourceIcon('Kazumi'),

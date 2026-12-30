@@ -11,6 +11,8 @@ import 'kazumi/modules/danmaku/danmaku_module.dart';
 import 'kazumi/request/apis/danmaku_api.dart';
 import 'kazumi/utils/dandan_credentials.dart';
 import 'live/live_site.dart';
+import 'live/live_socket.dart';
+import 'party_source.dart';
 import 'room.dart';
 import 'video_log.dart';
 
@@ -142,7 +144,7 @@ enum VideoLane { library, native, live, none }
 
 VideoLane laneFor(Room room) {
   if (room.party?.video != null) return VideoLane.native;
-  if (room.party?.platform == LivePlatform.bilibili) return VideoLane.live;
+  if (room.party?.isLive == true) return VideoLane.live;
   if (room.party != null ||
       room.playback['isLive'] == true ||
       room.currentFile?['isLive'] == true ||
@@ -161,6 +163,7 @@ class VideoDanmaku {
     required this.current,
     required this.bili,
     required this.live,
+    this.canvasReady,
     this.lookup,
     this.configured,
     this.fetchManual,
@@ -170,7 +173,22 @@ class VideoDanmaku {
   final void Function(LiveDanmakuMessage) message;
   final bool Function() current;
   final BiliService Function() bili;
-  final Future<LiveDanmakuClient?> Function(String) live;
+  final Future<LiveDanmakuClient?> Function(PartySource) live;
+  final bool Function()? canvasReady;
+  final _pending = <LiveDanmakuMessage>[];
+  int? _session;
+  void flushCanvas() {
+    if (canvasReady?.call() == false ||
+        !current() ||
+        _socket == null ||
+        _session != RemoteDiagnostics.sessionRevision)
+      return;
+    for (final event in _pending) {
+      message(event);
+    }
+    _pending.clear();
+  }
+
   final Future<List<DanmakuEntry>> Function(EpisodeQuery, CancelToken)? lookup;
   final Future<List<DanmakuEntry>> Function(int, CancelToken)? fetchManual;
   final bool? configured;
@@ -184,6 +202,7 @@ class VideoDanmaku {
 
   void stop() {
     _revision++;
+    _pending.clear();
     _cancel?.cancel();
     _cancel = null;
     unawaited(_events?.cancel());
@@ -242,9 +261,13 @@ class VideoDanmaku {
         case VideoLane.none:
           return false;
         case VideoLane.live:
-          final socket = await live(room.party!.roomId!);
+          final party = room.party!;
+          final platform = party.platform!.name;
+          stage = '直播连接($platform)';
+          report('直播连接开始($platform)');
+          final socket = await live(party);
           if (socket == null) {
-            report('直播弹幕无可用连接');
+            report('暂不支持该平台直播弹幕($platform)');
             return false;
           }
           if (!active()) {
@@ -252,11 +275,36 @@ class VideoDanmaku {
             return false;
           }
           _socket = socket;
-          _events = socket.messages.listen((event) {
-            if (active()) message(event);
-          }, onError: (Object error) => report('直播连接中断', error));
+          _session = session;
+          var first = true, failed = false;
+          if (socket is LiveSocket) {
+            socket.onAuthenticated = () => report('直播鉴权成功($platform)');
+          }
+          _events = socket.messages.listen(
+            (event) {
+              if (!active()) return;
+              if (first) {
+                first = false;
+                report('收到首条直播弹幕($platform)');
+              }
+              if (canvasReady?.call() == false) {
+                if (_pending.length >= 20) _pending.removeAt(0);
+                _pending.add(event);
+                return;
+              }
+              flushCanvas();
+              message(event);
+            },
+            onError: (Object error) {
+              failed = true;
+              report(stage, error);
+            },
+            onDone: () {
+              if (!failed) report('直播连接已关闭($platform)');
+            },
+          );
           await socket.connect();
-          return active();
+          return active() && !failed;
         case VideoLane.native:
           entries = await native(_client = bili(), room.party!.video!.cid);
         case VideoLane.library:

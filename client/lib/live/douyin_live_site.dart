@@ -166,6 +166,10 @@ class DouyinLiveSite extends LiveSite {
       roomId: numericId(room['id_str'] ?? room['id'] ?? id),
       title: plain(room['title']),
       anchor: str(owner['nickname']),
+      cover: coverUrl(array(object(room['cover'])['url_list']).firstOrNull),
+      userAvatar: coverUrl(
+        array(object(owner['avatar_thumb'])['url_list']).firstOrNull,
+      ),
       description: plain(owner['signature']),
       isLive: on,
       sources: on ? _sources(object(room['stream_url'])) : const {},

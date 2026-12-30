@@ -8,6 +8,7 @@ import 'room.dart';
 import 'folder_import.dart';
 import 'playback.dart';
 import 'party_source.dart';
+import 'party_covers.dart';
 import 'live/live_hub_page.dart';
 import 'bilibili/bili_watch_page.dart';
 import 'bilibili/bili_service.dart';
@@ -309,8 +310,9 @@ Future<void> openPartyPicker(
   Room room,
   VoidCallback open, {
   required bool live,
+  AuthService? serviceOverride,
 }) async {
-  final auth = AuthService.instance;
+  final auth = serviceOverride ?? AuthService.instance;
   final scope = auth.cacheScope(room);
   final revision = RemoteDiagnostics.sessionRevision;
   final stage = 'openPartyPicker · ${live ? 'live' : 'bili'}';
@@ -332,7 +334,6 @@ Future<void> openPartyPicker(
   VideoLog.instance.add('$stage · 打开');
   BiliService? service;
   try {
-    if (!auth.canControl(initial)) throw const SourceFailure('FORBIDDEN');
     await bili.bind(auth.accountScope);
     if (!context.mounted || !current()) return;
     final generation = bili.accountGeneration;
@@ -348,6 +349,7 @@ Future<void> openPartyPicker(
             : BiliWatchPage(
                 service: client,
                 auth: bili,
+                canSelect: auth.canControl(initial),
                 onSelectVideo: (item) => Navigator.pop(pageContext, item),
               ),
       ),
@@ -378,6 +380,15 @@ Future<void> openPartyPicker(
       ),
       _ => throw const FormatException(),
     };
+    PartyCovers.shared.seed(target, switch (selection) {
+      LivePlaybackRequest item => [
+        item.room.cover,
+        item.listCover,
+        item.room.userAvatar,
+      ],
+      BiliSelectionResult item => [item.payload.cover],
+      _ => const <String>[],
+    });
     auth.partyChoice = (
       scope: scope,
       descriptor: target.descriptor,

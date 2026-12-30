@@ -1619,7 +1619,9 @@ class _PlayerItemState extends State<PlayerItem>
                             playerController.danmaku.canvasController = e;
                             playerController.danmaku.roomCanvasReady = true;
                             WidgetsBinding.instance.addPostFrameCallback((_) {
+                              if (!mounted || !playerController.danmaku.roomCanvasReady) return;
                               playerController.updateDanmakuSpeed();
+                              playerController.danmaku.onRoomCanvasReady?.call();
                             });
                           },
                           option: DanmakuOption(

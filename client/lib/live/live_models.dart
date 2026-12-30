@@ -61,11 +61,13 @@ class LiveRoomDetail {
     required this.title,
     required this.anchor,
     this.description = '',
+    this.cover = '',
+    this.userAvatar = '',
     this.danmakuParams = const {},
     this.sources = const {},
   });
   final LivePlatform platform;
-  final String roomId, title, anchor, description;
+  final String roomId, title, anchor, description, cover, userAvatar;
   final bool isLive;
   // Only public identifiers. Fetch short-lived connection data at connect time.
   final Map<String, String> danmakuParams;
@@ -154,12 +156,14 @@ class LivePlaybackRequest {
     required this.source,
     required this.line,
     this.publicRoomId,
+    this.listCover = '',
   });
   final LiveRoomDetail room;
   final LivePlayQuality quality;
   final LivePlayUrl source;
   final int line;
   final String? publicRoomId;
+  final String listCover;
   String get url => source.urls[line];
   Map<String, String> get headers => source.headers;
 }

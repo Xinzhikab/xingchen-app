@@ -36,8 +36,7 @@ import 'kazumi/pages/video/video_page.dart';
 import 'kazumi/pages/video/video_playback_args.dart';
 import 'kazumi/modules/bangumi/bangumi_item.dart';
 import 'kazumi/room_interface.dart';
-import 'live/bilibili_live_site.dart';
-import 'live/live_models.dart';
+import 'live/live_site.dart';
 import 'bilibili/bili_service.dart';
 import 'video_danmaku.dart';
 
@@ -1071,6 +1070,7 @@ class _SessionState extends State<_Session> {
         layer.danDanmakus.clear();
         if (layer.roomCanvasReady) layer.canvasController.clear();
       },
+      canvasReady: () => layer.roomCanvasReady,
       apply: layer.addDanmakus,
       message: (event) {
         if (!layer.roomCanvasReady ||
@@ -1090,12 +1090,19 @@ class _SessionState extends State<_Session> {
         );
       },
       bili: BiliService.new,
-      live: (id) async {
-        final site = BilibiliLiveSite(localHeaders: auth.biliAuth.apiHeaders);
-        final detail = await site.getRoomDetail(id);
+      live: (source) async {
+        final site =
+            (link.sites ??
+            LiveSiteRegistry.defaults(
+              localHeaders: auth.biliAuth.apiHeaders,
+            ))[source.platform!];
+        if (!site.supportsDanmaku) return null;
+        final detail =
+            link.liveDetail ?? await site.getRoomDetail(source.roomId!);
         return site.createDanmakuClient(detail);
       },
     );
+    layer.onRoomCanvasReady = _videoComments.flushCanvas;
     layer.toggleRoomVideo = (value) => auth.danmakuEnabled.value = value;
     layer.setDanmakuEnabled(auth.danmakuEnabled.value);
     if (laneFor(room) == VideoLane.library) {
@@ -1225,6 +1232,7 @@ class _SessionState extends State<_Session> {
   void dispose() {
     _finishHistory();
     player.onHistoryBoundary = null;
+    player.danmaku.onRoomCanvasReady = null;
     link.service.danmakuEnabled.removeListener(_videoEnabled);
     link.service.room.removeListener(_checkVideoSelection);
     _videoReady = false;

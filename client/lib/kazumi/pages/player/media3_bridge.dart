@@ -85,6 +85,14 @@ class Media3Bridge {
   double _volume = 1;
   Timer? _watchdog;
   Timer? _frameTimer;
+  Timer? _surfaceLog;
+  bool? _loggedValid;
+  void _resetSurfaceLog() {
+    _surfaceLog?.cancel();
+    _loggedValid = null;
+    _reported.remove('surface');
+  }
+
   Timer? _startupSampleTimer;
   static const _startupMilestones = [5, 12, 20];
   int _nextMilestone = 0;
@@ -128,6 +136,7 @@ class Media3Bridge {
 
   Future<void> attach(int viewId, String fit) async {
     if (!active || _view == viewId) return;
+    _resetSurfaceLog();
     _view = viewId;
     _surfaceEpoch = 0;
     _surfaceValid = true;
@@ -222,6 +231,7 @@ class Media3Bridge {
     }
     if (type == 'surfaceReset') {
       if (data['viewId'] != _view) return;
+      _surfaceLog?.cancel();
       if (epoch is int) _surfaceEpoch = epoch;
       _surfaceValid = data['valid'] == true;
       firstFrame = false;
@@ -393,6 +403,24 @@ class Media3Bridge {
   void _diagnose(Media3Event data) {
     final line = VideoLog.media3Diagnostic(data);
     if (line == null) return;
+    if (data['type'] == 'surface' && data['surfaceType'] == 'surfaceView') {
+      final valid = data['valid'] == true;
+      _surfaceLog?.cancel();
+      if (_reported['surface'] == line) return;
+      void record() {
+        if (!active || suspended) return;
+        _reported['surface'] = line;
+        _loggedValid = valid;
+        VideoLog.instance.add('Media3 $line');
+      }
+
+      if (valid != _loggedValid) {
+        record();
+      } else {
+        _surfaceLog = Timer(const Duration(milliseconds: 300), record);
+      }
+      return;
+    }
     final state = data['state'] is int;
     final key = state
         ? 'state'
@@ -410,6 +438,7 @@ class Media3Bridge {
 
   void _fail(String reason, {bool nativeStopped = false}) {
     if (!active) return;
+    _resetSurfaceLog();
     _failed = true;
     _stopStartupSampling();
     _watchdog?.cancel();
@@ -510,6 +539,7 @@ class Media3Bridge {
     if (!active || suspended == value) return;
     suspended = value;
     if (value) {
+      _resetSurfaceLog();
       _suspensionEpoch++;
       _initialBuffering = false;
       _stopStartupSampling();
@@ -530,6 +560,7 @@ class Media3Bridge {
   Future<void> dispose() => _release ??= _dispose();
 
   Future<void> _dispose() async {
+    _resetSurfaceLog();
     _disposed = true;
     _stopStartupSampling();
     _watchdog?.cancel();

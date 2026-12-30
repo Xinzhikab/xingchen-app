@@ -11,10 +11,12 @@ class BiliWatchPage extends StatefulWidget {
   const BiliWatchPage({
     super.key,
     this.auth,
+    this.canSelect = true,
     required this.service,
     required this.onSelectVideo,
   });
   final BiliAuth? auth;
+  final bool canSelect;
   final BiliService service;
   final ValueChanged<BiliSelectionResult> onSelectVideo;
 
@@ -182,7 +184,7 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
   }
 
   void _select() {
-    if (_busy || _source == null) return;
+    if (!widget.canSelect || _busy || _source == null) return;
     if (widget.service.isClosed) {
       setState(() {
         _reset();
@@ -238,6 +240,11 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 children: [
                   if (widget.auth case final auth?) BiliAccount(auth),
+                  if (!widget.canSelect)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 12),
+                      child: Text('可在本机管理 B 站账号，房间选片由房主发起。'),
+                    ),
                   if (video == null) _searchBar(colors) else ..._choices(video),
                   if (_busy)
                     const Padding(
@@ -268,7 +275,7 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
             ),
           ),
         ),
-        bottomNavigationBar: video == null
+        bottomNavigationBar: video == null || !widget.canSelect
             ? null
             : SafeArea(
                 top: false,
@@ -305,7 +312,8 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
             if (_busy || _error != null) setState(_reset);
           },
           decoration: InputDecoration(
-            hintText: '搜索视频或粘贴链接',
+            hintText: '输入 B 站视频链接、BV/av 号或关键词搜索',
+            hintMaxLines: 2,
             filled: true,
             fillColor: colors.surfaceContainerLow,
             suffixIcon: IconButton(
@@ -510,6 +518,10 @@ class _VideoCard extends StatelessWidget {
                         else
                           Image.network(
                             cover,
+                            headers: const {
+                              'Referer': 'https://www.bilibili.com/',
+                              'User-Agent': biliUserAgent,
+                            },
                             fit: BoxFit.cover,
                             cacheWidth: 512,
                             errorBuilder: (_, _, _) => fallback,

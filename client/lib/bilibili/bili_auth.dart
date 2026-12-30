@@ -42,7 +42,7 @@ class BiliAuth extends ChangeNotifier {
   static const _passport =
       'https://passport.bilibili.com/x/passport-login/web/qrcode';
   static const _nav = 'https://api.bilibili.com/x/web-interface/nav';
-  static const _names = ['SESSDATA', 'bili_jct', 'DedeUserID'];
+  static const _names = ['SESSDATA', 'bili_jct', 'DedeUserID', 'buvid3'];
   String? _scope, _cookie, _nickname;
   bool _pendingClear = false;
   int _generation = 0, _attempt = 0;
@@ -53,8 +53,23 @@ class BiliAuth extends ChangeNotifier {
   Future<void> _ready = Future.value();
   Future<void> get ready => _ready;
 
+  // Connection loss, expiry or a fresh login attempt retires all in-memory
+  // access immediately. Only a verified different account clears the slot.
+  void detach() {
+    _generation++;
+    _attempt++;
+    _scope = null;
+    _nickname = _cookie = null;
+    _ready = Future.value();
+    notifyListeners();
+  }
+
   Future<void> bind(String? scope) {
-    if (scope == null || scope.isEmpty) return logout(detach: true);
+    if (scope == null || scope.isEmpty) {
+      detach();
+      return _ready;
+    }
+    scope = biliScope(scope);
     if (scope == _scope && !_pendingClear) return _ready;
     final replacing = _scope != null;
     _generation++;
@@ -96,7 +111,7 @@ class BiliAuth extends ChangeNotifier {
       final raw = await _vault.invokeMethod<String>('read');
       if (attempt != _attempt || raw == null) return;
       final data = jsonDecode(raw) as Map;
-      if (data['scope'] != _scope) {
+      if (biliScope(data['scope'] as String) != _scope) {
         await _clear();
         return;
       }
@@ -105,7 +120,8 @@ class BiliAuth extends ChangeNotifier {
       _cookie = cookie;
       notifyListeners();
     } catch (_) {
-      if (attempt == _attempt && !_pendingClear) await _clear();
+      // A temporarily inaccessible vault must not erase a valid binding.
+      if (attempt == _attempt && !_pendingClear) _scope = null;
       if (_pendingClear) rethrow;
     }
   }

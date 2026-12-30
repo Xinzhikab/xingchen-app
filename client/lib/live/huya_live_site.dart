@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 
 import 'live_site.dart';
+import 'huya_live_danmaku.dart';
 import 'live_http.dart';
 
 /// Huya LiveList, Search and the mobile profileRoom API. Use server-issued
@@ -11,6 +12,38 @@ class HuyaLiveSite extends LiveSite {
   final LiveHttp _http;
   @override
   LivePlatform get platform => LivePlatform.huya;
+
+  @override
+  bool get supportsDanmaku => true;
+
+  @override
+  LiveDanmakuClient createDanmakuClient(LiveRoomDetail room) {
+    checkRoom(room);
+    final id = numericId(room.roomId);
+    final params = room.danmakuParams;
+    return HuyaLiveDanmaku((cancel) async {
+      int number(String key) => int.tryParse(params[key] ?? '') ?? 0;
+      var tid = number('lTid'),
+          sid = number('lSid'),
+          uid = number('lPresenterUid');
+      if (tid <= 0 || sid <= 0 || uid <= 0) {
+        final html = await _http.read(
+          'https://www.huya.com/$id',
+          cancelToken: cancel,
+        );
+        int extract(String names) {
+          final match = RegExp('"(?:$names)"' + r'\s*:\s*"?(\d{1,19})\b')
+              .firstMatch(html);
+          return int.tryParse(match?[1] ?? '') ?? 0;
+        }
+
+        if (tid <= 0) tid = extract('lTid|lChannelId|topSid');
+        if (sid <= 0) sid = extract('lSid|lSubChannelId|subSid');
+        if (uid <= 0) uid = extract('lPresenterUid|lYyid');
+      }
+      return (tid, sid, uid);
+    });
+  }
 
   LiveRoomItem _item(Json row) => LiveRoomItem(
     roomId: str(row['profileRoom'] ?? row['room_id']),
@@ -142,13 +175,37 @@ class HuyaLiveSite extends LiveSite {
     }
     final live = object(data['liveData']);
     final profile = object(data['profileInfo']);
+    final stream = object(data['stream']);
+    final channel = object(
+      array(stream['baseSteamInfoList'] ?? stream['baseStreamInfoList'])
+          .firstOrNull,
+    );
+    String identifier(List<String> names) {
+      for (final record in [channel, live, data, profile, stream]) {
+        for (final name in names) {
+          final value = str(record[name]);
+          if ((int.tryParse(value) ?? 0) > 0) return value;
+        }
+      }
+      return '';
+    }
+
     final on = data['liveStatus'] == 'ON';
     return LiveRoomDetail(
       platform: platform,
       roomId: str(live['profileRoom'] ?? profile['profileRoom'] ?? roomId),
       isLive: on,
+      danmakuParams: {
+        'lTid': identifier(['lTid', 'topSid', 'lChannelId', 'channelId']),
+        'lSid': identifier(['lSid', 'subSid', 'lSubChannelId', 'subChannelId']),
+        'lPresenterUid': identifier(['lPresenterUid', 'lYyid', 'yyid', 'uid']),
+      },
       title: plain(live['introduction'] ?? live['roomName']),
       anchor: str(profile['nick'] ?? live['nick']),
+      cover: coverUrl(live['screenshot'] ?? live['cover']),
+      userAvatar: coverUrl(
+        profile['avatar180'] ?? profile['avatar'] ?? live['avatar180'],
+      ),
       description: plain(live['contentIntro'] ?? data['welcomeText']),
       sources: on ? _sources(object(data['stream'])) : const {},
     );

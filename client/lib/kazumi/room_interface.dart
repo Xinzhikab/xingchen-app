@@ -27,6 +27,7 @@ class RoomInterface {
   int delayMs = 0;
   bool _disposed = false;
 
+  LiveRoomDetail? liveDetail;
   BiliService? _video;
   void dispose() {
     _disposed = true;
@@ -215,6 +216,7 @@ class RoomInterface {
         ))[source.platform!];
     final room = await site.getRoomDetail(source.roomId!);
     current();
+    liveDetail = room;
     final qualities = await site.getPlayQualities(room);
     final preferred = qualities
         .where((q) => q.id == selected?.quality)

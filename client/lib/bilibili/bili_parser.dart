@@ -16,6 +16,9 @@ class BiliParser {
     r'''https?://[^\s<>"'【】。，！？、（）]+''',
     caseSensitive: false,
   );
+  static final _sharedId = RegExp(
+    r'(?:^|[^a-zA-Z0-9])((?:BV[a-zA-Z0-9]{10}|[aA][vV][1-9]\d*)(?:\?p=\d+)?)(?![a-zA-Z0-9])',
+  );
   static final _av = RegExp(r'^[aA][vV]([1-9]\d*)$');
 
   /// Returns null for a keyword. An invalid link must never become a search.
@@ -24,8 +27,11 @@ class BiliParser {
     final match = _link.firstMatch(text);
     if (match == null) {
       final id = text.split('?').first;
-      if (!isBiliBvid(id) && !_av.hasMatch(id)) return null;
-      return _video(id, _page(Uri.tryParse(text)) ?? 1);
+      if (isBiliBvid(id) || _av.hasMatch(id))
+        return _video(id, _page(Uri.tryParse(text)) ?? 1);
+      final shared = _sharedId.firstMatch(text)?[1];
+      if (shared == null) return null;
+      return _video(shared.split('?').first, _page(Uri.tryParse(shared)) ?? 1);
     }
     var uri = Uri.tryParse(match[0]!.replaceFirst(RegExp(r'[.,!;)\]]+$'), ''));
     int? page;

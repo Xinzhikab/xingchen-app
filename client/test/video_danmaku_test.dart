@@ -11,6 +11,7 @@ import 'package:xingchen/kazumi/request/core/network_exception.dart';
 import 'package:xingchen/live/live_site.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/video_danmaku.dart';
+import 'package:xingchen/video_log.dart';
 
 class _Live implements LiveDanmakuClient {
   final stream = StreamController<LiveDanmakuMessage>.broadcast(sync: true);
@@ -94,6 +95,60 @@ void main() {
       live = _room('remote:live://bilibili/99'),
       native = _room('remote:bili://BV1xx411c7mD/23/2');
 
+  test('四平台只走直播通道，画布就绪后补送，切台关弹幕丢弃旧队列', () async {
+    for (final platform in LivePlatform.values) {
+      expect(
+        laneFor(_room('remote:live://${platform.name}/123')),
+        VideoLane.live,
+      );
+    }
+    expect(laneFor(native), VideoLane.native);
+    expect(laneFor(library), VideoLane.library);
+    final shown = <String>[];
+    var ready = false;
+    final sockets = <_Live>[];
+    final lane = VideoDanmaku(
+      clear: shown.clear,
+      current: () => true,
+      canvasReady: () => ready,
+      apply: (_) => fail('直播不能触发点播'),
+      message: (e) => shown.add(e.text),
+      bili: _Bili.new,
+      live: (party) async {
+        if (party.platform == LivePlatform.douyin) return null;
+        sockets.add(_Live());
+        return sockets.last;
+      },
+    );
+    await lane.load(live);
+    sockets.single.stream.add(const LiveDanmakuMessage('首条'));
+    expect(shown, isEmpty);
+    ready = true;
+    lane.flushCanvas();
+    sockets.single.stream.add(const LiveDanmakuMessage('后续'));
+    expect(shown, ['首条', '后续']);
+    ready = false;
+    sockets.single.stream.add(const LiveDanmakuMessage('旧'));
+    await lane.load(_room('remote:live://douyu/123'));
+    expect(sockets.first.closed, isTrue);
+    ready = true;
+    lane.flushCanvas();
+    expect(shown, isEmpty);
+    sockets.last.stream.add(const LiveDanmakuMessage('斗鱼'));
+    expect(shown, ['斗鱼']);
+    await lane.load(_room('remote:live://huya/123'));
+    expect(sockets[1].closed, isTrue);
+    expect(shown, isEmpty);
+    lane.stop();
+    expect(sockets.last.closed, isTrue);
+    expect(await lane.load(_room('remote:live://douyin/123')), isFalse);
+    expect(
+      VideoLog.instance.entries.last.message,
+      '视频弹幕 · 暂不支持该平台直播弹幕(douyin)',
+    );
+    lane.stop();
+  });
+
   test('清洗文件名与优先使用元数据，按真实分集匹配而非下标', () {
     expect(EpisodeQuery.fromFile(library.currentFile!).search, '星空 第2季 第7集');
     expect(
@@ -176,7 +231,8 @@ void main() {
       apply: (entries) => shown.addAll(entries.map((e) => e.message)),
       message: (e) => shown.add(e.text),
       bili: () => client,
-      live: (id) async => socket,
+      live: (source) async =>
+          source.platform == LivePlatform.bilibili ? socket : null,
       configured: true,
       lookup: (q, c) async {
         requests++;

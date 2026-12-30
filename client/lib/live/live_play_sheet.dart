@@ -1,7 +1,8 @@
 part of 'live_hub_page.dart';
 
 class _PlaySheet extends StatefulWidget {
-  const _PlaySheet({required this.site, required this.id});
+  const _PlaySheet({required this.site, required this.id, required this.cover});
+  final String cover;
   final LiveSite site;
   final String id;
   @override
@@ -208,6 +209,7 @@ class _PlaySheetState extends State<_PlaySheet> {
                     room: room!,
                     quality: _selected!,
                     publicRoomId: widget.id,
+                    listCover: widget.cover,
                     source: source,
                     line: _line,
                   ),

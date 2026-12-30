@@ -59,7 +59,7 @@ Widget sourceRow(
             status,
             style: TextStyle(
               fontSize: 12,
-              color: status == '已停用'
+              color: status == '已停用' || status == '未登录'
                   ? muted
                   : Theme.of(context).brightness == Brightness.dark
                   ? const Color(0xff72dfc1)
@@ -76,6 +76,7 @@ Widget sourceRow(
 
 Widget sourceIcon(String s) => switch (s) {
   '网盘' || '夸克网盘' => _badge(Icons.cloud_rounded, _cloudBlue),
+  '哔哩哔哩' => _badge(Icons.smart_display_rounded, const Color(0xfffb7299)),
   'UC 网盘' => _badge(Icons.cloud_rounded, const Color(0xffec761b)),
   '天翼云盘' || '115 网盘' => _badge(Icons.cloud_rounded, const Color(0xff138e89)),
   'Kazumi' || 'TVBox' => _badge(Icons.auto_awesome, const Color(0xff7550c5)),
@@ -206,10 +207,7 @@ Future<String?> showSourceMenu(
                         item(
                           'bili',
                           'B站视频一起看',
-                          _badge(
-                            Icons.smart_display_rounded,
-                            const Color(0xfffb7299),
-                          ),
+                          sourceIcon('哔哩哔哩'),
                           '搜索视频 · 扫码登录解锁原画',
                           true,
                         ),

@@ -301,8 +301,8 @@ class _ProfilePageState extends State<ProfilePage> {
       } catch (_) {
         if (current()) _notice('诊断码 $code（30 分钟内有效），无法自动复制');
       }
-    } catch (_) {
-      if (current()) _notice('远程诊断服务暂不可用');
+    } catch (error) {
+      if (current()) _notice(RemoteDiagnostics.failureMessage(error));
     } finally {
       if (current()) setState(() => _uploading = false);
     }

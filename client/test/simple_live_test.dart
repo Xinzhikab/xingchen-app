@@ -8,6 +8,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/live/bilibili_live_danmaku.dart';
 import 'package:xingchen/live/live_http.dart';
+import 'package:xingchen/live/douyu_live_danmaku.dart';
+import 'package:xingchen/live/huya_live_danmaku.dart';
 import 'package:xingchen/live/live_hub_page.dart';
 import 'package:xingchen/live/live_site.dart';
 
@@ -307,6 +309,10 @@ BilibiliLiveDanmaku _client([LiveSocketFactory? dial]) {
   final http = LiveHttp(
     'https://live.bilibili.com/',
     dio: _mock((r) {
+      if (r.uri.path.endsWith('spi'))
+        return {
+          'data': {'b_3': 'guest-id'},
+        };
       if (r.uri.path.endsWith('nav')) {
         return {
           'code': -101,
@@ -353,6 +359,158 @@ Uint8List _chat(String text, {int version = 0}) => BilibiliFrames.packet(
 Uint8List _authReply() => BilibiliFrames.packet(8, utf8.encode('{"code":0}'));
 
 void _danmakuTests() {
+  for (final logged in [true, false]) {
+    test('B站登录和游客的设备标识与真实房号在 HTTP 和 WS 一致 (登录=$logged)', () async {
+      var spi = 0;
+      final http = LiveHttp(
+        'https://live.bilibili.com/',
+        localHeaders: (uri) => {
+          if (logged && uri.toString() == danmuInfoUrl)
+            'Cookie': 'DedeUserID=42; buvid3=test-local',
+        },
+        dio: _mock((r) {
+          if (r.uri.path.endsWith('nav')) return {'data': {}};
+          if (r.uri.path.endsWith('spi')) {
+            spi++;
+            expect(r.headers.containsKey('Cookie'), isFalse);
+            return {
+              'data': {'b_3': 'test-guest'},
+            };
+          }
+          expect(r.uri.path.endsWith('getDanmuInfo'), isTrue);
+          expect(r.queryParameters['id'], '4567');
+          expect(
+            r.headers['Cookie'].toString().contains(
+              logged ? 'buvid3=test-local' : 'buvid3=test-guest',
+            ),
+            isTrue,
+          );
+          return {
+            'data': {
+              'token': 'sample',
+              'host_list': [
+                {'host': 'a.chat.bilibili.com'},
+              ],
+            },
+          };
+        }),
+      );
+      final socket = _Socket();
+      final client = BilibiliLiveDanmaku(
+        http,
+        '4567',
+        socketFactory: (_) async => socket,
+      );
+      await client.connect();
+      final body = jsonDecode(utf8.decode(socket.sent.single.sublist(16)));
+      expect(spi, logged ? 0 : 1);
+      expect(body['uid'], logged ? 42 : 0);
+      expect(body['buvid'], logged ? 'test-local' : 'test-guest');
+      expect(body['roomid'], 4567);
+      await client.close();
+    });
+  }
+  Uint8List dy(String text) {
+    final frame = DouyuFrames.packet(text);
+    ByteData.sublistView(frame).setUint16(8, 690, Endian.little);
+    return frame;
+  }
+
+  List<int> binary(int tag, List<int> value) => [
+    (tag << 4) | 13,
+    0,
+    0,
+    value.length,
+    ...value,
+  ];
+  List<int> hy(int cmd, List<int> data) => [0, cmd, ...binary(1, data)];
+  final text = utf8.encode('虎牙弹幕');
+  final notice = [
+    0x0a,
+    0x0c,
+    0x0b,
+    0x36,
+    text.length,
+    ...text,
+    0x6a,
+    2,
+    0,
+    0x12,
+    0x34,
+    0x56,
+    0x0b,
+  ];
+  final push = hy(7, [0x0c, 0x11, 5, 0x78, ...binary(2, notice)]);
+  final chat = dy('type@=chatmsg/txt@=斗鱼@S@A/col@=2/');
+  test('斗鱼 STT 小端双长度、粘包和转义、坏长度与超限帧', () {
+    final rows = DouyuFrames.decode([...dy('type@=mrkl/'), ...chat, ...chat])
+        .toList();
+    expect(rows.length, 2);
+    expect(rows.first.text, '斗鱼/@');
+    expect(rows.first.color, 0xff1e87f0);
+    expect(DouyuFrames.decode(Uint8List.fromList(chat)..[4] = 0), isEmpty);
+    expect(DouyuFrames.decode(chat.sublist(0, chat.length - 1)), isEmpty);
+    expect(DouyuFrames.decode(Uint8List(DouyuFrames.limit + 1)), isEmpty);
+  });
+  test('虎牙 Tars 嵌套 1400 正文颜色、忽略其他推送、截断和深层帧', () {
+    final row = HuyaFrames.decode(push).single;
+    expect(row.text, '虎牙弹幕');
+    expect(row.color, 0xff123456);
+    expect(
+      HuyaFrames.decode(hy(7, [0x11, 5, 0x79, ...binary(2, notice)])),
+      isEmpty,
+    );
+    for (var i = 0; i < push.length; i++) {
+      expect(HuyaFrames.decode(push.sublist(0, i)), isEmpty);
+    }
+    expect(HuyaFrames.decode(List.filled(1000, 10)), isEmpty);
+    expect(HuyaFrames.decode(Uint8List(HuyaFrames.limit + 1)), isEmpty);
+  });
+  for (final huya in [true, false]) {
+    testWidgets('直播注册、鉴权前不推送、心跳、无响应看门狗及关闭 (虎牙=$huya)', (t) async {
+      final socket = _Socket();
+      final client = huya
+          ? HuyaLiveDanmaku(
+              (_) async => (111, 222, 333),
+              socketFactory: (_) async => socket,
+            )
+          : DouyuLiveDanmaku('99', socketFactory: (_) async => socket);
+      final shown = <String>[];
+      var failed = false;
+      client.messages.listen(
+        (e) => shown.add(e.text),
+        onError: (Object e) => failed = true,
+      );
+      await client.connect();
+      expect(
+        socket.sent.single,
+        huya
+            ? HuyaFrames.register(111, 222, 333)
+            : DouyuFrames.packet('type@=loginreq/roomid@=99/'),
+      );
+      socket.input.add(huya ? push : chat);
+      socket.input.add(huya ? hy(2, [12]) : dy('type@=loginres/'));
+      socket.input.add(huya ? push : chat);
+      await t.pump();
+      expect(shown, [huya ? '虎牙弹幕' : '斗鱼/@']);
+      if (!huya)
+        expect(
+          socket.sent.last,
+          DouyuFrames.packet('type@=joingroup/rid@=99/gid@=-9999/'),
+        );
+      await t.pump(Duration(seconds: huya ? 60 : 45));
+      expect(
+        socket.sent.last,
+        huya ? HuyaFrames.heartbeat : DouyuFrames.packet('type@=mrkl/'),
+      );
+      await t.pump(const Duration(seconds: 80));
+      expect(failed, isTrue);
+      expect(client.closed, isTrue);
+      expect(socket.closes, 1);
+      expect(socket.input.hasListener, isFalse);
+    });
+  }
+
   test('生产 WebSocket 接收 4 MiB 帧并在底层关闭超限连接', () async {
     const limit = 4 * 1024 * 1024;
     const deadline = Duration(seconds: 5);
@@ -413,7 +571,12 @@ void _danmakuTests() {
   });
 
   test('大端认证、心跳头，混合 raw/plain/zlib 嵌套和坏包', () {
-    final auth = BilibiliFrames.auth(789, 'fixture');
+    final auth = BilibiliFrames.auth(
+      789,
+      'fixture',
+      uid: 123,
+      buvid: 'local-id',
+    );
     final header = ByteData.sublistView(auth);
     expect(
       [
@@ -427,8 +590,14 @@ void _danmakuTests() {
     );
     final body = jsonDecode(utf8.decode(auth.sublist(16)));
     expect(
-      [body['roomid'], body['protover'], body['key']],
-      [789, 2, 'fixture'],
+      [
+        body['roomid'],
+        body['protover'],
+        body['key'],
+        body['uid'],
+        body['buvid'],
+      ],
+      [789, 2, 'fixture', 123, 'local-id'],
     );
     expect(BilibiliFrames.heartbeat(), [
       0,
@@ -737,9 +906,12 @@ void _siteTests() {
           'status': 200,
           'data': {
             'liveStatus': 'ON',
-            'liveData': {'profileRoom': 99, 'introduction': '标题'},
+            'liveData': {'profileRoom': 99, 'introduction': '标题', 'yyid': 999},
             'profileInfo': {'nick': '甲'},
             'stream': {
+              'baseSteamInfoList': [
+                {'lChannelId': 11, 'lSubChannelId': 22, 'lPresenterUid': 33},
+              ],
               for (final kind in ['hls', 'flv'])
                 kind: {
                   'multiLine': [
@@ -760,6 +932,12 @@ void _siteTests() {
     expect((await site.searchRooms('甲')).items.single.anchor, '甲');
     final room = await site.getRoomDetail('1');
     expect(room.roomId, '99');
+    final client = site.createDanmakuClient(room) as HuyaLiveDanmaku;
+    expect(
+      (await client.prepare()).registration,
+      HuyaFrames.register(11, 22, 33),
+    );
+    await client.close();
     final qs = await site.getPlayQualities(room);
     expect(qs.last.name, '流畅');
     final urls = await site.getPlayUrls(room, qs.last);
@@ -924,7 +1102,8 @@ void _siteTests() {
         site.getPlayUrls(room, const LivePlayQuality('0', '原画')),
         _error(LiveError.offline),
       );
-      if (p != LivePlatform.bilibili) {
+      expect(site.supportsDanmaku, p != LivePlatform.douyin);
+      if (p == LivePlatform.douyin) {
         expect(site.supportsDanmaku, isFalse);
         expect(site.createDanmakuClient(room), isNull);
       }

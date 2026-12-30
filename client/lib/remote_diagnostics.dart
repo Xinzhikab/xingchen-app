@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -13,7 +14,15 @@ class RemoteDiagnostics {
   RemoteDiagnostics._();
 
   static const int maxEntries = 60;
-  static const int maxBytes = 64 * 1024;
+  static const int maxBytes = 60000;
+  static String failureMessage(Object error) =>
+      switch (error is DiagnosticUploadFailure ? error.status : error) {
+        413 => '诊断内容过大（HTTP 413），请稍后重试',
+        401 || 403 || StateError(message: '未登录') => '请重新登录后再上传诊断',
+        408 || 504 || TimeoutException() => '诊断上传超时，请检查网络后重试',
+        SocketException() => '无法连接诊断服务，请检查网络后重试',
+        _ => '远程诊断服务暂不可用',
+      };
   static Future<void>? _environmentLoad;
   static String _version = 'unknown';
 
@@ -111,8 +120,10 @@ class RemoteDiagnostics {
     };
     // Account for JSON escaping and UTF-8 bytes. Drop the oldest entries
     // across channels, always keeping the summary and recent entries.
-    var bytes = utf8.encode(jsonEncode(result)).length;
-    while (bytes > maxBytes) {
+    final encoded = jsonEncode(result);
+    var bytes = utf8.encode(encoded).length;
+    var chars = encoded.length;
+    while (bytes > maxBytes || chars > maxBytes) {
       final channels = [
         (n, 1),
         (p, 0),
@@ -124,9 +135,10 @@ class RemoteDiagnostics {
         ),
       );
       final (entries, index) = channels.first;
-      bytes -= utf8.encode(jsonEncode(entries.removeAt(index))).length + 1;
-      // Removing a channel's final entry also removes no comma.
-      if (entries.isEmpty) bytes++;
+      final removed = jsonEncode(entries.removeAt(index));
+      final comma = entries.isEmpty ? 0 : 1;
+      bytes -= utf8.encode(removed).length + comma;
+      chars -= removed.length + comma;
     }
     return result;
   }
@@ -139,7 +151,7 @@ class RemoteDiagnostics {
     final token = auth.sessionToken;
     final scope = auth.accountScope;
     final revision = _sessionRevision;
-    if (page == null || token == null) throw StateError('未登录');
+    if (page == null || token == null || token.isEmpty) throw StateError('未登录');
     bool current() =>
         revision == _sessionRevision &&
         page == auth.adminPage &&
@@ -149,21 +161,24 @@ class RemoteDiagnostics {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     _activeUploads.add(client);
     try {
-      final request = await client.postUrl(
-        page.resolve('/api/diagnostics/upload'),
-      );
+      const timeout = Duration(seconds: 12);
+      final request = await client
+          .postUrl(page.resolve('/api/diagnostics/upload'))
+          .timeout(timeout);
       await environment;
       if (!current()) throw StateError('诊断会话已变化');
       request.headers
         ..contentType = ContentType.json
         ..set(HttpHeaders.authorizationHeader, 'Bearer $token');
       request.write(encode(auth: auth));
-      final response = await request.close();
-      final body = jsonDecode(await utf8.decoder.bind(response).join());
+      final response = await request.close().timeout(timeout);
+      if (response.statusCode != 200)
+        throw DiagnosticUploadFailure(response.statusCode);
+      final body = jsonDecode(
+        await utf8.decoder.bind(response).join().timeout(timeout),
+      );
       if (!current()) throw StateError('诊断会话已变化');
-      if (response.statusCode != 200 ||
-          body is! Map ||
-          body['success'] != true) {
+      if (body is! Map || body['success'] != true) {
         throw StateError('诊断上传失败');
       }
       final code = body['code'];
@@ -218,7 +233,7 @@ class RemoteDiagnostics {
     caseSensitive: false,
   );
   static final _credentials = RegExp(
-    r'''\b(token|password|passwd|secret|auth[_-]?key|sessdata|bili_jct|dedeuserid|cookie|media_ticket|sign|access_key|qrcode_key|w_rid)["']?\s*[=:]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;&|}\]]+)''',
+    r'''\b(token|password|passwd|secret|auth[_-]?key|sessdata|bili_jct|dedeuserid|buvid3?|b_3|cookie|media_ticket|sign|access_key|qrcode_key|w_rid)["']?\s*[=:]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;&|}\]]+)''',
     caseSensitive: false,
   );
   static final _bearer = RegExp(r'\bbearer\s+[^\s,;]+', caseSensitive: false);
@@ -255,4 +270,9 @@ class RemoteDiagnostics {
         ? '${String.fromCharCodes(runes.take(240))}…'
         : result;
   }
+}
+
+class DiagnosticUploadFailure implements Exception {
+  const DiagnosticUploadFailure(this.status);
+  final int status;
 }

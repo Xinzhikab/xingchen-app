@@ -1,5 +1,7 @@
 import 'kazumi/navigation.dart' as kazumi;
-import 'diagnostics.dart';
+import 'party_source.dart';
+import 'party_covers.dart';
+import 'providers.dart' show openPartyPicker;
 import 'remote_diagnostics.dart';
 import 'local_metadata.dart';
 import 'artwork.dart';
@@ -131,10 +133,6 @@ class SwApp extends StatelessWidget {
           navigationBarTheme: const NavigationBarThemeData(height: 68),
         ),
         themeMode: mode,
-        builder: (_, child) => Stack(
-          fit: StackFit.expand,
-          children: [child!, const DiagnosticsOverlay()],
-        ),
         home: MainPage(loginAction: loginAction, accountAction: accountAction),
       ),
     );
@@ -910,7 +908,29 @@ class _HomeArtworkState extends State<_HomeArtwork> {
     room: widget.room,
     entry: LibraryEntry([widget.file], info),
     fallback: const SizedBox.shrink(),
-    shade: true,
+  );
+}
+
+class _HomePartyArtwork extends StatefulWidget {
+  const _HomePartyArtwork({required super.key, required this.source});
+  final PartySource source;
+  @override
+  State<_HomePartyArtwork> createState() => _HomePartyArtworkState();
+}
+
+class _HomePartyArtworkState extends State<_HomePartyArtwork> {
+  late final cover = PartyCovers.shared.watch(widget.source);
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<String>(
+    valueListenable: cover,
+    builder: (_, url, _) => url.isEmpty
+        ? const SizedBox.shrink()
+        : Image.network(
+            url,
+            fit: BoxFit.cover,
+            headers: publicCoverHeaders(url),
+            errorBuilder: (_, _, _) => const SizedBox.shrink(),
+          ),
   );
 }
 
@@ -929,7 +949,12 @@ class _NowPlayingCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final remote = room?.playback['remote'];
-    final file = remote is Map ? remote : room?.currentFile;
+    final party = room?.party;
+    final file = party != null
+        ? null
+        : remote is Map
+        ? remote
+        : room?.currentFile;
     return Material(
       color: Colors.transparent,
       borderRadius: BorderRadius.circular(24),
@@ -986,7 +1011,18 @@ class _NowPlayingCard extends StatelessWidget {
                   ),
                 ),
               ),
-              if (file != null)
+              if (party != null)
+                Positioned.fill(
+                  child: _HomePartyArtwork(
+                    key: ValueKey((
+                      room!.id,
+                      room!.data['generation'],
+                      party.descriptor,
+                    )),
+                    source: party,
+                  ),
+                )
+              else if (file != null)
                 Positioned.fill(
                   child: _HomeArtwork(
                     key: ValueKey((
@@ -997,6 +1033,22 @@ class _NowPlayingCard extends StatelessWidget {
                     )),
                     room: room!,
                     file: file,
+                  ),
+                ),
+              if (file != null || party != null)
+                const Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0x80081430),
+                          Color(0x52081430),
+                          Color(0xb0081430),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               Padding(
@@ -1180,12 +1232,20 @@ class _QuickActionGrid extends StatelessWidget {
                             onTap: row == 0 && column == 0
                                 ? () => members(context)
                                 : row == 1 && column == 0
-                                ? () => showLive(
-                                    context,
-                                    room,
-                                    preview: previewLive,
-                                    openPlayer: onPlay,
-                                  )
+                                ? () => room != null && !previewLive
+                                      ? openPartyPicker(
+                                          context,
+                                          room!,
+                                          onPlay,
+                                          live: true,
+                                          serviceOverride: watchAuth,
+                                        )
+                                      : showLive(
+                                          context,
+                                          room,
+                                          preview: previewLive,
+                                          openPlayer: onPlay,
+                                        )
                                 : null,
                             item: items[row * 2 + column],
                           ),

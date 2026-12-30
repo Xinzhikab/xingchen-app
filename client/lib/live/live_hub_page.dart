@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../bilibili/bili_account.dart';
 import '../bilibili/bili_auth.dart';
 import '../remote_diagnostics.dart';
+import '../party_covers.dart';
 import '../video_log.dart';
 import 'live_site.dart';
 
@@ -162,7 +163,7 @@ class _LiveHubPageState extends State<LiveHubPage> {
     }
   }
 
-  Future<void> _open(String id) async {
+  Future<void> _open(String id, [String cover = '']) async {
     FocusManager.instance.primaryFocus?.unfocus();
     final site = _sites[_platform];
     final request = await showModalBottomSheet<LivePlaybackRequest>(
@@ -170,7 +171,7 @@ class _LiveHubPageState extends State<LiveHubPage> {
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (_) => _PlaySheet(site: site, id: id),
+      builder: (_) => _PlaySheet(site: site, id: id, cover: cover),
     );
     if (mounted && request != null && identical(site, _sites[_platform])) {
       widget.onPlayLive(request);
@@ -366,7 +367,7 @@ class _LiveHubPageState extends State<LiveHubPage> {
                         final room = _rooms[i];
                         return _RoomCard(
                           room: room,
-                          onTap: () => _open(room.roomId),
+                          onTap: () => _open(room.roomId, room.cover),
                         );
                       },
                     ),
@@ -445,6 +446,7 @@ class _RoomCard extends StatelessWidget {
                       ? placeholder
                       : Image.network(
                           room.cover,
+                          headers: publicCoverHeaders(room.cover),
                           fit: BoxFit.cover,
                           errorBuilder: (_, _, _) => placeholder,
                         ),

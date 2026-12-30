@@ -1,3 +1,5 @@
+import 'douyu_live_danmaku.dart';
+
 import 'package:dio/dio.dart';
 
 import 'live_http.dart';
@@ -11,6 +13,14 @@ class DouyuLiveSite extends LiveSite {
   final LiveHttp _http;
   @override
   LivePlatform get platform => LivePlatform.douyu;
+
+  @override
+  bool get supportsDanmaku => true;
+  @override
+  LiveDanmakuClient createDanmakuClient(LiveRoomDetail room) {
+    checkRoom(room);
+    return DouyuLiveDanmaku(room.roomId);
+  }
 
   LiveRoomItem _item(Json r) => LiveRoomItem(
     roomId: str(r['rid']),
@@ -82,6 +92,8 @@ class DouyuLiveSite extends LiveSite {
       title: plain(data['room_name']),
       anchor: str(data['nickname'] ?? data['owner_name']),
       isLive: on,
+      cover: coverUrl(data['room_src'] ?? data['room_pic'] ?? data['roomSrc']),
+      userAvatar: coverUrl(data['avatar'] ?? data['owner_avatar']),
       description: plain(data['show_details']),
       sources: {
         if (on && lines.isNotEmpty)

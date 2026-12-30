@@ -106,6 +106,39 @@ void main() {
     expect(report['artwork'], isEmpty);
   }
 
+  testWidgets('重新登录同一星辰账号恢复加密槽，切换账号后清理', (t) async {
+    const channel = MethodChannel('xingchen/bili');
+    final messenger = t.binding.defaultBinaryMessenger;
+    var present = true;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'clear') present = false;
+      if (call.method == 'read' && present)
+        return jsonEncode({
+          'scope': jsonEncode(['https://first.example.test', 'alice']),
+          'nickname': '星光',
+          'values': {'SESSDATA': 'fixture'},
+        });
+      return null;
+    });
+    final auth = AuthService.forTest(
+      _MemoryVault(),
+      socketFactory: (url, options) =>
+          _TestSocket(url, options, null, signIn: true),
+    );
+    for (final name in ['alice', 'alice', 'bob']) {
+      final result = await auth.login(
+        serverUrl: 'https://first.example.test',
+        username: name,
+        password: 'test',
+      );
+      expect(result.success, isTrue);
+      await auth.biliAuth.ready;
+      expect(auth.biliAuth.isLoggedIn, name == 'alice');
+      expect(present, name == 'alice');
+    }
+    await auth.logout();
+  });
+
   testWidgets('B站存储清理失败不阻塞星辰登录和退出，下次绑定先重试清理', (tester) async {
     const channel = MethodChannel('xingchen/bili');
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -129,9 +162,9 @@ void main() {
       password: 'test',
     );
     expect(result.success, isTrue);
-    await expectLater(auth.biliAuth.ready, throwsA(isA<BiliException>()));
+    await auth.biliAuth.ready;
     expect(auth.biliAuth.nickname, isNull);
-    expect(calls, isNot(contains('read')));
+    expect(calls, ['read']);
     await auth.logout();
     expect(auth.signedIn.value, isFalse);
     expect(auth.biliAuth.available, isFalse);

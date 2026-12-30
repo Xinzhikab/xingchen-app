@@ -674,8 +674,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   final code = await RemoteDiagnostics.upload(auth);
                   await Clipboard.setData(ClipboardData(text: code));
                   if (mounted) notice('诊断码已自动复制：$code（30 分钟内有效）');
-                } catch (_) {
-                  if (mounted) notice('远程诊断服务暂不可用');
+                } catch (error) {
+                  if (mounted) notice(RemoteDiagnostics.failureMessage(error));
                 }
               },
             ),

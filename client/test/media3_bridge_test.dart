@@ -105,6 +105,41 @@ void main() {
         'loading': true,
       });
 
+  testWidgets('旋转尺寸只记首尾与有效性变化，不漏事件，释放后不补写', (t) async {
+    prepare();
+    VideoLog.instance.clear();
+    await bridge.attach(1, 'contain');
+    void surface(int n, {bool valid = true}) => send('surface', n, {
+      'surfaceType': 'surfaceView',
+      'viewW': n,
+      'viewH': 100,
+      'surfaceW': n,
+      'surfaceH': 100,
+      'valid': valid,
+    });
+    List<String> lines() => VideoLog.instance.entries
+        .map((e) => e.message)
+        .where((s) => s.contains('surfaceView'))
+        .toList();
+    for (var i = 1; i <= 25; i++) {
+      surface(i);
+      await t.pump(const Duration(milliseconds: 40));
+    }
+    expect(received.where((e) => e == 'surface'), hasLength(25));
+    expect(lines(), hasLength(1));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(lines(), hasLength(2));
+    expect(lines().last, contains('25×100'));
+    surface(26, valid: false);
+    surface(27);
+    surface(28);
+    await t.pump();
+    expect(lines(), hasLength(4));
+    await t.runAsync(bridge.dispose);
+    await t.pump(const Duration(seconds: 1));
+    expect(lines(), hasLength(4));
+  });
+
   testWidgets('首次缓冲按 5、12、20 秒采样，seek 只换吞吐基线', (t) async {
     final clock = _Clock();
     prepare(clock: clock);

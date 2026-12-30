@@ -173,6 +173,26 @@ void main() {
     });
   }
 
+  test('同账号换房、备用入口、重启和重新登录保留本机绑定，主动退出删除', () async {
+    const scope = '["https://xc-smoke.xzkb0703.xyz","one"]';
+    await auth.bind(scope);
+    await auth.manual('test-value');
+    final gen = auth.accountGeneration;
+    await auth.bind(scope);
+    await auth.bind('["https://watch.xzkb0703.xyz","one"]');
+    expect(auth.accountGeneration, gen);
+    expect(auth.isLoggedIn, isTrue);
+    final old = auth.apiHeaders;
+    auth.detach();
+    expect(old(play), isEmpty);
+    expect(stored, isNotNull);
+    final restored = BiliAuth(adapter: api);
+    await restored.bind(scope);
+    expect(restored.nickname, '星光');
+    await restored.logout(detach: true);
+    expect(stored, isNull);
+  });
+
   test('清理失败立即清除内存 Cookie，并向上报告失败', () async {
     await auth.manual('test-value');
     expect(auth.apiHeaders(play), isNotEmpty);
