@@ -70,15 +70,72 @@ class RoomKeepAliveStateTest {
         state.requestStart()
         state.onCreated()
         state.onPromoted()
-        assertTrue(state.pause())
-        assertFalse(state.pause())
+        val epoch = state.sessionEpoch
+        assertTrue(state.pauseFromNotification(epoch))
+        assertFalse(state.pauseFromNotification(epoch))
         state.onDestroyed()
         assertTrue(state.userPaused)
         assertFalse(state.requestStart())
         assertFalse(state.onPromoted())
         state.resume()
         assertTrue(state.requestStart())
+        state.onCreated()
         assertTrue(state.onPromoted())
+        assertTrue(state.sessionEpoch > epoch)
+        assertFalse(state.pauseFromNotification(epoch))
+        assertFalse(state.userPaused)
+    }
+
+    @Test fun lateAccountAPauseCannotBlockOrStopAccountB() {
+        state.requestStart()
+        state.onCreated()
+        assertTrue(state.onPromoted())
+        val accountA = state.sessionEpoch
+        assertTrue(state.endSession())
+        assertTrue(state.sessionEpoch > accountA)
+        assertFalse(state.pauseFromNotification(accountA))
+        assertFalse(state.userPaused)
+        assertTrue(state.idle)
+
+        assertTrue(state.requestStart())
+        val accountB = state.sessionEpoch
+        state.onDestroyed() // A's service can finish after B requests a start.
+        state.onCreated()
+        assertFalse(state.pauseFromNotification(accountA))
+        assertFalse(state.pauseFromNotification(accountB))
+        assertFalse(state.idle)
+        assertTrue(state.onPromoted())
+        assertFalse(state.pauseFromNotification(accountA))
+        assertFalse(state.userPaused)
+        assertTrue(state.running)
+        assertTrue(state.promoted)
+        assertFalse(state.idle)
+        assertTrue(state.pauseFromNotification(accountB))
+        assertTrue(state.userPaused)
+    }
+
+    @Test fun missingEpochAndDuplicateStartLeaveCurrentNotificationUsable() {
+        state.requestStart()
+        state.onCreated()
+        state.onPromoted()
+        val epoch = state.sessionEpoch
+        assertFalse(state.requestStart())
+        assertFalse(state.pauseFromNotification(-1L))
+        assertFalse(state.userPaused)
+        assertTrue(state.promoted)
+        assertTrue(state.pauseFromNotification(epoch))
+    }
+
+    @Test fun stickyRestartRejectsActionFromDestroyedService() {
+        state.requestStart()
+        state.onCreated()
+        state.onPromoted()
+        val oldEpoch = state.sessionEpoch
+        state.onDestroyed()
+        state.onCreated()
+        assertTrue(state.onPromoted())
+        assertFalse(state.pauseFromNotification(oldEpoch))
+        assertTrue(state.pauseFromNotification(state.sessionEpoch))
     }
 
     @Test fun pendingPromotionCannotOverridePause() {

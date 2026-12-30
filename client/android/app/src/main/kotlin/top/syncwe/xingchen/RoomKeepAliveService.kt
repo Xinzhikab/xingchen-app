@@ -9,14 +9,19 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 
 /** All operations run on the main thread. A pending start still needs promotion after logout. */
-internal class RoomKeepAliveState {
+internal class RoomKeepAliveState(initialEpoch: Long = 0L) {
     private var wanted = false
     private var starting = false
+    var sessionEpoch = initialEpoch
+        private set
+    val idle: Boolean get() = !starting && !promoted
     var running = false
         private set
     var promoted = false
@@ -42,6 +47,11 @@ internal class RoomKeepAliveState {
         return requestStop()
     }
 
+    fun pauseFromNotification(epoch: Long): Boolean {
+        if (epoch != sessionEpoch || !running || !promoted) return false
+        return pause()
+    }
+
     fun resume() {
         userPaused = false
     }
@@ -50,6 +60,7 @@ internal class RoomKeepAliveState {
         if (userPaused) return false
         wanted = true
         if (starting || promoted) return false
+        sessionEpoch++
         starting = true
         return true
     }
@@ -62,6 +73,7 @@ internal class RoomKeepAliveState {
     }
 
     fun endSession(): Boolean {
+        sessionEpoch++
         userPaused = false
         lastFailure = null
         return requestStop()
@@ -75,6 +87,7 @@ internal class RoomKeepAliveState {
     }
 
     fun onDestroyed() {
+        if (promoted) sessionEpoch++ // A sticky restart must publish a fresh action.
         running = false
         promoted = false
     }
@@ -98,10 +111,12 @@ internal fun serviceFailure(error: RuntimeException, sdk: Int): String = when {
 class RoomKeepAliveService : Service() {
     companion object {
         private const val ACTION_PAUSE = "top.syncwe.xingchen.PAUSE_KEEP_ALIVE"
+        private const val EXTRA_SESSION_EPOCH = "sessionEpoch"
         private const val CHANNEL_ID = "xingchen_room_connection"
         private const val NOTIFICATION_ID = 8211
         private const val TAG = "RoomKeepAlive"
-        private val state = RoomKeepAliveState()
+        // Avoid reusing the first generation if an old action outlives this process.
+        private val state = RoomKeepAliveState(SystemClock.elapsedRealtimeNanos())
 
         internal var onStateChanged: (() -> Unit)? = null
         internal fun snapshot() = state.snapshot()
@@ -157,7 +172,12 @@ class RoomKeepAliveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_PAUSE) {
-            state.pause()
+            if (!state.pauseFromNotification(intent.getLongExtra(EXTRA_SESSION_EPOCH, -1L))) {
+                // getService can create an idle service just to deliver a stale action.
+                // Never stop a newer session or interrupt a pending foreground promotion.
+                if (state.idle) stopSelfResult(startId)
+                return if (state.promoted) START_STICKY else START_NOT_STICKY
+            }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelfResult(startId)
             onStateChanged?.invoke()
@@ -224,9 +244,15 @@ class RoomKeepAliveService : Service() {
         val launch = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
+        val epoch = state.sessionEpoch
+        val pauseIntent = Intent(this, RoomKeepAliveService::class.java).apply {
+            action = ACTION_PAUSE
+            // Extras do not participate in PendingIntent identity. Keep old handles isolated.
+            data = Uri.fromParts("xingchen-keepalive", epoch.toString(), null)
+            putExtra(EXTRA_SESSION_EPOCH, epoch)
+        }
         val pause = PendingIntent.getService(
-            this, 1, Intent(this, RoomKeepAliveService::class.java).setAction(ACTION_PAUSE),
-            PendingIntent.FLAG_IMMUTABLE,
+            this, 1, pauseIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return builder
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
