@@ -1,0 +1,174 @@
+import 'package:dio/dio.dart';
+
+import 'live_http.dart';
+import 'live_site.dart';
+
+/// Douyin web partition and room/enter APIs. A public web_rid is distinct
+/// from the current broadcast's id_str. Search embeds room JSON in rawdata.
+class DouyinLiveSite extends LiveSite {
+  DouyinLiveSite({Dio? dio}) : _http = LiveHttp('$_base/', dio: dio);
+  static const _base = 'https://live.douyin.com';
+  static const _web = {
+    'aid': '6383',
+    'app_name': 'douyin_web',
+    'live_id': '1',
+    'device_platform': 'web',
+    'language': 'zh-CN',
+    'browser_language': 'zh-CN',
+    'browser_platform': 'Win32',
+    'browser_name': 'Chrome',
+    'browser_version': '131.0.0.0',
+  };
+  final LiveHttp _http;
+  @override
+  LivePlatform get platform => LivePlatform.douyin;
+
+  // Public live.douyin.com categoryData, type 4 is a top-level partition.
+  @override
+  List<LiveCategory> get categories => const [
+    LiveCategory('101', '聊天', parentId: '4'),
+    LiveCategory('102', '音乐', parentId: '4'),
+    LiveCategory('103', '游戏', parentId: '4'),
+    LiveCategory('104', '二次元', parentId: '4'),
+    LiveCategory('105', '舞蹈', parentId: '4'),
+    LiveCategory('106', '文化', parentId: '4'),
+    LiveCategory('107', '生活', parentId: '4'),
+    LiveCategory('108', '运动', parentId: '4'),
+  ];
+
+  LiveRoomItem _item(Json item) {
+    final room = object(item['room'] ?? item);
+    final owner = object(room['owner']);
+    final partition = object(room['partition']);
+    return LiveRoomItem(
+      roomId: str(item['web_rid'] ?? owner['web_rid'] ?? room['web_rid']),
+      title: plain(room['title']),
+      anchor: plain(owner['nickname']),
+      cover: coverUrl(array(object(room['cover'])['url_list']).firstOrNull),
+      online: count(
+        object(room['room_view_stats'])['display_value'] ??
+            room['user_count'] ??
+            object(room['stats'])['total_user'],
+      ),
+      category: area(
+        partition['id_str'] ?? partition['id'] ?? room['partition_id'],
+        partition['title'] ?? room['partition_name'],
+        partition['type'],
+      ),
+    );
+  }
+
+  @override
+  Future<LiveRoomPage> getRecommendRooms({
+    int page = 1,
+    LiveCategory? category,
+  }) async {
+    final root = await _http.json(
+      '$_base/webcast/web/partition/detail/room/v2/',
+      query: {
+        ..._web,
+        'partition': category?.id ?? '720',
+        'partition_type': (category?.parentId.isNotEmpty ?? false)
+            ? category!.parentId
+            : '1',
+        'count': 15,
+        'offset': (page - 1) * 15,
+        'req_from': 2,
+        'enter_from': 'link_share',
+      },
+    );
+    final rows = object(root['data'])['data'];
+    return roomPage(rows, _item, more: array(rows).length >= 15);
+  }
+
+  @override
+  Future<LiveRoomPage> searchRooms(String keyword, {int page = 1}) async {
+    final root = await _http.json(
+      'https://www.douyin.com/aweme/v1/web/live/search/',
+      query: {
+        'aid': '6383',
+        'device_platform': 'webapp',
+        'channel': 'channel_pc_web',
+        'search_channel': 'aweme_live',
+        'keyword': keyword,
+        'search_source': 'switch_tab',
+        'offset': (page - 1) * 10,
+        'count': 10,
+      },
+      ref:
+          'https://www.douyin.com/search/${Uri.encodeComponent(keyword)}?type=live',
+    );
+    if (root['data'] == null) throw const LiveException(LiveError.verification);
+    return roomPage(
+      root['data'],
+      (row) => _item(decodeObject(object(row['lives'])['rawdata'] ?? row)),
+      more: str(root['has_more']) == '1' || root['has_more'] == true,
+    );
+  }
+
+  Map<LivePlayQuality, LivePlayUrl> _sources(Json stream) {
+    final pull = object(object(stream['live_core_sdk_data'])['pull_data']);
+    final data = object(decodeObject(pull['stream_data'])['data']);
+    final flv = object(stream['flv_pull_url']);
+    final hls = object(stream['hls_pull_url_map']);
+    final names = <String, String>{
+      for (final q in array(
+        object(pull['options'])['qualities'],
+      ).whereType<Json>())
+        str(q['sdk_key']): str(q['name']),
+    };
+    final sources = <LivePlayQuality, LivePlayUrl>{};
+    for (final id in {...names.keys, ...data.keys, ...flv.keys, ...hls.keys}) {
+      final track = object(data[id]);
+      final lines = [
+        for (final route in [
+          object(track['main']),
+          object(track['backup']),
+        ]) ...[route['hls'], route['flv']],
+        hls[id],
+        flv[id],
+      ].map(absolute).where(isLiveHttpUrl);
+      if (lines.isEmpty) continue;
+      sources[LivePlayQuality(
+        id,
+        (names[id] ?? '').isEmpty ? id : names[id]!,
+      )] = LivePlayUrl(
+        lines,
+        _http.headers,
+      );
+    }
+    final fallback = absolute(stream['hls_pull_url']);
+    if (sources.isEmpty && isLiveHttpUrl(fallback)) {
+      sources[const LivePlayQuality('auto', '自动')] = LivePlayUrl([
+        fallback,
+      ], _http.headers);
+    }
+    return sources;
+  }
+
+  @override
+  Future<LiveRoomDetail> getRoomDetail(String roomId) async {
+    final id = numericId(roomId);
+    final root = await _http.json(
+      '$_base/webcast/room/web/enter/',
+      query: {..._web, 'web_rid': id},
+      ref: '$_base/$id',
+    );
+    final data = object(root['data']);
+    final room = object(array(data['data']).firstOrNull);
+    final owner = object(room['owner'] ?? data['user']);
+    if (room.isEmpty && owner.isEmpty) {
+      throw const LiveException(LiveError.notFound);
+    }
+    final on = str(room['status']) == '2';
+    return LiveRoomDetail(
+      platform: platform,
+      roomId: numericId(room['id_str'] ?? room['id'] ?? id),
+      title: plain(room['title']),
+      anchor: str(owner['nickname']),
+      description: plain(owner['signature']),
+      isLive: on,
+      sources: on ? _sources(object(room['stream_url'])) : const {},
+    );
+  }
+}

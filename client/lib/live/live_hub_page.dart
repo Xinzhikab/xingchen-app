@@ -1,0 +1,498 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'live_site.dart';
+
+export 'live_models.dart' show LivePlaybackRequest;
+
+part 'live_play_sheet.dart';
+
+Color _blue(ColorScheme colors) => colors.brightness == Brightness.dark
+    ? const Color(0xffa9caff)
+    : const Color(0xff174b92);
+
+Color _tint(ColorScheme colors) => Color.alphaBlend(
+  _blue(colors).withValues(alpha: .055),
+  colors.brightness == Brightness.dark
+      ? colors.surfaceContainer
+      : colors.surface,
+);
+
+String _error(Object error) =>
+    error is LiveException ? error.code.message : LiveError.network.message;
+
+class LiveHubPage extends StatefulWidget {
+  const LiveHubPage({super.key, required this.onPlayLive, this.registry});
+  final ValueChanged<LivePlaybackRequest> onPlayLive;
+  final LiveSiteRegistry? registry;
+  @override
+  State<LiveHubPage> createState() => _LiveHubPageState();
+}
+
+class _LiveHubPageState extends State<LiveHubPage> {
+  final _search = TextEditingController();
+  final _scroll = ScrollController();
+  final _rooms = <LiveRoomItem>[];
+  final _categories = <String, LiveCategory>{};
+  late LiveSiteRegistry _sites;
+  late LivePlatform _platform;
+  String _keyword = '';
+  LiveCategory? _category;
+  int _epoch = 0, _page = 0;
+  bool _loading = false, _more = true;
+  String? _failure;
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_paginate);
+    _start();
+  }
+
+  @override
+  void didUpdateWidget(LiveHubPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.registry != widget.registry) _start();
+  }
+
+  void _start() {
+    _sites = widget.registry ?? LiveSiteRegistry.defaults();
+    _selectPlatform(_sites.platforms.first);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _paginate() {
+    if (_scroll.position.extentAfter < 160 &&
+        _scroll.offset > 0 &&
+        _failure == null) {
+      _load();
+    }
+  }
+
+  void _selectPlatform(LivePlatform platform) {
+    _platform = platform;
+    _resetCategories();
+    _search.clear();
+    _submit('');
+  }
+
+  void _resetCategories() {
+    _categories.clear();
+    for (final category in _sites[_platform].categories) {
+      _categories[category.id] = category;
+    }
+  }
+
+  void _submit(String text, {LiveCategory? category}) {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final query = text.trim();
+    if (RegExp(r'^[0-9]+$').hasMatch(query)) {
+      _open(query);
+      return;
+    }
+    _keyword = query;
+    _category = category;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    _load(reset: true);
+  }
+
+  Future<void> _load({bool reset = false}) async {
+    if (!reset && (_loading || !_more)) return;
+    final epoch = ++_epoch;
+    final page = reset ? 1 : _page + 1;
+    final site = _sites[_platform];
+    setState(() {
+      _loading = true;
+      _failure = null;
+      if (reset) {
+        _rooms.clear();
+        _page = 0;
+        _more = true;
+      }
+    });
+    try {
+      final result = await (_keyword.isEmpty
+          ? site.getRecommendRooms(page: page, category: _category)
+          : site.searchRooms(_keyword, page: page));
+      if (!mounted || epoch != _epoch) return;
+      final known = _rooms.map((r) => r.roomId).toSet();
+      final fresh = result.items.where((r) => known.add(r.roomId)).toList();
+      setState(() {
+        _rooms.addAll(fresh);
+        if (_keyword.isEmpty && _category == null) {
+          if (reset) _resetCategories();
+          for (final room in fresh) {
+            final category = room.category;
+            if (category != null && category.id.isNotEmpty) {
+              _categories[category.id] = category;
+            }
+          }
+        }
+        _more = result.hasMore && fresh.isNotEmpty;
+        _page = page;
+        _loading = false;
+      });
+    } catch (e) {
+      if (!mounted || epoch != _epoch) return;
+      setState(() {
+        _loading = false;
+        _failure = _error(e);
+      });
+    }
+  }
+
+  Future<void> _open(String id) async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    final site = _sites[_platform];
+    final request = await showModalBottomSheet<LivePlaybackRequest>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (_) => _PlaySheet(site: site, id: id),
+    );
+    if (mounted && request != null && identical(site, _sites[_platform])) {
+      widget.onPlayLive(request);
+    }
+  }
+
+  Widget _platforms(ColorScheme colors) => Container(
+    padding: const EdgeInsets.all(4),
+    decoration: ShapeDecoration(
+      color: _tint(colors),
+      shape: const StadiumBorder(),
+    ),
+    child: Row(
+      children: [
+        for (final platform in _sites.platforms)
+          Expanded(
+            child: Semantics(
+              selected: platform == _platform,
+              button: true,
+              child: Material(
+                color: platform == _platform
+                    ? _blue(colors)
+                    : Colors.transparent,
+                shape: const StadiumBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () {
+                    if (platform != _platform) _selectPlatform(platform);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    child: Text(
+                      platform.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        color: platform == _platform
+                            ? (colors.brightness == Brightness.dark
+                                  ? const Color(0xff0b2853)
+                                  : Colors.white)
+                            : colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    ),
+  );
+
+  Widget _field(ColorScheme colors) => TextField(
+    controller: _search,
+    onSubmitted: _submit,
+    textInputAction: TextInputAction.search,
+    decoration: InputDecoration(
+      hintText: '搜主播、标题或输入房间号',
+      hintStyle: TextStyle(color: colors.onSurfaceVariant, fontSize: 14),
+      filled: true,
+      fillColor: _tint(colors),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(24),
+        borderSide: BorderSide.none,
+      ),
+      isDense: true,
+      prefixIcon: IconButton(
+        tooltip: '搜索',
+        icon: const Icon(Icons.search_rounded),
+        onPressed: () => _submit(_search.text),
+      ),
+      suffixIcon: ValueListenableBuilder(
+        valueListenable: _search,
+        builder: (_, value, _) => value.text.isEmpty
+            ? const SizedBox.shrink()
+            : IconButton(
+                tooltip: '清空搜索',
+                onPressed: () {
+                  _search.clear();
+                  _submit('');
+                },
+                icon: const Icon(Icons.cancel_rounded, size: 20),
+              ),
+      ),
+    ),
+  );
+
+  Widget _header(ColorScheme colors, bool wide) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.sensors_rounded, color: _blue(colors)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '直播广场',
+                  style: Theme.of(context).textTheme.titleLarge
+                      ?.copyWith(fontWeight: FontWeight.bold),
+                ),
+              ),
+              if (wide) Expanded(flex: 2, child: _platforms(colors)),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (!wide) ...[_platforms(colors), const SizedBox(height: 12)],
+          _field(colors),
+          if (_keyword.isEmpty && _categories.isNotEmpty)
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final cat in <LiveCategory?>[
+                    null,
+                    ..._categories.values,
+                  ])
+                    TextButton(
+                      onPressed: () {
+                        _search.clear();
+                        _submit('', category: cat);
+                      },
+                      style: TextButton.styleFrom(
+                        foregroundColor: _category?.id == cat?.id
+                            ? _blue(colors)
+                            : colors.onSurfaceVariant,
+                      ),
+                      child: Text(
+                        cat?.name ?? '热门',
+                        style: TextStyle(
+                          fontWeight: _category?.id == cat?.id
+                              ? FontWeight.bold
+                              : FontWeight.normal,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(
+      backgroundColor: colors.surface,
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (_, box) {
+            final wide = box.maxWidth >= 600;
+            final tileWidth = (box.maxWidth - 44) / 2;
+            final textHeight = MediaQuery.textScalerOf(context).scale(14) * 3;
+            return RefreshIndicator(
+              onRefresh: () => _load(reset: true),
+              child: CustomScrollView(
+                controller: _scroll,
+                physics: const AlwaysScrollableScrollPhysics(),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                slivers: [
+                  SliverToBoxAdapter(child: _header(colors, wide)),
+                  SliverPadding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    sliver: SliverGrid.builder(
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 2,
+                        crossAxisSpacing: 12,
+                        mainAxisSpacing: 12,
+                        mainAxisExtent:
+                            tileWidth * (wide ? 0.43 : 9 / 16) +
+                            textHeight +
+                            24,
+                      ),
+                      itemCount: _rooms.length,
+                      itemBuilder: (_, i) {
+                        final room = _rooms[i];
+                        return _RoomCard(
+                          room: room,
+                          onTap: () => _open(room.roomId),
+                        );
+                      },
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 20, 16, 40),
+                      child: Center(
+                        child: _loading
+                            ? const CircularProgressIndicator.adaptive()
+                            : _failure != null
+                            ? Column(
+                                children: [
+                                  Text(_failure!, textAlign: TextAlign.center),
+                                  TextButton(
+                                    onPressed: () => _load(reset: _page == 0),
+                                    child: const Text('重试'),
+                                  ),
+                                ],
+                              )
+                            : _rooms.isEmpty
+                            ? const Text('没有找到直播间')
+                            : _more
+                            ? TextButton(
+                                onPressed: _load,
+                                child: const Text('加载更多'),
+                              )
+                            : Text(
+                                '已全部加载',
+                                style: TextStyle(
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _RoomCard extends StatelessWidget {
+  const _RoomCard({required this.room, required this.onTap});
+  final LiveRoomItem room;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final count = room.online >= 10000
+        ? '${(room.online / 10000).toStringAsFixed(1)}万'
+        : '${room.online}';
+    final placeholder = ColoredBox(
+      color: _blue(colors).withValues(alpha: .09),
+      child: Icon(Icons.live_tv_rounded, color: _blue(colors), size: 32),
+    );
+    return Material(
+      color: _tint(colors),
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  room.cover.isEmpty
+                      ? placeholder
+                      : Image.network(
+                          room.cover,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => placeholder,
+                        ),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Colors.transparent, Color(0xb3000000)],
+                        stops: [.52, 1],
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 10,
+                    right: 10,
+                    bottom: 8,
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.circle,
+                          size: 8,
+                          color: Color(0xffff515f),
+                          semanticLabel: '直播中',
+                        ),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            '$count 在线',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+              child: Text(
+                room.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14,
+                  height: 1.3,
+                  color: colors.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+              child: Text(
+                room.anchor,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.3,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

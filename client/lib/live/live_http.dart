@@ -1,0 +1,182 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:html/parser.dart' as html;
+
+import 'live_site.dart';
+
+typedef Json = Map<String, dynamic>;
+Json object(Object? value) => value is Json ? value : const {};
+List<dynamic> array(Object? value) => value is List ? value : const [];
+String str(Object? value) =>
+    value is String || value is num ? value.toString().trim() : '';
+String plain(Object? value) => html.parseFragment(str(value)).text ?? '';
+int count(Object? value) {
+  final raw = str(value).replaceAll(',', '');
+  final match = RegExp(r'^(\d+(?:\.\d+)?)\s*([万亿]?)').firstMatch(raw);
+  if (match == null) return 0;
+  final n =
+      (double.tryParse(match[1]!) ?? 0) *
+      switch (match[2]) {
+        '万' => 10000,
+        '亿' => 100000000,
+        _ => 1,
+      };
+  return n.isFinite ? n.toInt() : 0;
+}
+
+String absolute(Object? value) {
+  final s = str(value);
+  return s.startsWith('//') ? 'https:$s' : s;
+}
+
+String coverUrl(Object? value) {
+  final url = absolute(value);
+  return isLiveHttpUrl(url) ? url : '';
+}
+
+String numericId(Object? value) {
+  // Never let trim() silently discard control characters in a room id.
+  if (value is String && RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(value)) {
+    throw const LiveException(LiveError.notFound);
+  }
+  final id = str(value);
+  if (!RegExp(r'^[0-9]{1,20}$').hasMatch(id)) {
+    throw const LiveException(LiveError.notFound);
+  }
+  return id;
+}
+
+LiveCategory? area(Object? id, Object? name, [Object? parent]) =>
+    str(name).isEmpty
+    ? null
+    : LiveCategory(str(id), str(name), parentId: str(parent));
+
+Json decodeObject(Object? raw) {
+  if (raw is Json) return raw;
+  if (raw is String) {
+    try {
+      return object(jsonDecode(raw));
+    } on FormatException {
+      return const {};
+    }
+  }
+  return const {};
+}
+
+LiveRoomPage roomPage(
+  Object? rows,
+  LiveRoomItem Function(Json) parse, {
+  bool? more,
+}) {
+  if (rows is! List) throw const LiveException(LiveError.format);
+  final rooms = rows
+      .whereType<Json>()
+      .map(parse)
+      .where((r) => r.roomId.isNotEmpty)
+      .toList();
+  if (rows.isNotEmpty && rooms.isEmpty) {
+    throw const LiveException(LiveError.format);
+  }
+  return LiveRoomPage(rooms, hasMore: rooms.isNotEmpty && (more ?? true));
+}
+
+const liveUserAgent =
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+class LiveHttp {
+  LiveHttp(this.referer, {Dio? dio}) : _dio = dio ?? Dio();
+  final Dio _dio;
+  final String referer;
+  Map<String, String> get headers => {
+    'User-Agent': liveUserAgent,
+    'Referer': referer,
+  };
+
+  Future<String> read(
+    String url, {
+    Json? query,
+    Json? form,
+    String? ref,
+    CancelToken? cancelToken,
+  }) async {
+    const timeout = Duration(seconds: 10);
+    final cancel = cancelToken ?? CancelToken();
+    try {
+      final response = await _dio
+          .request<String>(
+            url,
+            queryParameters: query,
+            data: form,
+            options: Options(
+              method: form == null ? 'GET' : 'POST',
+              headers: {...headers, 'Referer': ?ref},
+              contentType: form == null
+                  ? null
+                  : Headers.formUrlEncodedContentType,
+              responseType: ResponseType.plain,
+              receiveTimeout: timeout,
+              sendTimeout: timeout,
+              followRedirects: false,
+            ),
+            cancelToken: cancel,
+          )
+          .timeout(
+            timeout,
+            onTimeout: () {
+              cancel.cancel();
+              throw const LiveException(LiveError.network);
+            },
+          );
+      return response.data ?? '';
+    } on LiveException {
+      rethrow;
+    } on DioException catch (e) {
+      throw LiveException(switch (e.response?.statusCode) {
+        404 => LiveError.notFound,
+        301 || 302 || 401 || 403 || 412 || 418 || 429 => LiveError.verification,
+        _ => LiveError.network,
+      });
+    } catch (_) {
+      throw const LiveException(LiveError.network);
+    }
+  }
+
+  Future<Json> json(
+    String url, {
+    Json? query,
+    Json? form,
+    String? ref,
+    CancelToken? cancelToken,
+  }) async {
+    final raw = await read(
+      url,
+      query: query,
+      form: form,
+      ref: ref,
+      cancelToken: cancelToken,
+    );
+    final data = decodeObject(raw);
+    if (data.isEmpty) {
+      if (raw.isEmpty ||
+          RegExp(
+            'blocked|captcha|verify|验证|访问受限',
+            caseSensitive: false,
+          ).hasMatch(raw)) {
+        throw const LiveException(LiveError.verification);
+      }
+      throw const LiveException(LiveError.format);
+    }
+    final code = str(data['code'] ?? data['error'] ?? data['status_code']);
+    if ((code.isNotEmpty && code != '0' && code != '200') ||
+        data['verify_center_decision_conf'] != null) {
+      throw LiveException(switch (code) {
+        '404' || '-404' || '60004' => LiveError.notFound,
+        '60002' || '102' => LiveError.offline,
+        '500' || '-500' => LiveError.network,
+        _ => LiveError.verification,
+      });
+    }
+    return data;
+  }
+}
