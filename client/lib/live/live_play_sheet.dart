@@ -180,6 +180,7 @@ class _PlaySheetState extends State<_PlaySheet> {
                   LivePlaybackRequest(
                     room: room!,
                     quality: _selected!,
+                    publicRoomId: widget.id,
                     source: source,
                     line: _line,
                   ),

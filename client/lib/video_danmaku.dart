@@ -1,0 +1,308 @@
+import 'dart:async';
+import 'dart:ui';
+
+import 'package:dio/dio.dart' show CancelToken;
+
+import 'bilibili/bili_service.dart';
+import 'cupo_matching.dart';
+import 'kazumi/modules/danmaku/danmaku_episode_response.dart';
+import 'kazumi/modules/danmaku/danmaku_module.dart';
+import 'kazumi/request/apis/danmaku_api.dart';
+import 'kazumi/request/core/network_exception.dart';
+import 'kazumi/utils/dandan_credentials.dart';
+import 'live/live_site.dart';
+import 'room.dart';
+import 'video_log.dart';
+
+class EpisodeQuery {
+  const EpisodeQuery(this.title, this.season, this.episode);
+  final String title;
+  final int? season, episode;
+  String get work => season != null && season! > 1 ? '$title 第$season季' : title;
+  String get search => episode == null ? work : '$work 第$episode集';
+
+  static final _season = RegExp(
+    r'(?:第\s*([零一二三四五六七八九十\d]+)\s*季|S(?:eason)?\s*(\d{1,2})(?!\d))',
+    caseSensitive: false,
+  );
+  static final _episode = RegExp(
+    r'(?:第\s*(\d+)\s*[集话話期]|(?:EP?|集)\s*(\d{1,4})(?!\d))',
+    caseSensitive: false,
+  );
+  static int? _number(RegExpMatch? match) {
+    final s = match?[1] ?? match?[2];
+    if (s == null) return null;
+    final n = int.tryParse(s);
+    if (n != null) return n;
+    const digits = '零一二三四五六七八九';
+    final parts = s.split('十');
+    if (parts.length == 2)
+      return (parts.first.isEmpty ? 1 : digits.indexOf(parts.first)) * 10 +
+          (parts.last.isEmpty ? 0 : digits.indexOf(parts.last));
+    return digits.indexOf(s);
+  }
+
+  static final _trailingEpisode = RegExp(r'\s*[-–]\s*(\d{1,3})(?=$|[.\s_\[])');
+
+  static int? episodeOf(String name) =>
+      _number(_episode.firstMatch(name)) ??
+      int.tryParse(_trailingEpisode.firstMatch(name)?[1] ?? '') ??
+      int.tryParse(
+        RegExp(r'^\s*(\d{1,4})(?:\s|$|[.、:：])').firstMatch(name)?[1] ?? '',
+      );
+
+  factory EpisodeQuery.fromFile(Map file) {
+    final filename =
+        (file['title'] ?? file['name'] ?? file['originalName'] ?? '')
+            .toString();
+    final work = (file['workTitle'] ?? '').toString().trim();
+    final raw = work.isEmpty ? filename : work;
+    final info = '$filename $work';
+    final season =
+        int.tryParse(file['season'].toString()) ??
+        _number(_season.firstMatch(info));
+    final episode =
+        int.tryParse(file['episode'].toString()) ?? episodeOf(filename);
+    final title = TitleCleaner.cleanTitle(
+      raw
+          .replaceFirst(
+            RegExp(r'\.(mkv|mp4|avi|ts|mov|m4v|webm)$', caseSensitive: false),
+            '',
+          )
+          .replaceAll(RegExp(r'[._]+'), ' ')
+          .split(_episode)
+          .first
+          .split(_season)
+          .first
+          .split(_trailingEpisode)
+          .first
+          .trim(),
+    );
+    return EpisodeQuery(title, season, episode);
+  }
+
+  DanmakuEpisode? match(List<DanmakuEpisode> episodes) {
+    if (episode == null) return episodes.length == 1 ? episodes.single : null;
+    return episodes
+        .where((e) => (e.number ?? episodeOf(e.episodeTitle)) == episode)
+        .firstOrNull;
+  }
+
+  Future<List<DanmakuEntry>> dandan(CancelToken cancel) async {
+    final found = await DanmakuApi.searchAnimes(work, cancelToken: cancel);
+    final matches = found.animes.where((a) {
+      final parsed = EpisodeQuery.fromFile({'title': a.animeTitle});
+      return TitleCleaner.normalizeKey(parsed.title) ==
+              TitleCleaner.normalizeKey(title) &&
+          (parsed.season ?? 1) == (season ?? 1);
+    });
+    if (matches.isEmpty) return [];
+    final list = await DanmakuApi.getDanDanEpisodesByDanDanBangumiID(
+      matches.first.animeId,
+      cancelToken: cancel,
+    );
+    final target = match(list.episodes);
+    if (target == null) return [];
+    return DanmakuApi.getDanDanmakuByEpisodeID(
+      target.episodeId,
+      cancelToken: cancel,
+    );
+  }
+
+  Future<int?> fallbackCid(BiliService service) async {
+    final results = await service.search(search);
+    for (final item
+        in results
+            .where(
+              (r) =>
+                  TitleCleaner.normalizeKey(r.title)
+                      .contains(TitleCleaner.normalizeKey(title)),
+            )
+            .take(3)) {
+      final detail = await service.detail(bvid: item.bvid);
+      final candidate = EpisodeQuery.fromFile({'title': detail.title});
+      if (candidate.season != null && candidate.season != (season ?? 1))
+        continue;
+      final pages = detail.pages;
+      if (episode == null) return pages.first.cid;
+      final part = pages.where((p) => episodeOf(p.part) == episode).firstOrNull;
+      if (part != null) return part.cid;
+      if (pages.length == 1 && episodeOf(detail.title) == episode)
+        return pages.single.cid;
+      if (pages.length > 1 && pages.every((p) => episodeOf(p.part) == null)) {
+        final page = pages.where((p) => p.page == episode).firstOrNull;
+        if (page != null) return page.cid;
+      }
+    }
+    return null;
+  }
+}
+
+enum VideoLane { library, native, live, none }
+
+VideoLane laneFor(Room room) {
+  if (room.party?.video != null) return VideoLane.native;
+  if (room.party?.platform == LivePlatform.bilibili) return VideoLane.live;
+  if (room.party != null ||
+      room.playback['isLive'] == true ||
+      room.currentFile?['isLive'] == true ||
+      room.currentFile == null)
+    return VideoLane.none;
+  return VideoLane.library;
+}
+
+/// An exclusive producer for one player. Clearing or replacing it invalidates
+/// every future completion, even when the underlying transport ignores cancel.
+class VideoDanmaku {
+  VideoDanmaku({
+    required this.clear,
+    required this.apply,
+    required this.message,
+    required this.current,
+    required this.bili,
+    required this.live,
+    this.lookup,
+    this.configured,
+    this.fetchManual,
+  });
+  final void Function() clear;
+  final void Function(List<DanmakuEntry>) apply;
+  final void Function(LiveDanmakuMessage) message;
+  final bool Function() current;
+  final BiliService Function() bili;
+  final Future<LiveDanmakuClient?> Function(String) live;
+  final Future<List<DanmakuEntry>> Function(EpisodeQuery, CancelToken)? lookup;
+  final Future<List<DanmakuEntry>> Function(int, CancelToken)? fetchManual;
+  final bool? configured;
+  int _revision = 0;
+  StreamSubscription<LiveDanmakuMessage>? _events;
+  LiveDanmakuClient? _socket;
+  BiliService? _client;
+  CancelToken? _cancel;
+  int? _locked;
+  Object? _selection;
+
+  void stop() {
+    _revision++;
+    _cancel?.cancel();
+    _cancel = null;
+    unawaited(_events?.cancel());
+    _events = null;
+    unawaited(_socket?.close());
+    _socket = null;
+    _client?.close();
+    _client = null;
+    clear();
+  }
+
+  Future<bool> load(Room room, {int? manual}) async {
+    stop();
+    final revision = _revision;
+    bool active() => revision == _revision && current();
+    final identity = (
+      room.id,
+      room.data['generation'],
+      room.selection,
+      room.playback['fileId'],
+      room.party?.descriptor,
+    );
+    if (identity != _selection) _locked = null;
+    _selection = identity;
+    if (!active()) return false;
+    final lane = laneFor(room);
+    if (lane == VideoLane.none) return false;
+    final cancel = _cancel = CancelToken();
+    void report(String reason) {
+      if (active()) VideoLog.instance.add('视频弹幕 · $reason');
+    }
+
+    Future<List<DanmakuEntry>> native(BiliService client, int cid) async => [
+      for (final row in await client.danmaku(cid))
+        DanmakuEntry(
+          message: row.text,
+          time: row.timeSeconds,
+          type: row.mode,
+          color: Color(0xff000000 | row.color),
+          source: 'BiliBili',
+        ),
+    ];
+    try {
+      List<DanmakuEntry> entries = [];
+      switch (lane) {
+        case VideoLane.none:
+          return false;
+        case VideoLane.live:
+          final socket = await live(room.party!.roomId!);
+          if (socket == null) return false;
+          if (!active()) {
+            await socket.close();
+            return false;
+          }
+          _socket = socket;
+          _events = socket.messages.listen((event) {
+            if (active()) message(event);
+          }, onError: (Object _) => report('直播连接中断'));
+          await socket.connect();
+          return active();
+        case VideoLane.native:
+          entries = await native(_client = bili(), room.party!.video!.cid);
+        case VideoLane.library:
+          final id = manual ?? _locked;
+          if (id != null) {
+            entries =
+                await (fetchManual?.call(id, cancel) ??
+                    DanmakuApi.getDanDanmakuByEpisodeID(
+                      id,
+                      cancelToken: cancel,
+                    ));
+            if (!active()) return false;
+            if (entries.isNotEmpty) _locked = id;
+            break;
+          }
+          final query = EpisodeQuery.fromFile(room.currentFile!);
+          if (query.title.isEmpty) {
+            report('缺少作品名');
+            return false;
+          }
+          if (configured ??
+              dandanCredentials.values.every((v) => v.trim().isNotEmpty)) {
+            try {
+              entries =
+                  await (lookup?.call(query, cancel) ?? query.dandan(cancel));
+              if (entries.isEmpty) report('弹弹play 未匹配，尝试 B站');
+            } catch (e) {
+              report(
+                e is NetworkException && [401, 403].contains(e.statusCode)
+                    ? '弹弹play 鉴权失败，尝试 B站'
+                    : '弹弹play 请求失败，尝试 B站',
+              );
+            }
+          } else {
+            report('未配置弹弹play，尝试 B站');
+          }
+          if (!active()) return false;
+          if (entries.isEmpty) {
+            final client = _client = bili();
+            final cid = await query.fallbackCid(client);
+            if (!active()) return false;
+            if (cid == null) {
+              report('B站未匹配分集');
+              return false;
+            }
+            entries = await native(client, cid);
+          }
+      }
+      if (!active()) return false;
+      if (entries.isEmpty) {
+        report('本集暂无弹幕');
+        return false;
+      }
+      apply(entries);
+      return true;
+    } catch (_) {
+      report('加载失败');
+      if (manual != null && active()) rethrow;
+      return false;
+    }
+  }
+}

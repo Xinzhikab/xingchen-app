@@ -14,16 +14,20 @@ import 'bili_wbi.dart';
 /// Own one instance per account. Close it on logout or account replacement.
 /// The optional cookie stays in memory, outside preferences, backups and logs.
 class BiliService {
-  BiliService({this.accountScope, HttpClientAdapter? adapter})
-    : _comments =
-          adapter ??
-          IOHttpClientAdapter(
-            createHttpClient: () => HttpClient()..autoUncompress = false,
-          ) {
+  BiliService({
+    this.accountScope,
+    this.localHeaders,
+    HttpClientAdapter? adapter,
+  }) : _comments =
+           adapter ??
+           IOHttpClientAdapter(
+             createHttpClient: () => HttpClient()..autoUncompress = false,
+           ) {
     if (adapter != null) _http.httpClientAdapter = adapter;
   }
 
   final String? accountScope;
+  final Map<String, String> Function(Uri)? localHeaders;
   final HttpClientAdapter _comments;
   final _http = Dio(
     BaseOptions(
@@ -100,6 +104,8 @@ class BiliService {
           responseType: ResponseType.plain,
           validateStatus: (status) => status == 200 || status == 403,
           headers: {
+            if (uri.path == '/x/player/wbi/playurl')
+              ...?localHeaders?.call(uri),
             if (_cookie != null && uri.path == '/x/player/wbi/playurl')
               'Cookie': _cookie,
           },
@@ -216,7 +222,7 @@ class BiliService {
     );
     if (!mp4Only) {
       try {
-        final dash = _dash(bvid, await load(16));
+        final dash = _dash(bvid, await load(4048));
         if (dash.isNotEmpty) return dash;
       } on BiliException {
         if (_closed) rethrow;

@@ -166,8 +166,8 @@ class _DanmakuSourceSheetState extends State<_DanmakuSourceSheet> {
         _hasMore = response.hasMore;
         if (response.animes.isEmpty) _error = '未找到番剧';
       });
-    } catch (error) {
-      KazumiLogger().w('Danmaku source search failed', error: error);
+    } catch (_) {
+      KazumiLogger().w('Danmaku source search failed');
       if (!mounted) return;
       setState(() {
         _loading = false;
@@ -196,8 +196,8 @@ class _DanmakuSourceSheetState extends State<_DanmakuSourceSheet> {
         _episodes = response.episodes;
         if (_episodes.isEmpty) _error = '暂无分集';
       });
-    } catch (error) {
-      KazumiLogger().w('Danmaku episode list failed to load', error: error);
+    } catch (_) {
+      KazumiLogger().w('Danmaku episode list failed to load');
       if (!mounted) return;
       setState(() {
         _loading = false;
@@ -210,14 +210,17 @@ class _DanmakuSourceSheetState extends State<_DanmakuSourceSheet> {
     setState(() => _loading = true);
     try {
       widget.onBeforeApply();
-      final hasDanmakus = await widget.danmakuController
-          .getDanDanmakuByEpisodeID(episode.episodeId);
+      final controller = widget.danmakuController;
+      final select = controller.selectRoomEpisode;
+      if (controller.toggleRoomVideo != null && select == null)
+        throw StateError('不支持切换');
+      final hasDanmakus =
+          await (select?.call(episode.episodeId) ??
+              controller.getDanDanmakuByEpisodeID(episode.episodeId));
       if (!mounted) return;
-      widget.danmakuController.setDanmakuEnabled(hasDanmakus);
+      if (select == null) controller.setDanmakuEnabled(hasDanmakus);
       KazumiDialog.dismiss(context: context);
-      KazumiDialog.showToast(
-        message: hasDanmakus ? '已切换弹幕源' : '暂无弹幕',
-      );
+      KazumiDialog.showToast(message: hasDanmakus ? '已切换弹幕源' : '暂无弹幕');
     } catch (_) {
       if (!mounted) return;
       setState(() => _loading = false);

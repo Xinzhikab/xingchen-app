@@ -9,8 +9,11 @@ import 'live_site.dart';
 class LiveSiteRegistry {
   LiveSiteRegistry(Iterable<LiveSite> sites)
     : _sites = {for (final site in sites) site.platform: site};
-  factory LiveSiteRegistry.defaults({Dio? dio}) => LiveSiteRegistry([
-    BilibiliLiveSite(dio: dio),
+  factory LiveSiteRegistry.defaults({
+    Dio? dio,
+    Map<String, String> Function(Uri)? localHeaders,
+  }) => LiveSiteRegistry([
+    BilibiliLiveSite(dio: dio, localHeaders: localHeaders),
     HuyaLiveSite(dio: dio),
     DouyuLiveSite(dio: dio),
     DouyinLiveSite(dio: dio),

@@ -12,6 +12,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'room.dart';
+import 'party_source.dart';
 import 'auth_service.dart';
 import 'kazumi/room_timeline.dart';
 import 'settings_page.dart';
@@ -27,14 +28,20 @@ import 'kazumi/plugins/plugins_controller.dart';
 import 'kazumi/pages/history/history_controller.dart';
 import 'kazumi/pages/download/download_controller.dart';
 import 'kazumi/pages/player/player_controller.dart';
-import 'kazumi/pages/player/controller/player_danmaku_controller.dart';
+
 import 'kazumi/pages/my/my_controller.dart';
 import 'kazumi/pages/video/video_controller.dart';
 import 'kazumi/pages/video/video_page.dart';
 import 'kazumi/pages/video/video_playback_args.dart';
 import 'kazumi/modules/bangumi/bangumi_item.dart';
 import 'kazumi/room_interface.dart';
-import 'kazumi/request/apis/danmaku_api.dart';
+import 'live/bilibili_live_site.dart';
+import 'live/live_models.dart';
+import 'bilibili/bili_service.dart';
+import 'video_danmaku.dart';
+
+import 'package:canvas_danmaku/models/danmaku_content_item.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dart:async';
 import 'dart:io';
@@ -370,6 +377,7 @@ class _RoomVideoState extends State<RoomVideo> {
             r.data['generation'],
             r.selection,
             r.playback['fileId'],
+            r.party?.descriptor,
             widget.service,
           )),
           widget,
@@ -585,7 +593,9 @@ class _SessionState extends State<_Session> {
         .where(
           (f) =>
               r.isCurrent(f) ||
-              (f['directory'] != true &&
+              (r.party == null &&
+                  f['party'] != true &&
+                  f['directory'] != true &&
                   f['unavailable'] != true &&
                   (file['isLive'] == true
                       ? f['isLive'] == true
@@ -626,6 +636,7 @@ class _SessionState extends State<_Session> {
     );
     page.roomHistory = history;
     page.roomProfile = MyController(repo, downloads, DanmakuShieldRepository());
+    _bindVideoComments(r);
     page.roomBack = () {
       _finishHistory();
       widget.onBack();
@@ -644,6 +655,8 @@ class _SessionState extends State<_Session> {
         return;
       }
       _finishHistory();
+      _videoReady = false;
+      _videoComments.stop();
       final initialOpen = currentAttempt == null;
       if (!_automaticReopen) progress.retried = false;
       _automaticReopen = false;
@@ -753,6 +766,8 @@ class _SessionState extends State<_Session> {
             if (!active()) return;
             _finishHistory();
             timeline.invalidate();
+            _videoReady = false;
+            _videoComments.stop();
             attempt.failMedia3(reason);
           };
           player.onMedia3Progress = (paused) {
@@ -781,7 +796,8 @@ class _SessionState extends State<_Session> {
           });
           _sampleHistory(attempt);
         }
-        unawaited(_loadRoomDanmaku(widget.host.room, index, attempt));
+        _videoReady = true;
+        _videoEnabled();
         if (requestPlay && !link.current().isPlaying) {
           _markPlaybackIntent();
           await command(link.service, link.current(control: true), 'play');
@@ -801,6 +817,8 @@ class _SessionState extends State<_Session> {
           level: NetworkLogLevel.error,
         );
         _finishHistory();
+        _videoReady = false;
+        _videoComments.stop();
         attempt.cancel();
         attempt.stopPlayer();
         rethrow;
@@ -984,39 +1002,92 @@ class _SessionState extends State<_Session> {
     _saveHistory(writer?.close());
   }
 
-  Future<void> _loadRoomDanmaku(
-    Room room,
-    int episode,
-    RoomPlaybackAttempt attempt,
-  ) async {
-    final title = room.title.trim();
-    if (title.isEmpty) return;
-    try {
-      final found = await DanmakuApi.searchAnimes(title);
-      if (found.animes.isEmpty || !attempt.active) return;
-      final normalized = title.toLowerCase().replaceAll(RegExp(r'\s+'), '');
-      final anime = found.animes.firstWhere(
-        (item) =>
-            item.animeTitle.toLowerCase().replaceAll(RegExp(r'\s+'), '') ==
-            normalized,
-        orElse: () => found.animes.first,
-      );
-      final episodes = await DanmakuApi.getDanDanEpisodesByDanDanBangumiID(
-        anime.animeId,
-      );
-      if (!attempt.active || episodes.episodes.isEmpty) return;
-      final target = (episode - 1).clamp(0, episodes.episodes.length - 1);
-      final entries = await DanmakuApi.getDanDanmakuByEpisodeID(
-        episodes.episodes[target].episodeId,
-      );
-      if (!attempt.active || entries.isEmpty) return;
-      player.danmaku.applyDanmakuLoad(
-        DanmakuLoadResult.success(danmakus: entries, bangumiID: anime.animeId),
-        enableDanmaku: GStorage.getSetting(
-          SettingsKeys.danmakuEnabledByDefault,
-        ),
-      );
-    } catch (_) {}
+  late final VideoDanmaku _videoComments;
+  bool _videoReady = false;
+
+  void _videoEnabled() {
+    final enabled = link.service.danmakuEnabled.value;
+    player.danmaku.setDanmakuEnabled(enabled);
+    if (!enabled) {
+      _videoComments.stop();
+    } else if (_videoReady) {
+      unawaited(_videoComments.load(link.snapshot));
+    }
+  }
+
+  void _checkVideoSelection() {
+    final next = link.service.room.value;
+    if (next == null ||
+        next.id != link.snapshot.id ||
+        next.selection != link.snapshot.selection ||
+        next.playback['fileId'] != link.snapshot.playback['fileId'] ||
+        next.party?.descriptor != link.snapshot.party?.descriptor ||
+        link.scope != link.service.cacheScope(link.snapshot)) {
+      _videoReady = false;
+      _videoComments.stop();
+    }
+  }
+
+  void _bindVideoComments(Room room) {
+    final layer = player.danmaku;
+    final auth = link.service;
+    _videoComments = VideoDanmaku(
+      current: () =>
+          mounted &&
+          _videoReady &&
+          currentAttempt?.active == true &&
+          auth.danmakuEnabled.value &&
+          _isCurrentSelection(),
+      clear: () {
+        layer.danDanmakus.clear();
+        if (layer.roomCanvasReady) layer.canvasController.clear();
+      },
+      apply: layer.addDanmakus,
+      message: (event) {
+        if (!layer.roomCanvasReady ||
+            page.roomProfile!.isDanmakuBlocked(event.text))
+          return;
+        layer.canvasController.addDanmaku(
+          DanmakuContentItem(
+            event.text,
+            color: Color(event.color),
+            isColorful: true,
+            type: switch (event.type) {
+              LiveDanmakuType.top => DanmakuItemType.top,
+              LiveDanmakuType.bottom => DanmakuItemType.bottom,
+              _ => DanmakuItemType.scroll,
+            },
+          ),
+        );
+      },
+      bili: BiliService.new,
+      live: (id) async {
+        final site = BilibiliLiveSite(localHeaders: auth.biliAuth.apiHeaders);
+        final detail = await site.getRoomDetail(id);
+        return site.createDanmakuClient(detail);
+      },
+    );
+    layer.toggleRoomVideo = (value) => auth.danmakuEnabled.value = value;
+    layer.setDanmakuEnabled(auth.danmakuEnabled.value);
+    if (laneFor(room) == VideoLane.library) {
+      layer.roomKeyword = EpisodeQuery.fromFile(room.currentFile!).work;
+      layer.selectRoomEpisode = (id) async {
+        if (!mounted || !_videoReady || !_isCurrentSelection()) return false;
+        if (!auth.danmakuEnabled.value) {
+          _videoReady = false;
+          auth.danmakuEnabled.value = true;
+          _videoReady = true;
+          unawaited(
+            SharedPreferences.getInstance().then(
+              (p) => p.setBool('danmakuEnabled', true),
+            ),
+          );
+        }
+        return _videoComments.load(room, manual: id);
+      };
+    }
+    auth.danmakuEnabled.addListener(_videoEnabled);
+    auth.room.addListener(_checkVideoSelection);
   }
 
   final incoming = RoomDanmaku();
@@ -1039,9 +1110,9 @@ class _SessionState extends State<_Session> {
               .toList(growable: false)) {
         final sequence = (event['_clientSequence'] as num?)?.toInt() ?? since;
         if (sequence > nextSequence) nextSequence = sequence;
-        if (!link.service.danmakuEnabled.value &&
-            event['destination'] != 'chat')
-          continue;
+        // The room socket only contributes chat. Video comments have exactly
+        // one producer, selected by VideoDanmaku for the current source.
+        if (event['destination'] != 'chat') continue;
         final item = incoming.accept(
           event,
           room.id,
@@ -1050,7 +1121,7 @@ class _SessionState extends State<_Session> {
         );
         if (item != null &&
             !page.roomProfile!.isDanmakuBlocked(event['text'].toString())) {
-          layer.canvasController.addDanmaku(item);
+          layer.chatCanvas?.addDanmaku(item);
         }
       }
       _lastDanmakuSequence = nextSequence;
@@ -1125,6 +1196,10 @@ class _SessionState extends State<_Session> {
   void dispose() {
     _finishHistory();
     player.onHistoryBoundary = null;
+    link.service.danmakuEnabled.removeListener(_videoEnabled);
+    link.service.room.removeListener(_checkVideoSelection);
+    _videoReady = false;
+    _videoComments.stop();
     link.dispose();
     link.service.danmaku.removeListener(receive);
     link.service.recovering.removeListener(reconnect);
@@ -1150,4 +1225,41 @@ class _SessionState extends State<_Session> {
     ),
   );
   late final collection = CollectController(CollectCrudRepository());
+}
+
+Future<void> playParty(AuthService auth, Room room, PartySource source) async {
+  final scope = auth.cacheScope(room);
+  if (scope == null || !auth.canControl(room)) throw StateError('无播放权限');
+  final accepted = Completer<Room>();
+  void check() {
+    if (accepted.isCompleted) return;
+    final next = auth.room.value;
+    if (next == null ||
+        auth.cacheScope(room) != scope ||
+        auth.recovering.value ||
+        !auth.canControl(next)) {
+      accepted.completeError(StateError('房间已变化'));
+    } else if (next.party?.descriptor == source.descriptor &&
+        next.selection >= room.selection) {
+      accepted.complete(next);
+    } else if (next.selection > room.selection) {
+      accepted.completeError(StateError('片源已变化'));
+    }
+  }
+
+  await auth.playerRequest(room, 'play-remote', source.fields);
+  auth.room.addListener(check);
+  auth.recovering.addListener(check);
+  try {
+    check();
+    final next = await accepted.future.timeout(const Duration(seconds: 12));
+    if (!next.isPlaying &&
+        auth.cacheScope(room) == scope &&
+        auth.room.value?.party?.descriptor == source.descriptor) {
+      await command(auth, next, 'play');
+    }
+  } finally {
+    auth.room.removeListener(check);
+    auth.recovering.removeListener(check);
+  }
 }

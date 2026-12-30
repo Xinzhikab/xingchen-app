@@ -1,0 +1,242 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:xingchen/bilibili/bili_danmaku.dart';
+import 'package:xingchen/bilibili/bili_models.dart';
+import 'package:xingchen/bilibili/bili_service.dart';
+import 'package:xingchen/kazumi/modules/danmaku/danmaku_episode_response.dart';
+import 'package:xingchen/kazumi/modules/danmaku/danmaku_module.dart';
+import 'package:xingchen/kazumi/request/apis/danmaku_api.dart';
+import 'package:xingchen/kazumi/request/core/network_exception.dart';
+import 'package:xingchen/live/live_site.dart';
+import 'package:xingchen/room.dart';
+import 'package:xingchen/video_danmaku.dart';
+
+class _Live implements LiveDanmakuClient {
+  final stream = StreamController<LiveDanmakuMessage>.broadcast(sync: true);
+  bool closed = false;
+  @override
+  Stream<LiveDanmakuMessage> get messages => stream.stream;
+  @override
+  Future<void> connect() async {}
+  @override
+  Future<void> close() async {
+    closed = true;
+    await stream.close();
+  }
+}
+
+class _Bili extends Fake implements BiliService {
+  final calls = <String>[];
+  @override
+  void close() {
+    calls.add('close');
+  }
+
+  @override
+  Future<List<BiliDanmakuItem>> danmaku(int cid) async {
+    calls.add('cid:$cid');
+    return [
+      BiliDanmakuItem(
+        timeSeconds: 1.5,
+        text: 'P$cid',
+        mode: 1,
+        color: 0xffffff,
+      ),
+    ];
+  }
+
+  @override
+  Future<List<BiliSearchResult>> search(String keyword) async {
+    calls.add(keyword);
+    return [
+      BiliSearchResult(
+        bvid: 'BV1xx411c7mD',
+        title: keyword,
+        cover: '',
+        author: '',
+        playCount: 1,
+        duration: 20,
+      ),
+    ];
+  }
+
+  @override
+  Future<BiliVideoDetail> detail({String? bvid, int? aid}) async =>
+      BiliVideoDetail(
+        bvid: bvid!,
+        title: '星空 第二季',
+        description: '',
+        author: '',
+        cover: '',
+        pages: const [
+          BiliPage(cid: 11, page: 1, part: '第1集', duration: 10),
+          BiliPage(cid: 77, page: 2, part: '第07集', duration: 10),
+        ],
+      );
+}
+
+Room _room(String id) => Room.parse({
+  'id': 'ABC',
+  'generation': 1,
+  'playback': {'fileId': id, 'selectionVersion': 1},
+  'files': [
+    {'id': 'film', 'title': '星空.S02E07.2160p.mkv'},
+  ],
+})!;
+List<DanmakuEntry> _entries(String text) => DanmakuApi.parseComments([
+  {'p': '1,1,16777215,a', 'm': text},
+]);
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final library = _room('film'),
+      live = _room('remote:live://bilibili/99'),
+      native = _room('remote:bili://BV1xx411c7mD/23/2');
+
+  test('清洗文件名与优先使用元数据，按真实分集匹配而非下标', () {
+    expect(EpisodeQuery.fromFile(library.currentFile!).search, '星空 第2季 第7集');
+    expect(
+      EpisodeQuery.fromFile({'title': '星空 - 07.1080p.mkv'}).search,
+      '星空 第7集',
+    );
+    final q = EpisodeQuery.fromFile({
+      'title': 'abc.S01E02.mp4',
+      'workTitle': '星空【4K】',
+      'season': 3,
+      'episode': '08',
+    });
+    expect(q.search, '星空 第3季 第8集');
+    expect(
+      q.match([
+        DanmakuEpisode(episodeId: 1, episodeTitle: '第9集'),
+        DanmakuEpisode(episodeId: 8, episodeTitle: '第08集 星空'),
+      ])!.episodeId,
+      8,
+    );
+    expect(
+      q.match([DanmakuEpisode(episodeId: 10, episodeTitle: '预告')]),
+      isNull,
+    );
+  });
+  test('坏项、空字段、非法时间不会吞掉前后有效弹幕', () {
+    final items = DanmakuApi.parseComments([
+      {'m': '前', 'p': '1,1,16777215,a'},
+      null,
+      {},
+      'bad',
+      {'m': '缺少参数'},
+      {'m': '', 'p': '1,1,1,a'},
+      {'p': '2,1,1,a'},
+      {'m': '错', 'p': 'NaN,1,1,a'},
+      {'m': '缺少来源', 'p': '2,1,1'},
+      {'m': '后', 'p': '3,4,0,b'},
+    ]);
+    expect(items.map((e) => e.message), ['前', '后']);
+  });
+  for (final configured in [false, true]) {
+    test('缺凭据或鉴权失败仅回退一次，按分集 cid 读取 (配置=$configured)', () async {
+      final client = _Bili();
+      var attempts = 0;
+      final shown = <String>[];
+      final lane = VideoDanmaku(
+        clear: shown.clear,
+        current: () => true,
+        apply: (entries) => shown.addAll(entries.map((e) => e.message)),
+        message: (_) => fail('直播不应启动'),
+        bili: () => client,
+        live: (_) => throw StateError('live'),
+        configured: configured,
+        lookup: (q, c) async {
+          attempts++;
+          throw const NetworkException(
+            type: NetworkExceptionType.badResponse,
+            message: 'denied',
+            statusCode: 403,
+          );
+        },
+      );
+      expect(await lane.load(library), isTrue);
+      expect(attempts, configured ? 1 : 0);
+      expect(client.calls, ['星空 第2季 第7集', 'cid:77']);
+      expect(shown, ['P77']);
+      lane.stop();
+    });
+  }
+  test('片库→直播→原生→其他直播，取消请求、清屏、丢弃迟到结果和关闭连接', () async {
+    final delayed = Completer<List<DanmakuEntry>>();
+    final client = _Bili();
+    final socket = _Live();
+    bool enabled = true, cancelled = false;
+    int requests = 0;
+    final shown = <String>[];
+    final lane = VideoDanmaku(
+      clear: shown.clear,
+      current: () => enabled,
+      apply: (entries) => shown.addAll(entries.map((e) => e.message)),
+      message: (e) => shown.add(e.text),
+      bili: () => client,
+      live: (id) async => socket,
+      configured: true,
+      lookup: (q, c) async {
+        requests++;
+        unawaited(
+          c.whenCancel.then((_) {
+            cancelled = true;
+          }),
+        );
+        return delayed.future;
+      },
+    );
+    final pending = lane.load(library);
+    expect(await lane.load(live), isTrue);
+    expect(cancelled, isTrue);
+    socket.stream.add(const LiveDanmakuMessage('直播'));
+    delayed.complete(_entries('旧片库'));
+    expect(await pending, isFalse);
+    expect(shown, ['直播']);
+    expect(await lane.load(native), isTrue);
+    expect(socket.closed, isTrue);
+    expect(shown, ['P23']);
+    expect(client.calls, ['cid:23']);
+    expect(await lane.load(_room('remote:live://huya/123')), isFalse);
+    expect(shown, isEmpty);
+    expect(requests, 1);
+    enabled = false;
+    await lane.load(native);
+    expect(shown, isEmpty);
+    expect(client.calls, ['cid:23', 'close']);
+    lane.stop();
+  });
+  test('手动选集锁定覆盖延迟自动结果，重开保留，切源解锁', () async {
+    final delayed = Completer<List<DanmakuEntry>>();
+    final shown = <String>[];
+    int automatic = 0;
+    final lane = VideoDanmaku(
+      clear: shown.clear,
+      current: () => true,
+      apply: (entries) => shown.addAll(entries.map((e) => e.message)),
+      message: (_) {},
+      bili: _Bili.new,
+      live: (_) async => null,
+      configured: true,
+      lookup: (q, c) async {
+        automatic++;
+        return delayed.future;
+      },
+      fetchManual: (id, c) async => _entries('manual$id'),
+    );
+    final pending = lane.load(library);
+    expect(await lane.load(library, manual: 42), isTrue);
+    delayed.complete(_entries('auto'));
+    await pending;
+    await lane.load(library);
+    expect(shown, ['manual42']);
+    expect(automatic, 1);
+    await lane.load(native);
+    await lane.load(library);
+    expect(shown, ['auto']);
+    expect(automatic, 2);
+    lane.stop();
+  });
+}

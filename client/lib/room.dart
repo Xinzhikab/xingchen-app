@@ -1,3 +1,5 @@
+import 'party_source.dart';
+
 class Room {
   Room._(this.id, this.data);
   final String id;
@@ -39,7 +41,23 @@ class Room {
 
   int get selection =>
       playback['selectionVersion'] ?? data['selectionVersion'] ?? 0;
-  List<Map> get files => data['files'] is List
+  late final PartySource? party = PartySource.parse(playback);
+  List<Map> get files {
+    final target = party;
+    if (target != null)
+      return [
+        ..._catalog.where((f) => !isCurrent(f)),
+        {
+          'id': playback['fileId'],
+          'title': target.title,
+          'isLive': target.isLive,
+          'party': true,
+        },
+      ];
+    return _catalog;
+  }
+
+  List<Map> get _catalog => data['files'] is List
       ? (data['files'] as List).whereType<Map>().toList()
       : [];
   bool isCurrent(Map file) {
@@ -49,6 +67,7 @@ class Room {
 
   Map? get currentFile => files.where(isCurrent).firstOrNull;
   String get title {
+    if (party case final source?) return source.title;
     final remote = playback['remote'];
     final files = data['files'] ?? data['media'] ?? data['fileList'];
     if (remote is Map && remote['name'] != null) {
@@ -136,6 +155,16 @@ class Room {
       if (value['revision'] == playback['revision'] &&
           (value['serverTime'] ?? 0) < (playback['serverTime'] ?? 0)) {
         return this;
+      }
+      if (party != null &&
+          value['fileId'] == playback['fileId'] &&
+          value['remote'] == null &&
+          (value['selectionVersion'] ?? selection) == selection) {
+        value = {
+          ...value,
+          'selectionVersion': selection,
+          'remote': playback['remote'],
+        };
       }
       return Room._(id, {...data, 'playback': value});
     }

@@ -69,6 +69,16 @@ Future<void> showLive(
   final live = room == null ? <Map>[] : await channels(room);
   if (!context.mounted) return;
   _sheet(context, '直播', [
+    if (!preview && room != null && openPlayer != null)
+      ListTile(
+        leading: const Icon(Icons.live_tv),
+        title: const Text('SimpleLive 直播广场'),
+        subtitle: const Text('B站 · 虎牙 · 斗鱼 · 抖音'),
+        onTap: () {
+          Navigator.pop(context);
+          openPartyPicker(context, room, openPlayer, live: true);
+        },
+      ),
     if (preview && room == null)
       const ListTile(
         leading: Icon(Icons.live_tv),
@@ -1651,6 +1661,18 @@ class _SourceTabState extends State<SourceTab> {
 
   Widget realSources(Room current) {
     final files = _files(current);
+    void openBili() => openPartyPicker(
+      context,
+      current,
+      widget.openPlayer ?? widget.openRoom,
+      live: false,
+    );
+    void openLive() => showLive(
+      context,
+      current,
+      preview: false,
+      openPlayer: widget.openPlayer ?? widget.openRoom,
+    );
     final channels = files.where((f) => f['isLive'] == true).length;
     final count = _movies(files).length;
     return ValueListenableBuilder<bool>(
@@ -1697,14 +1719,8 @@ class _SourceTabState extends State<SourceTab> {
                     current.data['capabilities']?['sourceV2'] == true
                 ? () => browseMount(context, current, widget.openLibrary)
                 : null,
-            openLive: channels > 0
-                ? () => showLive(
-                    context,
-                    current,
-                    preview: false,
-                    openPlayer: widget.openPlayer,
-                  )
-                : null,
+            openLive: openLive,
+            openBili: openBili,
           );
         }
         return Column(
@@ -1716,31 +1732,30 @@ class _SourceTabState extends State<SourceTab> {
                   style: TextStyle(fontWeight: FontWeight.bold, fontSize: 27),
                 ),
                 const Spacer(),
-                if (!recovering &&
-                    auth.canControl(current) &&
-                    current.data['capabilities']?['sourceV2'] == true)
+                if (!recovering)
                   addSourceButton((anchor) async {
                     final choice = await showSourceMenu(
                       anchor,
                       network: network,
-                      live: channels > 0,
+                      live: true,
+                      party: true,
+                      drive:
+                          auth.canControl(current) &&
+                          current.data['capabilities']?['sourceV2'] == true,
                     );
                     if (!context.mounted ||
                         !anchor.mounted ||
-                        !auth.canControl(current)) {
+                        auth.cacheScope(current) == null) {
                       return;
                     }
-                    if (choice == 'drive') {
+                    if (choice == 'bili') {
+                      openBili();
+                    } else if (choice == 'drive' && auth.canControl(current)) {
                       browseMount(context, current, widget.openLibrary);
                     } else if (choice == 'network' && network) {
                       widget.openLibrary();
-                    } else if (choice == 'live' && channels > 0) {
-                      showLive(
-                        context,
-                        current,
-                        preview: false,
-                        openPlayer: widget.openPlayer,
-                      );
+                    } else if (choice == 'live') {
+                      openLive();
                     }
                   }),
               ],

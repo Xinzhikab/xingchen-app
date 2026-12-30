@@ -125,7 +125,7 @@ class MockHttp implements HttpClientAdapter {
         ],
       }),
       '/x/player/wbi/playurl' =>
-        uri.queryParameters['fnval'] == '16'
+        uri.queryParameters['fnval'] == '4048'
             ? api(dash(uri.queryParameters['cid']!))
             : api({
                 'quality': 32,
@@ -281,6 +281,11 @@ void main() {
     final p = detail.pages.last;
     expect((p.cid, p.page, p.part, p.duration), (202, 2, '返航', 120));
     final sources = await service.playSources(bvid: bv, cid: p.cid);
+    expect(http.requests.last.uri.queryParameters, containsPair('fourk', '1'));
+    expect(
+      http.requests.last.uri.queryParameters,
+      containsPair('fnval', '4048'),
+    );
     expect(sources.map((e) => e.quality), [80, 64]);
     expect(sources.map((e) => e.codec), ['AVC', 'HEVC']);
     expect(sources.first.videoUrl, contains('/202/avc?deadline=1&sign=local'));
@@ -292,14 +297,14 @@ void main() {
     expect(http.requests.last.uri.queryParameters['w_rid'], hasLength(32));
   });
   test('DASH 缺音频时请求 MP4 单流', () async {
-    http.overrideResponse = (uri) => uri.queryParameters['fnval'] == '16'
+    http.overrideResponse = (uri) => uri.queryParameters['fnval'] == '4048'
         ? api({
             'dash': {'audio': []},
           })
         : null;
     final source = (await service.playSources(bvid: bv, cid: 101)).single;
     expect(http.requests.skip(1).map((r) => r.uri.queryParameters['fnval']), [
-      '16',
+      '4048',
       '1',
     ]);
     expect(source.isDash, isFalse);
@@ -308,7 +313,7 @@ void main() {
   });
   test('DASH 缺失、空白或未知 codecs 即使有 codecid 也降级到 MP4', () async {
     http.overrideResponse = (uri) {
-      if (uri.queryParameters['fnval'] != '16') return null;
+      if (uri.queryParameters['fnval'] != '4048') return null;
       return api({
         'dash': {
           'audio': [
@@ -335,7 +340,7 @@ void main() {
     };
     final source = (await service.playSources(bvid: bv, cid: 101)).single;
     expect(http.requests.skip(1).map((r) => r.uri.queryParameters['fnval']), [
-      '16',
+      '4048',
       '1',
     ]);
     expect(source.codec, 'MP4');
@@ -629,7 +634,7 @@ void widgetTests(BiliService Function() service, MockHttp Function() http) {
       () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
     );
     http().overrideResponse = (uri) =>
-        uri.queryParameters['fnval'] == '16' ? api({}) : null;
+        uri.queryParameters['fnval'] == '4048' ? api({}) : null;
     await mount(tester, landscape: true);
     await tester.tap(find.byTooltip('粘贴并解析'));
     await tester.pumpAndSettle();

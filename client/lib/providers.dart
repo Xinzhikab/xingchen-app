@@ -4,6 +4,10 @@ import 'auth_service.dart';
 import 'room.dart';
 import 'folder_import.dart';
 import 'playback.dart';
+import 'party_source.dart';
+import 'live/live_hub_page.dart';
+import 'bilibili/bili_models.dart';
+import 'bilibili/bili_watch_page.dart';
 
 List<Map> availableProviders(List providers, String action) => providers
     .whereType<Map>()
@@ -265,7 +269,7 @@ Future<List<Map>> channels(Room r) async {
   final auth = AuthService.instance;
   final result = {
     for (final file in r.files)
-      if (file['isLive'] == true) file['id']: file,
+      if (file['isLive'] == true && file['party'] != true) file['id']: file,
   };
   if (auth.canControl(r) && r.data['capabilities']?['sourceV2'] == true) {
     try {
@@ -287,4 +291,83 @@ Future<List<Map>> channels(Room r) async {
     }
   }
   return result.values.toList();
+}
+
+Future<void> openPartyPicker(
+  BuildContext context,
+  Room room,
+  VoidCallback open, {
+  required bool live,
+}) async {
+  final auth = AuthService.instance;
+  final scope = auth.cacheScope(room);
+  if (scope == null) return;
+  final bili = auth.biliAuth;
+  await bili.ready;
+  if (!context.mounted || scope != auth.cacheScope(room)) return;
+  final generation = bili.accountGeneration;
+  final service = bili.service();
+  try {
+    final selection = await Navigator.push<Object>(
+      context,
+      MaterialPageRoute(
+        builder: (pageContext) => live
+            ? LiveHubPage(
+                auth: bili,
+                onPlayLive: (item) => Navigator.pop(pageContext, item),
+              )
+            : BiliWatchPage(
+                service: service,
+                auth: bili,
+                onSelectVideo: (item) => Navigator.pop(pageContext, item),
+              ),
+      ),
+    );
+    if (selection == null ||
+        !context.mounted ||
+        generation != bili.accountGeneration ||
+        scope != auth.cacheScope(room))
+      return;
+    final current = auth.room.value!;
+    if (!auth.canControl(current)) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('请由房主选择房间片源')));
+      return;
+    }
+    final (target, quality, line) = switch (selection) {
+      LivePlaybackRequest item => (
+        PartySource.live(
+          item.room.platform,
+          item.publicRoomId ?? item.room.roomId,
+          item.room.title,
+        ),
+        item.quality.id,
+        item.line,
+      ),
+      BiliSelectionResult item => (
+        PartySource.video(item.payload),
+        item.source.quality.toString(),
+        0,
+      ),
+      _ => throw const FormatException(),
+    };
+    auth.partyChoice = (
+      scope: scope,
+      descriptor: target.descriptor,
+      quality: quality,
+      line: line,
+    );
+    await playParty(auth, current, target);
+    if (context.mounted &&
+        auth.cacheScope(room) == scope &&
+        auth.room.value?.party?.descriptor == target.descriptor)
+      open();
+  } catch (_) {
+    if (context.mounted && auth.cacheScope(room) == scope) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('房间选片失败，请重试')));
+    }
+  } finally {
+    service.close();
+  }
 }

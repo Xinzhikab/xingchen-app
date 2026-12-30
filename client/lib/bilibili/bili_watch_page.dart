@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import 'bili_account.dart';
+import 'bili_auth.dart';
 import 'bili_models.dart';
 import 'bili_service.dart';
 
@@ -8,9 +10,11 @@ import 'bili_service.dart';
 class BiliWatchPage extends StatefulWidget {
   const BiliWatchPage({
     super.key,
+    this.auth,
     required this.service,
     required this.onSelectVideo,
   });
+  final BiliAuth? auth;
   final BiliService service;
   final ValueChanged<BiliSelectionResult> onSelectVideo;
 
@@ -31,7 +35,29 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
   int _request = 0;
 
   @override
+  void initState() {
+    super.initState();
+    widget.auth?.addListener(_authChanged);
+  }
+
+  void _authChanged() {
+    if (widget.auth?.available != true) {
+      _input.clear();
+      setState(() {
+        _reset();
+        _results = null;
+      });
+      return;
+    }
+    if (_page case final page?) _load(page);
+  }
+
+  @override
   void didUpdateWidget(BiliWatchPage oldWidget) {
+    if (oldWidget.auth != widget.auth) {
+      oldWidget.auth?.removeListener(_authChanged);
+      widget.auth?.addListener(_authChanged);
+    }
     super.didUpdateWidget(oldWidget);
     if (oldWidget.service != widget.service) {
       _input.clear();
@@ -53,6 +79,7 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
 
   @override
   void dispose() {
+    widget.auth?.removeListener(_authChanged);
     _input.dispose();
     super.dispose();
   }
@@ -210,6 +237,7 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 children: [
+                  if (widget.auth case final auth?) BiliAccount(auth),
                   if (video == null) _searchBar(colors) else ..._choices(video),
                   if (_busy)
                     const Padding(

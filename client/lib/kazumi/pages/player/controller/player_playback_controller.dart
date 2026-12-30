@@ -114,7 +114,7 @@ abstract class _PlayerPlaybackController with Store {
     String? audioUrl,
     bool? isLive,
     Map<String, String>? headers,
-    bool external = false,
+    bool? external,
   }) {
     unawaited(detachMedia3());
     debug.playerWidth = debug.playerHeight = 0;
@@ -127,10 +127,10 @@ abstract class _PlayerPlaybackController with Store {
       ownerId: _ownerId,
       generation: ++_generation,
       params: params,
-      audioUrl: audioUrl,
+      audioUrl: audioUrl ?? params.audioUrl,
       isLive: isLive,
       headers: headers,
-      external: external,
+      external: external ?? params.external,
       speed: playerSpeed,
       onFailure: (reason) {
         if (!identical(session, media3)) return;

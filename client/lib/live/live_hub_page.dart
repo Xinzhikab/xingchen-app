@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../bilibili/bili_account.dart';
+import '../bilibili/bili_auth.dart';
 import 'live_site.dart';
 
 export 'live_models.dart' show LivePlaybackRequest;
@@ -21,7 +23,13 @@ String _error(Object error) =>
     error is LiveException ? error.code.message : LiveError.network.message;
 
 class LiveHubPage extends StatefulWidget {
-  const LiveHubPage({super.key, required this.onPlayLive, this.registry});
+  const LiveHubPage({
+    super.key,
+    required this.onPlayLive,
+    this.registry,
+    this.auth,
+  });
+  final BiliAuth? auth;
   final ValueChanged<LivePlaybackRequest> onPlayLive;
   final LiveSiteRegistry? registry;
   @override
@@ -55,7 +63,9 @@ class _LiveHubPageState extends State<LiveHubPage> {
   }
 
   void _start() {
-    _sites = widget.registry ?? LiveSiteRegistry.defaults();
+    _sites =
+        widget.registry ??
+        LiveSiteRegistry.defaults(localHeaders: widget.auth?.apiHeaders);
     _selectPlatform(_sites.platforms.first);
   }
 
@@ -252,7 +262,10 @@ class _LiveHubPageState extends State<LiveHubPage> {
         children: [
           Row(
             children: [
-              Icon(Icons.sensors_rounded, color: _blue(colors)),
+              if (Navigator.canPop(context))
+                const BackButton()
+              else
+                Icon(Icons.sensors_rounded, color: _blue(colors)),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -323,6 +336,13 @@ class _LiveHubPageState extends State<LiveHubPage> {
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 slivers: [
                   SliverToBoxAdapter(child: _header(colors, wide)),
+                  if (widget.auth case final auth?)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: BiliAccount(auth),
+                      ),
+                    ),
                   SliverPadding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     sliver: SliverGrid.builder(

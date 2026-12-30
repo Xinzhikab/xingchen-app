@@ -2,6 +2,9 @@ import 'dart:io';
 
 import '../auth_service.dart';
 import '../room.dart';
+import '../live/live_site.dart';
+import '../bilibili/bili_service.dart';
+import '../party_source.dart';
 import 'pages/player/controller/player_models.dart';
 import 'modules/roads/road_module.dart';
 
@@ -13,9 +16,10 @@ class RoomInterface {
       uri.host.isNotEmpty &&
       uri.userInfo.isEmpty;
 
-  RoomInterface(this.service, this.snapshot, Iterable<Map> files)
+  RoomInterface(this.service, this.snapshot, Iterable<Map> files, {this.sites})
     : files = List.unmodifiable(files),
       scope = service.cacheScope(snapshot);
+  final LiveSiteRegistry? sites;
   final AuthService service;
   final Room snapshot;
   final List<Map> files;
@@ -23,7 +27,11 @@ class RoomInterface {
   int delayMs = 0;
   bool _disposed = false;
 
-  void dispose() => _disposed = true;
+  BiliService? _video;
+  void dispose() {
+    _disposed = true;
+    _video?.close();
+  }
 
   Room current({bool control = false}) {
     if (_disposed) throw StateError('播放页已关闭');
@@ -35,6 +43,7 @@ class RoomInterface {
         service.recovering.value ||
         r.data['generation'] != snapshot.data['generation'] ||
         r.selection != snapshot.selection ||
+        r.party?.descriptor != snapshot.party?.descriptor ||
         r.playback['fileId'] != snapshot.playback['fileId']) {
       throw StateError('房间或选集已变化');
     }
@@ -109,7 +118,10 @@ class RoomInterface {
     required int bangumiId,
     int Function(Room)? startPosition,
   }) async {
-    final response = await _resolveStreamWithRetry();
+    final party = current().party;
+    final response = party == null
+        ? await _resolveStreamWithRetry()
+        : await _resolveParty(party);
     final r = current();
     final origin = service.adminPage;
     final path = response['url'];
@@ -141,6 +153,8 @@ class RoomInterface {
     }
     return PlaybackInitParams(
       videoUrl: uri.toString(),
+      external: party != null,
+      audioUrl: party != null ? response['audioUrl'] : null,
       offset: startMs ~/ 1000,
       startPositionMs: startMs,
       autoPlay: r.isPlaying,
@@ -153,7 +167,10 @@ class RoomInterface {
       pluginName: '星辰',
       episode: episode,
       danmakuEpisodeNumber: episode,
-      httpHeaders: {if (token != null) 'Authorization': 'Bearer $token'},
+      httpHeaders: {
+        if (party != null) ...Map<String, String>.from(response['headers']),
+        if (token != null) 'Authorization': 'Bearer $token',
+      },
       adBlockerEnabled: false,
       episodeTitle: r.title,
       referer: '',
@@ -161,6 +178,71 @@ class RoomInterface {
       pageUrl: origin.origin,
       useMedia3: shouldUseMedia3(uri, isAndroid: Platform.isAndroid),
     );
+  }
+
+  Future<Map<String, dynamic>> _resolveParty(PartySource source) async {
+    final auth = service.biliAuth;
+    await auth.ready;
+    current();
+    final choice = service.partyChoice;
+    final selected =
+        choice?.scope == scope && choice?.descriptor == source.descriptor
+        ? choice
+        : null;
+    if (source.video case final video?) {
+      _video?.close();
+      final client = _video = auth.service();
+      final tracks = await client.playSources(
+        bvid: video.bvid,
+        cid: video.cid,
+        mp4Only: !Platform.isAndroid,
+      );
+      final track =
+          tracks
+              .where((t) => t.quality.toString() == selected?.quality)
+              .firstOrNull ??
+          tracks.first;
+      return {
+        'url': track.videoUrl,
+        'audioUrl': track.audioUrl,
+        'headers': track.headers,
+      };
+    }
+    final site =
+        (sites ??
+        LiveSiteRegistry.defaults(
+          localHeaders: auth.apiHeaders,
+        ))[source.platform!];
+    final room = await site.getRoomDetail(source.roomId!);
+    current();
+    final qualities = await site.getPlayQualities(room);
+    final preferred = qualities
+        .where((q) => q.id == selected?.quality)
+        .firstOrNull;
+    for (final quality in [
+      if (preferred != null) preferred,
+      ...qualities.where((q) => q != preferred),
+    ]) {
+      current();
+      try {
+        final stream = await site.getPlayUrls(room, quality);
+        final lines = stream.urls
+            .where((u) => Uri.parse(u).scheme == 'https')
+            .toList();
+        if (lines.isEmpty) continue;
+        final line = selected?.line ?? 0;
+        return {
+          'url': lines[line >= 0 && line < lines.length ? line : 0],
+          'headers': {
+            for (final key in ['Referer', 'User-Agent'])
+              key: ?stream.headers[key],
+          },
+        };
+      } on LiveException catch (e) {
+        if (e.code != LiveError.unavailable) rethrow;
+      }
+    }
+    throw const LiveException(LiveError.unavailable);
   }
 
   // A new resolve may return a different node. Recheck the room after waiting.

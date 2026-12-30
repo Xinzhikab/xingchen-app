@@ -73,8 +73,33 @@ class LiveRoomDetail {
   final Map<LivePlayQuality, LivePlayUrl> sources;
 }
 
+List<LivePlayQuality> preferredQualities(
+  LivePlatform platform,
+  Iterable<LivePlayQuality> input,
+) {
+  int rank(LivePlayQuality q) {
+    final id = q.id.toUpperCase();
+    final n = int.tryParse(id) ?? 0;
+    return switch (platform) {
+      LivePlatform.bilibili => id == '10000' ? 1000000 : n,
+      LivePlatform.huya => id == '0' ? 1000000 : n,
+      LivePlatform.douyu => id == '0' ? 1000000 : q.bitrate,
+      LivePlatform.douyin => switch (id) {
+        'ORIGIN' || 'ORIGINAL' => 100,
+        'FULL_HD1' || 'UHD' => 90,
+        'HD1' || 'HD' => 80,
+        'SD1' || 'SD' => 60,
+        _ => q.name.contains('原画') ? 100 : 0,
+      },
+    };
+  }
+
+  return input.toList()..sort((a, b) => rank(b).compareTo(rank(a)));
+}
+
 class LivePlayQuality {
-  const LivePlayQuality(this.id, this.name);
+  const LivePlayQuality(this.id, this.name, {this.bitrate = 0});
+  final int bitrate;
   final String id, name;
 }
 
@@ -128,11 +153,13 @@ class LivePlaybackRequest {
     required this.quality,
     required this.source,
     required this.line,
+    this.publicRoomId,
   });
   final LiveRoomDetail room;
   final LivePlayQuality quality;
   final LivePlayUrl source;
   final int line;
+  final String? publicRoomId;
   String get url => source.urls[line];
   Map<String, String> get headers => source.headers;
 }

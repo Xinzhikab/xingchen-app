@@ -12,6 +12,7 @@ import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
 import 'package:media_kit/media_kit.dart' show Player, PlayerState;
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
@@ -24,6 +25,11 @@ import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/playback.dart';
+import 'package:xingchen/bilibili/bili_models.dart';
+import 'package:xingchen/bilibili/bili_auth.dart';
+import 'package:xingchen/bilibili/bili_service.dart';
+import 'package:xingchen/party_source.dart';
+import 'package:xingchen/live/live_site.dart';
 
 class _Downloads extends Fake implements DownloadController {}
 
@@ -42,7 +48,74 @@ class _Clock extends Fake implements Stopwatch {
   int elapsedMilliseconds = 0;
 }
 
+class _Video extends Fake implements BiliService {
+  @override
+  Future<List<BiliPlaySource>> playSources({
+    required String bvid,
+    required int cid,
+    bool mp4Only = false,
+  }) async {
+    expect(bvid, 'BV1xx411c7mD');
+    return [
+      for (final q in [120, 80])
+        BiliPlaySource(
+          bvid: bvid,
+          quality: q,
+          label: '$q',
+          codec: 'AVC',
+          videoUrl: 'https://video.example/$cid/$q',
+          audioUrl: 'https://audio.example/$cid',
+        ),
+    ];
+  }
+
+  @override
+  void close() {}
+}
+
+class _LocalBili extends BiliAuth {
+  @override
+  BiliService service() => _Video();
+}
+
+class _LiveSite extends LiveSite {
+  @override
+  LivePlatform get platform => LivePlatform.douyin;
+  @override
+  Future<LiveRoomDetail> getRoomDetail(String roomId) async => LiveRoomDetail(
+    platform: platform,
+    roomId: roomId,
+    title: '直播',
+    isLive: true,
+    anchor: '主播',
+    sources: {
+      for (final id in ['HD1', 'FULL_HD1', 'ORIGIN'])
+        LivePlayQuality(id, id): LivePlayUrl(
+          ['https://cdn.example/$id.m3u8'],
+          {
+            'User-Agent': 'mobile',
+            'Referer': 'https://live.douyin.com/',
+            'Cookie': 'local-only-marker',
+            'Authorization': 'local-only-marker',
+          },
+        ),
+    },
+  );
+  @override
+  Future<LiveRoomPage> getRecommendRooms({
+    int page = 1,
+    LiveCategory? category,
+  }) => throw UnimplementedError();
+  @override
+  Future<LiveRoomPage> searchRooms(String keyword, {int page = 1}) =>
+      throw UnimplementedError();
+}
+
 class _RoomService extends Fake implements AuthService {
+  @override
+  final biliAuth = _LocalBili();
+  @override
+  ({String scope, String descriptor, String quality, int line})? partyChoice;
   @override
   final recovering = ValueNotifier(false);
   @override
@@ -133,7 +206,15 @@ class _RoomService extends Fake implements AuthService {
   ) async {
     requests.add((event, fields));
     final p = r.playback;
-    if (event == 'select-file') {
+    if (event == 'play-remote') {
+      room.value = r.apply('playback-state', {
+        'fileId': 'remote:opaque-${r.selection}',
+        'remote': {'quarkPath': fields['quarkPath'], 'name': fields['name']},
+        'selectionVersion': r.selection + 1,
+        'revision': p['revision'] + 1,
+        'isPlaying': false,
+      }, envelope: false);
+    } else if (event == 'select-file') {
       room.value = r.apply('playback-state', {
         'fileId': fields['fileId'],
         'selectionVersion': r.selection + 1,
@@ -152,7 +233,11 @@ class _RoomService extends Fake implements AuthService {
       }
       final playback = latest.playback;
       room.value = latest.apply('playback-command', {
-        ...playback,
+        ...(Map.of(playback)
+          ..remove('remote')
+          ..removeWhere(
+            (key, _) => r.party != null && key == 'selectionVersion',
+          )),
         ...fields,
         'revision': playback['revision'] + 1,
         'isPlaying':
@@ -481,6 +566,139 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       await synced;
     }
+
+    test('房间公开消息往返到 Media3，分 P、暂停、拖动、恢复和直播切换', () async {
+      final host = _RoomService();
+      final opened = <Map>[];
+      final beforeParty = auth.resolveCount;
+      await player.playback.detachMedia3();
+      messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+        if (call.method == 'open') {
+          opened.add(call.arguments as Map);
+        } else if (call.method == 'seek') {
+          calls.add('seek ${call.arguments['positionMs']}');
+          return true;
+        } else {
+          calls.add(call.method);
+        }
+        return null;
+      });
+      // The member only receives JSON. The server omits remote metadata on
+      // command updates and uses an opaque fileId.
+      void receive() {
+        final data = jsonDecode(jsonEncode(host.room.value!.data));
+        auth.room.value = Room.parse(data);
+      }
+
+      Future<Map> select(PartySource source) async {
+        await playParty(host, host.room.value!, source);
+        receive();
+        expect(link.current, throwsStateError);
+        link.dispose();
+        await player.playback.detachMedia3();
+        final room = auth.room.value!;
+        expect(room.party!.descriptor, source.descriptor);
+        link = RoomInterface(
+          auth,
+          room,
+          room.files,
+          sites: LiveSiteRegistry([_LiveSite()]),
+        );
+        timeline = RoomTimeline(link, clock: clock)
+          ..observePlayback(room.playback);
+        final params = (await link.resolve(bangumiId: 0))
+            .copyWith(useMedia3: true);
+        player.playback.configureMedia3(
+          params,
+          onFailure: fail,
+          onSync: () => timeline.media3Ready(position: native.position),
+          onPlaying: (_) {},
+        );
+        native = player.playback.media3!;
+        await native.attach(1, 'contain');
+        final args = opened.last;
+        expect(args['external'], isTrue);
+        expect(args['trustedOrigin'], isNull);
+        expect(args['autoPlay'], isTrue);
+        expect(
+          (args['headers'] as Map).keys,
+          unorderedEquals(['User-Agent', 'Referer']),
+        );
+        return args;
+      }
+
+      Future<void> control(String action, {double? seconds}) async {
+        await command(host, host.room.value!, action, seconds: seconds);
+        receive();
+        timeline.observePlayback(link.current().playback);
+        await timeline.syncMedia3Player(player);
+      }
+
+      for (final page in [1, 2]) {
+        final cid = page * 101;
+        final args = await select(
+          PartySource.video(
+            BiliWatchPayload(
+              bvid: 'BV1xx411c7mD',
+              cid: cid,
+              page: page,
+              title: '星空',
+              cover: '',
+            ),
+          ),
+        );
+        expect(host.requests[host.requests.length - 2].$2, {
+          'url': 'https://bili.syncwe/BV1xx411c7mD/$cid/$page',
+          'quarkPath': 'bili://BV1xx411c7mD/$cid/$page',
+          'name': '星空',
+          'isLive': false,
+        });
+        expect(args['url'], 'https://video.example/$cid/120');
+        expect(args['audioUrl'], 'https://audio.example/$cid');
+        expect(args['isLive'], isFalse);
+        expect(args['startPositionMs'], 0);
+        if (page == 1) {
+          await emit('ready', 0);
+          calls.clear();
+          await control('pause');
+          await emit('position', 0, playWhenReady: false);
+          await control('seek', seconds: 17.125);
+          final paused = await link.resolve(bangumiId: 0);
+          expect(paused.startPositionMs, 17125);
+          expect(paused.autoPlay, isFalse);
+          await emit('position', 17125, playWhenReady: false, seekSerial: 1);
+          await control('play');
+          expect(calls, ['pause', 'seek 17125', 'play']);
+        }
+      }
+      final live = await select(
+        PartySource.live(LivePlatform.douyin, '88', '直播'),
+      );
+      expect(host.requests[host.requests.length - 2].$2, {
+        'url': 'https://live.syncwe/douyin/88',
+        'quarkPath': 'live://douyin/88',
+        'name': '直播',
+        'isLive': true,
+      });
+      expect(live['url'], 'https://cdn.example/ORIGIN.m3u8');
+      expect(live['isLive'], isTrue);
+      expect(live.containsKey('startPositionMs'), isFalse);
+      expect(live.containsKey('audioUrl'), isFalse);
+      expect(opened, hasLength(3));
+      expect(auth.resolveCount, beforeParty);
+      expect(auth.requests, isEmpty);
+      final wire = jsonEncode([
+        for (final (event, fields) in host.requests) [event, fields],
+      ]);
+      expect(
+        RegExp(
+          r'cookie|local-only-marker|authorization|fixture|\.example',
+          caseSensitive: false,
+        ).hasMatch(wire),
+        isFalse,
+      );
+      expect(jsonEncode(opened), isNot(contains('local-only-marker')));
+    });
 
     PlaybackInitParams externalParams(String url) => PlaybackInitParams(
       videoUrl: url,

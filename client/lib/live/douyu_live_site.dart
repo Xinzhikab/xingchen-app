@@ -108,9 +108,13 @@ class DouyuLiveSite extends LiveSite {
     final rates = [
       for (final r in array(data['multirates']).whereType<Json>())
         if (r['rate'] != null)
-          LivePlayQuality(str(r['rate']), str(r['name'] ?? r['rate'])),
+          LivePlayQuality(
+            str(r['rate']),
+            str(r['name'] ?? r['rate']),
+            bitrate: count(r['bit'] ?? r['bitrate']),
+          ),
     ];
-    if (rates.isNotEmpty) return rates;
+    if (rates.isNotEmpty) return preferredQualities(platform, rates);
     if (_lines(data).isEmpty) throw const LiveException(LiveError.unavailable);
     return const [LivePlayQuality('0', '原画')];
   }

@@ -122,7 +122,13 @@ void _biliTests() {
         _ => 404,
       };
     });
-    final site = LiveSiteRegistry.defaults(dio: dio)[LivePlatform.bilibili];
+    final site = LiveSiteRegistry.defaults(
+      dio: dio,
+      localHeaders: (uri) => {
+        if (uri.path.endsWith('/getRoomPlayInfo'))
+          'Cookie': 'local-only-marker',
+      },
+    )[LivePlatform.bilibili];
     final page = await site.getRecommendRooms();
     expect(page.hasMore, isTrue);
     final item = page.items.single;
@@ -151,6 +157,7 @@ void _biliTests() {
       '789',
     );
     final qualities = await site.getPlayQualities(room);
+    expect(calls.last.uri.queryParameters['qn'], '10000');
     expect(qualities.map((q) => q.name), ['原画', '超清']);
     final result = await site.getPlayUrls(room, qualities.last);
     expect(calls.last.uri.queryParameters, containsPair('qn', '250'));
@@ -160,6 +167,14 @@ void _biliTests() {
       'http://cdn.test/room.flv?order=1',
       'http://cdn.test/room.m3u8?order=1',
     ]);
+    for (final call in calls) {
+      expect(
+        call.headers.containsKey('Cookie'),
+        call.path.endsWith('/getRoomPlayInfo'),
+      );
+      expect(call.followRedirects, isFalse);
+    }
+    expect(result.headers.containsKey('Cookie'), isFalse);
     expect(result.headers['Referer'], 'https://live.bilibili.com/');
     expect(result.headers['User-Agent'], isNotEmpty);
     expect(site.supportsDanmaku, isTrue);
@@ -732,8 +747,8 @@ void _siteTests() {
                     {'url': 'file:///local'},
                   ],
                   'rateArray': [
-                    {'iBitRate': 0, 'sDisplayName': '原画'},
                     {'iBitRate': 800, 'sDisplayName': '流畅'},
+                    {'iBitRate': 0, 'sDisplayName': '原画'},
                   ],
                 },
             },
@@ -793,6 +808,7 @@ void _siteTests() {
           'data': {
             'multirates': [
               {'rate': 2, 'name': '高清'},
+              {'rate': 0, 'name': '原画'},
             ],
             'rtmp_url': 'https://stream.test/',
             'rtmp_live': 'room.flv',
@@ -804,12 +820,12 @@ void _siteTests() {
     expect((await site.searchRooms('乙')).items.single.online, 15000);
     final room = await site.getRoomDetail('1');
     final qs = await site.getPlayQualities(room);
-    expect(qs.single.name, '高清');
-    final urls = await site.getPlayUrls(room, qs.single);
+    expect(qs.first.name, '原画');
+    final urls = await site.getPlayUrls(room, qs.first);
     expect(urls.urls.single, 'https://stream.test/room.flv');
     expect(calls.last.path, endsWith('/21'));
     expect(calls.last.method, 'POST');
-    expect(calls.last.data['rate'], '2');
+    expect(calls.last.data['rate'], '0');
   });
 
   test('抖音分区、搜索 rawdata、SDK 内嵌线路及旧版 HLS', () async {

@@ -134,6 +134,16 @@ git commit -m "$commit_msg" -- pubspec.yaml
 commit="$(git rev-parse HEAD)"
 
 build_args=(build apk --release --no-pub --build-name="$display_name" --build-number="$next_number")
+# Only load local credentials during a real build, never during --dry-run.
+set +x
+if [[ -f "$HOME/.xingchen_dandan.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$HOME/.xingchen_dandan.env" >/dev/null 2>&1
+  set +x
+fi
+if [[ -n ${DANDANAPI_APPID:-} && -n ${DANDANAPI_KEY:-} ]]; then
+  build_args+=("--dart-define=DANDANAPI_APPID=$DANDANAPI_APPID" "--dart-define=DANDANAPI_KEY=$DANDANAPI_KEY")
+fi
 if [[ $variant == arm64 ]]; then
   env ORG_GRADLE_PROJECT_force-version-code-ignoring-abi=true "$FLUTTER_BIN" "${build_args[@]}" --target-platform android-arm64 --split-per-abi
 else

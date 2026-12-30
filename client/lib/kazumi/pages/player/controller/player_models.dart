@@ -2,6 +2,8 @@ import 'package:xingchen/kazumi/services/video_source/video_source_format.dart';
 
 class PlaybackInitParams {
   final String videoUrl;
+  final String? audioUrl;
+  final bool external;
   final int offset;
   final bool isLocalPlayback;
   final VideoSourceFormat videoSourceFormat;
@@ -29,6 +31,8 @@ class PlaybackInitParams {
 
   const PlaybackInitParams({
     required this.videoUrl,
+    this.audioUrl,
+    this.external = false,
     required this.offset,
     required this.isLocalPlayback,
     required this.bangumiId,
@@ -59,6 +63,8 @@ class PlaybackInitParams {
     String? playbackRouteReason,
   }) => PlaybackInitParams(
     videoUrl: videoUrl,
+    audioUrl: audioUrl,
+    external: external,
     offset: offset,
     isLocalPlayback: isLocalPlayback,
     videoSourceFormat: videoSourceFormat,

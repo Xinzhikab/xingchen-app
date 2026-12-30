@@ -117,6 +117,8 @@ Future<String?> showSourceMenu(
   BuildContext anchor, {
   required bool network,
   required bool live,
+  bool party = false,
+  bool drive = true,
   Map<String, List<String>>? preview,
 }) {
   final box = anchor.findRenderObject()! as RenderBox;
@@ -173,7 +175,7 @@ Future<String?> showSourceMenu(
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
                       ),
-                      item('drive', '网盘', cloud, 'OpenList · 夸克网盘', true),
+                      item('drive', '网盘', cloud, 'OpenList · 夸克网盘', drive),
                       item(
                         'network',
                         '网络',
@@ -185,9 +187,21 @@ Future<String?> showSourceMenu(
                         'live',
                         '直播',
                         sourceIcon('直播'),
-                        live ? '查看房间频道' : '当前房间暂无直播频道',
-                        live,
+                        party
+                            ? 'SimpleLive · IPTV'
+                            : live
+                            ? '查看房间频道'
+                            : '当前房间暂无直播频道',
+                        live || party,
                       ),
+                      if (party)
+                        item(
+                          'bili',
+                          'B站视频一起看',
+                          const Icon(Icons.smart_display_outlined),
+                          '搜索视频 · 扫码登录解锁原画',
+                          true,
+                        ),
                     ],
                   ),
                 ),

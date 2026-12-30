@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 
+import 'bilibili/bili_auth.dart';
+
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 
@@ -105,6 +107,8 @@ class AuthService {
   final BackgroundKeepAlive _keepAlive;
   final DateTime Function() _now;
 
+  final biliAuth = BiliAuth();
+  ({String scope, String descriptor, String quality, int line})? partyChoice;
   final MethodChannel _vault;
   int _epoch = 0;
   String? _savedServer;
@@ -633,6 +637,7 @@ class AuthService {
         _acceptRoom(response, visible: _showRoom);
       }
       _attempt = 0;
+      unawaited(biliAuth.bind(accountScope));
       signedIn.value = true;
       recovering.value = false;
       unawaited(_startKeepAlive());
@@ -662,6 +667,8 @@ class AuthService {
   }
 
   Future<void> _endSession() {
+    partyChoice = null;
+    final biliCleared = biliAuth.logout(detach: true);
     _sourceUser = null;
     _pendingServer = null;
     _epoch++;
@@ -682,7 +689,11 @@ class AuthService {
     _adminPage = null;
     sessionToken = null;
     RemoteDiagnostics.clearSessionLogs();
-    final cleared = Future.wait([_store('clear'), _keepAlive.stop()]);
+    final cleared = Future.wait([
+      biliCleared,
+      _store('clear'),
+      _keepAlive.stop(),
+    ]);
     recovering.value = false;
     signedIn.value = false;
     room.value = null;
@@ -720,6 +731,7 @@ class AuthService {
     if (username is String && username != _sourceUser) {
       final previous = _sourceUser;
       _sourceUser = username;
+      if (_adminPage != null) unawaited(biliAuth.bind(accountScope));
       if (previous != null) RemoteDiagnostics.clearSessionLogs();
     }
     final owner =
@@ -875,7 +887,10 @@ class AuthService {
   void mergeEntries(Room r, List entries) {
     if (cacheScope(r) == null) return;
     final current = room.value!;
-    final merged = {for (final f in current.files) f['id']: f};
+    final merged = {
+      for (final f in current.files)
+        if (f['party'] != true) f['id']: f,
+    };
     for (final entry in entries.whereType<Map>()) {
       if (entry['id'] is String) merged[entry['id']] = entry;
     }
@@ -1239,6 +1254,7 @@ class AuthService {
       sessionToken = token?.isEmpty == true ? null : token;
       final origin = Uri.parse(baseUrl);
       _adminPage = origin.scheme == 'https' ? origin.resolve('/admin') : null;
+      unawaited(biliAuth.bind(accountScope));
       signedIn.value = true;
       _watchSession();
       unawaited(_startKeepAlive());

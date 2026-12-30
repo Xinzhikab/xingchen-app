@@ -27,6 +27,7 @@ class RoomDrive extends StatefulWidget {
     this.mounts,
     this.network = false,
     this.openLive,
+    this.openBili,
     required this.openLibrary,
   });
   final DriveRequest request;
@@ -38,7 +39,7 @@ class RoomDrive extends StatefulWidget {
   final List<Widget> otherSources;
   final VoidCallback? mounts;
   final bool network;
-  final VoidCallback? openLive;
+  final VoidCallback? openLive, openBili;
   final VoidCallback openLibrary;
   @override
   State<RoomDrive> createState() => _RoomDriveState();
@@ -424,9 +425,11 @@ class _RoomDriveState extends State<RoomDrive> {
       anchor,
       network: widget.network,
       live: widget.openLive != null,
+      party: widget.openBili != null,
     );
     if (!mounted || busy || widget.isCurrent?.call() == false) return;
     if (choice == 'network' && widget.network) widget.openLibrary();
+    if (choice == 'bili') widget.openBili?.call();
     if (choice == 'live') widget.openLive?.call();
     if (choice != 'drive') return;
     final bind = await menu<bool>(

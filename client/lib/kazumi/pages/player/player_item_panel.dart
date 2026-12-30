@@ -407,7 +407,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
           onPressed: danmakuLoading ? null : widget.handleDanmaku,
           tooltip: danmakuLoading
               ? '弹幕加载中...'
-              : (danmakuOn ? '关闭弹幕源' : '打开弹幕源'),
+              : (danmakuOn ? '关闭视频弹幕' : '显示视频弹幕'),
         );
       },
     );
@@ -660,7 +660,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
               ? _danmakuOnIcon(context)
               : _cachedDanmakuOffIcon,
           onPressed: widget.handleDanmaku,
-          tooltip: playerController.danmaku.danmakuOn ? '关闭弹幕源' : '打开弹幕源',
+          tooltip: playerController.danmaku.danmakuOn ? '关闭视频弹幕' : '显示视频弹幕',
         ),
         if (_canCompose) ...[
           _danmakuSettingsButton,
@@ -888,10 +888,12 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                       child: const Text('倍速'),
                     ),
                   ],
-                  KazumiMenuItem(
-                    onPressed: widget.showDanmakuSwitch,
-                    label: '弹幕切换',
-                  ),
+                  if (playerController.danmaku.toggleRoomVideo == null ||
+                      playerController.danmaku.selectRoomEpisode != null)
+                    KazumiMenuItem(
+                      onPressed: widget.showDanmakuSwitch,
+                      label: '弹幕切换',
+                    ),
                   if (compact) _danmakuSettingsMenuItem,
                   KazumiMenuItem(
                     onPressed: widget.showVideoInfo,

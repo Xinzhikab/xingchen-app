@@ -1,24 +1,26 @@
 class DanmakuEpisode {
+  final int? number;
   int episodeId;
   String episodeTitle;
 
   DanmakuEpisode({
+    this.number,
     required this.episodeId,
     required this.episodeTitle,
   });
 
   factory DanmakuEpisode.fromJson(Map<String, dynamic> json) {
     return DanmakuEpisode(
+      number: int.tryParse(
+        (json['episodeNumber'] ?? json['episodeIndex']).toString(),
+      ),
       episodeId: json['episodeId'],
       episodeTitle: json['episodeTitle'],
     );
   }
 
   Map<String, dynamic> toJson() {
-    return {
-      'episodeId': episodeId,
-      'episodeTitle': episodeTitle,
-    };
+    return {'episodeId': episodeId, 'episodeTitle': episodeTitle};
   }
 }
 
@@ -39,8 +41,9 @@ class DanmakuEpisodeResponse {
 
   factory DanmakuEpisodeResponse.fromJson(Map<String, dynamic> json) {
     var list = json['bangumi']['episodes'] as List;
-    List<DanmakuEpisode> episodeList =
-        list.map((i) => DanmakuEpisode.fromJson(i)).toList();
+    List<DanmakuEpisode> episodeList = list
+        .map((i) => DanmakuEpisode.fromJson(i))
+        .toList();
 
     return DanmakuEpisodeResponse(
       bangumiId: json['bangumi']['animeId'],

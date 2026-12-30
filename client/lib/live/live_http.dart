@@ -85,8 +85,9 @@ const liveUserAgent =
     'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 class LiveHttp {
-  LiveHttp(this.referer, {Dio? dio}) : _dio = dio ?? Dio();
+  LiveHttp(this.referer, {Dio? dio, this.localHeaders}) : _dio = dio ?? Dio();
   final Dio _dio;
+  final Map<String, String> Function(Uri)? localHeaders;
   final String referer;
   Map<String, String> get headers => {
     'User-Agent': liveUserAgent,
@@ -110,7 +111,11 @@ class LiveHttp {
             data: form,
             options: Options(
               method: form == null ? 'GET' : 'POST',
-              headers: {...headers, 'Referer': ?ref},
+              headers: {
+                ...headers,
+                'Referer': ?ref,
+                ...?localHeaders?.call(Uri.parse(url)),
+              },
               contentType: form == null
                   ? null
                   : Headers.formUrlEncodedContentType,

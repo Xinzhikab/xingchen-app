@@ -28,7 +28,7 @@ abstract class LiveSite {
   Future<List<LivePlayQuality>> getPlayQualities(LiveRoomDetail room) async {
     checkRoom(room);
     if (room.sources.isEmpty) throw const LiveException(LiveError.unavailable);
-    return room.sources.keys.toList(growable: false);
+    return preferredQualities(platform, room.sources.keys);
   }
 
   Future<LivePlayUrl> getPlayUrls(

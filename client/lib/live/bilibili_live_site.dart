@@ -7,8 +7,12 @@ import 'live_site.dart';
 /// Public web room API. The short id must be resolved before any stream or
 /// danmaku request. The room/v3 list also supports the all-areas feed (0/0).
 class BilibiliLiveSite extends LiveSite {
-  BilibiliLiveSite({Dio? dio})
-    : _http = LiveHttp('https://live.bilibili.com/', dio: dio);
+  BilibiliLiveSite({Dio? dio, Map<String, String> Function(Uri)? localHeaders})
+    : _http = LiveHttp(
+        'https://live.bilibili.com/',
+        dio: dio,
+        localHeaders: localHeaders,
+      );
   final LiveHttp _http;
   static const _api = 'https://api.live.bilibili.com';
   @override
@@ -159,14 +163,21 @@ class BilibiliLiveSite extends LiveSite {
     for (final c in _codecs(play)) {
       ids.addAll(array(c['accept_qn']).map(str));
     }
-    if (originalRestricted) ids.remove('10000');
+    if (originalRestricted) {
+      final highest = _codecs(play)
+          .map((c) => count(c['current_qn']))
+          .fold<int>(0, (a, b) => a > b ? a : b);
+      ids.removeWhere(
+        (id) => id == '10000' || (highest > 0 && count(id) > highest),
+      );
+    }
     ids.remove('');
     if (ids.isEmpty) ids.addAll(names.keys.where((id) => id.isNotEmpty));
     if (ids.isEmpty) throw const LiveException(LiveError.unavailable);
-    return [
+    return preferredQualities(platform, [
       for (final id in ids)
         LivePlayQuality(id, (names[id] ?? '').isEmpty ? '清晰度 $id' : names[id]!),
-    ];
+    ]);
   }
 
   @override

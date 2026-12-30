@@ -70,6 +70,10 @@ abstract class _PlayerDanmakuController with Store {
 
   late canvas.DanmakuController canvasController;
   bool roomCanvasReady = false;
+  canvas.DanmakuController? chatCanvas;
+  Future<bool> Function(int)? selectRoomEpisode;
+  void Function(bool)? toggleRoomVideo;
+  String? roomKeyword;
 
   final List<DanmakuEntry> danDanmakus = [];
   @observable

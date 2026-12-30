@@ -16,24 +16,28 @@ import javax.crypto.spec.GCMParameterSpec
 
 // Run storage operations on a serial background queue, in channel order.
 internal object SessionVault {
-    private const val alias = "xingchen.session.v1"
+    private const val sessionAlias = "xingchen.session.v1"
     private const val provider = "AndroidKeyStore"
     private const val algorithm = "AES/GCM/NoPadding"
 
     fun register(context: Context, messenger: BinaryMessenger) {
-        val file = AtomicFile(File(context.noBackupFilesDir, "session.v1"))
-        MethodChannel(messenger, "xingchen/session", StandardMethodCodec.INSTANCE,
+        registerStore(context, messenger, "session", sessionAlias)
+        registerStore(context, messenger, "bili", "xingchen.bili.v1")
+    }
+
+    private fun registerStore(context: Context, messenger: BinaryMessenger, name: String, alias: String) {
+        val file = AtomicFile(File(context.noBackupFilesDir, "$name.v1"))
+        MethodChannel(messenger, "xingchen/$name", StandardMethodCodec.INSTANCE,
             messenger.makeBackgroundTaskQueue()).setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
-                    "read" -> result.success(if (file.baseFile.exists()) read(file) else null)
+                    "read" -> result.success(if (file.baseFile.exists()) read(file, alias) else null)
                     "write" -> {
-                        write(file, call.arguments as String)
+                        write(file, alias, call.arguments as String)
                         result.success(null)
                     }
                     "clear" -> {
-                        file.delete()
-                        if (file.baseFile.exists()) store().deleteEntry(alias)
+                        clearAndVerify(file.baseFile, store(), alias)
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -46,7 +50,7 @@ internal object SessionVault {
 
     private fun store() = KeyStore.getInstance(provider).apply { load(null) }
 
-    private fun read(file: AtomicFile): String {
+    private fun read(file: AtomicFile, alias: String): String {
         val bytes = file.readFully()
         val key = store().getKey(alias, null) as SecretKey
         val cipher = Cipher.getInstance(algorithm)
@@ -54,7 +58,7 @@ internal object SessionVault {
         return String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8)
     }
 
-    private fun write(file: AtomicFile, data: String) {
+    private fun write(file: AtomicFile, alias: String, data: String) {
         val key = store().getKey(alias, null) as? SecretKey ?: run {
             val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, provider)
             generator.init(KeyGenParameterSpec.Builder(alias,
@@ -77,4 +81,12 @@ internal object SessionVault {
             throw e
         }
     }
+}
+
+/** Delete both halves of a vault entry and fail closed if either one remains. */
+internal fun clearAndVerify(file: File, keyStore: KeyStore, alias: String) {
+    file.delete()
+    keyStore.deleteEntry(alias)
+    check(!file.exists()) { "Session vault file was not deleted" }
+    check(!keyStore.containsAlias(alias)) { "Session vault key was not deleted" }
 }

@@ -627,7 +627,21 @@ class _PlayerItemState extends State<PlayerItem>
   }
 
   void handleDanmaku() {
-    // Room messages share this canvas. Let visible entries finish naturally.
+    final layer = playerController.danmaku;
+    if (layer.toggleRoomVideo case final toggle?) {
+      final value = !layer.danmakuOn;
+      toggle(value);
+      unawaited(
+        GStorage.putSetting(SettingsKeys.danmakuEnabledByDefault, value),
+      );
+      unawaited(
+        SharedPreferences.getInstance().then(
+          (p) => p.setBool('danmakuEnabled', value),
+        ),
+      );
+      unawaited(_updateAndroidPIPActions(force: true));
+      return;
+    }
     if (playerController.roomSend == null) {
       playerController.danmaku.canvasController.clear();
     }
@@ -1179,6 +1193,7 @@ class _PlayerItemState extends State<PlayerItem>
   }
 
   bool _isDanmakuSourceEnabled(DanmakuEntry danmaku) {
+    if (playerController.danmaku.toggleRoomVideo != null) return true;
     if (!_danmakuBiliBiliSource && danmaku.source.contains('BiliBili')) {
       return false;
     }
@@ -1309,7 +1324,8 @@ class _PlayerItemState extends State<PlayerItem>
       showDanmakuSourceSheet(
         context,
         bangumiId: videoPageController.bangumiItem.id,
-        initialKeyword: videoPageController.title,
+        initialKeyword:
+            playerController.danmaku.roomKeyword ?? videoPageController.title,
         danmakuController: playerController.danmaku,
         onBeforeApply: videoPageController.cancelAutomaticDanmakuLoad,
       ),
@@ -1395,9 +1411,10 @@ class _PlayerItemState extends State<PlayerItem>
     );
     webDavEnable = GStorage.getSetting(SettingsKeys.webDavEnable);
     webDavEnableHistory = GStorage.getSetting(SettingsKeys.webDavEnableHistory);
-    playerController.danmaku.setDanmakuEnabled(
-      GStorage.getSetting(SettingsKeys.danmakuEnabledByDefault),
-    );
+    if (playerController.danmaku.toggleRoomVideo == null)
+      playerController.danmaku.setDanmakuEnabled(
+        GStorage.getSetting(SettingsKeys.danmakuEnabledByDefault),
+      );
     _border = GStorage.getSetting(SettingsKeys.danmakuBorder);
     _opacity = GStorage.getSetting(SettingsKeys.danmakuOpacity);
     _danmakuArea = GStorage.getSetting(SettingsKeys.danmakuArea);
@@ -1460,6 +1477,7 @@ class _PlayerItemState extends State<PlayerItem>
     mouseScrollerTimer?.cancel();
     _adjustmentHudHideTimer?.cancel();
     playerController.danmaku.roomCanvasReady = false;
+    playerController.danmaku.chatCanvas = null;
     _danmakuPositionSubscription.cancel();
     _panelVisibilityController.dispose();
     _screenshotFeedbackController.dispose();
@@ -1623,6 +1641,25 @@ class _PlayerItemState extends State<PlayerItem>
                           ),
                         ),
                       ),
+                      if (playerController.danmaku.toggleRoomVideo != null)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: DanmakuScreen(
+                              createdController: (controller) =>
+                                  playerController.danmaku.chatCanvas =
+                                      controller,
+                              option: DanmakuOption(
+                                area: _danmakuArea,
+                                opacity: _opacity,
+                                fontSize: _fontSize,
+                                duration: _danmakuDuration,
+                                lineHeight: _danmakuLineHeight,
+                                strokeWidth: _border ? _danmakuBorderSize : 0,
+                                fontWeight: _danmakuFontWeight,
+                              ),
+                            ),
+                          ),
+                        ),
                       Positioned.fill(
                         child: PlayerScreenshotFeedbackOverlay(
                           animation: _screenshotFeedbackAnimation,
