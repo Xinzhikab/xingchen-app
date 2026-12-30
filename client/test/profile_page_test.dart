@@ -831,10 +831,12 @@ void main() {
     await _tap(tester, confirm);
     expect(session.signedIn.value, isFalse);
     expect(RemoteDiagnostics.sessionRevision, revision + 1);
-    final report = RemoteDiagnostics.build();
-    for (final category in ['network', 'playback', 'artwork']) {
-      expect(report[category], isEmpty);
-    }
+    final report = RemoteDiagnostics.build(auth: session);
+    expect(NetworkLogController.instance.entries, isEmpty);
+    final network = (report['network'] as List).single as Map;
+    expect(network['message'], contains('role=none'));
+    expect(report['playback'], isEmpty);
+    expect(report['artwork'], isEmpty);
   });
 
   testWidgets('房间管理展开前或展开后切房，旧房间片名不会保留', (tester) async {

@@ -46,8 +46,7 @@ class _TestSocket extends io.Socket {
     this.error, {
     this.signIn = false,
     this.resumeUser,
-  })
-    : super(io.io(url, options).io, '/', options);
+  }) : super(io.io(url, options).io, '/', options);
   final String? error;
   final bool signIn;
   final String? resumeUser;
@@ -72,11 +71,7 @@ class _TestSocket extends io.Socket {
     bool binary = false,
   }) {
     if (signIn && event == 'user-login') {
-      ack!({
-        'success': true,
-        'username': data['username'],
-        'token': 'fixture',
-      });
+      ack!({'success': true, 'username': data['username'], 'token': 'fixture'});
       return;
     }
     expect(event, anyOf('session-resume', 'user-logout'));
@@ -177,7 +172,10 @@ void main() {
     seedDiagnostics();
     await auth.logout();
     expectDiagnosticsIsolated();
-    expect(RemoteDiagnostics.build()['network'], isEmpty);
+    expect(NetworkLogController.instance.entries, isEmpty);
+    final network =
+        (RemoteDiagnostics.build(auth: auth)['network'] as List).single as Map;
+    expect(network['message'], contains('role=none'));
   });
 
   testWidgets('旧账号的迟到凭据写入失败不会进入新会话日志', (tester) async {
