@@ -30,10 +30,70 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 
 internal class MediaResponseFailure(val category: String) : IOException(category)
 
+private val externalMediaDomains = listOf(
+    "bilibili.com", "bilivideo.com", "bilivideo.cn", "hdslb.com",
+    "huya.com", "msstatic.com", "douyu.com", "douyucdn.cn", "douyucdn.com",
+    "douyin.com", "douyincdn.com", "douyinvod.com"
+)
+private val mediaHeaderNames = listOf("Referer", "User-Agent", "Origin")
+internal const val MEDIA3_USER_AGENT = "Xingchen/Android"
+
+private fun validHeader(value: String) =
+    value.isNotBlank() && value.length <= 4096 && value.all { it in ' '..'~' }
+
+private fun sameOrigin(target: HttpUrl, trusted: HttpUrl?) =
+    trusted != null && trusted.isHttps && target.isHttps &&
+        target.host == trusted.host && target.port == trusted.port
+
+internal class Media3RequestHeaders(
+    private val video: HttpUrl,
+    private val audio: HttpUrl?,
+    trustedOrigin: String?,
+    headers: Map<*, *>?,
+    private val external: Boolean
+) {
+    // The bridge supplies the connected room server origin independently of media metadata.
+    private val trusted = trustedOrigin?.toHttpUrlOrNull()?.takeIf { !external && sameOrigin(video, it) }
+    private val auth = headers?.get("Authorization") as? String
+    private val safe = mediaHeaderNames.mapNotNull { name ->
+        val value = headers?.entries?.singleOrNull { (it.key as? String).equals(name, true) }
+            ?.value as? String ?: return@mapNotNull null
+        sanitize(name, value)?.let { name to it }
+    }
+
+    private fun sanitize(name: String, value: String): String? {
+        if (!validHeader(value)) return null
+        if (name == "User-Agent") return value
+        if (!value.startsWith("https://", ignoreCase = true) &&
+            !value.startsWith("http://", ignoreCase = true)) return null
+        val authority = value.substringAfter("://").takeWhile { it !in "/?#" }
+        if (authority.isEmpty() || value.any { it <= ' ' || it == '\\' } || '@' in authority) return null
+        val uri = value.toHttpUrlOrNull() ?: return null
+        if (uri.fragment != null || uri.query != null) return null
+        if (name == "Origin" && uri.encodedPath != "/") return null
+        return value
+    }
+
+    fun apply(request: Request): Request {
+        val target = request.url
+        val externalHop = !sameOrigin(target, trusted) && (
+            externalMediaDomains.any { target.host == it || target.host.endsWith(".$it") } ||
+                external && (sameOrigin(target, video) || sameOrigin(target, audio))
+        )
+        val scoped = Media3DataSource.scopedRequest(request, trusted, auth)
+        if (!externalHop || safe.isEmpty()) return scoped
+        return scoped.newBuilder().apply {
+            safe.forEach { (name, value) -> header(name, value) }
+        }.build()
+    }
+}
+
 @UnstableApi
 internal object Media3DataSource {
     private val rangeStart = Regex("""bytes=(\d+)-(\d*)""", RegexOption.IGNORE_CASE)
     private val contentRange = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
+    private val markupPreamble = Regex("""^(?:<\?xml\s.*?\?>|<!--.*?-->)\s*""", RegexOption.DOT_MATCHES_ALL)
+    private val htmlDocument = Regex("""^<(?:!doctype\s+html\b|(?:[\w.-]+:)?html(?:[\s/>]|$))""")
     private val base = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -75,13 +135,8 @@ internal object Media3DataSource {
         }
     }
 
-    fun create(url: String, trustedOrigin: String?, headers: Map<*, *>?, metrics: Metrics, live: Boolean,
+    fun create(source: Media3OpenSource, headers: Media3RequestHeaders, metrics: Metrics,
                report: (Long, Int, Long) -> Unit): Media3PrefetchDataSource.Factory {
-        val initial = requireNotNull(url.toHttpUrlOrNull())
-        require(initial.isHttps && initial.username.isEmpty() && initial.password.isEmpty())
-        val trusted = trustedOrigin?.toHttpUrlOrNull()
-        val auth = headers?.get("Authorization") as? String
-        require(auth == null || sameOrigin(initial, trusted))
         val client = base.newBuilder()
             .addInterceptor { chain ->
                 // Also covers absolute URLs in playlists, before connecting.
@@ -90,7 +145,7 @@ internal object Media3DataSource {
             }
             .addNetworkInterceptor { chain ->
                 // Scope credentials to the destination of each actual network request.
-                val request = scopedRequest(chain.request(), trusted, auth)
+                val request = headers.apply(chain.request())
                 val start = request.header("Range")?.let {
                     rangeStart.matchEntire(it)?.groupValues?.get(1)?.toLongOrNull()
                 } ?: 0L
@@ -107,12 +162,8 @@ internal object Media3DataSource {
                     throw error
                 }
             }.build()
-        return Media3PrefetchDataSource.Factory(client, metrics, if (live) null else initial)
+        return Media3PrefetchDataSource.Factory(client, metrics, source.prefetchTarget)
     }
-
-    private fun sameOrigin(target: HttpUrl, trusted: HttpUrl?) =
-        trusted != null && trusted.isHttps && target.isHttps &&
-            target.host == trusted.host && target.port == trusted.port
 
     internal fun scopedRequest(request: Request, trusted: HttpUrl?, auth: String?): Request {
         val target = request.url
@@ -121,7 +172,9 @@ internal object Media3DataSource {
         }
         val builder = request.newBuilder().header("Accept-Encoding", "identity").removeHeader("Authorization")
             .removeHeader("Cookie").removeHeader("Proxy-Authorization")
-        if (auth != null && sameOrigin(target, trusted)) builder.header("Authorization", auth)
+        mediaHeaderNames.forEach(builder::removeHeader)
+        builder.header("User-Agent", MEDIA3_USER_AGENT)
+        if (auth != null && sameOrigin(target, trusted) && validHeader(auth)) builder.header("Authorization", auth)
         return builder.build()
     }
 
@@ -161,13 +214,16 @@ internal object Media3DataSource {
         }
         val type = response.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
         if (type == "text/html" || type == "application/xhtml+xml" || type == "application/json" ||
-            type == "text/json" || type == "application/xml" || type == "text/xml" ||
-            type.endsWith("+json")) throw MediaResponseFailure("NOT_MEDIA")
-        // Some cloud providers return a portal/error document with a generic binary MIME.
+            type == "text/json" || type.endsWith("+json")) throw MediaResponseFailure("NOT_MEDIA")
+        // Let Media3 parse XML and HLS manifests. Reject mislabeled portal documents.
         if (start == 0L && request.method == "GET" && (response.code == 200 || response.code == 206)) {
-            val prefix = response.peekBody(128).string().trimStart().lowercase()
-            if (prefix.startsWith("<html") || prefix.startsWith("<!doctype html") ||
-                prefix.startsWith("{\"") || prefix.startsWith("[{\"")) {
+            var prefix = response.peekBody(128).string()
+                .trimStart { it.isWhitespace() || it == '\uFEFF' }.lowercase()
+            while (true) {
+                val preamble = markupPreamble.find(prefix) ?: break
+                prefix = prefix.substring(preamble.value.length)
+            }
+            if (htmlDocument.containsMatchIn(prefix) || prefix.startsWith("{\"") || prefix.startsWith("[{\"")) {
                 throw MediaResponseFailure("NOT_MEDIA")
             }
         }

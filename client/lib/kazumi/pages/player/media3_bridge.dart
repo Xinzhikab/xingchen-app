@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/kazumi/services/video_source/video_source_format.dart';
 import 'package:xingchen/video_log.dart';
 import 'package:xingchen/watch_album.dart';
 
@@ -17,8 +19,15 @@ class Media3Bridge {
     required this.onEvent,
     required this.onFailure,
     required this.speed,
+    this.audioUrl,
+    bool? isLive,
+    Map<String, String>? headers,
+    this.external = false,
     Stopwatch? diagnosticClock,
-  }) : wantsPlay = params.autoPlay,
+  }) : _liveOnOpen =
+           isLive == true || params.isLive || _isFlvUrl(params.videoUrl),
+       _headers = Map.unmodifiable({...params.httpHeaders, ...?headers}),
+       wantsPlay = params.autoPlay,
        _clock = diagnosticClock ?? (Stopwatch()..start());
 
   static const methods = MethodChannel('xingchen/media3/methods');
@@ -30,6 +39,14 @@ class Media3Bridge {
   final int ownerId;
   final int generation;
   final PlaybackInitParams params;
+  final String? audioUrl;
+  final bool _liveOnOpen;
+  bool _nativeLive = false;
+  bool get isLive => _liveOnOpen || _nativeLive;
+
+  /// Allows safe headers on the explicit media origins for unlisted CDNs.
+  final bool external;
+  final Map<String, String> _headers;
   final void Function(Media3Event event) onEvent;
   final void Function(String reason) onFailure;
   Map<String, int> get identity => {
@@ -82,6 +99,27 @@ class Media3Bridge {
   bool get active => !_disposed && !_failed;
   bool get blocked => !active || suspended || interrupted || suppressed;
 
+  static bool _isFlvUrl(String url) {
+    final segments = Uri.tryParse(url)?.pathSegments;
+    if (segments == null || segments.isEmpty) return false;
+    return segments.last.toLowerCase().endsWith('.flv');
+  }
+
+  String? get _trustedOrigin {
+    if (external) return null;
+    final server = AuthService.instance.adminPage;
+    final page = Uri.tryParse(params.pageUrl);
+    if (server == null ||
+        page == null ||
+        page.scheme != 'https' ||
+        page.host.isEmpty ||
+        page.userInfo.isNotEmpty ||
+        page.origin != server.origin) {
+      return null;
+    }
+    return server.origin;
+  }
+
   void expectSurface() {
     if (!_opened && active && !suspended) {
       _watchdog ??= Timer(const Duration(seconds: 15), () => _fail('画面挂载超时'));
@@ -114,10 +152,14 @@ class Media3Bridge {
     await _invoke('open', {
       'viewId': viewId,
       'url': params.videoUrl,
-      'headers': params.httpHeaders,
-      'trustedOrigin': params.pageUrl,
-      'startPositionMs': params.startPositionMs ?? params.offset * 1000,
-      'isLive': params.isLive,
+      if (audioUrl != null) 'audioUrl': audioUrl,
+      'headers': _headers,
+      'trustedOrigin': _trustedOrigin,
+      if (!_liveOnOpen)
+        'startPositionMs': params.startPositionMs ?? params.offset * 1000,
+      'isLive': _liveOnOpen,
+      if (params.videoSourceFormat == VideoSourceFormat.hls) 'hls': true,
+      if (external) 'external': true,
       'autoPlay': wantsPlay && !suspended,
       'speed': speed,
       'volume': _volume,
@@ -170,7 +212,12 @@ class Media3Bridge {
     if (type != 'error' && epoch is int && epoch < _surfaceEpoch) return;
     _sequence = seq;
     if (type == 'error') {
-      _fail(VideoLog.media3Issue(data));
+      _fail(
+        data['category'] == 'INCOMPATIBLE_TRACKS'
+            ? _incompatibleTracks
+            : VideoLog.media3Issue(data),
+        nativeStopped: true,
+      );
       return;
     }
     if (type == 'surfaceReset') {
@@ -223,7 +270,12 @@ class Media3Bridge {
     }
     if (data['retrying'] is bool) retryingLoad = data['retrying'] == true;
     if (type != 'position') _diagnose(data);
-    if (data['seekable'] is bool) seekable = data['seekable'] == true;
+    if (data['isLive'] case final bool live) _nativeLive = live;
+    if (data['seekable'] is bool) {
+      seekable = !isLive && data['seekable'] == true;
+    } else if (isLive) {
+      seekable = false;
+    }
     if (data['interrupted'] is bool) interrupted = data['interrupted'] == true;
     if (data['suppressed'] is bool) suppressed = data['suppressed'] == true;
     if (data['playWhenReady'] is bool) {
@@ -354,13 +406,25 @@ class Media3Bridge {
     );
   }
 
-  void _fail(String reason) {
+  static const _incompatibleTracks = '音视频分轨需要可跳转的点播片源';
+
+  void _fail(String reason, {bool nativeStopped = false}) {
     if (!active) return;
     _failed = true;
     _stopStartupSampling();
     _watchdog?.cancel();
     _frameTimer?.cancel();
+    // Send before the callback can start a replacement generation.
+    if (_opened && !nativeStopped) unawaited(_abortNative());
     onFailure(reason);
+  }
+
+  Future<void> _abortNative() async {
+    try {
+      await methods.invokeMethod<void>('abort', identity);
+    } catch (_) {
+      VideoLog.instance.add('Media3 停止加载异常');
+    }
   }
 
   Future<T?> _invoke<T>(
@@ -370,8 +434,15 @@ class Media3Bridge {
     if (!_opened || !active) return null;
     try {
       return await methods.invokeMethod<T>(method, {...identity, ...fields});
-    } catch (_) {
-      _fail('原生播放通道异常');
+    } catch (error) {
+      final incompatible =
+          method == 'open' &&
+          error is PlatformException &&
+          error.code == 'MEDIA3_TRACKS_INCOMPATIBLE';
+      _fail(
+        incompatible ? _incompatibleTracks : '原生播放通道异常',
+        nativeStopped: incompatible,
+      );
       return null;
     }
   }
@@ -421,7 +492,7 @@ class Media3Bridge {
   }
 
   Future<bool> seek(Duration position) async {
-    if (suspended) return false;
+    if (suspended || isLive) return false;
     final epoch = suspensionEpoch;
     final accepted = await _invoke<bool>('seek', {
       'positionMs': position.inMilliseconds,

@@ -57,16 +57,26 @@ internal inline fun dispatchMedia3Seek(
     return true
 }
 
+internal fun stopMedia3Loading(player: Player, cancelLoads: () -> Unit) {
+    cancelLoads()
+    player.pause()
+    try {
+        player.stop()
+    } finally {
+        player.clearMediaItems()
+    }
+}
+
 @UnstableApi
 internal class Media3Session(
     context: Context,
     val key: PlaybackKey,
+    private val media: Media3OpenSource,
     args: Map<*, *>,
     private val send: (Media3Session, Map<String, Any?>) -> Unit
 ) : Player.Listener, AnalyticsListener, SurfaceHolder.Callback {
     private val handler = Handler(Looper.getMainLooper())
-    private val url = args["url"] as String
-    private val isLive = args["isLive"] == true
+    private val isLive get() = media.isLiveDuringPlayback(player.isCurrentMediaItemLive)
     private val metrics = Media3DataSource.Metrics { offset, ms ->
         handler.post { emit("firstByte", mapOf("offset" to offset, "ms" to ms)) }
     }
@@ -76,8 +86,8 @@ internal class Media3Session(
     private var loadCancels = 0
     private var requests = 0
     private val source = Media3DataSource.create(
-        url, args["trustedOrigin"] as? String, args["headers"] as? Map<*, *>,
-        metrics, isLive
+        media, Media3RequestHeaders(media.video, media.audio, args["trustedOrigin"] as? String,
+            args["headers"] as? Map<*, *>, args["external"] == true), metrics
     ) { offset, status, ms ->
         handler.post {
             if (++requests <= 6 || status >= 400 || offset > 0L && requests <= 16) {
@@ -85,10 +95,10 @@ internal class Media3Session(
             }
         }
     }
+    private val mediaSources = DefaultMediaSourceFactory(source)
+        .setLoadErrorHandlingPolicy(Media3DataSource.RetryPolicy(metrics))
     private val renderers = Media3RenderersFactory(context)
     private val player = ExoPlayer.Builder(context, renderers)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(source)
-            .setLoadErrorHandlingPolicy(Media3DataSource.RetryPolicy(metrics)))
         .setAudioAttributes(AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .setHandleAudioBecomingNoisy(true)
@@ -130,9 +140,19 @@ internal class Media3Session(
         attach(view, initial = true)
         player.volume = (args["volume"] as Number).toFloat().coerceIn(0f, 1f)
         player.setPlaybackSpeed((args["speed"] as Number).toFloat())
-        val item = MediaItem.fromUri(url)
-        if (isLive) player.setMediaItem(item)
-        else player.setMediaItem(item, (args["startPositionMs"] as Number).toLong().coerceAtLeast(0))
+        val playable = media.build(onIncompatibleTrack = {
+            // Child timeline callbacks run on the playback thread.
+            handler.post {
+                fail(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, "INCOMPATIBLE_TRACKS")
+            }
+        }) { url, hls ->
+            val item = MediaItem.Builder().setUri(url.toString())
+            if (hls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
+            mediaSources.createMediaSource(item.build())
+        }
+        val start = media.startPosition(args["startPositionMs"])
+        if (start == null) player.setMediaSource(playable)
+        else player.setMediaSource(playable, start)
         player.playWhenReady = args["autoPlay"] == true
         player.prepare()
     }
@@ -161,6 +181,7 @@ internal class Media3Session(
                 player.play()
             }
             "pause" -> player.pause()
+            "abort" -> stopFailedPlayback()
             "clearInterruption" -> if (!suspended) {
                 interrupted = false
                 snapshot("state")
@@ -333,6 +354,7 @@ internal class Media3Session(
 
     private fun snapshot(type: String) {
         val size = player.videoSize
+        val live = isLive
         emit(type, mapOf(
             "state" to player.playbackState, "loading" to player.isLoading, "seekSerial" to seekSerial,
             "suppression" to player.playbackSuppressionReason,
@@ -348,7 +370,8 @@ internal class Media3Session(
             "ready" to (player.playbackState == Player.STATE_READY),
             "buffering" to (player.playbackState == Player.STATE_BUFFERING),
             "completed" to (player.playbackState == Player.STATE_ENDED),
-            "seekable" to player.isCurrentMediaItemSeekable, "interrupted" to interrupted,
+            "isLive" to live, "seekable" to (!live && player.isCurrentMediaItemSeekable),
+            "interrupted" to interrupted,
             "suppressed" to (player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE),
             "speed" to player.playbackParameters.speed.toDouble(),
             "width" to size.width, "height" to size.height,
@@ -643,13 +666,20 @@ internal class Media3Session(
 
     private fun fail(code: Int, category: String, http: Int? = null) {
         if (released || failed) return
-        emit("error", mapOf("code" to code, "category" to category, "http" to http,
-            "codeName" to PlaybackException.getErrorCodeName(code)))
+        try {
+            emit("error", mapOf("code" to code, "category" to category, "http" to http,
+                "codeName" to PlaybackException.getErrorCodeName(code)))
+        } finally {
+            stopFailedPlayback()
+        }
+    }
+
+    private fun stopFailedPlayback() {
         failed = true
         invalidateCapture()
-        handler.removeCallbacks(tick)
+        handler.removeCallbacksAndMessages(null)
         output?.surface?.keepScreenOn = false
-        player.pause()
+        stopMedia3Loading(player, source::release)
     }
 
     fun release() {

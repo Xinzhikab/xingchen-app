@@ -90,7 +90,7 @@ abstract class _PlayerPlaybackController with Store {
     return session.prepared &&
         session.active &&
         session.seekable &&
-        !session.params.isLive &&
+        !session.isLive &&
         !session.suspended;
   }
 
@@ -111,6 +111,10 @@ abstract class _PlayerPlaybackController with Store {
     required void Function() onSync,
     required void Function(bool) onPlaying,
     void Function(bool paused)? onProgress,
+    String? audioUrl,
+    bool? isLive,
+    Map<String, String>? headers,
+    bool external = false,
   }) {
     unawaited(detachMedia3());
     debug.playerWidth = debug.playerHeight = 0;
@@ -123,6 +127,10 @@ abstract class _PlayerPlaybackController with Store {
       ownerId: _ownerId,
       generation: ++_generation,
       params: params,
+      audioUrl: audioUrl,
+      isLive: isLive,
+      headers: headers,
+      external: external,
       speed: playerSpeed,
       onFailure: (reason) {
         if (!identical(session, media3)) return;
@@ -184,9 +192,10 @@ abstract class _PlayerPlaybackController with Store {
       },
     );
     media3 = session;
+    if (session.isLive) startOffset = 0;
     final startMs = params.startPositionMs ?? params.offset * 1000;
     _setMedia3Position(
-      params.isLive || startMs < 0
+      session.isLive || startMs < 0
           ? Duration.zero
           : Duration(milliseconds: startMs),
     );
@@ -230,7 +239,7 @@ abstract class _PlayerPlaybackController with Store {
     final owner = playbackIdentity;
     if (owner == null || loading || _heldSpeed.value != null) return null;
     if (owner is Media3Bridge &&
-        (owner.blocked || !owner.wantsPlay || owner.params.isLive)) {
+        (owner.blocked || !owner.wantsPlay || owner.isLive)) {
       return null;
     }
     final token = Object();

@@ -84,6 +84,8 @@ internal class Media3Plugin : FlutterPlugin, EventChannel.StreamHandler {
             } catch (error: OutOfMemoryError) {
                 if (call.method != "captureFrame") throw error
                 result.error("CAPTURE_MEMORY", "Frame capture unavailable", null)
+            } catch (_: IncompatibleMedia3Tracks) {
+                result.error("MEDIA3_TRACKS_INCOMPATIBLE", "Separate tracks require seekable VOD", null)
             } catch (_: Exception) {
                 result.error("MEDIA3_COMMAND", "Playback command failed", null)
             } catch (_: LinkageError) {
@@ -100,9 +102,10 @@ internal class Media3Plugin : FlutterPlugin, EventChannel.StreamHandler {
         if (call.method == "open") {
             if (old != null && old.key.generation >= key.generation) return null
             val output = view()
+            val source = Media3OpenSource(args)
             players.remove(key.owner)?.release()
-            val player = Media3Session(context, key, args) { source, event ->
-                if (players[key.owner] === source) sink?.success(event)
+            val player = Media3Session(context, key, source, args) { session, event ->
+                if (players[key.owner] === session) sink?.success(event)
             }
             players[key.owner] = player
             try {

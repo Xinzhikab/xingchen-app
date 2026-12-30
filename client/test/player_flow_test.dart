@@ -445,8 +445,10 @@ void main() {
       bool interrupted = false,
       bool seekable = true,
       bool playWhenReady = true,
+      bool? isLive,
       int? seekSerial,
       double? speed,
+      String? category,
     }) async {
       final ready = type != 'buffering' && type != 'completed';
       await messenger.handlePlatformMessage(
@@ -456,6 +458,8 @@ void main() {
           'viewId': view,
           'seq': ++seq,
           'type': type,
+          'category': ?category,
+          'isLive': ?isLive,
           'speed': ?speed,
           'positionMs': position,
           'seekSerial': ?seekSerial,
@@ -477,6 +481,202 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       await synced;
     }
+
+    PlaybackInitParams externalParams(String url) => PlaybackInitParams(
+      videoUrl: url,
+      offset: 7,
+      startPositionMs: 7550,
+      isLocalPlayback: false,
+      bangumiId: 1,
+      pluginName: '外部片源',
+      episode: 1,
+      danmakuEpisodeNumber: 1,
+      httpHeaders: const {'Referer': 'https://www.bilibili.com/'},
+      adBlockerEnabled: false,
+      episodeTitle: '测试片源',
+      referer: '',
+      currentRoad: 0,
+      pageUrl: 'https://www.bilibili.com/',
+      useMedia3: true,
+    );
+
+    test('Media3 打开双轨点播，保留毫秒续播位置和外链请求头', () async {
+      final state = player.playback;
+      await state.detachMedia3();
+      final commands = <MethodCall>[];
+      messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+        commands.add(call);
+        return call.method == 'seek' ? true : null;
+      });
+      final headers = {'User-Agent': 'Fixture Player'};
+      state.configureMedia3(
+        externalParams('https://video.bilivideo.com/track.m4s'),
+        audioUrl: 'https://audio.bilivideo.com/track.m4s',
+        headers: headers,
+        external: true,
+        onFailure: fail,
+        onSync: () {},
+        onPlaying: (_) {},
+      );
+      headers['User-Agent'] = 'Changed after configure';
+      native = state.media3!;
+      await native.attach(1, 'contain');
+      final open = commands.single;
+      expect(open.method, 'open');
+      final args = open.arguments as Map;
+      expect(args['url'], 'https://video.bilivideo.com/track.m4s');
+      expect(args['audioUrl'], 'https://audio.bilivideo.com/track.m4s');
+      expect(args['headers'], {
+        'Referer': 'https://www.bilibili.com/',
+        'User-Agent': 'Fixture Player',
+      });
+      expect(args['external'], true);
+      expect(args['trustedOrigin'], isNull);
+      expect(args['isLive'], false);
+      expect(args['startPositionMs'], 7550);
+      expect(state.playerPosition.inMilliseconds, 7550);
+      await emit('ready', 7550);
+      expect(await state.seekMedia3(const Duration(seconds: 9)), isTrue);
+      await state.detachMedia3();
+      expect(
+        commands.where((command) => command.method == 'dispose'),
+        hasLength(1),
+      );
+    });
+
+    test('Media3 显式直播和 FLV 省略起播位置并禁用跳转', () async {
+      final state = player.playback;
+      for (final (url, explicit) in [
+        ('https://live.invalid/play', true),
+        ('https://live.invalid/live.M3U8?ttl=1', true),
+        ('https://live.invalid/live.%66lv?ttl=1', false),
+      ]) {
+        await state.detachMedia3();
+        final commands = <MethodCall>[];
+        messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+          commands.add(call);
+          return null;
+        });
+        state.configureMedia3(
+          externalParams(url),
+          isLive: explicit,
+          external: true,
+          onFailure: fail,
+          onSync: () {},
+          onPlaying: (_) {},
+        );
+        native = state.media3!;
+        await native.attach(1, 'contain');
+        final args = commands.single.arguments as Map;
+        expect(args['isLive'], true);
+        expect(args.containsKey('startPositionMs'), false);
+        expect(args.containsKey('audioUrl'), false);
+        expect(state.playerPosition, Duration.zero);
+        expect(state.startOffset, 0);
+        await emit('ready', 0, isLive: false);
+        expect(state.canSeek, false);
+        expect(await state.seekMedia3(const Duration(seconds: 9)), false);
+        expect(await native.seek(const Duration(seconds: 9)), false);
+        expect(commands.where((command) => command.method == 'seek'), isEmpty);
+        await state.detachMedia3();
+      }
+    });
+
+    test('Media3 HLS 点播保留续播与拖动，按原生状态识别直播', () async {
+      final state = player.playback;
+      await state.detachMedia3();
+      final commands = <MethodCall>[];
+      messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+        commands.add(call);
+        return call.method == 'seek' ? true : null;
+      });
+      state.configureMedia3(
+        externalParams('https://cdn.invalid/vod.M3U8?ttl=1'),
+        onFailure: fail,
+        onSync: () {},
+        onPlaying: (_) {},
+      );
+      native = state.media3!;
+      await native.attach(1, 'contain');
+      final args = commands.single.arguments as Map;
+      expect(args['isLive'], false);
+      expect(args['startPositionMs'], 7550);
+      expect(state.playerPosition.inMilliseconds, 7550);
+      await emit('ready', 7550, isLive: false);
+      expect(state.canSeek, true);
+      expect(await state.seekMedia3(const Duration(seconds: 9)), true);
+      await emit('snapshot', 9000, isLive: true);
+      expect(native.isLive, true);
+      expect(state.canSeek, false);
+      expect(await native.seek(const Duration(seconds: 10)), false);
+      expect(commands.map((command) => command.method), ['open', 'seek']);
+    });
+
+    test('Media3 应用判定双轨失败时只停载一次，并保留最后播放位置', () async {
+      final state = player.playback;
+      await state.detachMedia3();
+      final commands = <MethodCall>[];
+      final failures = <String>[];
+      messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+        commands.add(call);
+        return null;
+      });
+      state.configureMedia3(
+        externalParams('https://cdn.invalid/video.m4s'),
+        audioUrl: 'https://cdn.invalid/audio.m4s',
+        onFailure: failures.add,
+        onSync: () {},
+        onPlaying: (_) {},
+      );
+      native = state.media3!;
+      await native.attach(1, 'contain');
+      await emit('ready', 9000);
+      native.stallFailed();
+      native.stallFailed();
+      await native.play();
+      await emit('position', 11000);
+      expect(state.playerPosition.inMilliseconds, 9000);
+      expect(failures, ['自动重试后仍无播放进度']);
+      expect(commands.map((command) => command.method), ['open', 'abort']);
+      expect(commands.last.arguments, native.identity);
+      await state.detachMedia3();
+      expect(commands.last.method, 'dispose');
+    });
+
+    test('Media3 不兼容分轨的打开错误与轨道错误给出同一提示', () async {
+      final state = player.playback;
+      for (final rejectOnOpen in [true, false]) {
+        await state.detachMedia3();
+        final commands = <String>[];
+        final failures = <String>[];
+        messenger.setMockMethodCallHandler(Media3Bridge.methods, (call) async {
+          commands.add(call.method);
+          if (rejectOnOpen && call.method == 'open') {
+            throw PlatformException(code: 'MEDIA3_TRACKS_INCOMPATIBLE');
+          }
+          return null;
+        });
+        state.configureMedia3(
+          externalParams(
+            rejectOnOpen
+                ? 'https://cdn.invalid/video.m3u8'
+                : 'https://cdn.invalid/video.m4s',
+          ),
+          audioUrl: 'https://cdn.invalid/audio',
+          onFailure: failures.add,
+          onSync: () {},
+          onPlaying: (_) {},
+        );
+        native = state.media3!;
+        await native.attach(1, 'contain');
+        if (!rejectOnOpen) {
+          await emit('error', 0, category: 'INCOMPATIBLE_TRACKS');
+        }
+        expect(failures, ['音视频分轨需要可跳转的点播片源']);
+        expect(native.active, false);
+        expect(commands, ['open']);
+      }
+    });
 
     test('横滑预览独立于原生心跳，取消恢复最新位置且不跳转或同步预览', () async {
       final state = player.playback;

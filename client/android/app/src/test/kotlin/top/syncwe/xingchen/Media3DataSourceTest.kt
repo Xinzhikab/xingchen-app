@@ -81,6 +81,95 @@ class Media3DataSourceTest {
         }
     }
 
+    @Test fun externalHeadersAreAllowlistedAndRecomputedOnEveryHop() {
+        val video = "https://video.bilivideo.com/fixture.m4s".toHttpUrl()
+        val policy = Media3RequestHeaders(video, null, origin.toString(), mapOf(
+            "Authorization" to "Bearer fixture",
+            "Cookie" to "fixture",
+            "X-Session-Token" to "fixture",
+            "rEfErEr" to "https://www.bilibili.com/",
+            "user-agent" to "Fixture Player",
+            "ORIGIN" to "https://www.bilibili.com"
+        ), false)
+        val direct = policy.apply(Request.Builder().url(video)
+            .header("Cookie", "fixture").header("Authorization", "Bearer fixture")
+            .header("Proxy-Authorization", "fixture").build())
+        assertEquals("https://www.bilibili.com/", direct.header("Referer"))
+        assertEquals("Fixture Player", direct.header("User-Agent"))
+        assertEquals("https://www.bilibili.com", direct.header("Origin"))
+        for (hop in listOf(video.toString(), "https://live.douyucdn.cn/",
+            "https://bilivideo.com.foreign.invalid/", "https://notbilivideo.com/", origin.toString())) {
+            val next = policy.apply(direct.newBuilder().url(hop).build())
+            for (name in listOf("Authorization", "Cookie", "Proxy-Authorization", "X-Session-Token")) {
+                assertNull(next.header(name))
+            }
+            val known = hop == video.toString() || hop == "https://live.douyucdn.cn/"
+            assertEquals(if (known) "Fixture Player" else MEDIA3_USER_AGENT, next.header("User-Agent"))
+            if (!known) {
+                assertNull(next.header("Referer"))
+                assertNull(next.header("Origin"))
+            }
+        }
+    }
+
+    @Test fun explicitExternalHeadersReachBothTrackOriginsAndSameOriginSegments() {
+        val video = "https://video.invalid/fixture.m4s".toHttpUrl()
+        val audio = "https://audio.invalid:8443/fixture.m4s".toHttpUrl()
+        val policy = Media3RequestHeaders(video, audio, video.toString(), mapOf(
+            "Authorization" to "Bearer fixture",
+            "Cookie" to "fixture",
+            "Referer" to "https://player.invalid/",
+        ), true)
+        for ((url, expected) in listOf(
+            video.toString() to true, audio.toString() to true,
+            "https://video.invalid/live/segment.ts" to true,
+            "https://audio.invalid/fixture.m4s" to false,
+            "https://redirect.invalid/fixture.m4s" to false
+        )) {
+            val hop = policy.apply(Request.Builder().url(url).build())
+            assertNull(hop.header("Authorization"))
+            assertNull(hop.header("Cookie"))
+            assertEquals(if (expected) "https://player.invalid/" else null, hop.header("Referer"))
+        }
+    }
+
+    @Test fun authenticatedSourceNeverPromotesCredentialsToCdn() {
+        val policy = Media3RequestHeaders(origin, null, origin.toString(), mapOf(
+            "Authorization" to "Bearer fixture", "Cookie" to "fixture",
+            "Referer" to "https://www.bilibili.com/"
+        ), false)
+        val local = policy.apply(request)
+        assertEquals("Bearer fixture", local.header("Authorization"))
+        assertNull(local.header("Cookie"))
+        val redirect = policy.apply(local.newBuilder().url("https://video.bilivideo.com/").build())
+        assertNull(redirect.header("Authorization"))
+        assertNull(redirect.header("Cookie"))
+        assertEquals("https://www.bilibili.com/", redirect.header("Referer"))
+    }
+
+    @Test fun rejectsInjectedAmbiguousAndCredentialBearingHeaderValues() {
+        val policy = Media3RequestHeaders(origin, null, null, mapOf(
+            "Referer" to "https://player.invalid/\r\nCookie: fixture",
+            "User-Agent" to "Fixture\nInjected",
+            "Origin" to "https://player.invalid/\r",
+        ), true)
+        val cleaned = policy.apply(request)
+        assertEquals(MEDIA3_USER_AGENT, cleaned.header("User-Agent"))
+        assertNull(cleaned.header("Referer"))
+        assertNull(cleaned.header("Origin"))
+
+        for (bad in listOf("https://name:fixture@player.invalid/",
+            "https://player.invalid/?session=fixture", "https://player.invalid/#fixture")) {
+            val rejected = Media3RequestHeaders(origin, null, null, mapOf(
+                "Referer" to bad, "User-Agent" to "One", "user-agent" to "Two",
+                "Origin" to "https://player.invalid/path"
+            ), true).apply(request)
+            assertNull(rejected.header("Referer"))
+            assertNull(rejected.header("Origin"))
+            assertEquals(MEDIA3_USER_AGENT, rejected.header("User-Agent"))
+        }
+    }
+
     private fun response(code: Int, type: String = "application/octet-stream", body: String = "media") =
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
             .code(code).header("Content-Type", type).header("Content-Disposition", "attachment")
@@ -110,6 +199,33 @@ class Media3DataSourceTest {
         val media = response(200).build()
         Media3DataSource.validateResponse(request, media)
         assertEquals("media", media.body!!.string())
+    }
+
+    @Test fun acceptsDashXmlAndHlsPlaylistsWithoutConsumingTheirBodies() {
+        val mpd = "<?xml version=\"1.0\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\"/>"
+        val hls = "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:4,\nsegment.ts\n#EXT-X-ENDLIST"
+        for ((type, body) in listOf(
+            "application/dash+xml" to mpd, "application/xml" to mpd, "text/xml" to mpd,
+            "Application/Vnd.Apple.Mpegurl; charset=utf-8" to hls, "application/x-mpegurl" to hls
+        )) {
+            val manifest = response(200, type, body).build()
+            Media3DataSource.validateResponse(request, manifest)
+            assertEquals(body, manifest.body!!.string())
+        }
+    }
+
+    @Test fun rejectsHtmlEvenWhenDisguisedAsAManifest() {
+        for ((type, body) in listOf(
+            "application/xhtml+xml" to "<h1>Login</h1>",
+            "application/dash+xml" to "\uFEFF <!-- login --> <!DOCTYPE\nhtml><html/>",
+            "text/xml" to "<?xml version=\"1.0\"?> <x:html xmlns:x=\"http://www.w3.org/1999/xhtml\"/>",
+            "application/x-mpegurl" to "<HTML><body>Login</body></HTML>"
+        )) {
+            val error = assertThrows(MediaResponseFailure::class.java) {
+                Media3DataSource.validateResponse(request, response(200, type, body).build())
+            }
+            assertEquals("NOT_MEDIA", error.category)
+        }
     }
 
     @Test fun retryOnlyTransientFailuresWithBoundedBackoff() {

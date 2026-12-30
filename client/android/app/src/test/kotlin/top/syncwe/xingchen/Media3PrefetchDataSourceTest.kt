@@ -1,12 +1,14 @@
 package top.syncwe.xingchen
 
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.lang.reflect.Proxy
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -132,10 +134,11 @@ class Media3PrefetchDataSourceTest {
     }
 
     // JVM tests have no Android Uri. Use a real streaming GET at the same fallback boundary.
-    private fun stream(start: Long = 0L, length: Long = -1L, variant: String? = null) = PrefetchStream(
+    private fun stream(start: Long = 0L, length: Long = -1L, variant: String? = null,
+                       allowPrefetch: Boolean = true) = PrefetchStream(
         session, Request.Builder().url(url).header("Accept-Encoding", "identity").apply {
             if (variant != null) header("X-Test-Variant", variant)
-        }.build(),
+        }.build().takeIf { allowPrefetch },
         start, length, { IOException() }
     ) { owner, offset ->
         singles.incrementAndGet()
@@ -148,6 +151,57 @@ class Media3PrefetchDataSourceTest {
         val body = requireNotNull(response.body)
         // Media3 reports the requested length for bounded opens even if the server clipped it.
         SingleReader(if (length >= 0) length else body.contentLength(), body.byteStream()::read)
+    }
+
+    @Test fun liveStreamUsesOneGetAndNeverProbesForRanges() {
+        val source = Media3OpenSource(mapOf("url" to "https://live.invalid/play", "isLive" to true))
+        val ranged = AtomicBoolean()
+        total = 3L * mib
+        serve = { exchange, from, to ->
+            if (exchange.requestHeaders.containsKey("Range")) ranged.set(true)
+            reply(exchange, from, to)
+        }
+        val live = stream(allowPrefetch = source.prefetchTarget != null)
+        assertEquals(total, live.open())
+        verify(live)
+        assertFalse(ranged.get())
+        assertEquals(1, singles.get())
+        assertEquals(1, ranges.size)
+        assertEquals(PrefetchMode.SINGLE, metrics.prefetch)
+    }
+
+    @Test fun terminalFailureStopsPlayerAndCancelsBothInFlightTrackRequests() {
+        val entered = CountDownLatch(2)
+        val finish = CountDownLatch(1)
+        serve = { _, _, _ ->
+            entered.countDown()
+            finish.await(5, TimeUnit.SECONDS)
+        }
+        val operations = mutableListOf<String>()
+        val player = Proxy.newProxyInstance(Player::class.java.classLoader, arrayOf(Player::class.java)) {
+            _, method, _ ->
+            assertEquals(2, cancelled.get())
+            operations += method.name
+            null
+        } as Player
+        val loads = (1..2).map {
+            threads.submit<Boolean> {
+                try {
+                    stream(allowPrefetch = false).open()
+                    false
+                } catch (_: IOException) { true }
+            }
+        }
+        try {
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            stopMedia3Loading(player, session::release)
+            assertEquals(listOf("pause", "stop", "clearMediaItems"), operations)
+            assertTrue(loads.all { it.get(2, TimeUnit.SECONDS) })
+            assertThrows(InterruptedIOException::class.java) { stream(allowPrefetch = false).open() }
+            assertEquals(2, ranges.size)
+        } finally {
+            finish.countDown()
+        }
     }
 
     private fun verify(stream: PrefetchStream, start: Long = 0L, end: Long = total) {
@@ -1037,25 +1091,27 @@ class Media3PrefetchDataSourceTest {
         assertEquals(3, singles.get())
     }
 
-    @Test fun nonzeroBinaryPrefixIsAllowedButDocumentMimeAlwaysRejected() {
+    @Test fun nonzeroBinaryPrefixAndXmlAreAllowedButErrorMimeIsRejected() {
         total = 3L * mib
         val start = total - 64
         for (mime in listOf("application/octet-stream", "application/xml", "text/html", "application/json")) {
+            val payload = (if (mime == "application/xml") "<Segment/>" else """{"$mime""")
+                .toByteArray().copyOf(64)
             serve = { exchange, from, to ->
                 if (from == to) reply(exchange, from, to)
                 else {
                     exchange.responseHeaders.set("Content-Type", mime)
                     exchange.responseHeaders.set("Content-Range", "bytes $from-${total - 1}/$total")
                     exchange.sendResponseHeaders(206, 64)
-                    exchange.responseBody.write("""{"$mime""".toByteArray().copyOf(64))
+                    exchange.responseBody.write(payload)
                 }
             }
             val source = stream(start)
             val bytes = ByteArray(64)
-            if (mime == "application/octet-stream") {
+            if (mime == "application/octet-stream" || mime == "application/xml") {
                 assertEquals(64L, source.open())
                 assertEquals(64, source.read(bytes, 0, 64))
-                assertArrayEquals("""{"$mime""".toByteArray().copyOf(64), bytes)
+                assertArrayEquals(payload, bytes)
             } else {
                 val error = assertThrows(MediaResponseFailure::class.java) { source.open() }
                 assertEquals("NOT_MEDIA", error.category)

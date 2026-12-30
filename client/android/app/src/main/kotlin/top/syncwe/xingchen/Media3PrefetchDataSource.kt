@@ -64,7 +64,6 @@ internal enum class PrefetchMode(val label: String) {
     UNKNOWN("single-unknown"), LIMITED("single-limit"), VERSION("single-version")
 }
 
-private const val USER_AGENT = "Xingchen/Android"
 private const val PART = 1024 * 1024
 private const val WINDOW_PARTS = 7
 
@@ -91,7 +90,7 @@ internal class Media3PrefetchDataSource private constructor(private val factory:
         val metrics: Media3DataSource.Metrics,
         val initial: HttpUrl?
     ) : DataSource.Factory {
-        val session = PrefetchSession(Media3DataSource.segmentClient(client), metrics)
+        val session = PrefetchSession(if (initial == null) client else Media3DataSource.segmentClient(client), metrics)
         override fun createDataSource() = Media3PrefetchDataSource(this).apply {
             addTransferListener(metrics)
         }
@@ -104,30 +103,32 @@ internal class Media3PrefetchDataSource private constructor(private val factory:
     private var reading: DataSource? = null
 
     override fun open(dataSpec: DataSpec): Long {
+        // Custom headers come only from the session policy. Keep the extractor's
+        // positions and lengths, including playlist-specified HLS byte ranges.
+        val spec = dataSpec.withRequestHeaders(emptyMap())
         val stream = synchronized(this) {
             close()
-            val target = dataSpec.uri.toString().toHttpUrlOrNull()
+            val target = spec.uri.toString().toHttpUrlOrNull()
             val request = if (target != null && target == factory.initial &&
-                dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET && dataSpec.httpBody == null) {
-                Request.Builder().url(target).apply {
-                    dataSpec.httpRequestHeaders.forEach { (key, value) -> header(key, value) }
-                }.header("User-Agent", USER_AGENT).header("Accept-Encoding", "identity").build()
+                spec.httpMethod == DataSpec.HTTP_METHOD_GET && spec.httpBody == null) {
+                Request.Builder().url(target).header("User-Agent", MEDIA3_USER_AGENT)
+                    .header("Accept-Encoding", "identity").build()
             } else null
-            transferInitializing(dataSpec)
-            PrefetchStream(factory.session, request, dataSpec.position, dataSpec.length,
+            transferInitializing(spec)
+            PrefetchStream(factory.session, request, spec.position, spec.length,
                 httpFailure = { status ->
                     HttpDataSource.InvalidResponseCodeException(
-                        status, null, null, emptyMap(), dataSpec, byteArrayOf()
+                        status, null, null, emptyMap(), spec, byteArrayOf()
                     )
                 },
                 fallback = { owner, offset ->
-                    openSingle(owner, dataSpec.subrange(offset - dataSpec.position))
+                    openSingle(owner, spec.subrange(offset - spec.position))
                 }).also { current = it }
         }
         val size = stream.open()
         synchronized(this) {
             checkCurrent(stream)
-            transferStarted(dataSpec)
+            transferStarted(spec)
             started = true
         }
         return size
@@ -136,7 +137,7 @@ internal class Media3PrefetchDataSource private constructor(private val factory:
     private fun openSingle(owner: PrefetchStream, spec: DataSpec): SingleReader {
         val delegate = OkHttpDataSource.Factory(object : Call.Factory {
             override fun newCall(request: Request) = owner.singleCall(factory.client, request)
-        }).setUserAgent(USER_AGENT).createDataSource()
+        }).setUserAgent(MEDIA3_USER_AGENT).createDataSource()
         val size = try {
             val length = delegate.open(spec)
             synchronized(this) {
