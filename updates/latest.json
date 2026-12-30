@@ -1,15 +1,17 @@
 {
-  "version": "1.1.30",
-  "buildNumber": 146,
-  "tag": "client-release-20261230-v1.1.30",
-  "apkName": "xingchen-v1.1.30-arm64-v8a.apk",
-  "apkSize": 56367474,
-  "sha256": "1ab8c21a865405f70160f5ec8ddf5a853dadca9c06bfb04009bba9df4546dc54",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.30/xingchen-v1.1.30-arm64-v8a.apk",
+  "version": "1.1.31",
+  "buildNumber": 147,
+  "tag": "client-release-20261230-v1.1.31",
+  "apkName": "xingchen-v1.1.31-arm64-v8a.apk",
+  "apkSize": 56515358,
+  "sha256": "743356c58056e768db14742c8b2b6ba90a70aaa6275a52995d9725f47c40b419",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.31/xingchen-v1.1.31-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修复 Android 房间播放到片尾后停住的问题。开启自动连播时，房主正常看完本集会带全房播放下一集，支持片库跨季、B 站多 P 和合集跨分区。",
-    "统一追番、更多、倍速、视频比例和截图管理的玻璃菜单，横屏高度不足时可滑动查看全部追番状态。",
-    "修复全屏标题重复显示分集名的问题。"
+    "片库复用分组和本地资料，合并海报缓存写入，横屏按需加载海报。",
+    "新增房间通知中心、Android 后台提醒和房主邀请口令。切换服务器时清空旧提醒与未读数。",
+    "登录和注册弹窗完整显示 8 位验证码，常见错误改用中文提示，统一玻璃悬浮提示。",
+    "管理员可从设置进入管理后台。退到后台时清除管理数据，返回时重新核验。Android 13 及以上复制邀请信息时隐藏系统预览明文。",
+    "修复浅色主题下横屏全屏聊天室背景变白的问题。"
   ]
 }
