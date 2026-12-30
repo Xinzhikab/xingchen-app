@@ -245,6 +245,15 @@ void main() {
     await tester.pumpWidget(const SwApp(loginAction: successfulLogin));
     await tester.tap(find.text('未加入房间'));
     await tester.pumpAndSettle();
+    final server = find.byKey(const ValueKey('server-field'));
+    expect(
+      tester.widget<TextFormField>(server).controller!.text,
+      const String.fromEnvironment(
+        'SYNCWATCH_SERVER_URL',
+        defaultValue: 'https://watch.xin0703.xyz',
+      ),
+    );
+    await tester.enterText(server, '');
     await tester.tap(find.text('登录'));
     await tester.pumpAndSettle();
 

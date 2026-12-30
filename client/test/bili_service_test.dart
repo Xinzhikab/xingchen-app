@@ -166,6 +166,35 @@ void main() {
     );
   });
 
+  test('保留有效分区标题与出现顺序，多分区包含当前多 P', () async {
+    final sample = seasonDetail(2, multiPart: true);
+    final sections = (sample['ugc_season'] as Map)['sections'] as List;
+    final ugc = sample['ugc_season'] as Map;
+    sample['ugc_season'] = {
+      ...ugc,
+      'sections': [
+        {...sections[0] as Map, 'title': '第九季'},
+        {
+          'title': '第十季',
+          'episodes': [
+            ...sections[1]['episodes'] as List,
+            {
+              'bvid': secondBv,
+              'page': {'cid': 110, 'page': 2},
+              'title': '下一季',
+            },
+          ],
+        },
+      ],
+    };
+    http.overrideResponse = (uri) => uri.path == view ? api(sample) : null;
+    final detail = await service.detail(bvid: bv);
+    expect(detail.usesSeason, isTrue);
+    expect(detail.episodeSections.map((s) => s.title), ['第九季', '第十季']);
+    expect(detail.episodeSections.last.episodes.single.page, 2);
+    expect(detail.episodes.any((e) => e.matches(bv, 101)), isTrue);
+  });
+
   test('同视频有多 P 和合集时，两组都解析，选集优先使用多 P', () async {
     http.overrideResponse = (uri) =>
         uri.path == view ? api(seasonDetail(3, multiPart: true)) : null;

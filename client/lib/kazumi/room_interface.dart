@@ -9,6 +9,8 @@ import '../party_source.dart';
 import 'pages/player/controller/player_models.dart';
 import 'modules/roads/road_module.dart';
 
+typedef RoomEpisodePosition = ({int road, int episode});
+
 /// A selection-scoped link. Never reuse a resolved URL across room changes.
 class RoomInterface {
   static bool shouldUseMedia3(Uri uri, {required bool isAndroid}) =>
@@ -19,19 +21,45 @@ class RoomInterface {
 
   RoomInterface(this.service, this.snapshot, Iterable<Map> files, {this.sites})
     : files = List.unmodifiable(files),
-      scope = service.cacheScope(snapshot);
+      scope = service.cacheScope(snapshot),
+      _origin = service.adminPage?.origin;
   final LiveSiteRegistry? sites;
   final AuthService service;
   final Room snapshot;
   final List<Map> files;
   final String? scope;
+  final String? _origin;
   int delayMs = 0;
   bool _disposed = false;
 
   LiveRoomDetail? liveDetail;
   BiliService? _video;
-  List<BiliEpisode> _videoEpisodes = const [];
-  int _videoIndex = 0;
+  List<BiliEpisodeSection> _videoSections = const [];
+  RoomEpisodePosition? _videoPosition;
+
+  late final _fileGroups = _groupFiles();
+  late final fileRoads = List<Road>.unmodifiable([
+    for (final group in _fileGroups)
+      Road(
+        name: _fileGroups.length == 1
+            ? snapshot.title
+            : _seasonLabel(group.season),
+        data: [for (final file in group.files) file['id'].toString()],
+        identifier: [
+          for (final file in group.files)
+            _episodeLabel(file, includeSeason: _fileGroups.length == 1),
+        ],
+      ),
+  ]);
+
+  late final RoomEpisodePosition filePosition =
+      _findPosition(
+        _fileGroups.length,
+        (road) => _fileGroups[road].files.indexWhere(snapshot.isCurrent),
+      ) ??
+      (road: 0, episode: 0);
+
+  RoomEpisodePosition get currentEpisode => _videoPosition ?? filePosition;
   bool _switchingVideo = false;
   void dispose() {
     _disposed = true;
@@ -45,6 +73,7 @@ class RoomInterface {
         r.id != snapshot.id ||
         scope == null ||
         service.cacheScope(snapshot) != scope ||
+        service.adminPage?.origin != _origin ||
         service.recovering.value ||
         r.data['generation'] != snapshot.data['generation'] ||
         r.selection != snapshot.selection ||
@@ -56,25 +85,50 @@ class RoomInterface {
     return r;
   }
 
-  Future<({Road road, int episode})?> loadVideoEpisodes() async {
+  Future<({List<Road> roads, RoomEpisodePosition position})?>
+  loadVideoEpisodes() async {
     final video = current().party?.video;
     if (video == null) return null;
     final client = await _biliClient();
     final detail = await client.detail(bvid: video.bvid);
     current();
-    final episodes = detail.episodes;
-    final index = episodes.indexWhere((e) => e.matches(video.bvid, video.cid));
-    if (index == -1) return null;
-    _videoEpisodes = episodes;
-    _videoIndex = index + 1;
-    return (
-      road: Road(
-        name: detail.usesSeason ? 'B 站合集' : 'B 站视频',
-        data: [for (final e in episodes) 'bili://${e.bvid}/${e.cid}/${e.page}'],
-        identifier: [for (final e in episodes) e.title],
+    final sections = detail.episodeSections;
+    final position = _findPosition(
+      sections.length,
+      (road) => sections[road].episodes.indexWhere(
+        (episode) => episode.matches(video.bvid, video.cid),
       ),
-      episode: _videoIndex,
     );
+    if (position == null) return null;
+    _videoSections = sections;
+    _videoPosition = position;
+    return (
+      roads: [
+        for (final section in sections)
+          Road(
+            name: sections.length == 1 && detail.usesSeason
+                ? 'B 站合集'
+                : section.title,
+            data: [
+              for (final e in section.episodes)
+                'bili://${e.bvid}/${e.cid}/${e.page}',
+            ],
+            identifier: [for (final e in section.episodes) e.title],
+          ),
+      ],
+      position: position,
+    );
+  }
+
+  static RoomEpisodePosition? _findPosition(
+    int count,
+    int Function(int road) indexInRoad,
+  ) {
+    for (var road = 0; road < count; road++) {
+      final index = indexInRoad(road);
+      if (index >= 0) return (road: road, episode: index + 1);
+    }
+    return null;
   }
 
   Future<BiliService> _biliClient() async {
@@ -91,11 +145,17 @@ class RoomInterface {
   ) async {
     final r = current();
     if (!service.canControl(r)) throw const SourceFailure('FORBIDDEN');
-    if (roadIndex != 0 || episode < 1 || episode > _videoEpisodes.length) {
+    if (roadIndex < 0 || roadIndex >= _videoSections.length) {
       throw RangeError('选集无效');
     }
-    if (episode == _videoIndex || _switchingVideo) return;
-    final source = PartySource.video(_videoEpisodes[episode - 1].payload);
+    final episodes = _videoSections[roadIndex].episodes;
+    if (episode < 1 || episode > episodes.length) {
+      throw RangeError('选集无效');
+    }
+    if ((road: roadIndex, episode: episode) == _videoPosition ||
+        _switchingVideo)
+      return;
+    final source = PartySource.video(episodes[episode - 1].payload);
     final previous = service.partyChoice;
     final preference =
         previous?.scope == scope && previous?.descriptor == r.party?.descriptor
@@ -126,18 +186,37 @@ class RoomInterface {
     }
   }
 
-  Road get road => Road(
-    name: snapshot.title,
-    data: [for (final file in files) file['id'].toString()],
-    identifier: [for (final file in files) _episodeLabel(file)],
-  );
+  List<({int? season, List<Map> files})> _groupFiles() {
+    final bySeason = <int?, List<Map>>{};
+    for (final file in files) {
+      final season = int.tryParse('${file['season']}');
+      (bySeason[season] ??= []).add(file);
+    }
+    if (bySeason.length <= 1) {
+      return [(season: bySeason.keys.firstOrNull, files: files)];
+    }
+    final seasons = bySeason.keys.whereType<int>().toList()..sort();
+    return [
+      for (final season in seasons) (season: season, files: bySeason[season]!),
+      if (bySeason[null] case final ungrouped?)
+        (season: null, files: ungrouped),
+    ];
+  }
 
-  String _episodeLabel(Map file) {
+  static String _seasonLabel(int? season) => switch (season) {
+    null => '未分季',
+    0 => '特别篇',
+    _ => '第 $season 季',
+  };
+
+  static String _episodeLabel(Map file, {required bool includeSeason}) {
     final season = int.tryParse('${file['season']}');
     final episode = int.tryParse('${file['episode']}');
     if (episode != null) {
-      final seasonText = season == null || season <= 0 ? '' : '第$season季 · ';
-      return '$seasonText第$episode集';
+      final seasonText = includeSeason && season != null && season > 0
+          ? '第$season季 · '
+          : '';
+      return '${seasonText}第$episode集';
     }
     return '正片';
   }
@@ -148,9 +227,12 @@ class RoomInterface {
     Future<void> Function(Room, Map) playFile,
   ) async {
     final r = current(control: true);
-    if (roadIndex != 0 || episode < 1 || episode > files.length)
+    if (roadIndex < 0 || roadIndex >= _fileGroups.length) {
       throw RangeError('选集无效');
-    final id = files[episode - 1]['id'];
+    }
+    final group = _fileGroups[roadIndex].files;
+    if (episode < 1 || episode > group.length) throw RangeError('选集无效');
+    final id = group[episode - 1]['id'];
     final file = r.files
         .where(
           (f) =>
@@ -213,9 +295,7 @@ class RoomInterface {
     if (local && (token == null || token.isEmpty)) {
       throw StateError('登录状态已失效');
     }
-    final episode = _videoIndex > 0
-        ? _videoIndex
-        : files.indexWhere(r.isCurrent) + 1;
+    final (road: road, episode: episode) = currentEpisode;
     if (episode == 0) throw StateError('当前影片不在播放列表');
     delayMs = (response['delayMs'] as num?)?.round() ?? 0;
     final isLive =
@@ -251,7 +331,7 @@ class RoomInterface {
       adBlockerEnabled: false,
       episodeTitle: r.title,
       referer: '',
-      currentRoad: 0,
+      currentRoad: road,
       pageUrl: origin.origin,
       useMedia3: shouldUseMedia3(uri, isAndroid: Platform.isAndroid),
     );

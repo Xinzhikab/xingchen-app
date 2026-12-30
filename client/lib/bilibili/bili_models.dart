@@ -92,6 +92,12 @@ class BiliEpisode {
   );
 }
 
+class BiliEpisodeSection {
+  const BiliEpisodeSection({required this.title, required this.episodes});
+  final String title;
+  final List<BiliEpisode> episodes;
+}
+
 class BiliVideoDetail {
   const BiliVideoDetail({
     required this.bvid,
@@ -100,7 +106,7 @@ class BiliVideoDetail {
     required this.author,
     required this.cover,
     required this.pages,
-    this.seasonEpisodes = const [],
+    this.seasonSections = const [],
     this.playCount,
   });
   final String bvid;
@@ -109,12 +115,22 @@ class BiliVideoDetail {
   final String author;
   final String cover;
   final List<BiliPage> pages;
-  final List<BiliEpisode> seasonEpisodes;
+  final List<BiliEpisodeSection> seasonSections;
   final int? playCount;
 
-  bool get usesSeason => pages.length == 1 && seasonEpisodes.isNotEmpty;
+  List<BiliEpisode> get seasonEpisodes => [
+    for (final section in seasonSections) ...section.episodes,
+  ];
 
-  List<BiliEpisode> get episodes {
+  bool get usesSeason =>
+      seasonSections.length > 1 ||
+      (pages.length == 1 && seasonSections.isNotEmpty);
+
+  List<BiliEpisode> get episodes => [
+    for (final section in episodeSections) ...section.episodes,
+  ];
+
+  List<BiliEpisodeSection> get episodeSections {
     final parts = [
       for (final p in pages)
         BiliEpisode(
@@ -128,11 +144,32 @@ class BiliVideoDetail {
           cover: cover,
         ),
     ];
-    if (!usesSeason) return parts;
-    final current = parts.single;
-    return seasonEpisodes.any((e) => e.matches(bvid, current.cid))
-        ? seasonEpisodes
-        : [current, ...seasonEpisodes];
+    if (!usesSeason) {
+      return [BiliEpisodeSection(title: 'B 站视频', episodes: parts)];
+    }
+    // The current video or some of its parts may be absent from the collection.
+    final missing = parts
+        .where(
+          (part) => !seasonSections.any(
+            (section) => section.episodes.any((e) => e.matches(bvid, part.cid)),
+          ),
+        )
+        .toList();
+    if (missing.isEmpty) return seasonSections;
+    final containingVideo = seasonSections.indexWhere(
+      (section) => section.episodes.any((e) => e.bvid == bvid),
+    );
+    final target = containingVideo < 0 ? 0 : containingVideo;
+    return [
+      for (var i = 0; i < seasonSections.length; i++)
+        if (i == target)
+          BiliEpisodeSection(
+            title: seasonSections[i].title,
+            episodes: [...missing, ...seasonSections[i].episodes],
+          )
+        else
+          seasonSections[i],
+    ];
   }
 }
 

@@ -424,36 +424,21 @@ class _PlayerItemState extends State<PlayerItem>
 
   Future<void> handlePreNextEpisode(String direction) async {
     if (videoPageController.loading) return;
-    final selection = videoPageController.selectedEpisode;
-    final currentRoad = selection.road;
-    final episodes = videoPageController.roadList[currentRoad].data;
-    int targetEpisode;
-    if (direction == 'next') {
-      targetEpisode = selection.episode + 1;
-    } else if (direction == 'prev') {
-      targetEpisode = selection.episode - 1;
-    } else {
-      return;
-    }
-
-    if (targetEpisode > episodes.length) {
-      KazumiDialog.showToast(message: '已经是最新一集');
-      return;
-    }
-    if (targetEpisode <= 0) {
-      KazumiDialog.showToast(message: '已经是第一集');
-      return;
-    }
-
-    final targetSelection = VideoEpisodeSelection(
-      episode: targetEpisode,
-      road: currentRoad,
+    if (direction != 'next' && direction != 'prev') return;
+    final forward = direction == 'next';
+    final target = videoPageController.adjacentEpisode(
+      videoPageController.selectedEpisode,
+      forward: forward,
     );
-    final targetRef = videoPageController.resolveEpisode(targetSelection);
+    if (target == null) {
+      KazumiDialog.showToast(message: forward ? '已经是最新一集' : '已经是第一集');
+      return;
+    }
+    final targetRef = videoPageController.resolveEpisode(target);
     if (targetRef != null) {
       KazumiDialog.showToast(message: '正在加载${targetRef.displayTitle}');
     }
-    widget.changeEpisode(targetEpisode, currentRoad: currentRoad);
+    await widget.changeEpisode(target.episode, currentRoad: target.road);
   }
 
   Future<void> handleShortcutRewind() async {
@@ -719,8 +704,11 @@ class _PlayerItemState extends State<PlayerItem>
 
       if (playerController.playback.duration <= Duration.zero) return;
 
-      final canSkipToPrevious = currentEpisode > 1;
-      final canSkipToNext = currentEpisode < currentRoadData.data.length;
+      final canSkipToPrevious =
+          videoPageController.adjacentEpisode(selection, forward: false) !=
+          null;
+      final canSkipToNext =
+          videoPageController.adjacentEpisode(selection, forward: true) != null;
       final bangumiTitle = videoPageController.bangumiItem.nameCn.isNotEmpty
           ? videoPageController.bangumiItem.nameCn
           : videoPageController.bangumiItem.name;
@@ -1290,17 +1278,16 @@ class _PlayerItemState extends State<PlayerItem>
       if (!videoPageController.loading &&
           PlayerItem.shouldHandleLocalCompletion(playerController)) {
         final playingSelection = videoPageController.playbackEpisode;
-        final playingRoadData =
-            videoPageController.roadList[playingSelection.road];
+        final nextSelection = autoPlayNext
+            ? videoPageController.adjacentEpisode(
+                playingSelection,
+                forward: true,
+              )
+            : null;
         if (playerController.playback.resumedNearEnd) {
           // Replay stale near-end resumes instead of advancing to the next episode.
           unawaited(playerController.playback.restartFromBeginning());
-        } else if (playingSelection.episode < playingRoadData.data.length &&
-            autoPlayNext) {
-          final nextSelection = VideoEpisodeSelection(
-            episode: playingSelection.episode + 1,
-            road: playingSelection.road,
-          );
+        } else if (nextSelection != null) {
           // Let the controller report resolution failures without retrying every tick.
           final nextRef = videoPageController.resolveEpisode(nextSelection);
           if (nextRef != null) {
@@ -1310,8 +1297,8 @@ class _PlayerItemState extends State<PlayerItem>
             playerTimer!.cancel();
           } catch (_) {}
           widget.changeEpisode(
-            playingSelection.episode + 1,
-            currentRoad: playingSelection.road,
+            nextSelection.episode,
+            currentRoad: nextSelection.road,
           );
         }
       }
@@ -1597,20 +1584,25 @@ class _PlayerItemState extends State<PlayerItem>
                       ),
                       // Keep the scrim below danmaku and out of the gesture arena.
                       Positioned.fill(
-                        child: Observer(builder: (_) {
-                          if (playerController.panel.lockPanel ||
-                              (Platform.isAndroid &&
-                                  (videoPageController.isPip || _pipEnterRequested))) {
-                            return const SizedBox.shrink();
-                          }
-                          return PlayerGlassEdges(
-                            visibility: widget.disableAnimations
-                                ? AlwaysStoppedAnimation<double>(
-                                    playerController.panel.showVideoController ? 1 : 0,
-                                  )
-                                : _panelVisibilityController,
-                          );
-                        }),
+                        child: Observer(
+                          builder: (_) {
+                            if (playerController.panel.lockPanel ||
+                                (Platform.isAndroid &&
+                                    (videoPageController.isPip ||
+                                        _pipEnterRequested))) {
+                              return const SizedBox.shrink();
+                            }
+                            return PlayerGlassEdges(
+                              visibility: widget.disableAnimations
+                                  ? AlwaysStoppedAnimation<double>(
+                                      playerController.panel.showVideoController
+                                          ? 1
+                                          : 0,
+                                    )
+                                  : _panelVisibilityController,
+                            );
+                          },
+                        ),
                       ),
                       Positioned.fill(
                         child: DanmakuScreen(
@@ -1619,9 +1611,12 @@ class _PlayerItemState extends State<PlayerItem>
                             playerController.danmaku.canvasController = e;
                             playerController.danmaku.roomCanvasReady = true;
                             WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (!mounted || !playerController.danmaku.roomCanvasReady) return;
+                              if (!mounted ||
+                                  !playerController.danmaku.roomCanvasReady)
+                                return;
                               playerController.updateDanmakuSpeed();
-                              playerController.danmaku.onRoomCanvasReady?.call();
+                              playerController.danmaku.onRoomCanvasReady
+                                  ?.call();
                             });
                           },
                           option: DanmakuOption(

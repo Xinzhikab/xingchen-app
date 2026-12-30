@@ -293,7 +293,7 @@ class BiliService {
           author: _text(data['owner']?['name']),
           cover: biliCover(_text(data['pic'])),
           pages: List.unmodifiable(pages),
-          seasonEpisodes: _seasonEpisodes(data['ugc_season']),
+          seasonSections: _seasonSections(data['ugc_season']),
           playCount: data['stat'] is Map
               ? int.tryParse('${data['stat']['view']}')
               : null,
@@ -392,11 +392,12 @@ class BiliService {
 }
 
 String _text(dynamic value) => value is String ? value : '';
-List<BiliEpisode> _seasonEpisodes(Object? season) {
+List<BiliEpisodeSection> _seasonSections(Object? season) {
   if (season is! Map) return const [];
   final seen = <(String, int)>{};
-  final episodes = <BiliEpisode>[];
+  final sections = <BiliEpisodeSection>[];
   for (final section in _rows(season['sections'])) {
+    final episodes = <BiliEpisode>[];
     for (final row in _rows(section['episodes'])) {
       final bvid = _text(row['bvid']);
       final arc = row['arc'] is Map ? row['arc'] as Map : const {};
@@ -404,6 +405,7 @@ List<BiliEpisode> _seasonEpisodes(Object? season) {
       final cid = _number(row['cid'] ?? page['cid'] ?? arc['first_cid']);
       if (!isBiliBvid(bvid) || cid <= 0 || !seen.add((bvid, cid))) continue;
       final title = _text(row['title']).trim();
+      final pageNumber = _number(page['page']);
       final duration = _number(
         arc['duration'] ?? page['duration'] ?? row['duration'],
       );
@@ -411,7 +413,7 @@ List<BiliEpisode> _seasonEpisodes(Object? season) {
         BiliEpisode(
           bvid: bvid,
           cid: cid,
-          page: 1,
+          page: pageNumber > 0 ? pageNumber : 1,
           title: title.isNotEmpty
               ? title
               : switch (_text(arc['title']).trim()) {
@@ -423,8 +425,17 @@ List<BiliEpisode> _seasonEpisodes(Object? season) {
         ),
       );
     }
+    if (episodes.isNotEmpty) {
+      final title = _text(section['title']).trim();
+      sections.add(
+        BiliEpisodeSection(
+          title: title.isEmpty ? '合集分区 ${sections.length + 1}' : title,
+          episodes: List.unmodifiable(episodes),
+        ),
+      );
+    }
   }
-  return List.unmodifiable(episodes);
+  return List.unmodifiable(sections);
 }
 
 int _number(dynamic value) => int.tryParse('$value') ?? 0;

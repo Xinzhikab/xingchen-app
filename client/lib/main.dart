@@ -1518,7 +1518,10 @@ class LoginDialog extends StatefulWidget {
 class _LoginDialogState extends State<LoginDialog> {
   final _formKey = GlobalKey<FormState>();
   final _serverController = TextEditingController(
-    text: const String.fromEnvironment('SYNCWATCH_SERVER_URL'),
+    text: const String.fromEnvironment(
+      'SYNCWATCH_SERVER_URL',
+      defaultValue: officialPrimaryServer,
+    ),
   );
   final _accountController = TextEditingController();
   final _passwordController = TextEditingController();

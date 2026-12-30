@@ -364,6 +364,45 @@ void main() {
       expect(auth.room.value!.playback['currentTime'], 42);
     }
   });
+  test('片库按季排序并按 Road 和集号发送房间切集', () async {
+    final original = auth.room.value!;
+    final r = Room.parse({
+      ...original.data,
+      'files': [
+        {'id': 's2e1', 'season': '02', 'episode': 1, 'work': 'w'},
+        ...original.files,
+        {'id': 'special', 'season': 0, 'episode': 1, 'work': 'w'},
+        {'id': 's2e3', 'season': 2, 'episode': 3, 'work': 'w'},
+        {'id': 'unknown', 'episode': 2, 'work': 'w'},
+      ],
+      'playback': {...original.playback, 'fileId': 's2e3'},
+    })!;
+    auth.room.value = r;
+    link = RoomInterface(auth, r, r.files);
+    addTearDown(link.dispose);
+    expect(link.fileRoads.map((r) => r.name), ['特别篇', '第 1 季', '第 2 季', '未分季']);
+    expect(link.fileRoads[2].identifier, ['第1集', '第3集']);
+    expect(link.filePosition, (road: 2, episode: 2));
+    final params = await link.resolve(bangumiId: 0);
+    expect((params.currentRoad, params.episode), (2, 2));
+
+    Future<void> select(int episode, int road) =>
+        link.select(episode, road, (r, f) => playFile(r, f, service: auth));
+    await select(2, 2);
+    expect(auth.requests, isEmpty);
+    await expectLater(select(3, 2), throwsRangeError);
+    await expectLater(select(1, 4), throwsRangeError);
+    await select(1, 1);
+    expect(auth.requests.first.$1, 'select-file');
+    expect(auth.requests.first.$2, {'fileId': 'film'});
+    expect(auth.room.value!.playback['fileId'], 'film');
+  });
+
+  test('单季片库保留标题与原有集号', () {
+    expect(link.fileRoads.single.identifier, ['第1季 · 第1集', '第1季 · 第2集']);
+    expect(link.filePosition, (road: 0, episode: 1));
+  });
+
   for (final collection in [false, true]) {
     test('B 站多 P/合集后台加载，当前项高亮并同步下一集 (合集=$collection)', () async {
       const first = 'BV1xx411c7mD', second = 'BV1xx411c7mE';
@@ -410,31 +449,46 @@ void main() {
                   BiliPage(cid: 202, page: 2, part: '当前集', duration: 40),
                   BiliPage(cid: 303, page: 3, part: '下一集', duration: 40),
                 ],
-          seasonEpisodes: collection
+          seasonSections: collection
               ? const [
-                  BiliEpisode(
-                    bvid: second,
-                    cid: 202,
-                    page: 1,
-                    title: '同 CID',
-                    duration: 40,
-                    cover: '',
+                  BiliEpisodeSection(
+                    title: '第九季',
+                    episodes: [
+                      BiliEpisode(
+                        bvid: second,
+                        cid: 202,
+                        page: 1,
+                        title: '同 CID',
+                        duration: 40,
+                        cover: '',
+                      ),
+                    ],
                   ),
-                  BiliEpisode(
-                    bvid: first,
-                    cid: 202,
-                    page: 1,
-                    title: '当前集',
-                    duration: 40,
-                    cover: '',
+                  BiliEpisodeSection(
+                    title: '第十季',
+                    episodes: [
+                      BiliEpisode(
+                        bvid: first,
+                        cid: 202,
+                        page: 1,
+                        title: '当前集',
+                        duration: 40,
+                        cover: '',
+                      ),
+                    ],
                   ),
-                  BiliEpisode(
-                    bvid: second,
-                    cid: 303,
-                    page: 1,
-                    title: '下一集',
-                    duration: 40,
-                    cover: '',
+                  BiliEpisodeSection(
+                    title: '第十一季',
+                    episodes: [
+                      BiliEpisode(
+                        bvid: second,
+                        cid: 303,
+                        page: 1,
+                        title: '下一集',
+                        duration: 40,
+                        cover: '',
+                      ),
+                    ],
                   ),
                 ]
               : const [],
@@ -448,21 +502,41 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(desktop, null));
       final page = VideoPageController(_History(), _Repo(), _DownloadManager());
       addTearDown(page.dispose);
-      page.roadList.add(link.road);
-      page.replaceRoomEpisodeList(list.road, current: list.episode);
-      expect(page.roadList.single.data, hasLength(3));
-      expect(page.selectedEpisode.episode, 2);
-      expect(
-        page.roadList.single.identifier,
-        collection
-            ? ['同 CID', '当前集', '下一集']
-            : ['P1 · 开场', 'P2 · 当前集', 'P3 · 下一集'],
+      page.roadList.addAll(link.fileRoads);
+      page.replaceRoomEpisodeList(
+        list.roads,
+        current: VideoEpisodeSelection(
+          episode: list.position.episode,
+          road: list.position.road,
+        ),
       );
+      expect(
+        page.selectedEpisode,
+        collection
+            ? const VideoEpisodeSelection(episode: 1, road: 1)
+            : const VideoEpisodeSelection(episode: 2, road: 0),
+      );
+      expect(
+        page.roadList.map((road) => road.identifier),
+        collection
+            ? [
+                ['同 CID'],
+                ['当前集'],
+                ['下一集'],
+              ]
+            : [
+                ['P1 · 开场', 'P2 · 当前集', 'P3 · 下一集'],
+              ],
+      );
+      if (collection) {
+        expect(page.roadList.map((r) => r.name), ['第九季', '第十季', '第十一季']);
+      }
       auth.requests.clear();
       auth.owner = false;
-      final next = page.selectedEpisode.episode + 1;
+      final next = collection ? 1 : 3;
+      final road = collection ? 2 : 0;
       await expectLater(
-        link.selectVideoEpisode(next, 0, playParty),
+        link.selectVideoEpisode(next, road, playParty),
         throwsA(
           isA<SourceFailure>().having((e) => e.code, 'code', 'FORBIDDEN'),
         ),
@@ -471,7 +545,7 @@ void main() {
       auth.owner = true;
 
       await expectLater(
-        link.selectVideoEpisode(next, 0, (_, _, _) async {
+        link.selectVideoEpisode(next, road, (_, _, _) async {
           throw const SourceFailure('UPSTREAM_ERROR');
         }),
         throwsA(isA<SourceFailure>()),
@@ -481,7 +555,16 @@ void main() {
       addTearDown(player.dispose);
       page.roomOpen = (episode, road) =>
           link.selectVideoEpisode(episode, road, playParty);
-      await page.changeEpisode(next, playerController: player);
+      final adjacent = page.adjacentEpisode(
+        page.selectedEpisode,
+        forward: true,
+      );
+      expect(adjacent, VideoEpisodeSelection(episode: next, road: road));
+      await page.changeEpisode(
+        next,
+        currentRoad: road,
+        playerController: player,
+      );
       final expected =
           'bili://${collection ? second : first}/303/${collection ? 1 : 3}';
       expect(auth.room.value!.party!.descriptor, expected);

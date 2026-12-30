@@ -1,3 +1,5 @@
+import 'dart:ui' show Tristate;
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/kazumi/pages/video/episode_selection_panel.dart';
@@ -37,6 +39,65 @@ void main() {
         await t.pumpAndSettle();
         expect(find.text(names.last).hitTestable(), findsOneWidget);
       }
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  for (final size in [const Size(390, 700), const Size(320, 340)]) {
+    testWidgets('多季直接切换，定位回播放季并滚到当前集 $size', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = size;
+      addTearDown(t.view.reset);
+      final roads = List.generate(15, (i) {
+        final episodes = List.generate(
+          i == 13 ? 97 : 3,
+          (n) => i == 13 ? '第${n + 1}集' : '${i + 1}季第${n + 1}集',
+        );
+        return Road(name: '第 ${i + 1} 季', data: episodes, identifier: episodes);
+      });
+      (int, int)? selected;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EpisodeSelectionPanel(
+              title: '旅程',
+              roads: roads,
+              selectedRoad: 13,
+              selectedEpisode: 90,
+              downloads: const {},
+              onEpisodeSelected: (episode, road) => selected = (episode, road),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      Finder chip(int index) => find.descendant(
+        of: find.byKey(ValueKey('road-tab-$index')),
+        matching: find.byType(ChoiceChip),
+      );
+      expect(chip(13).hitTestable(), findsOneWidget);
+      expect(t.widget<ChoiceChip>(chip(13)).selected, isTrue);
+      final other = chip(14);
+      await t.ensureVisible(other);
+      await t.tap(other);
+      await t.pumpAndSettle();
+      expect(t.widget<ChoiceChip>(other).selected, isTrue);
+      expect(t.widget<ChoiceChip>(chip(13)).selected, isFalse);
+      expect(t.widget<ChoiceChip>(chip(13)).avatar, isA<Icon>());
+      await t.tap(find.text('15季第2集'));
+      expect(selected, (2, 14));
+      await t.tap(find.byTooltip('定位当前集'));
+      await t.pumpAndSettle();
+      expect(chip(13).hitTestable(), findsOneWidget);
+      expect(t.widget<ChoiceChip>(chip(13)).selected, isTrue);
+      expect(find.text('第90集').hitTestable(), findsOneWidget);
+      final semantics = t.ensureSemantics();
+      final playing = find.byKey(const ValueKey('grid-ep-13-90'));
+      expect(
+        t.getSemantics(playing).flagsCollection.isSelected,
+        Tristate.isTrue,
+      );
+      semantics.dispose();
       expect(t.takeException(), isNull);
     });
   }

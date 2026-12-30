@@ -44,6 +44,7 @@ class KazumiDialog {
     BuildContext? context,
     KazumiDialogHandle<T>? handle,
     bool clickMaskDismiss = true,
+    bool useSafeArea = true,
     FutureOr<void> Function()? onDismiss,
     Duration? transitionDuration,
     RouteTransitionsBuilder? transitionBuilder,
@@ -53,7 +54,8 @@ class KazumiDialog {
     if (dialog._used) {
       throw StateError('A dialog handle can only be used once.');
     }
-    final ctx = context ??
+    final ctx =
+        context ??
         rootNavigatorKey.currentContext ??
         observer.navigator?.context;
     if (ctx == null || !ctx.mounted || dialog._dismissed) {
@@ -66,10 +68,12 @@ class KazumiDialog {
       context: ctx,
       builder: builder,
       themes: InheritedTheme.capture(from: ctx, to: navigator.context),
-      barrierColor: DialogTheme.of(ctx).barrierColor ??
+      barrierColor:
+          DialogTheme.of(ctx).barrierColor ??
           Theme.of(ctx).dialogTheme.barrierColor ??
           Colors.black54,
       barrierDismissible: clickMaskDismiss,
+      useSafeArea: useSafeArea,
       traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
       settings: routeSettings,
       animationStyle: transitionDuration == null
@@ -118,8 +122,9 @@ class KazumiDialog {
   }) {
     final messenger = _resolveScaffoldMessenger(context);
     if (messenger != null && messenger.mounted) {
-      final toastContext =
-          context != null && context.mounted ? context : messenger.context;
+      final toastContext = context != null && context.mounted
+          ? context
+          : messenger.context;
       try {
         _toastRevision++;
         messenger
@@ -128,7 +133,8 @@ class KazumiDialog {
             SnackBar(
               content: Text(message),
               behavior: SnackBarBehavior.floating,
-              width: MediaQuery.sizeOf(toastContext).width >
+              width:
+                  MediaQuery.sizeOf(toastContext).width >
                       LayoutBreakpoint.medium['width']!
                   ? 600
                   : null,
@@ -152,14 +158,16 @@ class KazumiDialog {
       }
     } else {
       debugPrint(
-          'Kazumi Dialog Error: No ScaffoldMessenger available to show Toast');
+        'Kazumi Dialog Error: No ScaffoldMessenger available to show Toast',
+      );
     }
   }
 
   static void dismiss<T>({BuildContext? context, T? popWith}) {
     if (context != null && !context.mounted) return;
-    final route =
-        context == null ? observer._lastDialogRoute : ModalRoute.of(context);
+    final route = context == null
+        ? observer._lastDialogRoute
+        : ModalRoute.of(context);
     if (route != null && route.settings.name == routeSettings.name) {
       _dismissRoute(route, popWith);
     }
@@ -204,6 +212,7 @@ class _KazumiDialogRoute<T> extends DialogRoute<T> {
     super.themes,
     super.barrierColor,
     super.barrierDismissible,
+    super.useSafeArea,
     super.traversalEdgeBehavior,
     super.settings,
     super.animationStyle,

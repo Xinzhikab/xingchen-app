@@ -407,6 +407,7 @@ class _RoomVideoState extends State<RoomVideo> {
             r.playback['fileId'],
             r.party?.descriptor,
             widget.service,
+            (widget.service ?? AuthService.instance).adminPage?.origin,
           )),
           widget,
           s.requireData,
@@ -660,7 +661,7 @@ class _SessionState extends State<_Session> {
       plugin: Plugin.fromTemplate(),
       title: r.title,
       src: '',
-      roads: [link.road],
+      roads: link.fileRoads,
     );
     page.roomHistory = history;
     page.roomProfile = MyController(repo, downloads, DanmakuShieldRepository());
@@ -669,11 +670,11 @@ class _SessionState extends State<_Session> {
       _finishHistory();
       widget.onBack();
     };
-    var index = items.indexWhere(r.isCurrent) + 1;
+    final initial = link.filePosition;
     page.applyPlaybackArgs(args);
-    page.resetEpisodeState(episode: index);
+    page.resetEpisodeState(episode: initial.episode, road: initial.road);
     page.roomOpen = (episode, road) async {
-      if (episode != index || road != 0) {
+      if ((road: road, episode: episode) != link.currentEpisode) {
         _flushHistory();
         if (r.party?.video != null) {
           await link.selectVideoEpisode(episode, road, playParty);
@@ -761,7 +762,13 @@ class _SessionState extends State<_Session> {
           }
           if (stalled) {
             timer.cancel();
-            unawaited(page.changeEpisode(index, playerController: player));
+            unawaited(
+              page.changeEpisode(
+                initial.episode,
+                currentRoad: initial.road,
+                playerController: player,
+              ),
+            );
           }
         },
       );
@@ -867,14 +874,25 @@ class _SessionState extends State<_Session> {
     };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        unawaited(page.changeEpisode(index, playerController: player));
+        unawaited(
+          page.changeEpisode(
+            initial.episode,
+            currentRoad: initial.road,
+            playerController: player,
+          ),
+        );
         if (r.party?.video != null) {
           unawaited(() async {
             try {
               final list = await link.loadVideoEpisodes();
               if (!mounted || list == null) return;
-              index = list.episode;
-              page.replaceRoomEpisodeList(list.road, current: index);
+              page.replaceRoomEpisodeList(
+                list.roads,
+                current: VideoEpisodeSelection(
+                  episode: list.position.episode,
+                  road: list.position.road,
+                ),
+              );
             } catch (_) {
               // Detail is optional. Playback can already open from the room ID.
             }

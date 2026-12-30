@@ -114,8 +114,24 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   static const double _danmakuIconSize = 24.0;
   static const double _loadingIndicatorStrokeWidth = 2.0;
 
+  KazumiDialogHandle<void>? _danmakuSettingsPanel;
+  bool _showingDanmakuSettings = false;
+
+  @override
+  void didUpdateWidget(covariant PlayerItemPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final panel = _danmakuSettingsPanel;
+    if (panel != null && widget.onToggleSidePanel == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => panel.dismiss());
+    }
+  }
+
   @override
   void dispose() {
+    final panel = _danmakuSettingsPanel;
+    if (panel != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => panel.dismiss());
+    }
     textFieldFocus.removeListener(_onDanmakuEditFocusChanged);
     textController.dispose();
     textFieldFocus.dispose();
@@ -570,13 +586,28 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     );
   }
 
-  void _showDanmakuSettings() {
-    showDanmakuSettingsSheet(
-      context: context,
-      danmakuController: playerController.danmaku.canvasController,
-      onUpdateDanmakuSpeed: playerController.updateDanmakuSpeed,
-      onTimelineOffsetChanged: playerController.danmaku.canvasController.clear,
-    );
+  Future<void> _showDanmakuSettings() async {
+    if (_showingDanmakuSettings) return;
+    _showingDanmakuSettings = true;
+    final useSidePanel = widget.onToggleSidePanel != null;
+    final panel = useSidePanel ? KazumiDialogHandle<void>() : null;
+    _danmakuSettingsPanel = panel;
+    try {
+      await showDanmakuSettingsSheet(
+        context: context,
+        useSidePanel: useSidePanel,
+        disableAnimations: widget.disableAnimations,
+        sidePanelHandle: panel,
+        shieldController: videoPageController.roomProfile,
+        danmakuController: playerController.danmaku.canvasController,
+        onUpdateDanmakuSpeed: playerController.updateDanmakuSpeed,
+        onTimelineOffsetChanged:
+            playerController.danmaku.canvasController.clear,
+      );
+    } finally {
+      _danmakuSettingsPanel = null;
+      _showingDanmakuSettings = false;
+    }
   }
 
   List<Widget> _choiceItems<T>(

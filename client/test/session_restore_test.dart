@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:matcher/expect.dart' as matcher;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:xingchen/artwork_log.dart';
@@ -11,6 +12,10 @@ import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/bilibili/bili_models.dart' show BiliException;
 import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/video_log.dart';
+import 'package:xingchen/profile_store.dart';
+import 'package:xingchen/settings_page.dart';
+import 'package:xingchen/watch_album.dart';
+import 'package:xingchen/watch_history.dart';
 
 class _MemoryVault extends MethodChannel {
   _MemoryVault() : super('test/session');
@@ -46,13 +51,26 @@ class _TestSocket extends io.Socket {
     this.error, {
     this.signIn = false,
     this.resumeUser,
+    this.withRoom = false,
+    this.loginRejected = false,
+    this.resumeRejected = false,
   }) : super(io.io(url, options).io, '/', options);
   final String? error;
   final bool signIn;
   final String? resumeUser;
+  final bool withRoom, loginRejected, resumeRejected;
+
+  Map<String, Object> get testRoom => withRoom
+      ? {
+          'roomId': 'WATCH',
+          'generation': 2,
+          'room': {'ownerUsername': 'alice'},
+        }
+      : {'roomId': 'LOBBY'};
 
   @override
   io.Socket connect() {
+    if (error == 'fixture-timeout') return this;
     if (error != null) {
       emitReserved('connect_error', SocketException(error!));
       emitReserved('error', SocketException(error!));
@@ -70,19 +88,37 @@ class _TestSocket extends io.Socket {
     Function? ack,
     bool binary = false,
   }) {
-    if (signIn && event == 'user-login') {
-      ack!({'success': true, 'username': data['username'], 'token': 'fixture'});
+    if (loginRejected && event == 'user-login') {
+      ack!({'success': false, 'code': 'INVALID_CREDENTIALS'});
       return;
     }
-    expect(event, anyOf('session-resume', 'user-logout'));
-    expect(data, isNot(contains('password')));
+    if (resumeRejected && event == 'session-resume') {
+      ack!({'success': false, 'code': 'SESSION_EXPIRED'});
+      return;
+    }
+    if (signIn && event == 'user-login') {
+      ack!({
+        'success': true,
+        'username': data['username'],
+        'token': 'fixture',
+        if (withRoom) ...testRoom,
+      });
+      return;
+    }
+    matcher.expect(event, anyOf('session-resume', 'user-logout'));
+    matcher.expect(data, isNot(contains('password')));
     ack!({
       'success': true,
       if (event == 'session-resume' && resumeUser != null) ...{
         'username': resumeUser,
-        'roomId': 'LOBBY',
+        ...testRoom,
       },
     });
+  }
+
+  @override
+  void emit(String event, [dynamic data]) {
+    matcher.expect(event, 'client-foreground');
   }
 
   @override
@@ -241,8 +277,9 @@ void main() {
   });
 
   group('网络恢复', () {
-    const primary = 'https://watch.xzkb0703.xyz';
-    const alternate = 'https://xc-smoke.xzkb0703.xyz';
+    const primary = 'https://watch.xin0703.xyz';
+    const alternate = 'https://watch.xzkb0703.xyz';
+    const legacy = 'https://xc-smoke.xzkb0703.xyz';
     const dns = 'Failed host lookup';
     late _MemoryVault vault;
     late AuthService auth;
@@ -258,7 +295,12 @@ void main() {
         vault,
         socketFactory: (url, options) {
           attempts.add(url);
-          return _TestSocket(url, options, errors.removeAt(0));
+          return _TestSocket(
+            url,
+            options,
+            errors.removeAt(0),
+            resumeUser: 'alice',
+          );
         },
       );
     }
@@ -330,35 +372,246 @@ void main() {
       expect(attempts, hasLength(5));
       await auth.logout();
     });
-    for (final (server, error) in [
-      (primary, 'Connection refused'),
-      ('https://example.invalid', dns),
-    ]) {
-      testWidgets('$server 保持原入口，退出后停止重试', (tester) async {
-        prepare([error, error], server: server);
+    for (final server in [alternate, legacy, 'https://third.example.test']) {
+      testWidgets('保存的登录与会话入口迁移 $server', (_) async {
+        final expected = server == alternate || server == legacy
+            ? primary
+            : server;
+        SharedPreferences.setMockInitialValues({
+          'syncwatch_server_url': server,
+          'syncwatch_username': 'alice',
+        });
+        prepare([null], server: server);
+        final saved = await auth.loadSavedLogin();
+        expect(saved.server, expected);
+        expect(saved.username, 'alice');
         await auth.restore();
-        await tester.pump(const Duration(seconds: 1));
-        expect(auth.recovering.value, isTrue);
+        expect(attempts, [expected]);
+        expect(auth.adminPage!.origin, expected);
+        expect(jsonDecode(vault.saved!)['server'], expected);
         await auth.logout();
-        auth.retryNow();
-        await tester.pump(const Duration(seconds: 31));
-        expect(attempts, [server, server]);
-        expect(vault.saved, isNull);
       });
     }
-    testWidgets('手动登录与注册请求解析失败均不切入口', (tester) async {
-      prepare([dns, dns]);
-      await auth.login(
-        serverUrl: primary,
-        username: 'test',
-        password: 'fixture',
+
+    testWidgets('主入口恢复连接超时后切换香港', (tester) async {
+      prepare(['fixture-timeout', null]);
+      await SharedPreferences.getInstance();
+      final pending = auth.restore();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 6));
+      await pending;
+      expect(attempts, [primary, alternate]);
+      expect(
+        auth.adminPage?.origin,
+        alternate,
+        reason: NetworkLogController.instance.entries
+            .map((e) => e.message)
+            .join(' / '),
       );
+      expect(
+        NetworkLogController.instance.entries.map((e) => e.message),
+        contains('切换至备用入口 watch.xzkb0703.xyz'),
+      );
+      await auth.logout();
+    });
+
+    testWidgets('第三方域名连接失败后只重试同一个入口', (tester) async {
+      const server = 'https://example.invalid';
+      prepare([dns, dns], server: server);
+      await auth.restore();
+      await tester.pump(const Duration(seconds: 1));
+      expect(auth.recovering.value, isTrue);
+      await auth.logout();
+      auth.retryNow();
+      await tester.pump(const Duration(seconds: 31));
+      expect(attempts, [server, server]);
+      expect(vault.saved, isNull);
+    });
+
+    for (final error in [dns, 'Connection refused', 'fixture-timeout']) {
+      testWidgets('主动登录遇到建连故障一次降级 $error', (tester) async {
+        final urls = <String>[];
+        final auth = AuthService.forTest(
+          _MemoryVault(),
+          socketFactory: (url, options) {
+            urls.add(url);
+            return _TestSocket(
+              url,
+              options,
+              url == primary ? error : null,
+              signIn: true,
+            );
+          },
+        );
+        await SharedPreferences.getInstance();
+        final pending = auth.login(
+          serverUrl: primary,
+          username: 'alice',
+          password: 'fixture',
+        );
+        if (error == 'fixture-timeout') {
+          await tester.pump();
+          await tester.pump(const Duration(seconds: 15));
+        }
+        expect((await pending).success, isTrue);
+        expect(urls, [primary, alternate]);
+        expect(auth.adminPage?.origin, alternate);
+        expect(
+          NetworkLogController.instance.entries.map((e) => e.message),
+          contains('切换至备用入口 watch.xzkb0703.xyz'),
+        );
+        await auth.logout();
+      });
+    }
+
+    testWidgets('账号拒绝、过期会话和账号注册不进行官方切换', (_) async {
+      final urls = <String>[];
+      final vault = _MemoryVault()
+        ..saved = jsonEncode({'server': primary, 'token': 'fixture'});
+      final auth = AuthService.forTest(
+        vault,
+        socketFactory: (url, options) {
+          urls.add(url);
+          return _TestSocket(
+            url,
+            options,
+            urls.length >= 3 ? dns : null,
+            loginRejected: true,
+            resumeRejected: true,
+          );
+        },
+      );
+      await auth.restore();
+      expect(urls, [primary]);
+      expect(auth.signedIn.value, isFalse);
+      expect(
+        (await auth.login(
+          serverUrl: primary,
+          username: 'alice',
+          password: 'fixture',
+        )).success,
+        isFalse,
+      );
+      expect(urls, [primary, primary]);
       await auth.requestRegistrationCode(
         serverUrl: primary,
-        username: 'test',
-        email: 'test@example.invalid',
+        username: 'alice',
+        email: 'alice@example.invalid',
       );
-      expect(attempts, [primary, primary]);
+      const custom = 'https://custom.example.test';
+      await auth.login(
+        serverUrl: custom,
+        username: 'alice',
+        password: 'fixture',
+      );
+      expect(urls, [primary, primary, primary, custom]);
+      await auth.logout();
+    });
+
+    testWidgets('主备共享既有数据，迁移旧别名记录并保持第三方隔离', (tester) async {
+      final canonicalAccount = jsonEncode([alternate, 'alice']);
+      final legacyAccount = jsonEncode([legacy, 'alice']);
+      final oldCache = jsonEncode([legacy, 'alice', 'WATCH', 'alice']);
+      final cache = jsonEncode([alternate, 'alice', 'WATCH', 'alice']);
+      const file = {'id': 'episode', 'work': 3, 'episode': 2};
+      final history = WatchHistoryStore();
+      await history.save(
+        legacyAccount,
+        WatchHistoryEntry(
+          media: WatchMedia.forFile(
+            cacheScope: oldCache,
+            roomId: 'WATCH',
+            file: file,
+          )!,
+          positionMs: 10000,
+          durationMs: 60000,
+          watchedAtMs: 15,
+          completed: false,
+        ),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        'profile.local.v1.$legacyAccount',
+        jsonEncode({'displayName': '旧资料'}),
+      );
+      await prefs.setStringList('library.local.$cache', ['known']);
+      await prefs.setStringList('library.local.$oldCache', ['legacy']);
+      await prefs.setBool('play.resume.$legacyAccount', false);
+      final album = WatchAlbumStore();
+      final photo = WatchAlbumPhoto.capture(
+        path: '/watch_album/00000000-0000-0000-0000-000000000001.jpg',
+        width: 100,
+        height: 100,
+        title: '片段',
+        roomId: 'WATCH',
+        positionMs: 100,
+      );
+      await album.add(legacyAccount, photo);
+      const channel = MethodChannel('xingchen/bili');
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+        call,
+      ) async {
+        if (call.method == 'read') {
+          return jsonEncode({
+            'scope': legacyAccount,
+            'nickname': '本机账号',
+            'values': {'SESSDATA': 'fixture'},
+          });
+        }
+        return null;
+      });
+      for (final server in [
+        primary,
+        alternate,
+        'https://custom.example.test',
+      ]) {
+        final auth = AuthService.forTest(
+          _MemoryVault(),
+          socketFactory: (url, options) =>
+              _TestSocket(url, options, null, signIn: true, withRoom: true),
+        );
+        final result = await auth.login(
+          serverUrl: server,
+          username: 'alice',
+          password: 'fixture',
+          roomId: 'WATCH',
+        );
+        expect(result.success, isTrue);
+        final custom = server != primary && server != alternate;
+        final account = auth.accountScope!;
+        final membership = auth.room.value!;
+        final cacheScope = auth.cacheScope(membership)!;
+        await auth.biliAuth.ready;
+        expect(auth.adminPage?.origin, server);
+        expect(
+          account,
+          custom ? jsonEncode([server, 'alice']) : canonicalAccount,
+        );
+        expect(
+          cacheScope,
+          custom ? jsonEncode([server, 'alice', 'WATCH', 'alice']) : cache,
+        );
+        expect(biliScope(jsonEncode([server, 'alice'])), account);
+        expect(auth.biliAuth.isLoggedIn, !custom);
+        expect(
+          await history.resumeSeconds(account, cacheScope, file),
+          custom ? null : 10.0,
+        );
+        expect(await album.count(account), custom ? 0 : 1);
+        expect(await PlaybackPreferences(account).read(), custom);
+        final profile = LocalProfileRepository(auth: auth);
+        expect(
+          (await profile.load(account))?.displayName,
+          custom ? null : '旧资料',
+        );
+        expect(
+          await profile.loadFavoriteCount(account, membership),
+          custom ? 0 : 2,
+        );
+        await auth.logout();
+      }
+      expect(prefs.containsKey('profile.local.v1.$legacyAccount'), isTrue);
+      expect(biliScope(jsonEncode([legacy, 'alice'])), canonicalAccount);
     });
   });
   setUp(() {

@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:scrollview_observer/scrollview_observer.dart';
 
-import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
 import 'package:xingchen/kazumi/bean/widget/empty_state_widget.dart';
 import 'package:xingchen/kazumi/bean/widget/split_list_row.dart';
 import 'package:xingchen/kazumi/bean/widget/split_list_selector.dart';
@@ -11,7 +10,6 @@ import 'package:xingchen/kazumi/bean/widget/tonal_card.dart';
 import 'package:xingchen/kazumi/modules/download/download_module.dart';
 import 'package:xingchen/kazumi/modules/roads/road_module.dart';
 import 'package:xingchen/kazumi/pages/video/episode_range_strip.dart';
-import 'package:xingchen/kazumi/pages/video/episode_road_picker.dart';
 import 'package:xingchen/kazumi/pages/video/player_panel_layout.dart';
 import 'package:xingchen/kazumi/utils/episode_url.dart';
 
@@ -45,13 +43,14 @@ class EpisodeSelectionPanel extends StatefulWidget {
   EpisodeSelectionPanelState createState() => EpisodeSelectionPanelState();
 }
 
-class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
-    with KazumiDialogOwner {
+class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel> {
   final _scrollController = ScrollController();
+  final _roadScrollController = ScrollController();
+  final _visibleRoadKey = GlobalKey();
   final _rangeStripKey = GlobalKey<EpisodeRangeStripState>();
-  late final _observerController =
-      SliverObserverController(controller: _scrollController)
-        ..cacheJumpIndexOffset = false;
+  late final _observerController = SliverObserverController(
+    controller: _scrollController,
+  )..cacheJumpIndexOffset = false;
   BuildContext? _episodeSliverContext;
 
   late int _visibleRoad = _clampedRoad(widget.selectedRoad);
@@ -65,8 +64,8 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
 
   Road? get _currentVisibleRoad =>
       _visibleRoad >= 0 && _visibleRoad < widget.roads.length
-          ? widget.roads[_visibleRoad]
-          : null;
+      ? widget.roads[_visibleRoad]
+      : null;
 
   bool get _canLocate =>
       widget.selectedRoad >= 0 &&
@@ -104,25 +103,37 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
       for (var i = 0; i < sampleCount; i++)
         _visualTextUnits(_episodeLabel(road, i + 1)),
     ]..sort();
-    return lengths[(lengths.length * 0.75).floor().clamp(0, lengths.length - 1)];
+    return lengths[(lengths.length * 0.75).floor().clamp(
+      0,
+      lengths.length - 1,
+    )];
   }
 
   _EpisodeViewMode _effectiveViewMode(double typicalUnits) {
     if (_userViewMode != null) return _userViewMode!;
-    return typicalUnits <= 10.5
-        ? _EpisodeViewMode.grid
-        : _EpisodeViewMode.list;
+    return typicalUnits <= 10.5 ? _EpisodeViewMode.grid : _EpisodeViewMode.list;
   }
 
   double _toolbarHeight(BuildContext context) =>
-      (MediaQuery.textScalerOf(context).scale(20) + 36)
-          .clamp(56.0, double.infinity);
+      (MediaQuery.textScalerOf(context).scale(20) + 36).clamp(
+        56.0,
+        double.infinity,
+      );
 
   double _rangeStripHeight(BuildContext context) =>
-      (MediaQuery.textScalerOf(context).scale(16) + 20)
-          .clamp(36.0, double.infinity);
+      (MediaQuery.textScalerOf(context).scale(16) + 20).clamp(
+        36.0,
+        double.infinity,
+      );
+
+  double _roadStripHeight(BuildContext context) =>
+      (MediaQuery.textScalerOf(context).scale(16) + 24).clamp(
+        48.0,
+        double.infinity,
+      );
 
   double _pinnedHeaderHeight(BuildContext context, {required bool hasRanges}) =>
+      (widget.roads.length > 1 ? _roadStripHeight(context) : 0) +
       _toolbarHeight(context) +
       (hasRanges ? _rangeStripHeight(context) + 10 : 0);
 
@@ -130,11 +141,13 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
   void initState() {
     super.initState();
     _syncRangeToCurrentEpisode();
+    _scheduleRoadReveal(animate: false);
   }
 
   @override
   void didUpdateWidget(covariant EpisodeSelectionPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final previousRoad = _visibleRoad;
     if (widget.roads.isEmpty) {
       _visibleRoad = 0;
       _selectedRangeIndex = 0;
@@ -155,6 +168,10 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
     } else if (_selectedRangeIndex >= ranges.rangeCount) {
       _selectedRangeIndex = ranges.rangeCount - 1;
     }
+    if (_visibleRoad != previousRoad ||
+        widget.roads.length != oldWidget.roads.length) {
+      _scheduleRoadReveal();
+    }
   }
 
   void _syncRangeToCurrentEpisode() {
@@ -172,22 +189,92 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
       _visibleRoad = road;
       _syncRangeToCurrentEpisode();
     });
+    _scheduleRoadReveal();
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
   }
 
-  Future<void> _showRoadPicker() async {
-    if (dialogs.isRunning || widget.roads.length <= 1) return;
-    await dialogs.run((task) async {
-      final selected = await task.showSheet<int>(
-        maxHeightFactor: 0.72,
-        builder: (context) => EpisodeRoadPickerSheet(
-          roads: widget.roads,
-          roadName: _roadName,
-          visibleRoad: _visibleRoad,
+  void _scheduleRoadReveal({bool animate = true}) {
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _revealRoad(animate: animate),
+    );
+  }
+
+  void _revealRoad({bool animate = true}) {
+    final tab = _visibleRoadKey.currentContext?.findRenderObject();
+    if (!mounted || tab == null || !_roadScrollController.hasClients) return;
+    unawaited(
+      _roadScrollController.position.ensureVisible(
+        tab,
+        alignment: 0.5,
+        duration: animate && !MediaQuery.disableAnimationsOf(context)
+            ? const Duration(milliseconds: 240)
+            : Duration.zero,
+        curve: Curves.easeOutCubic,
+      ),
+    );
+  }
+
+  Widget _buildRoadTabs(BuildContext context, double gutter) {
+    final colors = Theme.of(context).colorScheme;
+    return SizedBox(
+      height: _roadStripHeight(context),
+      child: ScrollConfiguration(
+        behavior: playerPanelScrollBehavior(context, scrollbars: false),
+        child: SingleChildScrollView(
+          controller: _roadScrollController,
+          scrollDirection: Axis.horizontal,
+          padding: EdgeInsets.symmetric(horizontal: gutter),
+          child: Row(
+            children: [
+              for (var index = 0; index < widget.roads.length; index++)
+                Padding(
+                  padding: EdgeInsets.only(
+                    right: index == widget.roads.length - 1 ? 0 : 8,
+                  ),
+                  child: KeyedSubtree(
+                    key: ValueKey('road-tab-$index'),
+                    child: Semantics(
+                      key: index == _visibleRoad ? _visibleRoadKey : null,
+                      label: index == widget.selectedRoad && _canLocate
+                          ? '正在播放'
+                          : null,
+                      child: ChoiceChip(
+                        selected: index == _visibleRoad,
+                        onSelected: (_) => _selectRoad(index),
+                        showCheckmark: false,
+                        avatar: index == widget.selectedRoad && _canLocate
+                            ? Icon(
+                                Icons.play_arrow_rounded,
+                                size: 16,
+                                color: index == _visibleRoad
+                                    ? colors.onSecondaryContainer
+                                    : colors.primary,
+                              )
+                            : null,
+                        backgroundColor: colors.surfaceContainer,
+                        selectedColor: colors.secondaryContainer,
+                        side: BorderSide.none,
+                        shape: const StadiumBorder(),
+                        label: Text(
+                          _roadName(index),
+                          style: TextStyle(
+                            color: index == _visibleRoad
+                                ? colors.onSecondaryContainer
+                                : colors.onSurfaceVariant,
+                            fontWeight: index == _visibleRoad
+                                ? FontWeight.w700
+                                : FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
-      );
-      _selectRoad(selected);
-    });
+      ),
+    );
   }
 
   void _selectRange(int index) {
@@ -226,6 +313,7 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
       return;
     }
 
+    _revealRoad();
     final bounds = ranges.boundsOf(_selectedRangeIndex);
     if (widget.selectedEpisode < bounds.start ||
         widget.selectedEpisode > bounds.end) {
@@ -254,7 +342,8 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
       }
     }
 
-    final isGrid = _effectiveViewMode(_typicalLabelUnits(_currentVisibleRoad)) ==
+    final isGrid =
+        _effectiveViewMode(_typicalLabelUnits(_currentVisibleRoad)) ==
         _EpisodeViewMode.grid;
     await _observerController.jumpTo(
       index: visualIndex,
@@ -267,6 +356,7 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
   @override
   void dispose() {
     _scrollController.dispose();
+    _roadScrollController.dispose();
     super.dispose();
   }
 
@@ -286,11 +376,15 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
       child: LayoutBuilder(
         builder: (context, constraints) {
           final gutter = playerPanelGutter(constraints.maxWidth);
-          final contentWidth =
-              (constraints.maxWidth - gutter * 2).clamp(0.0, double.infinity);
+          final contentWidth = (constraints.maxWidth - gutter * 2).clamp(
+            0.0,
+            double.infinity,
+          );
           final toolbarHeight = _toolbarHeight(context);
-          final pinnedHeight =
-              _pinnedHeaderHeight(context, hasRanges: ranges.hasRanges);
+          final pinnedHeight = _pinnedHeaderHeight(
+            context,
+            hasRanges: ranges.hasRanges,
+          );
           final rangeStripHeight = _rangeStripHeight(context);
 
           return SliverViewObserver(
@@ -327,18 +421,6 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
                               ),
                             ),
                           ),
-                          if (widget.roads.length > 1) ...[
-                            const SizedBox(height: 12),
-                            SplitListSelectorCard(
-                              leading: const Icon(Icons.alt_route_rounded),
-                              title: _roadName(_visibleRoad),
-                              titleMaxLines: 1,
-                              subtitle: '播放线路 · 共 ${widget.roads.length} 条',
-                              semanticsLabel:
-                                  '切换播放线路，当前 ${_roadName(_visibleRoad)}，共 ${widget.roads.length} 条线路',
-                              onTap: _showRoadPicker,
-                            ),
-                          ],
                         ],
                       ),
                     ),
@@ -351,6 +433,8 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          if (widget.roads.length > 1)
+                            _buildRoadTabs(context, gutter),
                           SizedBox(
                             height: toolbarHeight,
                             child: _EpisodeUtilityBar(
@@ -359,11 +443,14 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
                               count: count,
                               isOffline: widget.isOffline,
                               viewMode: viewMode,
-                              onLocate:
-                                  _canLocate ? revealCurrentEpisode : null,
-                              onViewModeChanged:
-                                  count > 0 ? _setViewMode : null,
-                              onDownload: !widget.isOffline &&
+                              onLocate: _canLocate
+                                  ? revealCurrentEpisode
+                                  : null,
+                              onViewModeChanged: count > 0
+                                  ? _setViewMode
+                                  : null,
+                              onDownload:
+                                  !widget.isOffline &&
                                       count > 0 &&
                                       widget.onDownload != null
                                   ? () => widget.onDownload!(_visibleRoad)
@@ -372,14 +459,19 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
                           ),
                           if (ranges.hasRanges)
                             Padding(
-                              padding:
-                                  EdgeInsets.fromLTRB(gutter, 0, gutter, 10),
+                              padding: EdgeInsets.fromLTRB(
+                                gutter,
+                                0,
+                                gutter,
+                                10,
+                              ),
                               child: EpisodeRangeStrip(
                                 key: _rangeStripKey,
                                 height: rangeStripHeight,
                                 ranges: ranges,
                                 selectedIndex: _selectedRangeIndex,
-                                activeRangeIndex: _canLocate &&
+                                activeRangeIndex:
+                                    _canLocate &&
                                         _visibleRoad == widget.selectedRoad
                                     ? ranges.indexOf(widget.selectedEpisode)
                                     : null,
@@ -414,10 +506,7 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
                               bounds: bounds,
                               typicalUnits: typicalUnits,
                             )
-                          : _buildEpisodeList(
-                              road: road!,
-                              bounds: bounds,
-                            ),
+                          : _buildEpisodeList(road: road!, bounds: bounds),
                     ),
                 ],
               ),
@@ -438,8 +527,10 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
     final textScale = (textScaler.scale(14) / 14).clamp(1.0, double.infinity);
     final baseMaxExtent = typicalUnits > 7.5 ? 136.0 : 108.0;
     final maxCrossAxisExtent = (baseMaxExtent * textScale).clamp(108.0, 220.0);
-    final tileHeight =
-        (textScaler.scale(14) * 2.5 + 16).clamp(52.0, double.infinity);
+    final tileHeight = (textScaler.scale(14) * 2.5 + 16).clamp(
+      52.0,
+      double.infinity,
+    );
     final itemCount = bounds.end - bounds.start + 1;
 
     return SliverGrid(
@@ -450,32 +541,27 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
         mainAxisSpacing: 8,
         mainAxisExtent: tileHeight,
       ),
-      delegate: SliverChildBuilderDelegate(
-        (context, index) {
-          _episodeSliverContext = context;
-          final episode = bounds.start + index;
-          final name = _episodeLabel(road, episode);
-          final selected = _visibleRoad == widget.selectedRoad &&
-              episode == widget.selectedEpisode;
-          return _EpisodeGridTile(
-            key: ValueKey('grid-ep-$_visibleRoad-$episode'),
-            name: name,
-            height: tileHeight,
-            selected: selected,
-            isOffline: widget.isOffline,
-            download: widget.downloads[episodeUrlKey(road.data[episode - 1])],
-            onTap: () => widget.onEpisodeSelected(episode, _visibleRoad),
-          );
-        },
-        childCount: itemCount,
-      ),
+      delegate: SliverChildBuilderDelegate((context, index) {
+        _episodeSliverContext = context;
+        final episode = bounds.start + index;
+        final name = _episodeLabel(road, episode);
+        final selected =
+            _visibleRoad == widget.selectedRoad &&
+            episode == widget.selectedEpisode;
+        return _EpisodeGridTile(
+          key: ValueKey('grid-ep-$_visibleRoad-$episode'),
+          name: name,
+          height: tileHeight,
+          selected: selected,
+          isOffline: widget.isOffline,
+          download: widget.downloads[episodeUrlKey(road.data[episode - 1])],
+          onTap: () => widget.onEpisodeSelected(episode, _visibleRoad),
+        );
+      }, childCount: itemCount),
     );
   }
 
-  Widget _buildEpisodeList({
-    required Road road,
-    required EpisodeRange bounds,
-  }) {
+  Widget _buildEpisodeList({required Road road, required EpisodeRange bounds}) {
     final itemCount = bounds.end - bounds.start + 1;
     return SliverList.builder(
       key: ValueKey('list-$_visibleRoad-$_selectedRangeIndex'),
@@ -484,7 +570,8 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
         _episodeSliverContext = context;
         final episode = bounds.start + index;
         final name = _episodeLabel(road, episode);
-        final selected = _visibleRoad == widget.selectedRoad &&
+        final selected =
+            _visibleRoad == widget.selectedRoad &&
             episode == widget.selectedEpisode;
         final download = widget.isOffline
             ? null
@@ -503,8 +590,9 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
             subtitleColor: status == DownloadStatus.failed
                 ? Theme.of(context).colorScheme.error
                 : null,
-            semanticsLabel:
-                downloadLabel == null ? name : '$name，$downloadLabel',
+            semanticsLabel: downloadLabel == null
+                ? name
+                : '$name，$downloadLabel',
             first: index == 0,
             last: last,
             selected: selected,
@@ -520,10 +608,7 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel>
 }
 
 class _PinnedToolbarDelegate extends SliverPersistentHeaderDelegate {
-  const _PinnedToolbarDelegate({
-    required this.height,
-    required this.child,
-  });
+  const _PinnedToolbarDelegate({required this.height, required this.child});
 
   final double height;
   final Widget child;
@@ -593,8 +678,8 @@ class _EpisodeUtilityBar extends StatelessWidget {
     final countLabel = compact
         ? '$count 集'
         : isOffline
-            ? '已缓存 · $count 集'
-            : '共 $count 集';
+        ? '已缓存 · $count 集'
+        : '共 $count 集';
 
     return Padding(
       padding: EdgeInsets.symmetric(horizontal: gutter, vertical: 4),
@@ -725,10 +810,10 @@ class _EpisodeGridTile extends StatelessWidget {
               final radius = states.contains(WidgetState.pressed)
                   ? 8.0
                   : selected
-                      ? height / 2
-                      : states.contains(WidgetState.hovered)
-                          ? 12.0
-                          : tonalCardRadius;
+                  ? height / 2
+                  : states.contains(WidgetState.hovered)
+                  ? 12.0
+                  : tonalCardRadius;
               return RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(radius),
               );
@@ -752,8 +837,9 @@ class _EpisodeGridTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontWeight:
-                            selected ? FontWeight.w700 : FontWeight.w500,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w500,
                         height: 1.2,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
@@ -778,8 +864,10 @@ class _EpisodeGridTile extends StatelessWidget {
                         color: fg.withValues(alpha: 0.16),
                         alignment: Alignment.centerLeft,
                         child: FractionallySizedBox(
-                          widthFactor:
-                              (download?.progressPercent ?? 0).clamp(0.05, 1.0),
+                          widthFactor: (download?.progressPercent ?? 0).clamp(
+                            0.05,
+                            1.0,
+                          ),
                           child: ColoredBox(
                             color: selected ? colors.onPrimary : colors.primary,
                             child: const SizedBox.expand(),
@@ -832,7 +920,11 @@ class _EpisodeDownloadTrailing extends StatelessWidget {
       );
     }
     final (icon, color) = _downloadStatusIcon(status, colors);
-    return Icon(icon, size: 18, color: SplitListRow.contentColorOf(context, color));
+    return Icon(
+      icon,
+      size: 18,
+      color: SplitListRow.contentColorOf(context, color),
+    );
   }
 }
 
@@ -841,22 +933,13 @@ int _downloadPercent(DownloadEpisode? download) =>
 
 (IconData, Color) _downloadStatusIcon(int status, ColorScheme colors) {
   return switch (status) {
-    DownloadStatus.completed => (
-        Icons.download_done_rounded,
-        colors.primary,
-      ),
-    DownloadStatus.failed => (
-        Icons.error_outline_rounded,
-        colors.error,
-      ),
+    DownloadStatus.completed => (Icons.download_done_rounded, colors.primary),
+    DownloadStatus.failed => (Icons.error_outline_rounded, colors.error),
     DownloadStatus.paused => (
-        Icons.pause_circle_outline_rounded,
-        colors.onSurfaceVariant,
-      ),
-    _ => (
-        Icons.schedule_rounded,
-        colors.onSurfaceVariant,
-      ),
+      Icons.pause_circle_outline_rounded,
+      colors.onSurfaceVariant,
+    ),
+    _ => (Icons.schedule_rounded, colors.onSurfaceVariant),
   };
 }
 

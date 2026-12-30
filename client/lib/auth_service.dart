@@ -13,6 +13,7 @@ import 'diagnostic_error.dart';
 import 'remote_diagnostics.dart';
 import 'room.dart';
 import 'party_covers.dart';
+import 'official_storage_migration.dart';
 
 import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
 
@@ -28,20 +29,32 @@ class _DnsFailure implements Exception {}
 
 class _SocketRetired implements Exception {}
 
-// Only these two HTTPS origins serve the same account and room database.
+const officialPrimaryServer = 'https://watch.xin0703.xyz';
+const _officialStorageOrigin = 'https://watch.xzkb0703.xyz';
+const _legacyOfficialServer = 'https://xc-smoke.xzkb0703.xyz';
+
 const _alternate = {
-  'https://watch.xzkb0703.xyz': 'https://xc-smoke.xzkb0703.xyz',
-  'https://xc-smoke.xzkb0703.xyz': 'https://watch.xzkb0703.xyz',
+  officialPrimaryServer: _officialStorageOrigin,
+  _officialStorageOrigin: officialPrimaryServer,
+  _legacyOfficialServer: officialPrimaryServer,
 };
 
-// Only the two known aliases share an account database. Keep all other
-// servers isolated, even when the username is identical.
+String _storageOrigin(String origin) =>
+    _alternate.containsKey(origin) ? _officialStorageOrigin : origin;
+
+String _savedLoginServer(String server) =>
+    _alternate.containsKey(server) ? officialPrimaryServer : server;
+
+bool _isConnectionFailure(Object error) =>
+    error is _DnsFailure ||
+    error is _SocketConnectionTimeoutException ||
+    error is SocketException;
+
 String biliScope(String scope) {
   try {
-    final parts = jsonDecode(scope);
-    if (parts case [String origin, String user]
-        when _alternate.containsKey(origin)) {
-      return jsonEncode([_alternate.keys.first, user]);
+    if (jsonDecode(scope) case [String origin, String user]) {
+      final canonical = _storageOrigin(origin);
+      if (canonical != origin) return jsonEncode([canonical, user]);
     }
   } on FormatException {
     // Opaque account scopes are already unique.
@@ -203,7 +216,7 @@ class AuthService {
         await _store('clear');
         return;
       }
-      _savedServer = server;
+      _savedServer = _savedLoginServer(server);
       sessionToken = token;
       _showRoom = record['showRoom'] == true;
       recovering.value = true;
@@ -613,7 +626,7 @@ class AuthService {
     });
   }
 
-  Future<void> _resume(String baseUrl, {bool allowAlternate = true}) async {
+  Future<void> _resume(String baseUrl, {String? switchedFrom}) async {
     final token = sessionToken;
     if (token == null || !recovering.value || _socket != null) return;
     final elapsed = Stopwatch()..start();
@@ -658,8 +671,15 @@ class AuthService {
       final nextAdminPage = origin.scheme == 'https'
           ? origin.resolve('/admin')
           : null;
+      await _migrateOfficialPreferences(
+        origin: nextAdminPage,
+        response: response,
+        allowCurrentUser: true,
+      );
+      if (_socket != socket || !socket.connected) return;
       if (_adminPage != null && _adminPage != nextAdminPage) {
         RemoteDiagnostics.clearSessionLogs();
+        if (switchedFrom != null) _logAlternate(baseUrl);
       }
       _adminPage = nextAdminPage;
       if (response.containsKey('roomState') ||
@@ -682,20 +702,55 @@ class AuthService {
         '登录会话已恢复，用时 ${elapsed.elapsedMilliseconds} 毫秒',
         level: NetworkLogLevel.success,
       );
-    } on _DnsFailure {
+    } catch (error) {
       if (_socket != socket) return;
-      final alternate = _alternate[baseUrl];
-      if (!allowAlternate || alternate == null) {
+      final alternate = switchedFrom == null && _isConnectionFailure(error)
+          ? _alternate[baseUrl]
+          : null;
+      if (alternate == null) {
         _retryLater(socket, baseUrl);
         return;
       }
-      _socket = null;
-      _stopTracking(socket);
+      if (error is _SocketConnectionTimeoutException) {
+        logs.add('Socket.IO 连接超时', level: NetworkLogLevel.warning);
+      }
       _disposeSocket(socket);
-      logs.add('切换至备用入口 ${Uri.parse(alternate).host}');
-      await _resume(alternate, allowAlternate: false);
+      _logAlternate(alternate);
+      await _resume(alternate, switchedFrom: baseUrl);
+    }
+  }
+
+  void _logAlternate(String server) {
+    NetworkLogController.instance.add('切换至备用入口 ${Uri.parse(server).host}');
+  }
+
+  Future<void> _migrateOfficialPreferences({
+    required Uri? origin,
+    required Map response,
+    bool allowCurrentUser = false,
+  }) async {
+    if (origin == null || !_alternate.containsKey(origin.origin)) return;
+    final user =
+        _map(response['user'])['username'] ??
+        response['username'] ??
+        (allowCurrentUser ? _sourceUser : null);
+    if (user is! String || user.isEmpty) {
+      return;
+    }
+    final epoch = _epoch;
+    try {
+      await OfficialStorageMigration.copyLegacyPreferences(
+        username: user,
+        legacyOrigin: _legacyOfficialServer,
+        canonicalOrigin: _officialStorageOrigin,
+      );
     } catch (_) {
-      _retryLater(socket, baseUrl);
+      if (_epoch == epoch) {
+        NetworkLogController.instance.add(
+          '暂未完成旧入口的本机数据迁移，下次连接时会重试',
+          level: NetworkLogLevel.warning,
+        );
+      }
     }
   }
 
@@ -823,7 +878,7 @@ class AuthService {
   String? get username => _sourceUser;
   String? get accountScope => _sourceUser == null || _adminPage == null
       ? null
-      : jsonEncode([_adminPage!.origin, _sourceUser]);
+      : jsonEncode([_storageOrigin(_adminPage!.origin), _sourceUser]);
   String? cacheScope(Room expected) {
     final origin = _adminPage?.origin;
     if (origin == null ||
@@ -833,7 +888,7 @@ class AuthService {
       return null;
     }
     return jsonEncode([
-      origin,
+      _storageOrigin(origin),
       _sourceUser,
       expected.id,
       expected.data['ownerUsername'],
@@ -1303,9 +1358,15 @@ class AuthService {
   loadSavedLogin() async {
     final prefs = await SharedPreferences.getInstance();
     final remember = prefs.getBool('syncwatch_remember_account') ?? true;
+    final stored = remember
+        ? prefs.getString('syncwatch_server_url') ?? ''
+        : '';
+    final normalized = _normalizeServerUrl(stored);
     return (
       remember: remember,
-      server: remember ? prefs.getString('syncwatch_server_url') ?? '' : '',
+      server: normalized != null && _alternate.containsKey(normalized)
+          ? _savedLoginServer(normalized)
+          : stored,
       username: remember ? prefs.getString('syncwatch_username') ?? '' : '',
     );
   }
@@ -1342,8 +1403,8 @@ class AuthService {
     String roomPassword = '',
     bool remember = false,
   }) async {
-    final baseUrl = _normalizeServerUrl(serverUrl);
-    if (baseUrl == null) {
+    final requestedServer = _normalizeServerUrl(serverUrl);
+    if (requestedServer == null) {
       NetworkLogController.instance.add(
         '服务器地址无效',
         level: NetworkLogLevel.error,
@@ -1352,12 +1413,35 @@ class AuthService {
     }
 
     final logs = NetworkLogController.instance;
-    _endSession();
+    unawaited(_endSession());
+    final epoch = _epoch;
+    var baseUrl = requestedServer == _legacyOfficialServer
+        ? officialPrimaryServer
+        : requestedServer;
     logs.add('准备连接 ${Uri.parse(baseUrl).host}');
-    final socket = _newSocket(baseUrl);
+    var socket = _newSocket(baseUrl);
 
     try {
-      await _connect(socket);
+      try {
+        await _connect(socket);
+      } catch (error) {
+        final alternate = _isConnectionFailure(error)
+            ? _alternate[baseUrl]
+            : null;
+        if (_epoch != epoch || _socket != socket) throw _SocketRetired();
+        if (alternate == null) rethrow;
+        if (error is _SocketConnectionTimeoutException) {
+          logs.add('Socket.IO 连接超时', level: NetworkLogLevel.warning);
+        }
+        _disposeSocket(socket);
+        _logAlternate(alternate);
+        baseUrl = alternate;
+        socket = _newSocket(baseUrl);
+        await _connect(socket);
+      }
+      if (_epoch != epoch || _socket != socket || !socket.connected) {
+        throw _SocketRetired();
+      }
       logs.add('连接成功，发送登录请求', level: NetworkLogLevel.success);
       final response = await _emitLogin(
         socket,
@@ -1376,14 +1460,19 @@ class AuthService {
       if (_socket != socket || !socket.connected) {
         return const LoginResult(success: false, message: '连接已断开，请重新登录');
       }
+      final origin = Uri.parse(baseUrl);
+      final admin = origin.scheme == 'https' ? origin.resolve('/admin') : null;
+      await _migrateOfficialPreferences(origin: admin, response: response);
+      if (_epoch != epoch || _socket != socket || !socket.connected) {
+        throw _SocketRetired();
+      }
       _acceptRoom(response, visible: roomId.trim().isNotEmpty);
 
       logs.add('登录响应成功', level: NetworkLogLevel.success);
 
       final token = response['token']?.toString();
       sessionToken = token?.isEmpty == true ? null : token;
-      final origin = Uri.parse(baseUrl);
-      _adminPage = origin.scheme == 'https' ? origin.resolve('/admin') : null;
+      _adminPage = admin;
       unawaited(_syncBiliAccount(accountScope));
       signedIn.value = true;
       _watchSession();

@@ -107,18 +107,46 @@ class VideoSidePanelState extends State<VideoSidePanel>
           ],
         );
       },
-      child: SizedBox(
-        // Keep space outside the panel for dismissal.
-        width: math.min(
-          constraints.maxWidth * 0.9,
-          (constraints.maxWidth / 3).clamp(320.0, 420.0),
-        ),
-        height: constraints.maxHeight,
+      child: VideoSidePanelSurface(
+        width: constraints.maxWidth,
+        child: widget.child,
+      ),
+    ),
+  );
+}
+
+/// Shares the same player surface between the embedded panel and modal panels.
+class VideoSidePanelSurface extends StatelessWidget {
+  const VideoSidePanelSurface({
+    super.key,
+    required this.width,
+    required this.child,
+  });
+
+  final double width;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final panelTheme = theme.brightness == Brightness.dark
+        ? theme
+        : ThemeData.from(
+            colorScheme: ColorScheme.fromSeed(
+              seedColor: theme.colorScheme.primary,
+              brightness: Brightness.dark,
+            ),
+          );
+    return SizedBox(
+      // Keep space outside the panel for dismissal.
+      width: math.min(width * 0.9, (width / 3).clamp(320.0, 420.0)),
+      height: double.infinity,
+      child: Theme(
+        data: panelTheme,
         child: Material(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: const BorderRadiusDirectional.only(
-            topStart: Radius.circular(28),
-            bottomStart: Radius.circular(28),
+          color: panelTheme.colorScheme.surface,
+          borderRadius: const BorderRadius.horizontal(
+            left: Radius.circular(28),
           ),
           clipBehavior: Clip.antiAlias,
           // Consume the hidden status-bar inset for the entire overlay.
@@ -126,10 +154,10 @@ class VideoSidePanelState extends State<VideoSidePanel>
             context: context,
             removeTop: true,
             removeLeft: true,
-            child: SafeArea(child: widget.child),
+            child: SafeArea(child: child),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }

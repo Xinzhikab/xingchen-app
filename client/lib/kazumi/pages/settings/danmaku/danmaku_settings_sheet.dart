@@ -2,6 +2,10 @@ import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:xingchen/kazumi/bean/dialog/adaptive_bottom_sheet.dart';
+import 'package:xingchen/kazumi/bean/dialog/dialog.dart';
+import 'package:xingchen/kazumi/bean/widget/side_panel_transition.dart';
+import 'package:xingchen/kazumi/pages/my/my_controller.dart';
+import 'package:xingchen/kazumi/pages/video/video_side_panel.dart';
 import 'package:xingchen/kazumi/bean/dialog/material_bottom_sheet.dart';
 import 'package:xingchen/kazumi/bean/settings/settings_list.dart';
 import 'package:xingchen/kazumi/bean/widget/connected_tabs.dart';
@@ -19,38 +23,169 @@ Future<void> showDanmakuSettingsSheet({
   required BuildContext context,
   required DanmakuController danmakuController,
   required VoidCallback onUpdateDanmakuSpeed,
+  required bool useSidePanel,
+  bool disableAnimations = false,
+  KazumiDialogHandle<void>? sidePanelHandle,
+  MyController? shieldController,
   VoidCallback? onTimelineOffsetChanged,
 }) async {
+  Widget buildSettings({
+    required VoidCallback onClose,
+    required ValueChanged<_DanmakuSettingsDestination> onSelect,
+  }) => _DanmakuSettingsSheet(
+    danmakuController: danmakuController,
+    onUpdateDanmakuSpeed: onUpdateDanmakuSpeed,
+    onClose: onClose,
+    onSelect: onSelect,
+  );
+
+  Widget buildDestination(
+    _DanmakuSettingsDestination destination, {
+    VoidCallback? onBack,
+    required VoidCallback onClose,
+  }) => switch (destination) {
+    _DanmakuSettingsDestination.shield => DanmakuShieldSettingsSheet(
+      controller: shieldController,
+      onBack: onBack,
+      onClose: onClose,
+    ),
+    _DanmakuSettingsDestination.timeOffset => DanmakuTimeOffsetSheet(
+      onTimelineOffsetChanged: onTimelineOffsetChanged,
+      onBack: onBack,
+      onClose: onClose,
+    ),
+  };
+
+  if (useSidePanel) {
+    await KazumiDialog.show<void>(
+      context: context,
+      handle: sidePanelHandle,
+      useSafeArea: false,
+      clickMaskDismiss: false,
+      transitionDuration:
+          disableAnimations || MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : SidePanelTransition.duration,
+      transitionBuilder: (context, animation, _, child) => Stack(
+        fit: StackFit.expand,
+        children: [
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: Navigator.of(context).pop,
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: SidePanelTransition(animation: animation, child: child),
+          ),
+        ],
+      ),
+      builder: (context) => LayoutBuilder(
+        builder: (context, constraints) => VideoSidePanelSurface(
+          width: constraints.maxWidth,
+          child: _DanmakuSettingsSidePanel(
+            buildSettings: buildSettings,
+            buildDestination: buildDestination,
+          ),
+        ),
+      ),
+    );
+    return;
+  }
+
   final destination =
       await showAdaptiveBottomSheet<_DanmakuSettingsDestination>(
         context: context,
-        builder: (context) {
-          return _DanmakuSettingsSheet(
-            danmakuController: danmakuController,
-            onUpdateDanmakuSpeed: onUpdateDanmakuSpeed,
-          );
-        },
+        builder: (context) => buildSettings(
+          onClose: Navigator.of(context).pop,
+          onSelect: Navigator.of(context).pop,
+        ),
       );
-
   if (!context.mounted || destination == null) return;
   await showAdaptiveBottomSheet<void>(
     context: context,
-    builder: (context) => switch (destination) {
-      _DanmakuSettingsDestination.shield => const DanmakuShieldSettingsSheet(),
-      _DanmakuSettingsDestination.timeOffset => DanmakuTimeOffsetSheet(
-        onTimelineOffsetChanged: onTimelineOffsetChanged,
-      ),
-    },
+    builder: (context) =>
+        buildDestination(destination, onClose: Navigator.of(context).pop),
   );
+}
+
+class _DanmakuSettingsSidePanel extends StatefulWidget {
+  const _DanmakuSettingsSidePanel({
+    required this.buildSettings,
+    required this.buildDestination,
+  });
+
+  final Widget Function({
+    required VoidCallback onClose,
+    required ValueChanged<_DanmakuSettingsDestination> onSelect,
+  })
+  buildSettings;
+  final Widget Function(
+    _DanmakuSettingsDestination destination, {
+    VoidCallback? onBack,
+    required VoidCallback onClose,
+  })
+  buildDestination;
+
+  @override
+  State<_DanmakuSettingsSidePanel> createState() =>
+      _DanmakuSettingsSidePanelState();
+}
+
+class _DanmakuSettingsSidePanelState extends State<_DanmakuSettingsSidePanel> {
+  _DanmakuSettingsDestination? _destination;
+
+  void _back() {
+    FocusScope.of(context).unfocus();
+    setState(() => _destination = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final destination = _destination;
+    void close() => Navigator.of(context).pop();
+
+    return PopScope(
+      canPop: destination == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _destination != null) _back();
+      },
+      child: AnimatedPadding(
+        duration: const Duration(milliseconds: 180),
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: IndexedStack(
+          sizing: StackFit.expand,
+          index: destination == null ? 0 : 1,
+          children: [
+            widget.buildSettings(
+              onClose: close,
+              onSelect: (value) => setState(() => _destination = value),
+            ),
+            if (destination != null)
+              widget.buildDestination(
+                destination,
+                onBack: _back,
+                onClose: close,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _DanmakuSettingsSheet extends StatefulWidget {
   final DanmakuController danmakuController;
   final VoidCallback onUpdateDanmakuSpeed;
+  final VoidCallback onClose;
+  final ValueChanged<_DanmakuSettingsDestination> onSelect;
 
   const _DanmakuSettingsSheet({
     required this.danmakuController,
     required this.onUpdateDanmakuSpeed,
+    required this.onClose,
+    required this.onSelect,
   });
 
   @override
@@ -79,10 +214,7 @@ class _DanmakuSettingsSheetState extends State<_DanmakuSettingsSheet> {
       length: 2,
       child: Column(
         children: [
-          MaterialBottomSheetHeader(
-            title: '弹幕设置',
-            onClose: () => Navigator.of(context).pop(),
-          ),
+          MaterialBottomSheetHeader(title: '弹幕设置', onClose: widget.onClose),
           const ConnectedTabs(
             padding: materialBottomSheetTabsPadding,
             labels: ['外观', '播放'],
@@ -266,17 +398,17 @@ class _DanmakuSettingsSheetState extends State<_DanmakuSettingsSheet> {
                               ),
                             ),
                           ),
-                          onPressed: (context) =>
-                              Navigator.of(context)
-                                  .pop(_DanmakuSettingsDestination.timeOffset),
+                          onPressed: (_) => widget.onSelect(
+                            _DanmakuSettingsDestination.timeOffset,
+                          ),
                         ),
                         SettingsTile(
                           leading: Icons.filter_alt_outlined,
                           title: const Text('屏蔽规则'),
                           description: const Text('关键词与正则表达式'),
-                          onPressed: (context) =>
-                              Navigator.of(context)
-                                  .pop(_DanmakuSettingsDestination.shield),
+                          onPressed: (_) => widget.onSelect(
+                            _DanmakuSettingsDestination.shield,
+                          ),
                         ),
                       ],
                     ),
