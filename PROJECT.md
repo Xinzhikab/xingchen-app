@@ -7,10 +7,10 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本** `v1.1.28 (+144)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/latest)，[发版记录](docs/releases/v1.1.28-20261230.md)）
-- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.28/xingchen-v1.1.28-arm64-v8a.apk)，56,367,366 字节。标签 `client-release-20261230-v1.1.28`，SHA-256 `affae996f148f578d6b8e0136262e916a77fbeabbf93d16e0bfb920c7b8698a4`。
+- **当前版本** `v1.1.29 (+145)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/latest)，[发版记录](docs/releases/v1.1.29-20261230.md)）
+- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.29/xingchen-v1.1.29-arm64-v8a.apk)，56,367,474 字节。标签 `client-release-20261230-v1.1.29`，SHA-256 `ecd1a120c599e96f419f5bac4b47c7eebaca5247956df9b593eae4fa6ef55194`。
 - **开发分支** `feature/source-picker`，稳定分支 `main`。
-- **下一步** [vivo 覆盖升级与播放器回归](docs/handoff/current.md)
+- **下一步** [vivo 覆盖升级与后台保活验收](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
@@ -21,12 +21,12 @@
 - 决策与交接归档：[docs/decisions/README.md](docs/decisions/README.md) / [docs/handoff/archive/](docs/handoff/archive/)
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
+- [x] `v1.1.29 (+145)` 正式发布。设置页显示后台保活状态并引导调整电池优化，通知栏支持暂停服务，旧通知不会影响新账号。
 - [x] `v1.1.28 (+144)` 正式发布。全屏弹幕设置使用右侧栏，多季和 B 站合集选集使用可滚动 Tab，官方信令迁移至阿里云杭州并保留香港备用。
 - [x] `v1.1.27 (+143)` 正式发布。加固 B 站 412 请求，播放器支持多 P 和合集联播，更新 B 站选片与画质页。
 - [x] `v1.1.26 (+142)` 正式发布。片库首帧恢复观影进度，直播横幅按平台显示，抖音接入匿名访客会话，修复 B 站 DASH 起播和跨 CDN 播放请求头。
 - [x] `v1.1.25 (+141)` 正式发布。首页显示一起看封面并直达直播广场，片源页管理本机 B 站账号，接入三平台直播弹幕，精简诊断日志与上传内容。
 - [x] `v1.1.24 (+140)` 正式发布。统一添加片源图标，修复片库资料重复查询，扩展脱敏诊断与选片错误提示。正式验签、回下载和[更新清单](updates/latest.json)校验通过。
-- [x] `v1.1.23 (+139)` 正式发布。加入四平台直播广场与 B站视频一起看，视频弹幕随片源切换。正式签名、回下载和[更新清单](updates/latest.json)校验通过。
 
 ## 当前风险与外部待办
 - [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。

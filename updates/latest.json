@@ -1,15 +1,15 @@
 {
-  "version": "1.1.28",
-  "buildNumber": 144,
-  "tag": "client-release-20261230-v1.1.28",
-  "apkName": "xingchen-v1.1.28-arm64-v8a.apk",
-  "apkSize": 56367366,
-  "sha256": "affae996f148f578d6b8e0136262e916a77fbeabbf93d16e0bfb920c7b8698a4",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.28/xingchen-v1.1.28-arm64-v8a.apk",
+  "version": "1.1.29",
+  "buildNumber": 145,
+  "tag": "client-release-20261230-v1.1.29",
+  "apkName": "xingchen-v1.1.29-arm64-v8a.apk",
+  "apkSize": 56367474,
+  "sha256": "ecd1a120c599e96f419f5bac4b47c7eebaca5247956df9b593eae4fa6ef55194",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.29/xingchen-v1.1.29-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "全屏和横屏的弹幕设置从右侧滑出，时间校准与屏蔽规则可在侧栏内返回。竖屏非全屏继续使用底部弹窗。",
-    "片库多季和 B 站多分区合集在竖屏与全屏选集均显示可滚动 Tab。定位按钮返回播放中的季与集，房间支持跨季和跨分区切集。",
-    "官方信令默认连接阿里云杭州，建连失败时尝试香港备用入口。旧官方会话自动迁移，保留已有账号的本机资料和 B 站登录。"
+    "在「设置」的「后台保持连接」中查看保活服务是否运行，检查系统通知权限和电池优化限制，并可跳转到系统设置调整。",
+    "在通知栏点「停止后台保活」可临时暂停服务并保留登录状态，下次回到应用前台时自动恢复。",
+    "切换账号或服务重启后，旧通知的暂停操作不再影响当前会话。"
   ]
 }
