@@ -4,9 +4,11 @@ import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/kazumi/bean/widget/side_panel_transition.dart';
 import 'package:xingchen/kazumi/pages/player/player_item_panel.dart';
+import 'package:xingchen/kazumi/pages/player/controller/player_playback_controller.dart';
 import 'package:xingchen/kazumi/pages/video/video_side_panel.dart';
 import 'package:xingchen/kazumi/room_interface.dart';
 import 'package:xingchen/live/bilibili_live_site.dart';
@@ -47,8 +49,50 @@ class _Service extends AuthService {
   }
 }
 
+class _Mpv extends Fake implements NativePlayer {
+  _Mpv(this.calls);
+  final List<Object> calls;
+
+  @override
+  Future<void> setProperty(
+    String property,
+    String value, {
+    bool waitForInitialization = true,
+  }) async => calls.add((property, value, waitForInitialization));
+}
+
+class _Player extends Fake implements Player {
+  final calls = <Object>[];
+
+  @override
+  late final platform = _Mpv(calls);
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async =>
+      calls.add(('open', play));
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('MPV 软解先关闭硬解，再暂停打开，过期会话不打开媒体', () async {
+    final player = _Player();
+    final media = Media('https://media.invalid/video');
+    for (final current in [false, true]) {
+      await openMpvMedia(
+        player,
+        media,
+        forceSoftwareDecode: true,
+        play: true,
+        isCurrent: () => current,
+      );
+    }
+    expect(player.calls, [
+      ('hwdec', 'no', true),
+      ('hwdec', 'no', true),
+      ('open', false),
+    ]);
+  });
 
   test('解码和容器错误每次选片仅回退一次，网络、Range、非媒体与内容保护不回退', () {
     for (final reason in [
@@ -83,7 +127,7 @@ void main() {
     final renamed = initial.apply('room-renamed', {
       'roomId': 'a',
       'generation': 2,
-      'payload': {'name': '新名'},
+      'payload': {'roomId': 'A', 'name': '新名'},
     }, envelope: true);
     expect(renamed.data['name'], '新名');
     expect(renamed.playback, same(initial.playback));
@@ -95,7 +139,7 @@ void main() {
     final room = renamed.apply('auto-next-updated', {
       'roomId': 'A',
       'generation': 2,
-      'payload': {'autoNext': value},
+      'payload': {'roomId': 'A', 'autoNext': value},
     }, envelope: true);
     expect(room.autoNext, (
       seriesKey: 'work:show',
@@ -123,6 +167,7 @@ void main() {
     }
     expect(
       room.apply('auto-next-updated', {
+        'roomId': 'A',
         'autoNext': null,
       }, envelope: false).autoNext,
       isNull,
@@ -191,7 +236,13 @@ void main() {
         find.byType(GlassPopup),
         landscape ? findsNothing : findsOneWidget,
       );
-      if (landscape) expect(find.byType(BackdropFilter), findsNothing);
+      if (!landscape) {
+        expect(
+          t.widget<GlassPopup>(find.byType(GlassPopup)).useBackdropBlur,
+          isFalse,
+        );
+      }
+      expect(find.byType(BackdropFilter), findsNothing);
       expect(find.text('仅对当前剧集生效 · 一人设置全房同步'), findsOneWidget);
       expect(find.byType(ChoiceChip), findsNWidgets(6));
       service.room.value = r.apply('auto-next-updated', {

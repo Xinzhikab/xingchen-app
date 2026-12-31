@@ -4,9 +4,54 @@ import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/room_dialog.dart';
 import 'package:xingchen/main.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/profile/profile_components.dart';
 import 'package:xingchen/room.dart';
 
+class _OwnerAuth extends AuthService {
+  _OwnerAuth() : super.forTest(const MethodChannel('test/room-rename'));
+
+  @override
+  String get accountScope => 'room-owner';
+
+  @override
+  Uri get adminPage => Uri.https('room.invalid');
+
+  @override
+  bool canControl(Room room) => true;
+
+  @override
+  Future<void> restore() async {}
+}
+
 void main() {
+  testWidgets('首页和房卡随改名推送刷新，旧菜单打开编辑时使用最新房名', (t) async {
+    t.view.physicalSize = const Size(360, 780);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final auth = _OwnerAuth();
+    final initial = Room.parse({'id': 'A', 'generation': 2, 'name': '旧房名'})!;
+    auth.room.value = initial;
+    auth.signedIn.value = true;
+    await t.pumpWidget(MaterialApp(home: MainPage(auth: auth)));
+    await t.pumpAndSettle();
+    expect(find.text('旧房名'), findsNWidgets(2));
+    await t.tap(find.widgetWithText(TextButton, '旧房名'));
+    await t.pumpAndSettle();
+    auth.room.value = initial.apply('room-renamed', {
+      'roomId': 'A',
+      'name': '最新房名',
+    }, envelope: false);
+    await t.pumpAndSettle();
+    expect(find.text('旧房名'), findsNothing);
+    expect(find.text('最新房名'), findsNWidgets(2));
+    await t.tap(find.text('修改房间名称'));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<TextField>(find.byType(TextField)).controller!.text,
+      '最新房名',
+    );
+  });
+
   testWidgets('入房和建房时键盘避让只影响弹窗，首页保持原位', (t) async {
     final view = t.view;
     addTearDown(view.reset);
@@ -149,6 +194,25 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Alex'), findsOneWidget);
     expect(find.text('房主'), findsOneWidget);
+    final profile = room.apply('users-list', {
+      'roomId': room.id,
+      'users': [
+        {
+          'username': 'Alex',
+          'nickname': '星河',
+          'avatarUrl': '/api/avatars/01234567-1234-abcd-1234-0123456789ab.png',
+          'avatarPalette': 2,
+          'avatarGlyph': 3,
+        },
+      ],
+    }, envelope: false);
+    AuthService.instance.room.value = profile;
+    await t.pumpAndSettle();
+    final avatar = t.widget<UserAvatar>(find.byType(UserAvatar));
+    expect(avatar.displayName, '星河');
+    expect(avatar.avatarUrl, profile.members.single['avatarUrl']);
+    expect((avatar.palette, avatar.glyph), (2, 3));
+    expect(find.text('星河'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
   testWidgets('口令仅点击后读取，空剪贴板不覆盖，切换失败保留输入', (t) async {

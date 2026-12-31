@@ -23,6 +23,7 @@ class PlaybackInitParams {
   final String? coverUrl;
   final String? bangumiName;
   final bool useMedia3;
+  final bool forceSoftwareDecode;
   final int? startPositionMs;
   final bool autoPlay;
   final bool isLive;
@@ -50,6 +51,7 @@ class PlaybackInitParams {
     this.coverUrl,
     this.bangumiName,
     this.useMedia3 = false,
+    this.forceSoftwareDecode = false,
     this.startPositionMs,
     this.autoPlay = true,
     this.isLive = false,
@@ -59,13 +61,15 @@ class PlaybackInitParams {
 
   PlaybackInitParams copyWith({
     bool? useMedia3,
+    bool? forceSoftwareDecode,
     bool? autoPlay,
+    int? offset,
     String? playbackRouteReason,
   }) => PlaybackInitParams(
     videoUrl: videoUrl,
     audioUrl: audioUrl,
     external: external,
-    offset: offset,
+    offset: offset ?? this.offset,
     isLocalPlayback: isLocalPlayback,
     videoSourceFormat: videoSourceFormat,
     bangumiId: bangumiId,
@@ -82,6 +86,7 @@ class PlaybackInitParams {
     coverUrl: coverUrl,
     bangumiName: bangumiName,
     useMedia3: useMedia3 ?? this.useMedia3,
+    forceSoftwareDecode: forceSoftwareDecode ?? this.forceSoftwareDecode,
     startPositionMs: startPositionMs,
     isLive: isLive,
     roomSpeed: roomSpeed,

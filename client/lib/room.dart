@@ -7,6 +7,11 @@ class Room {
   final String id;
   final Map<String, dynamic> data;
 
+  String? get name {
+    final value = data['name'] ?? data['roomName'];
+    return value is String && value.trim().isNotEmpty ? value.trim() : null;
+  }
+
   static Room? parse(dynamic raw) {
     if (raw is! Map) return null;
     final id = (raw['id'] ?? raw['roomId'] ?? '')
@@ -86,11 +91,7 @@ class Room {
         }
       }
     }
-    return (playback['title'] ??
-            playback['fileName'] ??
-            data['name'] ??
-            data['roomName'] ??
-            '房间 $id')
+    return (playback['title'] ?? playback['fileName'] ?? name ?? '房间 $id')
         .toString();
   }
 

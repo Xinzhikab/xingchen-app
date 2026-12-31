@@ -14,6 +14,7 @@ import 'watch_history_page.dart';
 import 'watch_album.dart';
 import 'watch_album_page.dart';
 import 'profile_page.dart';
+import 'profile/profile_components.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'ui/liquid_glass/dock.dart';
 import 'ui/liquid_glass/shaders.dart';
@@ -270,6 +271,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     if (value == null) return '';
     return jsonEncode([
       value.id,
+      value.name,
       value.data['ownerUsername'],
       value.data['capabilities']?['libraryActivity'],
       value.data['generation'],
@@ -795,8 +797,7 @@ class RoomHomePage extends StatelessWidget {
 
     if (!current()) return;
     final form = GlobalKey<FormState>();
-    var name = (target.data['name'] ?? target.data['roomName'] ?? '')
-        .toString();
+    var name = auth.room.value?.name ?? '';
     final trimmed = await showGlassDialog<String>(
       context: context,
       builder: (dialog) {
@@ -1159,7 +1160,7 @@ class _RoomToolbar extends StatelessWidget {
                   size: 22,
                 ),
                 label: Text(
-                  hasRoom ? '房间 ${room!.id}' : '加入房间',
+                  hasRoom ? room!.name ?? '房间 ${room!.id}' : '加入房间',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -1437,7 +1438,11 @@ class _NowPlayingCard extends StatelessWidget {
                     if (hasRoom) ...[
                       const SizedBox(height: 6),
                       Text(
-                        '点击查看房间',
+                        room?.name != null && room!.title != room!.name
+                            ? room!.name!
+                            : '点击查看房间',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(color: Color(0xFFC9D3EA)),
                       ),
                     ] else ...[
@@ -1482,7 +1487,7 @@ class _QuickActionGrid extends StatelessWidget {
     showGlassSheet<void>(
       context: context,
       builder: (_) => ValueListenableBuilder<Room?>(
-        valueListenable: AuthService.instance.room,
+        valueListenable: watchAuth.room,
         builder: (context, current, _) {
           final users = current?.members ?? [];
           return SafeArea(
@@ -1490,28 +1495,44 @@ class _QuickActionGrid extends StatelessWidget {
               shrinkWrap: true,
               children: [
                 ListTile(title: Text('房间成员（${users.length}）')),
-                for (final user in users)
-                  ListTile(
-                    leading: const Icon(Icons.person_outline),
-                    title: Text(
-                      (user['displayName'] ?? user['username'] ?? '成员')
-                          .toString(),
-                    ),
-                    trailing: Text(
-                      user['isOwner'] == true ||
-                              (user['username'] != null &&
-                                  user['username'] ==
-                                      current?.data['ownerUsername'])
-                          ? '房主'
-                          : user['inRoom'] == true
-                          ? '观影中'
-                          : '在线',
-                    ),
-                  ),
+                for (final user in users) _memberTile(user, current!),
               ],
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _memberTile(Map user, Room current) {
+    String? field(String key) {
+      final value = user[key];
+      return value is String && value.trim().isNotEmpty ? value.trim() : null;
+    }
+
+    int option(String key) => user[key] is int ? user[key] as int : 0;
+    final name =
+        field('nickname') ?? field('displayName') ?? field('username') ?? '成员';
+    final owner =
+        user['isOwner'] == true ||
+        (user['username'] != null &&
+            user['username'] == current.data['ownerUsername']);
+    return ListTile(
+      leading: UserAvatar(
+        displayName: name,
+        serverOrigin: watchAuth.adminPage,
+        avatarUrl: field('avatarUrl'),
+        palette: option('avatarPalette'),
+        glyph: option('avatarGlyph'),
+        size: 36,
+      ),
+      title: Text(name),
+      trailing: Text(
+        owner
+            ? '房主'
+            : user['inRoom'] == true
+            ? '观影中'
+            : '在线',
       ),
     );
   }

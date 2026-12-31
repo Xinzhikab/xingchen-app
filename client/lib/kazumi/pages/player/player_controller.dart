@@ -270,6 +270,7 @@ class PlayerController implements Disposable {
           params.adBlockerEnabled,
           canInstall: () => initialization.isActive,
           offset: params.offset,
+          forceSoftwareDecode: params.forceSoftwareDecode,
           videoSourceFormat: params.videoSourceFormat,
         );
       }

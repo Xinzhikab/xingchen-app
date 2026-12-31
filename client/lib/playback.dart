@@ -49,8 +49,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
 import 'dart:io';
 
-import 'package:media_kit/media_kit.dart'
-    show MediaKit, NativePlayer, AudioTrack;
+import 'package:media_kit/media_kit.dart' show MediaKit, AudioTrack;
 
 String positionKey(String scope, Map f) => watchPositionKey(scope, f);
 
@@ -514,6 +513,7 @@ class RoomPlaybackAttempt {
     final seconds = link.autoNext?.leadSeconds ?? 0;
     if (seconds <= 0 || duration <= Duration.zero) return null;
     final boundary = duration - Duration(seconds: seconds);
+    if (boundary <= Duration.zero) return null;
     final start = Duration(seconds: player.playback.startOffset);
     if (position < boundary) {
       _suppressLead = false;
@@ -721,7 +721,12 @@ class RoomPlaybackAttempt {
       _timer?.cancel();
       progress.resetSamples();
       if (Platform.isAndroid) MediaKit.ensureInitialized();
-      params = params.copyWith(useMedia3: false);
+      params = params.copyWith(
+        useMedia3: false,
+        forceSoftwareDecode: true,
+        autoPlay: false,
+        offset: 0,
+      );
     }
     _ownsResources = true;
     final ready = await player
@@ -732,17 +737,12 @@ class RoomPlaybackAttempt {
     if (player.playback.usingMedia3) return;
     final output = player.playback.videoController;
     if (output == null) throw StateError('无画面输出');
-    if (software) {
+    if (params.audioUrl case final audio? when software) {
       final mpv = player.playback.mediaPlayer!;
-      // Override just this output after media_kit has installed its defaults.
-      await (mpv.platform as NativePlayer).setProperty('hwdec', 'no');
+      await _waitForMpvDuration();
       if (!active) return;
-      if (params.audioUrl case final audio?) {
-        await _waitForMpvDuration();
-        if (!active) return;
-        await mpv.setAudioTrack(AudioTrack.uri(audio));
-        if (!active) return;
-      }
+      await mpv.setAudioTrack(AudioTrack.uri(audio));
+      if (!active) return;
     }
 
     // Mounting the room surface depends on roomOpen returning. Observe the
@@ -852,6 +852,7 @@ class _Session extends StatefulWidget {
 
 class _SessionState extends State<_Session> {
   final _softwareFallback = RoomSoftwareFallback();
+  RoomPlaybackAttempt? _startingSoftware;
   late final repo = HistoryRepository();
   late final history = HistoryController(repo);
   late final downloads = DownloadRepository();
@@ -1098,14 +1099,19 @@ class _SessionState extends State<_Session> {
             reconnect();
           };
         }
+        final software = _softwareFallback.used;
         final requestPlay =
+            !software &&
             (initialOpen || !Platform.isAndroid) &&
             !params.autoPlay &&
             link.service.canControl(link.current());
-        await attempt.initialize(
-          requestPlay ? params.copyWith(autoPlay: true) : params,
-          software: _softwareFallback.used,
-        );
+        if (software) {
+          await _startSoftware(attempt, params);
+        } else {
+          await attempt.initialize(
+            requestPlay ? params.copyWith(autoPlay: true) : params,
+          );
+        }
         if (!active()) return;
         _videoReady = true;
         _videoEnabled();
@@ -1134,7 +1140,7 @@ class _SessionState extends State<_Session> {
         attempt.stopPlayer();
         rethrow;
       }
-      await _monitorMpv(attempt);
+      await _monitorMpv(attempt, syncNow: !_softwareFallback.used);
     };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -1209,40 +1215,60 @@ class _SessionState extends State<_Session> {
     _playbackIntentAt = null;
     state.loading = true;
     try {
-      await attempt.initialize(params, software: true);
+      await _startSoftware(attempt, params, before: before, position: position);
       if (!attempt.active) return;
-      final media = state.mediaPlayer!;
-      final room = link.current();
-      // A newer server command wins over the position at decoder failure.
-      if (!native.isLive && identical(before, room.playback)) {
-        if (position > Duration.zero) {
-          await attempt._waitForMpvDuration();
-          if (!attempt.active) return;
-          if (identical(before, link.current().playback)) {
-            await media.seek(position);
-          }
-          if (!attempt.active) return;
-        }
-        await player.setPlaybackSpeed(
-          (room.playback['playbackRate'] as num?)?.toDouble() ?? 1,
-        );
-        if (!attempt.active) return;
-        final playing = link.current().isPlaying;
-        if (playing != media.state.playing) {
-          await (playing ? media.play() : media.pause());
-        }
-      }
-      if (!attempt.active) return;
-      await _monitorMpv(
-        attempt,
-        syncNow: native.isLive || !identical(before, link.current().playback),
-      );
+      await _monitorMpv(attempt, syncNow: false);
     } catch (error) {
       if (!attempt.active) return;
       _finishHistory();
       _videoReady = false;
       _videoComments.stop();
       attempt._failMpv(firstFrame: false, timedOut: error is TimeoutException);
+    }
+  }
+
+  Future<void> _startSoftware(
+    RoomPlaybackAttempt attempt,
+    PlaybackInitParams params, {
+    Map? before,
+    Duration? position,
+  }) async {
+    _startingSoftware = attempt;
+    attempt.interruptProgress();
+    try {
+      await attempt.initialize(params, software: true);
+      if (!attempt.active) return;
+      final media = player.playback.mediaPlayer!;
+      bool active() => attempt.active && player.playback.isCurrentPlayer(media);
+      while (active()) {
+        final room = link.current();
+        if (!params.isLive) {
+          final target = identical(before, room.playback) && position != null
+              ? position
+              : Duration(milliseconds: link.targetPositionMs(room));
+          if (target != media.state.position) {
+            await attempt._waitForMpvDuration();
+            if (!active()) return;
+            if (!identical(room.playback, link.current().playback)) continue;
+            await media.seek(target);
+            if (!active()) return;
+          }
+          player.playback.startOffset = target.inSeconds;
+          await player.setPlaybackSpeed(
+            (room.playback['playbackRate'] as num?)?.toDouble() ?? 1,
+          );
+          if (!active()) return;
+        }
+        final latest = link.current();
+        if (!identical(room.playback, latest.playback)) continue;
+        if (latest.isPlaying) await media.play();
+        if (!active() || identical(latest.playback, link.current().playback)) {
+          return;
+        }
+        if (media.state.playing) await media.pause();
+      }
+    } finally {
+      if (identical(_startingSoftware, attempt)) _startingSoftware = null;
     }
   }
 
@@ -1576,7 +1602,12 @@ class _SessionState extends State<_Session> {
   StreamSubscription<bool>? buffering;
   Future<void> sync() async {
     final media = player.playback.mediaPlayer;
-    if (!mounted || player.playback.loading) return;
+    if (!mounted ||
+        player.playback.loading ||
+        (_startingSoftware != null &&
+            identical(_startingSoftware, currentAttempt))) {
+      return;
+    }
     if (player.playback.usingMedia3) {
       await timeline.syncMedia3Player(
         player,

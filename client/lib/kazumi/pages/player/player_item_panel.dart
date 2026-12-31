@@ -1135,7 +1135,10 @@ Future<void> showRoomAutoNext(
       return Padding(
         padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + keyboard),
         child: Center(
-          child: SizedBox(width: 384, child: GlassPopup(child: content)),
+          child: SizedBox(
+            width: 384,
+            child: GlassPopup(useBackdropBlur: false, child: content),
+          ),
         ),
       );
     },

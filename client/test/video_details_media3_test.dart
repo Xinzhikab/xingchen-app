@@ -124,6 +124,13 @@ void main() {
     );
     await t.tap(find.text('打开详情'));
     await t.pumpAndSettle();
+    expect(find.byType(BackdropFilter), findsNothing);
+    if (size.width < size.height) {
+      expect(
+        t.widget<GlassSurface>(find.byType(GlassSurface)).useBackdropBlur,
+        isFalse,
+      );
+    }
   }
 
   setUp(() {

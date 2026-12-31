@@ -124,21 +124,15 @@ class UserProfile {
   /// Preserve remote changes received while the editor was open.
   UserProfile edited(UserProfile original, UserProfile draft) {
     final before = original.toJson();
-    final defaults = const UserProfile().toJson();
     final after = draft.toJson();
     final changed = _editable.where((k) => before[k] != after[k]).toSet();
+    if (changed.isEmpty) return this;
     return UserProfile.fromJson({
       ...toJson(),
       for (final key in changed) key: after[key],
       'updatedAt': after['updatedAt'],
       'synced': false,
-      'pendingFields': {
-        ...pendingFields,
-        ...changed,
-        if (!original.synced && original.pendingFields.isEmpty)
-          for (final key in _editable)
-            if (before[key] != defaults[key]) key,
-      }.toList(),
+      'pendingFields': {...pendingFields, ...changed}.toList(),
     });
   }
 
@@ -161,6 +155,17 @@ class UserProfile {
       'updatedAt': local['updatedAt'],
       'synced': false,
       'pendingFields': pendingFields.toList(),
+    });
+  }
+
+  UserProfile mergeAvatar(UserProfile cloud) {
+    final local = toJson();
+    return UserProfile.fromJson({
+      ...local,
+      'avatarUrl': cloud.avatarUrl,
+      'avatarPalette': cloud.avatarPalette,
+      'avatarGlyph': cloud.avatarGlyph,
+      'updatedAt': cloud.updatedAt?.toUtc().toIso8601String(),
     });
   }
 

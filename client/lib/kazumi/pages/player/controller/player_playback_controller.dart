@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_debug_controller.dart';
@@ -32,6 +33,21 @@ part 'player_playback_controller.g.dart';
 
 class PlayerPlaybackController = _PlayerPlaybackController
     with _$PlayerPlaybackController;
+
+@visibleForTesting
+Future<void> openMpvMedia(
+  Player player,
+  Media media, {
+  required bool forceSoftwareDecode,
+  required bool play,
+  required bool Function() isCurrent,
+}) async {
+  if (forceSoftwareDecode) {
+    // This waits for the video controller to finish configuring libmpv.
+    await (player.platform as NativePlayer).setProperty('hwdec', 'no');
+  }
+  if (isCurrent()) await player.open(media, play: play && !forceSoftwareDecode);
+}
 
 final class _OwnedPlayer {
   _OwnedPlayer(this.player);
@@ -517,6 +533,7 @@ abstract class _PlayerPlaybackController with Store {
     bool adBlockerEnabled, {
     required bool Function() canInstall,
     int offset = 0,
+    bool forceSoftwareDecode = false,
     VideoSourceFormat videoSourceFormat = VideoSourceFormat.auto,
   }) async {
     startOffset = offset;
@@ -528,7 +545,8 @@ abstract class _PlayerPlaybackController with Store {
       SettingsKeys.androidEnableOpenSLES,
     );
     hardwareDecoder = GStorage.getSetting(SettingsKeys.hardwareDecoder);
-    autoPlay = GStorage.getSetting(SettingsKeys.autoPlay);
+    autoPlay =
+        !forceSoftwareDecode && GStorage.getSetting(SettingsKeys.autoPlay);
     playerDebugMode = GStorage.getSetting(SettingsKeys.playerDebugMode);
 
     if (!canInstall()) {
@@ -659,6 +677,12 @@ abstract class _PlayerPlaybackController with Store {
         superResolutionMode = SuperResolutionMode.off;
       }
 
+      if (forceSoftwareDecode) {
+        if (Platform.isAndroid) videoRenderer = 'gpu';
+        hAenable = false;
+        hardwareDecoder = 'no';
+      }
+
       videoController ??= VideoController(
         player,
         configuration: VideoControllerConfiguration(
@@ -724,8 +748,11 @@ abstract class _PlayerPlaybackController with Store {
                 )
                 .then((_) => true, onError: (Object _) => false)
           : null;
-      await player.open(
+      await openMpvMedia(
+        player,
         Media(videoUrl(), httpHeaders: httpHeaders),
+        forceSoftwareDecode: forceSoftwareDecode,
+        isCurrent: () => canInstall() && isCurrentPlayer(player),
         // An Android open can outlive the room selection, even at offset 0.
         play: Platform.isAndroid ? false : autoPlay,
       );

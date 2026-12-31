@@ -251,7 +251,13 @@ void main() {
       expect(profile.synced, isTrue);
       expect(profile.updatedAt?.isUtc, isTrue);
       expect(profile.avatarUrl, _path);
-      await service.updateProfile(profile);
+      expect(await service.updateProfile(profile), same(profile));
+      await service.updateProfile(
+        const UserProfile(
+          displayName: '新昵称',
+          pendingFields: {'displayName', 'bio'},
+        ),
+      );
       final bytes = Uint8List.fromList([1, 2, 3]);
       await service.uploadAvatar(bytes, 'image/webp');
       expect((await service.clearAvatar()).avatarUrl, isNull);
@@ -276,13 +282,7 @@ void main() {
         ),
         isTrue,
       );
-      expect(http.requests[1].body, {
-        'nickname': '小月',
-        'bio': '看电影',
-        'status': 'away',
-        'avatarPalette': 2,
-        'avatarGlyph': 3,
-      });
+      expect(http.requests[1].body, {'nickname': '新昵称', 'bio': ''});
       expect(http.requests[2].body, {
         'contentType': 'image/webp',
         'dataBase64': base64Encode(bytes),
@@ -311,6 +311,48 @@ void main() {
       await expectLater(service.fetchProfile(), throwsStateError);
       expect(http.requests, hasLength(7));
     }, createHttpClient: (_) => http);
+  });
+
+  test('超长边和超总像素图片在解码首帧前被拒绝', () async {
+    List<int> uint32(int value) =>
+        (ByteData(4)..setUint32(0, value)).buffer.asUint8List();
+    List<int> chunk(String tag, List<int> data) {
+      final payload = [...ascii.encode(tag), ...data];
+      var crc = 0xffffffff;
+      for (final byte in payload) {
+        crc ^= byte;
+        for (var bit = 0; bit < 8; bit++) {
+          crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0 : 0xedb88320);
+        }
+      }
+      return [...uint32(data.length), ...payload, ...uint32(crc ^ 0xffffffff)];
+    }
+
+    for (final (width, height) in [(8193, 1), (5001, 5000)]) {
+      final png = Uint8List.fromList([
+        137,
+        80,
+        78,
+        71,
+        13,
+        10,
+        26,
+        10,
+        ...chunk('IHDR', [...uint32(width), ...uint32(height), 8, 0, 0, 0, 0]),
+        ...chunk('IDAT', zlib.encode([0, 0])),
+        ...chunk('IEND', []),
+      ]);
+      await expectLater(
+        prepareAvatar(png),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'message',
+            'Avatar dimensions are too large',
+          ),
+        ),
+      );
+    }
   });
 
   test('超过 5 MB 的横图裁为居中方形 PNG，输出不超过 256 KB', () async {
@@ -441,6 +483,67 @@ void main() {
     expect(find.byType(ProfileEditor), findsNothing);
     expect(t.widget<UserAvatar>(find.byType(UserAvatar)).avatarUrl, isNull);
     expect((await repository.load(auth.accountScope))?.avatarUrl, isNull);
+  });
+
+  testWidgets('上传与清除只存头像字段，保留旧版本机昵称、签名与状态', (t) async {
+    await repository.save(
+      auth.accountScope,
+      const UserProfile(
+        displayName: '本机昵称',
+        bio: '本机签名',
+        statusTag: ProfileStatus.watching,
+      ),
+    );
+    await t.pumpWidget(_page(auth, cloud));
+    await t.pumpAndSettle();
+    await _edit(t);
+    final editor = t.widget<ProfileEditor>(find.byType(ProfileEditor));
+    final timestamp = DateTime.utc(2026, 12, 31);
+    for (final upload in [true, false]) {
+      final result = editor.onAvatar(upload ? Uint8List(8) : null);
+      final remote = UserProfile(
+        displayName: '云端昵称',
+        bio: '云端签名',
+        statusTag: ProfileStatus.away,
+        avatarUrl: upload ? _path : null,
+        avatarPalette: upload ? 2 : 4,
+        avatarGlyph: upload ? 3 : 5,
+        updatedAt: timestamp,
+        synced: true,
+      );
+      (upload ? cloud.uploading : cloud.clearing).complete(remote);
+      await t.pumpAndSettle();
+      expect(await result, remote.avatarUrl);
+      final local = (await repository.load(auth.accountScope))!;
+      expect(
+        (local.displayName, local.bio, local.statusTag),
+        ('本机昵称', '本机签名', ProfileStatus.watching),
+      );
+      expect(
+        (
+          local.avatarUrl,
+          local.avatarPalette,
+          local.avatarGlyph,
+          local.updatedAt,
+        ),
+        (remote.avatarUrl, remote.avatarPalette, remote.avatarGlyph, timestamp),
+      );
+      expect(local.synced, isFalse);
+      expect(local.pendingFields, isEmpty);
+    }
+    expect(cloud.updates, isEmpty);
+    cloud.fetch = () async => UserProfile(
+      avatarPalette: 4,
+      avatarGlyph: 5,
+      updatedAt: timestamp,
+      synced: true,
+    );
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(_page(auth, cloud));
+    await t.pumpAndSettle();
+    expect(find.text('本机昵称'), findsOneWidget);
+    expect(find.text('本机签名'), findsOneWidget);
+    expect(find.text('一起看片中'), findsOneWidget);
   });
 
   testWidgets('旧 GET 晚于保存返回时不覆盖新资料', (t) async {

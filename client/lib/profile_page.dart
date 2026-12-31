@@ -206,12 +206,14 @@ class _ProfilePageState extends State<ProfilePage> {
       await _write(() async {
         if (!current() || revision != _profileRevision) return;
         final local = _profile;
-        // The old client explicitly kept edits local. Do not silently publish
-        // those records or replace them with a never-edited server default.
-        if (local != null &&
-            !local.synced &&
-            local.pendingFields.isEmpty &&
-            remote.isServerDefault) {
+        // The old client kept edits local. An avatar-only cloud profile must
+        // not erase those edits on the next refresh or page entry.
+        if (local != null && !local.synced && local.pendingFields.isEmpty) {
+          if (!remote.isServerDefault) {
+            final merged = local.mergeAvatar(remote);
+            setState(() => _profile = merged);
+            await _repository.save(scope, merged);
+          }
           return;
         }
         final merged = local?.mergeCloud(remote) ?? remote;
@@ -324,7 +326,7 @@ class _ProfilePageState extends State<ProfilePage> {
             ? await _cloud.clearAvatar()
             : await _cloud.uploadAvatar(bytes, 'image/png');
         checkAccount();
-        final updated = _profile?.mergeCloud(result) ?? result;
+        final updated = (_profile ?? profile).mergeAvatar(result);
         url = updated.avatarUrl;
         setState(() => _profile = updated);
         await repository.save(scope, updated);
@@ -347,6 +349,7 @@ class _ProfilePageState extends State<ProfilePage> {
             await repository.save(scope, value);
             checkAccount();
             setState(() => _profile = value);
+            if (value.pendingFields.isEmpty) return;
             try {
               final synced = await _cloud.updateProfile(value);
               checkAccount();

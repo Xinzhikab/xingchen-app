@@ -9,6 +9,7 @@ import 'auth_service.dart';
 import 'profile_store.dart';
 
 const _avatarLimit = 256 * 1024;
+const _avatarSourceLimit = 32 * 1024 * 1024;
 
 Future<Uint8List> _request(
   Uri uri, {
@@ -71,16 +72,21 @@ class ProfileSyncService {
   // a photo uploaded on another device.
   Future<UserProfile> updateProfile(UserProfile profile) {
     final data = profile.toJson();
-    return _profile(
-      'PATCH',
-      body: {
-        'nickname': data['displayName'],
-        'bio': data['bio'],
-        'status': data['statusTag'],
-        'avatarPalette': data['avatarPalette'],
-        'avatarGlyph': data['avatarGlyph'],
-      },
-    );
+    const fields = {
+      'displayName': 'nickname',
+      'bio': 'bio',
+      'statusTag': 'status',
+      'avatarPalette': 'avatarPalette',
+      'avatarGlyph': 'avatarGlyph',
+    };
+    final patch = {
+      for (final field in fields.entries)
+        if (profile.pendingFields.contains(field.key))
+          field.value: data[field.key],
+    };
+    return patch.isEmpty
+        ? Future.value(profile)
+        : _profile('PATCH', body: patch);
   }
 
   Future<UserProfile> clearAvatar() =>
@@ -170,9 +176,15 @@ class ProfileSyncService {
 }
 
 Future<Uint8List?> pickAvatar() async {
-  final result = await FilePicker.platform.pickFiles(type: FileType.image);
+  final result = await FilePicker.platform.pickFiles(
+    type: FileType.image,
+    withData: false,
+  );
   if (result == null || result.files.isEmpty) return null;
   final file = result.files.single;
+  if (file.size > _avatarSourceLimit) {
+    throw const FormatException('Avatar file is too large');
+  }
   return prepareAvatar(file.bytes ?? await file.xFile.readAsBytes());
 }
 
@@ -180,22 +192,38 @@ Future<Uint8List?> pickAvatar() async {
 /// pixels at 192² fit well below the upload limit.
 Future<Uint8List> prepareAvatar(Uint8List bytes) async {
   const side = 192;
+  if (bytes.length > _avatarSourceLimit) {
+    throw const FormatException('Avatar file is too large');
+  }
   final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-  final codec = await ui.instantiateImageCodecWithSize(
-    buffer,
-    getTargetSize: (width, height) {
-      final scale = (side / (width < height ? width : height)).clamp(0.0, 1.0);
-      return ui.TargetImageSize(
-        width: (width * scale).round().clamp(1, 2048),
-        height: (height * scale).round().clamp(1, 2048),
-      );
-    },
-  );
   late final ui.Image image;
   try {
-    image = (await codec.getNextFrame()).image;
+    final descriptor = await ui.ImageDescriptor.encoded(buffer);
+    try {
+      final width = descriptor.width, height = descriptor.height;
+      if (width < 1 ||
+          height < 1 ||
+          width > 8192 ||
+          height > 8192 ||
+          width * height > 25000000) {
+        throw const FormatException('Avatar dimensions are too large');
+      }
+      final scale = (side / (width < height ? width : height)).clamp(0.0, 1.0);
+      final codec = await descriptor.instantiateCodec(
+        targetWidth: (width * scale).round().clamp(1, 2048),
+        targetHeight: (height * scale).round().clamp(1, 2048),
+      );
+      try {
+        // Animated inputs contribute only their first frame.
+        image = (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
+    } finally {
+      descriptor.dispose();
+    }
   } finally {
-    codec.dispose();
+    buffer.dispose();
   }
   final recorder = ui.PictureRecorder();
   final w = image.width.toDouble(), h = image.height.toDouble();

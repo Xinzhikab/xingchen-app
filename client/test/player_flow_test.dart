@@ -555,6 +555,9 @@ void main() {
     );
     final retry = player.opens.single;
     expect(retry.useMedia3, isFalse);
+    expect(retry.forceSoftwareDecode, isTrue);
+    expect(retry.autoPlay, isFalse);
+    expect(retry.offset, 0);
     expect(retry.videoUrl, original.videoUrl);
     expect(retry.httpHeaders, same(original.httpHeaders));
     expect(retry.httpHeaders, isNotEmpty);
@@ -648,6 +651,8 @@ void main() {
     '正常',
     '其他剧集',
     '关闭',
+    '提前量等于总时长',
+    '提前量超过总时长',
     '非房主',
     '拖动',
     '跳转',
@@ -673,7 +678,12 @@ void main() {
         beforeEnd: (player, attempt) {
           lead(
             key: reason == '其他剧集' ? 'work:other' : 'work:w',
-            seconds: reason == '关闭' ? 0 : 30,
+            seconds: switch (reason) {
+              '关闭' => 0,
+              '提前量等于总时长' => 90,
+              '提前量超过总时长' => 91,
+              _ => 30,
+            },
           );
           if (reason == '非房主') auth.owner = false;
           if (reason == '拖动') player.seeking.beginInteractiveSeek();
@@ -715,6 +725,11 @@ void main() {
           completed: completed,
           autoPlayNext: () => true,
         );
+    for (final seconds in [90, 91]) {
+      lead(seconds: seconds);
+      await tick(1);
+      expect(count, 0);
+    }
     lead(key: 'work:other');
     await tick(61000);
     lead();
