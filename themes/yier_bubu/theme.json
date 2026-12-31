@@ -4,7 +4,7 @@
   "id": "yier_bubu",
   "name": "一二布布 · 情侣日常",
   "author": "晨鑫",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "白熊一二和棕熊布布的日常，陪你一起看。",
   "mode": "adaptive",
   "preview": "preview.png",
@@ -13,7 +13,7 @@
     "primary": "#E87A96",
     "secondary": "#7FB6D9",
     "surface": "#FFF6EE",
-    "card": "#FFFFFF",
+    "card": "#FFF0F3",
     "onSurface": "#5A4038",
     "onSurfaceMuted": "#A07A72",
     "divider": "#F6DEDD",
@@ -34,7 +34,7 @@
       "primary": "#FFC7D6",
       "secondary": "#A8CCE4",
       "surface": "#3D3338",
-      "card": "#4E4248",
+      "card": "#4E3F46",
       "onSurface": "#FFF3EE",
       "onSurfaceMuted": "#C9B4B8",
       "divider": "#5E5058",
@@ -58,7 +58,7 @@
     "cardBorderColor": "#33F2A7BB",
     "cardBorderWidth": 1,
     "scrimColor": "#FFF7F3",
-    "scrimOpacity": 0.25,
+    "scrimOpacity": 0.08,
     "navBgOpacity": 0.96,
     "navRadius": 28,
     "navBorderColor": "#40F2A7BB",
@@ -68,7 +68,7 @@
     "otherBgFit": "repeat",
     "dark": {
       "scrimColor": "#3D3338",
-      "scrimOpacity": 0.22,
+      "scrimOpacity": 0.08,
       "cardBorderColor": "#40F2A7BB",
       "navBorderColor": "#404E4152"
     }
@@ -91,13 +91,9 @@
     "nav_mine_off": "assets/nav_mine_off.png",
     "avatar_frame": "assets/avatar_frame.svg",
     "other_bg": "assets/tile.png",
-    "home_tile_members_bg": "assets/home_tile_members_bg.jpg",
     "home_tile_members_icon": "assets/home_tile_members_icon.png",
-    "home_tile_album_bg": "assets/home_tile_album_bg.jpg",
     "home_tile_album_icon": "assets/home_tile_album_icon.png",
-    "home_tile_live_bg": "assets/home_tile_live_bg.jpg",
     "home_tile_live_icon": "assets/home_tile_live_icon.png",
-    "home_tile_calendar_bg": "assets/home_tile_calendar_bg.jpg",
     "home_tile_calendar_icon": "assets/home_tile_calendar_icon.png",
     "dark": {
       "nav_bg": "assets/dark/nav_bg.png",
@@ -107,11 +103,7 @@
       "room_card_bg": "assets/dark/room_card_bg.jpg",
       "profile_card_bg": "assets/dark/profile_card_bg.jpg",
       "player_bg": "assets/dark/player_bg.jpg",
-      "other_bg": "assets/dark/tile.png",
-      "home_tile_members_bg": "assets/dark/home_tile_members_bg.jpg",
-      "home_tile_album_bg": "assets/dark/home_tile_album_bg.jpg",
-      "home_tile_live_bg": "assets/dark/home_tile_live_bg.jpg",
-      "home_tile_calendar_bg": "assets/dark/home_tile_calendar_bg.jpg"
+      "other_bg": "assets/dark/tile.png"
     }
   }
 }
