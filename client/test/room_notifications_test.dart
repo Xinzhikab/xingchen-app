@@ -320,7 +320,31 @@ void main() {
     expect(alerts.items, isEmpty);
   });
 
-  testWidgets('铃铛未读数随列表更新，打开已读，抽屉可标记、清空和进入播放页', (t) async {
+  testWidgets('窄屏通知抽屉支持后台提醒开关和关闭', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 640);
+    addTearDown(t.view.reset);
+    final alerts = RoomNotificationCenter(
+      auth: auth,
+      keepAlive: BackgroundKeepAlive(_channel),
+      channel: _channel,
+    );
+    addTearDown(alerts.dispose);
+    auth.room.value = _room();
+    await t.pumpWidget(_home(auth, alerts));
+    await t.tap(find.byTooltip('通知'));
+    await t.pumpAndSettle();
+    expect(find.text('暂无房间通知'), findsOneWidget);
+    await t.tap(find.text('后台系统提醒'));
+    await t.pumpAndSettle();
+    expect(alerts.alertsEnabled, isFalse);
+    await t.tap(find.byTooltip('关闭'));
+    await t.pumpAndSettle();
+    expect(find.text('房间通知'), findsNothing);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('铃铛未读数随列表更新，抽屉保留未读、可标记、清空和进入播放页', (t) async {
     auth.room.value = _room();
     var opened = false;
     await t.pumpWidget(_home(auth, center, play: () => opened = true));
@@ -334,15 +358,20 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('房间通知'), findsOneWidget);
     expect(find.text('你好'), findsOneWidget);
-    expect(badge, findsNothing);
-    expect(center.unreadCount, 0);
+    expect(
+      t.getBottomLeft(find.byType(BottomSheet)).dy,
+      t.view.physicalSize.height / t.view.devicePixelRatio,
+    );
+    expect(find.text('1 条未读'), findsOneWidget);
+    expect(find.text('刚刚'), findsOneWidget);
+    expect(center.unreadCount, 1);
     auth.danmaku.value = [_chat(2, text: '新消息')];
     await t.pumpAndSettle();
-    expect(find.text('1 条未读'), findsOneWidget);
-    await t.tap(find.text('全部已读'));
+    expect(find.text('2 条未读'), findsOneWidget);
+    await t.tap(find.byTooltip('全部已读'));
     await t.pumpAndSettle();
     expect(center.unreadCount, 0);
-    await t.tap(find.text('清空'));
+    await t.tap(find.byTooltip('清空'));
     await t.pumpAndSettle();
     expect(find.text('暂无房间通知'), findsOneWidget);
     auth.danmaku.value = [_chat(3, text: '一起看')];

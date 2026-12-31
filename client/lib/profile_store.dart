@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/widgets.dart' show StringCharacters;
+import 'package:flutter/widgets.dart' show StringCharacters, ValueNotifier;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'auth_service.dart';
@@ -202,6 +202,9 @@ class LocalProfileRepository implements ProfileRepository {
   // Reuse the already-open preferences for synchronous first-frame reads.
   static final _opened = Expando<SharedPreferences>();
 
+  static final _revisions = Expando<ValueNotifier<int>>();
+  ValueNotifier<int> get changes => _revisions[_auth] ??= ValueNotifier(0);
+
   UserProfile? cached(String scope) {
     final prefs = _opened[_auth];
     if (prefs == null) return null;
@@ -231,6 +234,7 @@ class LocalProfileRepository implements ProfileRepository {
       if (!await prefs.setString(_key(scope), jsonEncode(profile.toJson()))) {
         throw StateError('Unable to save profile');
       }
+      changes.value++;
     } catch (_) {
       // SharedPreferences updates its in-memory cache before disk confirms.
       await prefs.reload();

@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../auth_service.dart';
@@ -62,6 +64,8 @@ class ProfileHero extends StatelessWidget {
     required this.saved,
     required this.role,
     required this.onEdit,
+    this.coverImage,
+    this.avatarFrame,
   });
 
   final AuthService auth;
@@ -70,208 +74,279 @@ class ProfileHero extends StatelessWidget {
   final String role;
   final VoidCallback? onEdit;
 
-  static const _secondary = Color(0xFFDBE4FA);
+  final ImageProvider? coverImage;
+  final ImageProvider? avatarFrame;
 
   @override
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final username = auth.username;
     final name = profile.nameFor(username);
-    final host = auth.adminPage?.host;
-    const radius = BorderRadius.all(Radius.circular(24));
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        borderRadius: radius,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF172D68), Color(0xFF0B1029)],
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0x1A041133),
-            blurRadius: 18,
-            offset: Offset(0, 8),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: radius,
-        child: Stack(
-          children: [
-            const Positioned(
-              top: -94,
-              right: -68,
-              child: SizedBox.square(
-                dimension: 290,
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RadialGradient(
-                      colors: [Color(0x736B8BDB), Color(0x006B8BDB)],
+    final surface = profileCardColor(colors);
+    return Material(
+      color: surface,
+      borderRadius: BorderRadius.circular(24),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(
+                key: const ValueKey('profile.cover'),
+                height: 108,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _NebulaCover(dark: theme.brightness == Brightness.dark),
+                    if (coverImage != null)
+                      Image(
+                        image: coverImage!,
+                        fit: BoxFit.cover,
+                        excludeFromSemantics: true,
+                      ),
+                    Positioned(
+                      top: 8,
+                      left: 14,
+                      right: 12,
+                      child: Row(
+                        children: [
+                          Flexible(child: _ConnectionStatus(auth: auth)),
+                          const SizedBox(width: 8),
+                          Tooltip(
+                            message: '编辑资料',
+                            child: _GlassPill(
+                              child: TextButton.icon(
+                                onPressed: onEdit,
+                                style: TextButton.styleFrom(
+                                  foregroundColor: Colors.white,
+                                  disabledForegroundColor: Colors.white70,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                  ),
+                                  minimumSize: const Size(48, 36),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.edit_outlined, size: 16),
+                                label: const Text('编辑', semanticsLabel: '编辑资料'),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
+                  ],
                 ),
               ),
-            ),
-            Material(
-              type: MaterialType.transparency,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(18, 8, 18, 18),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 48, 20, 18),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        Expanded(child: _ConnectionStatus(auth: auth)),
+                        Flexible(
+                          child: Text(
+                            name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
                         const SizedBox(width: 8),
-                        Tooltip(
-                          message: '编辑资料',
-                          child: TextButton.icon(
-                            onPressed: onEdit,
-                            style: TextButton.styleFrom(
-                              foregroundColor: Colors.white,
-                              disabledForegroundColor: Colors.white54,
-                              backgroundColor: const Color(0x24FFFFFF),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                              ),
-                            ),
-                            icon: const Icon(Icons.edit_outlined, size: 15),
-                            label: const Text('编辑', semanticsLabel: '编辑资料'),
-                          ),
-                        ),
+                        ProfileBadge(role),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Tooltip(
-                          message: '编辑头像',
-                          child: InkWell(
-                            customBorder: const CircleBorder(),
-                            onTap: onEdit,
-                            child: ExcludeSemantics(
-                              child: UserAvatar(
-                                displayName: name,
-                                serverOrigin: auth.adminPage,
-                                avatarUrl: profile.avatarUrl,
-                                palette: profile.avatarPalette,
-                                glyph: profile.avatarGlyph,
-                              ),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                name,
-                                style: text.headlineSmall?.copyWith(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  if (username != null)
-                                    Text(
-                                      '@$username',
-                                      style: text.bodyMedium?.copyWith(
-                                        color: _secondary,
-                                      ),
-                                    ),
-                                  _HeroTag(label: role),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    Text(
-                      profile.bio.isEmpty ? '尚未设置签名' : profile.bio,
-                      style: text.bodyMedium?.copyWith(
-                        color: profile.bio.isEmpty ? _secondary : Colors.white,
-                        height: 1.4,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 6),
                     Wrap(
                       spacing: 10,
-                      runSpacing: 6,
+                      runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        _HeroTag(
-                          label: profile.statusTag.label,
+                        if (username != null)
+                          Text(
+                            '@$username',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ProfileBadge(
+                          profile.statusTag.label,
                           icon: Icons.movie_outlined,
                         ),
-                        if (host != null)
-                          Text(
-                            host,
-                            semanticsLabel: '服务器节点 $host',
-                            style: text.bodySmall?.copyWith(color: _secondary),
-                          ),
                       ],
                     ),
-                    if (saved) ...[
-                      const SizedBox(height: 8),
+                    if (profile.bio.trim().isNotEmpty) ...[
+                      const SizedBox(height: 10),
                       Text(
-                        profile.synced
-                            ? '已云端同步'
-                            : auth.sessionToken == null
-                            ? '本机已保存 · 待云端同步'
-                            : '本机已保存 · 稍后同步',
-                        style: text.bodySmall?.copyWith(color: _secondary),
+                        profile.bio.trim(),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          height: 1.4,
+                        ),
                       ),
                     ],
                   ],
                 ),
               ),
+            ],
+          ),
+          Positioned(
+            top: 69,
+            left: 17,
+            child: Tooltip(
+              message: '编辑头像',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: onEdit,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: surface,
+                    boxShadow: [
+                      BoxShadow(
+                        color: colors.shadow.withValues(alpha: .14),
+                        blurRadius: 12,
+                        offset: const Offset(0, 3),
+                      ),
+                    ],
+                  ),
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.all(3),
+                        child: ExcludeSemantics(
+                          child: UserAvatar(
+                            displayName: name,
+                            serverOrigin: auth.adminPage,
+                            avatarUrl: profile.avatarUrl,
+                            palette: profile.avatarPalette,
+                            glyph: profile.avatarGlyph,
+                            size: 72,
+                          ),
+                        ),
+                      ),
+                      if (avatarFrame != null)
+                        Positioned.fill(
+                          child: Image(
+                            image: avatarFrame!,
+                            excludeFromSemantics: true,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
             ),
-          ],
-        ),
+          ),
+          if (saved)
+            Positioned(
+              right: 20,
+              top: 124,
+              child: Tooltip(
+                message: profile.synced
+                    ? '已云端同步'
+                    : auth.sessionToken == null
+                    ? '本机已保存 · 待云端同步'
+                    : '本机已保存 · 稍后同步',
+                child: Icon(
+                  profile.synced
+                      ? Icons.cloud_done_outlined
+                      : Icons.cloud_upload_outlined,
+                  size: 18,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
 }
 
-class _HeroTag extends StatelessWidget {
-  const _HeroTag({required this.label, this.icon});
-
-  final String label;
-  final IconData? icon;
+class _NebulaCover extends StatelessWidget {
+  const _NebulaCover({required this.dark});
+  final bool dark;
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
-    decoration: const BoxDecoration(
-      color: Color(0x24FFFFFF),
-      borderRadius: BorderRadius.all(Radius.circular(20)),
+    decoration: BoxDecoration(
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: dark
+            ? const [Color(0xff17214e), Color(0xff40336c), Color(0xff112e48)]
+            : const [Color(0xff758dea), Color(0xffb4a2eb), Color(0xff648fd4)],
+      ),
     ),
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon case final glyph?) ...[
-            Icon(glyph, size: 14, color: Colors.white),
-            const SizedBox(width: 5),
+    child: DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: RadialGradient(
+          center: const Alignment(.4, 1.3),
+          radius: 1.6,
+          colors: [
+            dark ? const Color(0xaa328aad) : const Color(0xffa4f1ef),
+            const Color(0x0060bcec),
           ],
-          Flexible(
-            child: Text(
-              label,
-              style: Theme.of(context).textTheme.labelMedium
-                  ?.copyWith(color: Colors.white),
-            ),
-          ),
-        ],
+        ),
+      ),
+      child: const CustomPaint(painter: _Starlight()),
+    ),
+  );
+}
+
+class _Starlight extends CustomPainter {
+  const _Starlight();
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final light = Paint()..color = Colors.white70;
+    for (final (x, y, r) in const [
+      (.06, .58, 1.0),
+      (.2, .55, 1.4),
+      (.38, .28, 1.0),
+      (.44, .64, 1.6),
+      (.6, .19, 1.2),
+      (.74, .79, 1.4),
+      (.92, .65, 1.0),
+      (.51, .81, 1.0),
+    ]) {
+      canvas.drawCircle(Offset(w * x, h * y), r, light);
+    }
+    final arc = Path()
+      ..moveTo(0, h * .74)
+      ..cubicTo(w * .4, h * 1.5, w * .6, h * .18, w, h * .48);
+    light.style = PaintingStyle.stroke;
+    canvas.drawPath(arc, light..strokeWidth = .6);
+    canvas.drawPath(
+      arc,
+      light
+        ..strokeWidth = 14
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_Starlight oldDelegate) => false;
+}
+
+class _GlassPill extends StatelessWidget {
+  const _GlassPill({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+    borderRadius: BorderRadius.circular(40),
+    child: BackdropFilter(
+      filter: ui.ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+      child: Material(
+        color: const Color(0x99101a35),
+        shape: const StadiumBorder(side: BorderSide(color: Colors.white30)),
+        child: child,
       ),
     ),
   );
@@ -279,7 +354,6 @@ class _HeroTag extends StatelessWidget {
 
 class _ConnectionStatus extends StatelessWidget {
   const _ConnectionStatus({required this.auth});
-
   final AuthService auth;
 
   @override
@@ -290,45 +364,44 @@ class _ConnectionStatus extends StatelessWidget {
       builder: (context, _) {
         final recovering = auth.recovering.value;
         final connected = log.connected && !recovering;
-        final status = Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.circle,
-              key: const ValueKey('profile.connection.dot'),
-              size: 9,
-              color: connected
-                  ? const Color(0xFF70F6CA)
-                  : const Color(0xFFBAC4D8),
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                recovering ? '恢复中' : (connected ? '已连接' : '未连接'),
-                style: Theme.of(context).textTheme.labelLarge
-                    ?.copyWith(color: Colors.white),
-              ),
-            ),
-            if (recovering) ...[
-              const SizedBox(width: 4),
-              const Icon(Icons.refresh_rounded, size: 16, color: Colors.white),
-            ],
-          ],
-        );
-        if (!recovering) return status;
-        return Align(
-          alignment: AlignmentDirectional.centerStart,
-          child: Tooltip(
-            message: '立即重连',
-            child: InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: auth.retryNow,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 48),
-                child: status,
+        final pill = _GlassPill(
+          child: InkWell(
+            onTap: recovering ? auth.retryNow : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.circle,
+                    key: const ValueKey('profile.connection.dot'),
+                    size: 9,
+                    color: connected
+                        ? const Color(0xFF70F6CA)
+                        : const Color(0xFFBAC4D8),
+                  ),
+                  const SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      connected ? auth.channelLabel : '未连接',
+                      style: Theme.of(context).textTheme.labelLarge
+                          ?.copyWith(color: Colors.white),
+                    ),
+                  ),
+                  if (recovering)
+                    const Icon(
+                      Icons.refresh_rounded,
+                      size: 16,
+                      color: Colors.white,
+                    ),
+                ],
               ),
             ),
           ),
+        );
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: recovering ? Tooltip(message: '立即重连', child: pill) : pill,
         );
       },
     );

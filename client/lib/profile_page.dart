@@ -35,8 +35,12 @@ class ProfilePage extends StatefulWidget {
     this.auth,
     this.repository,
     this.syncService,
+    this.coverImage,
+    this.avatarFrame,
   });
 
+  final ImageProvider? coverImage;
+  final ImageProvider? avatarFrame;
   final Room? room;
   final VoidCallback join;
   final ValueChanged<String> activity;
@@ -74,6 +78,7 @@ class _ProfilePageState extends State<ProfilePage> {
   Room? _room;
   UserProfile? _profile;
   bool _profileLoaded = false;
+  static final _lastFavorites = Expando<(String, String, int)>();
   int? _favorites;
   int _profileRequest = 0;
   int _profileRevision = 0;
@@ -166,7 +171,11 @@ class _ProfilePageState extends State<ProfilePage> {
     }
     if (roomDataChanged) {
       if (_privateSheetRoomBound) _closePrivateSheet();
-      _favorites = null;
+      final cached = _lastFavorites[_auth];
+      _favorites =
+          cached != null && cached.$1 == scope && cached.$2 == cacheScope
+          ? cached.$3
+          : null;
       final request = ++_roomRevision;
       if (room != null) _loadFavorites(scope, room, request);
     }
@@ -254,7 +263,14 @@ class _ProfilePageState extends State<ProfilePage> {
     try {
       final count = await _repository.loadFavoriteCount(scope, room);
       if (mounted && request == _roomRevision && scope == _auth.accountScope) {
-        setState(() => _favorites = count);
+        final cache = _cacheScope;
+        if (scope != null &&
+            cache != null &&
+            count != null &&
+            cache == _auth.cacheScope(room)) {
+          _lastFavorites[_auth] = (scope, cache, count);
+          if (count != _favorites) setState(() => _favorites = count);
+        }
       }
     } catch (_) {
       // Unknown favorites stay unavailable. Live room counts still render.
@@ -400,12 +416,23 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  Future<void> _openSettings() => Navigator.push<void>(
-    context,
-    MaterialPageRoute(
-      builder: (_) => SettingsPage(scope: _scope, room: widget.room),
-    ),
-  );
+  Future<void> _openSettings() async {
+    final auth = _auth;
+    auth.reportMemberActivity(MemberActivity.settings);
+    try {
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) =>
+              SettingsPage(auth: auth, scope: _scope, room: widget.room),
+        ),
+      );
+    } finally {
+      if (mounted && auth == _auth && auth.signedIn.value) {
+        auth.reportMemberActivity(MemberActivity.mine);
+      }
+    }
+  }
 
   Future<void> _uploadDiagnostics() async {
     if (_uploading) return;
@@ -568,6 +595,10 @@ class _ProfilePageState extends State<ProfilePage> {
     final ownsCurrentRoom =
         room != null &&
         (_auth.ownedRoomId == room.id || _auth.canControl(room));
+    final username = _auth.username;
+    final self = username == null
+        ? null
+        : room?.members.where((m) => m['username'] == username).firstOrNull;
     final update =
         widget.appUpdate ?? (AppUpdate.supported ? AppUpdate.instance : null);
     final album = widget.openAlbum;
@@ -594,11 +625,13 @@ class _ProfilePageState extends State<ProfilePage> {
                   auth: _auth,
                   profile: _profile ?? const UserProfile(),
                   saved: _profile != null,
+                  coverImage: widget.coverImage,
+                  avatarFrame: widget.avatarFrame,
                   role: room == null
                       ? '个人账号'
                       : ownsCurrentRoom
                       ? '房主'
-                      : '成员',
+                      : room.memberRole(self ?? const {}),
                   onEdit: edit,
                 ),
                 const SizedBox(height: 16),

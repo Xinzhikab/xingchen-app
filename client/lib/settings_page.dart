@@ -14,6 +14,8 @@ import 'background_keepalive.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'drive_cache.dart';
 import 'room.dart';
+import 'profile/profile_components.dart';
+import 'profile_store.dart';
 import 'local_metadata.dart';
 import 'remote_diagnostics.dart';
 import 'kazumi/services/storage/storage.dart';
@@ -117,7 +119,10 @@ class _SettingsPageState extends State<SettingsPage> {
     if (account != null) unawaited(_queryAdminEligibility(account, revision));
   }
 
-  Future<void> _queryAdminEligibility(AdminAccount account, int revision) async {
+  Future<void> _queryAdminEligibility(
+    AdminAccount account,
+    int revision,
+  ) async {
     if (await _adminService.isEligible(account) &&
         mounted &&
         revision == _adminRevision &&
@@ -180,8 +185,11 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> load() async {
     try {
-      if (widget.scope != null) {
-        final value = await PlaybackPreferences(widget.scope!).read();
+      final scope = widget.scope;
+      if (scope != null) {
+        final value = await PlaybackPreferences(scope).read();
+        if (!mounted || scope != widget.scope) return;
+        await LocalProfileRepository(auth: auth).load(scope);
         if (mounted) setState(() => resume = value);
       }
     } catch (_) {
@@ -676,27 +684,34 @@ class _SettingsPageState extends State<SettingsPage> {
                 listenable: Listenable.merge([
                   auth.signedIn,
                   auth.recovering,
+                  auth.room,
+                  LocalProfileRepository(auth: auth).changes,
                   log,
                 ]),
                 builder: (_, _) {
                   final connected = log.connected;
-                  final account = auth.username ?? '未登录';
-                  final roomName = widget.room?.id ?? '未加入房间';
+                  final scope = auth.signedIn.value ? auth.accountScope : null;
+                  final profile = scope == null
+                      ? null
+                      : LocalProfileRepository(auth: auth).cached(scope);
+                  final username = auth.signedIn.value ? auth.username : null;
+                  final account =
+                      profile?.nameFor(username) ?? username ?? '未登录';
+                  final roomId =
+                      (auth.signedIn.value ? auth.room.value?.id : null) ??
+                      '未加入房间';
+                  final roomName = username != null && account != username
+                      ? '@$username · $roomId'
+                      : roomId;
                   return Row(
                     children: [
-                      CircleAvatar(
-                        radius: 22,
-                        backgroundColor: Theme.of(context)
-                            .colorScheme
-                            .primaryContainer,
-                        child: Icon(
-                          auth.signedIn.value
-                              ? Icons.person_rounded
-                              : Icons.person_outline_rounded,
-                          color: Theme.of(context)
-                              .colorScheme
-                              .onPrimaryContainer,
-                        ),
+                      UserAvatar(
+                        displayName: account,
+                        serverOrigin: auth.adminPage,
+                        avatarUrl: profile?.avatarUrl,
+                        palette: profile?.avatarPalette ?? 0,
+                        glyph: profile?.avatarGlyph ?? 0,
+                        size: 44,
                       ),
                       const SizedBox(width: 12),
                       Expanded(

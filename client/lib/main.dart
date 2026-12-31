@@ -16,7 +16,8 @@ import 'watch_album.dart';
 import 'watch_album_page.dart';
 import 'profile_page.dart';
 import 'profile/avatar_cache.dart';
-import 'profile/profile_components.dart';
+import 'kazumi/bean/dialog/adaptive_bottom_sheet.dart';
+import 'room_sheets.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'ui/liquid_glass/dock.dart';
 import 'ui/liquid_glass/shaders.dart';
@@ -211,7 +212,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   LibraryMetadataCache get libraryCache => _prewarmer.catalog;
   bool _background = false;
   Object? _membership;
-  Object? _members;
+  (Object?, Object?)? _members;
   final preview = sourcePreviewBuild ? PreviewRooms() : null;
   String? activity;
   int index = 0;
@@ -235,6 +236,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     if (widget.loginAction == null) {
       _authenticated = auth.signedIn.value;
       _room = auth.room.value;
+      _reportTab();
       _syncCaches();
       unawaited(auth.restore());
       if (AppUpdate.supported) {
@@ -304,14 +306,18 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
         auth.cacheScope(room) == scope &&
         auth.adminPage == origin;
     _prewarmer.sync(room, scope, current: current);
-    final members = room.data['users'] ?? room.data['members'];
-    if (origin == null || identical(members, _members)) return;
+    final members = (
+      room.data['users'] ?? room.data['members'],
+      room.data['offlineMembers'],
+    );
+    if (origin == null || members == _members) return;
     _members = members;
     unawaited(
       (widget.avatars ?? AvatarCache.shared).syncMembers(
         origin,
         room.members,
-        current: () => current() && identical(_members, members),
+        offlineMembers: room.offlineMembers,
+        current: () => current() && _members == members,
       ),
     );
   }
@@ -328,6 +334,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     setState(() {
       _room = next;
       if (_room == null) {
+        if (_inRoom) _reportTab();
         _inRoom = false;
       }
     });
@@ -345,7 +352,13 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       value.data['activeVote'],
       value.files.map((file) => file['id']).toList(),
       value.members
-          .map((member) => [member['username'], member['avatarUrl']])
+          .map(
+            (member) => [
+              member['username'],
+              member['avatarUrl'],
+              value.memberRole(member),
+            ],
+          )
           .toList(),
     ]);
   }
@@ -363,6 +376,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
         _inRoom = false;
         _room = null;
         index = 0;
+        _reportTab();
       });
     }
   }
@@ -379,7 +393,17 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  void _reportTab() => auth.reportMemberActivity(
+    const [
+      MemberActivity.home,
+      MemberActivity.library,
+      MemberActivity.source,
+      MemberActivity.mine,
+    ][index],
+  );
+
   void _back() {
+    _reportTab();
     auth.reportPlayer(false);
     setState(() => _inRoom = false);
   }
@@ -409,6 +433,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     setState(() {
       activity = null;
       index = value;
+      _reportTab();
       _inRoom = false;
     });
   }
@@ -461,6 +486,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
           ? auth.room.value
           : Room.parse(joinedRoom.room);
       index = targetIndex;
+      _reportTab();
       _inRoom = false;
     });
   }
@@ -477,6 +503,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       return;
     }
     if (!mounted) return;
+    auth.reportMemberActivity(MemberActivity.watching);
     auth.reportPlayer(true);
     setState(() {
       index = 0;
@@ -558,6 +585,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
                         albumCount: albumCount,
                         activity: (filter) => setState(() {
                           index = 1;
+                          _reportTab();
                           activity = filter;
                         }),
                       ),
@@ -1047,11 +1075,10 @@ class RoomHomePage extends StatelessWidget {
 
   Future<void> _showNotifications(BuildContext context) async {
     final center = _notifications;
-    center.markAllRead();
     unawaited(center.refreshPermission());
-    final selected = await showGlassSheet<RoomNotification>(
+    final selected = await showAdaptiveBottomSheet<RoomNotification>(
       context: context,
-      builder: (_) => _RoomNotificationsSheet(center),
+      builder: (_) => RoomNotificationsSheet(center),
     );
     if (context.mounted &&
         selected != null &&
@@ -1059,132 +1086,6 @@ class RoomHomePage extends StatelessWidget {
       center.markAllRead();
       onCardTap();
     }
-  }
-}
-
-class _RoomNotificationsSheet extends StatelessWidget {
-  const _RoomNotificationsSheet(this.center);
-
-  final RoomNotificationCenter center;
-
-  String _relativeTime(DateTime time) {
-    final age = DateTime.now().difference(time);
-    if (age.inMinutes < 1) return '刚刚';
-    if (age.inHours < 1) return '${age.inMinutes} 分钟前';
-    if (age.inDays < 1) return '${age.inHours} 小时前';
-    return '${age.inDays} 天前';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return SafeArea(
-      top: false,
-      child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * .72,
-        child: ListenableBuilder(
-          listenable: center,
-          builder: (context, _) {
-            final items = center.items;
-            final unread = center.unreadCount;
-            return CustomScrollView(
-              slivers: [
-                SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  sliver: SliverToBoxAdapter(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            Text('房间通知', style: theme.textTheme.titleLarge),
-                            Text(
-                              '$unread 条未读',
-                              style: theme.textTheme.bodySmall,
-                            ),
-                          ],
-                        ),
-                        Wrap(
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            TextButton(
-                              onPressed: unread > 0 ? center.markAllRead : null,
-                              child: const Text('全部已读'),
-                            ),
-                            TextButton(
-                              onPressed: items.isEmpty ? null : center.clear,
-                              child: const Text('清空'),
-                            ),
-                          ],
-                        ),
-                        if (center.supported)
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('后台系统提醒'),
-                            value: center.alertsEnabled,
-                            onChanged: center.setAlertsEnabled,
-                          ),
-                        if (center.supported && !center.systemEnabled)
-                          FilledButton.tonalIcon(
-                            onPressed: () {
-                              if (!center.alertsEnabled) {
-                                unawaited(center.setAlertsEnabled(true));
-                              }
-                              unawaited(center.requestPermission());
-                            },
-                            icon: const Icon(
-                              Icons.notifications_active_outlined,
-                            ),
-                            label: const Text('开启系统提醒'),
-                          ),
-                        const Divider(),
-                      ],
-                    ),
-                  ),
-                ),
-                if (items.isEmpty)
-                  const SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Center(child: Text('暂无房间通知')),
-                  )
-                else
-                  SliverList.builder(
-                    itemCount: items.length,
-                    itemBuilder: (context, index) {
-                      final item = items[index];
-                      final icon = switch (item.type) {
-                        RoomNotificationType.member => Icons.people_outline,
-                        RoomNotificationType.playback =>
-                          Icons.play_circle_outline,
-                        RoomNotificationType.chat => Icons.chat_bubble_outline,
-                        RoomNotificationType.vote => Icons.how_to_vote_outlined,
-                      };
-                      return ListTile(
-                        leading: Badge(
-                          isLabelVisible: index < unread,
-                          backgroundColor: const Color(0xFF4285FF),
-                          child: Icon(icon, color: theme.colorScheme.primary),
-                        ),
-                        title: Text(item.title),
-                        subtitle: Text(item.body),
-                        trailing: Text(
-                          _relativeTime(item.time),
-                          style: theme.textTheme.bodySmall,
-                        ),
-                        onTap: item.type == RoomNotificationType.member
-                            ? null
-                            : () => Navigator.pop(context, item),
-                      );
-                    },
-                  ),
-              ],
-            );
-          },
-        ),
-      ),
-    );
   }
 }
 
@@ -1554,56 +1455,9 @@ class _QuickActionGrid extends StatelessWidget {
       onJoin();
       return;
     }
-    showGlassSheet<void>(
+    showAdaptiveBottomSheet<void>(
       context: context,
-      builder: (_) => ValueListenableBuilder<Room?>(
-        valueListenable: watchAuth.room,
-        builder: (context, current, _) {
-          final users = current?.members ?? [];
-          return SafeArea(
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                ListTile(title: Text('房间成员（${users.length}）')),
-                for (final user in users) _memberTile(user, current!),
-              ],
-            ),
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _memberTile(Map user, Room current) {
-    String? field(String key) {
-      final value = user[key];
-      return value is String && value.trim().isNotEmpty ? value.trim() : null;
-    }
-
-    int option(String key) => user[key] is int ? user[key] as int : 0;
-    final name =
-        field('nickname') ?? field('displayName') ?? field('username') ?? '成员';
-    final owner =
-        user['isOwner'] == true ||
-        (user['username'] != null &&
-            user['username'] == current.data['ownerUsername']);
-    return ListTile(
-      leading: UserAvatar(
-        displayName: name,
-        serverOrigin: watchAuth.adminPage,
-        avatarUrl: field('avatarUrl'),
-        palette: option('avatarPalette'),
-        glyph: option('avatarGlyph'),
-        size: 36,
-      ),
-      title: Text(name),
-      trailing: Text(
-        owner
-            ? '房主'
-            : user['inRoom'] == true
-            ? '观影中'
-            : '在线',
-      ),
+      builder: (_) => RoomMembersSheet(auth: watchAuth),
     );
   }
 
@@ -1696,7 +1550,7 @@ typedef _QuickAction = ({
   Color iconColor,
 });
 
-class _WatchCount extends StatelessWidget {
+class _WatchCount extends StatefulWidget {
   const _WatchCount({
     required this.auth,
     required this.store,
@@ -1710,20 +1564,83 @@ class _WatchCount extends StatelessWidget {
   final Widget Function(BuildContext, int?) builder;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([
-      store,
-      _WatchNavigation.accountChanges(auth),
-    ]),
-    builder: (context, _) {
-      final account = _WatchNavigation.accountFor(auth);
-      return FutureBuilder<int>(
-        key: ValueKey(account),
-        future: account == null ? null : count(account),
-        builder: (context, snapshot) => builder(context, snapshot.data),
-      );
-    },
-  );
+  State<_WatchCount> createState() => _WatchCountState();
+}
+
+class _WatchCountState extends State<_WatchCount> {
+  // Keep just the last account per store, without retaining retired services.
+  static final _counts = Expando<Map<Listenable, (String, int)>>();
+  late Listenable _accountChanges;
+  String? _account;
+  int? _count;
+  int _revision = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _bind();
+  }
+
+  void _bind() {
+    _accountChanges = _WatchNavigation.accountChanges(widget.auth)
+      ..addListener(_accountChanged);
+    widget.store.addListener(_refresh);
+    _seed();
+  }
+
+  void _seed() {
+    _account = _WatchNavigation.accountFor(widget.auth);
+    final cached = _counts[widget.auth]?[widget.store];
+    _count = cached?.$1 == _account ? cached?.$2 : null;
+    _refresh();
+  }
+
+  void _accountChanged() {
+    if (_account != _WatchNavigation.accountFor(widget.auth)) setState(_seed);
+  }
+
+  Future<void> _refresh() async {
+    final revision = ++_revision;
+    final account = _account;
+    if (account == null) return;
+    try {
+      final next = await widget.count(account);
+      if (!mounted ||
+          revision != _revision ||
+          account != _WatchNavigation.accountFor(widget.auth)) {
+        return;
+      }
+      (_counts[widget.auth] ??= {})[widget.store] = (account, next);
+      if (_count != next) setState(() => _count = next);
+    } catch (_) {
+      // Keep the last known count if local storage is temporarily unavailable.
+    }
+  }
+
+  @override
+  void didUpdateWidget(_WatchCount oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.auth != widget.auth || oldWidget.store != widget.store) {
+      _unbind(oldWidget.store);
+      _bind();
+    } else if (_account != _WatchNavigation.accountFor(widget.auth)) {
+      _seed();
+    }
+  }
+
+  void _unbind(Listenable store) {
+    _accountChanges.removeListener(_accountChanged);
+    store.removeListener(_refresh);
+  }
+
+  @override
+  void dispose() {
+    _unbind(widget.store);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _count);
 }
 
 class _WatchAlbumQuickAction extends StatelessWidget {

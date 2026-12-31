@@ -81,6 +81,21 @@ void main() {
     expect(calls, [first.resolve(path)]);
   });
 
+  test('明确下发的离线名单也预热，重复头像只读取一次', () async {
+    final cache = open();
+    final offline = [
+      {...member(path), 'online': false, 'isOnline': false},
+    ];
+    await cache.syncMembers(
+      first,
+      [],
+      offlineMembers: offline,
+      current: () => true,
+    );
+    expect(await open().load(first.resolve(path), first), bytes);
+    expect(calls, [first.resolve(path)]);
+  });
+
   test('拒绝异源、非 HTTPS、查询参数及越界路径，失败、超限和损坏图片不落盘', () async {
     final cache = open();
     final uri = first.resolve(path);

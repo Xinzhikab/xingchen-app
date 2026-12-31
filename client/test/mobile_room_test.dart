@@ -213,6 +213,48 @@ void main() {
     expect(avatar.avatarUrl, profile.members.single['avatarUrl']);
     expect((avatar.palette, avatar.glyph), (2, 3));
     expect(find.text('星河'), findsOneWidget);
+    expect(avatar.size, 44);
+    expect(find.text('在线'), findsOneWidget);
+    expect(find.textContaining('离线成员'), findsNothing);
+    expect(t.getBottomLeft(find.byType(BottomSheet)).dy, 740);
+    AuthService.instance.room.value = profile.apply('users', {
+      'members': [
+        {'username': 'Alex', 'activity': 'source'},
+      ],
+      'offlineMembers': [
+        {
+          'username': 'guest',
+          'name': '星光',
+          'role': 'admin',
+          'lastSeenAt': DateTime.now()
+              .subtract(const Duration(minutes: 7))
+              .toIso8601String(),
+        },
+        {'username': 'Alex'},
+      ],
+    }, envelope: false);
+    await t.pumpAndSettle();
+    for (final label in [
+      '在线成员',
+      '在挑片源',
+      '离线成员 · 1 人',
+      '星光',
+      '管理员',
+      '离线 · 7 分钟前',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(
+      t.getTopLeft(find.text('在线成员')).dy,
+      lessThan(t.getTopLeft(find.text('离线成员 · 1 人')).dy),
+    );
+    copied = null;
+    await t.tap(find.text('复制房间码邀请好友'));
+    await t.pumpAndSettle();
+    expect(copied, room.id);
+    await t.tap(find.byTooltip('关闭'));
+    await t.pumpAndSettle();
+    await t.pump(const Duration(seconds: 2));
     expect(t.takeException(), isNull);
   });
   testWidgets('口令仅点击后读取，空剪贴板不覆盖，切换失败保留输入', (t) async {

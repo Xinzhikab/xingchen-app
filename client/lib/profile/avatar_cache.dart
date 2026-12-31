@@ -227,6 +227,7 @@ class AvatarCache {
   Future<void> syncMembers(
     Uri origin,
     Iterable<Map> members, {
+    Iterable<Map> offlineMembers = const [],
     required bool Function() current,
   }) async {
     if (origin.scheme != 'https' ||
@@ -236,19 +237,27 @@ class AvatarCache {
     }
     final changes = <String, String?>{};
     final urls = <String, Uri>{};
-    for (final member in members) {
+    // Only the explicit offline roster opts into prefetch for offline users.
+    void collect(Map member, {required bool offline}) {
       final username = member['username'];
-      if (username is! String || username.isEmpty) continue;
+      if (username is! String || username.isEmpty) return;
       final raw = member['avatarUrl'];
       final uri = resolveAvatarUrl(raw, origin);
-      if (uri == null && raw != null && raw != '') continue;
+      if (uri == null && raw != null && raw != '') return;
       final key = uri == null ? null : _hash(uri.toString());
       changes[_hash(jsonEncode([origin.origin, username]))] = key;
       if (uri != null &&
-          member['online'] != false &&
-          member['isOnline'] != false) {
+          (offline ||
+              (member['online'] != false && member['isOnline'] != false))) {
         urls[key!] = uri;
       }
+    }
+
+    for (final member in members) {
+      collect(member, offline: false);
+    }
+    for (final member in offlineMembers) {
+      collect(member, offline: true);
     }
     if (changes.isEmpty || !current()) return;
     try {

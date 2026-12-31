@@ -13,6 +13,7 @@ import 'package:xingchen/bilibili/bili_models.dart' show BiliException;
 import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/video_log.dart';
 import 'package:xingchen/profile_store.dart';
+import 'package:xingchen/room.dart';
 import 'package:xingchen/settings_page.dart';
 import 'package:xingchen/watch_album.dart';
 import 'package:xingchen/watch_history.dart';
@@ -120,8 +121,13 @@ class _TestSocket extends io.Socket {
     });
   }
 
+  final activities = <dynamic>[];
   @override
   void emit(String event, [dynamic data]) {
+    if (event == 'member_activity') {
+      activities.add(data);
+      return;
+    }
     matcher.expect(event, 'client-foreground');
   }
 
@@ -145,6 +151,62 @@ void main() {
     expect(report['playback'], isEmpty);
     expect(report['artwork'], isEmpty);
   }
+
+  testWidgets('页面动态相同状态去重，断线时只保存最新状态并在恢复后补发', (t) async {
+    final sockets = <_TestSocket>[];
+    final auth = AuthService.forTest(
+      _MemoryVault(),
+      socketFactory: (url, options) {
+        final socket = _TestSocket(
+          url,
+          options,
+          null,
+          signIn: true,
+          resumeUser: 'alice',
+          withRoom: true,
+        );
+        sockets.add(socket);
+        return socket;
+      },
+    );
+    await auth.login(
+      serverUrl: officialPrimaryServer,
+      username: 'alice',
+      password: 'fixture',
+      roomId: 'WATCH',
+    );
+    sockets.first.emitReserved('users', {
+      'members': [
+        {'username': 'alice', 'activity': 'home', 'online': true},
+      ],
+      'offlineMembers': [
+        {'username': 'bob'},
+      ],
+    });
+    expect(auth.room.value!.members.single['activity'], 'home');
+    expect(auth.room.value!.offlineMembers.single['username'], 'bob');
+    auth.reportMemberActivity(MemberActivity.mine);
+    auth.reportMemberActivity(MemberActivity.mine);
+    auth.reportMemberActivity(MemberActivity.settings);
+    expect(sockets.first.activities, [
+      {'activity': 'mine'},
+      {'activity': 'settings'},
+    ]);
+    sockets.first
+      ..connected = false
+      ..emitReserved('disconnect');
+    await t.pump();
+    auth.reportMemberActivity(MemberActivity.mine);
+    auth.reportMemberActivity(MemberActivity.settings);
+    await auth.retryNow();
+    expect(sockets, hasLength(2));
+    expect(sockets.last.activities, [
+      {'activity': 'settings'},
+    ]);
+    auth.reportMemberActivity(MemberActivity.settings);
+    expect(sockets.last.activities, hasLength(1));
+    await auth.logout();
+  });
 
   testWidgets('重新登录同一星辰账号恢复加密槽，切换账号后清理', (t) async {
     const channel = MethodChannel('xingchen/bili');
