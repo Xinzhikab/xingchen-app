@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 
 import 'admin_console_service.dart';
 import 'auth_service.dart';
@@ -372,7 +373,7 @@ class _AdminConsolePageState extends State<AdminConsolePage>
           mainAxisSize: MainAxisSize.min,
           children: [
             if (_connecting && _current) ...[
-              const CircularProgressIndicator(),
+              const LoadingIndicator(size: 40),
               const SizedBox(height: 16),
               const Text('正在验证管理员会话'),
             ] else if (!_current) ...[

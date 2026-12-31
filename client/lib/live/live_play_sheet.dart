@@ -218,9 +218,13 @@ class _PlaySheetState extends State<_PlaySheet> {
                 label: const Text('开始播放'),
               ),
             ] else if (room?.isLive != false)
-              const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(child: CircularProgressIndicator.adaptive()),
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Center(
+                  child: LoadingIndicator(
+                    color: Theme.of(context).colorScheme.tertiaryContainer,
+                  ),
+                ),
               ),
           ],
         ),

@@ -2,7 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/artwork_cache.dart';
 import 'package:xingchen/auth_service.dart';
@@ -274,6 +275,7 @@ void main() {
     expect(store.reads, ['w1', 'w0']);
     expect(auth.driveCalls, 0);
     expect(find.byType(LinearProgressIndicator), findsNothing);
+    expect(find.byType(LoadingIndicator), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     auth.signedIn.value = false;
     await t.pump();

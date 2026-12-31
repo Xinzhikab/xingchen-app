@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 
 import '../bilibili/bili_account.dart';
 import '../bilibili/bili_auth.dart';
@@ -377,7 +378,7 @@ class _LiveHubPageState extends State<LiveHubPage> {
                       padding: const EdgeInsets.fromLTRB(16, 20, 16, 40),
                       child: Center(
                         child: _loading
-                            ? const CircularProgressIndicator.adaptive()
+                            ? const LoadingIndicator(size: 40)
                             : _failure != null
                             ? Column(
                                 children: [

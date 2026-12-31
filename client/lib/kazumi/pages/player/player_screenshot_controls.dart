@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_screenshot_controller.dart';
 
@@ -26,12 +27,10 @@ class PlayerScreenshotControls extends StatelessWidget {
           ),
           onPressed: controller.busy ? null : onCapture,
           icon: controller.capturing
-              ? const SizedBox.square(
-                  dimension: 20,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
+              ? const LoadingIndicator(
+                  size: 20,
+                  color: Colors.white,
+                  semanticsLabel: '正在截图',
                 )
               : const Icon(Icons.photo_camera_outlined),
         ),

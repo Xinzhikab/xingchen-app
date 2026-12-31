@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:flutter/services.dart';
 
 import 'bili_account.dart';
@@ -253,9 +254,7 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
                   if (_busy)
                     const Padding(
                       padding: EdgeInsets.all(24),
-                      child: Center(
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
+                      child: Center(child: LoadingIndicator(size: 40)),
                     ),
                   if (_error != null)
                     Padding(

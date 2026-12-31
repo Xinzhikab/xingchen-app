@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:xingchen/kazumi/pages/player/player_controller.dart';
@@ -25,7 +26,11 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
                 playerController.playback.videoController == null)) {
           return Container(
             color: Colors.black,
-            child: const Center(child: CircularProgressIndicator()),
+            child: Center(
+              child: LoadingIndicator(
+                color: Theme.of(context).colorScheme.tertiaryContainer,
+              ),
+            ),
           );
         }
 

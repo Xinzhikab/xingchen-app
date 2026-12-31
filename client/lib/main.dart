@@ -32,7 +32,8 @@ import 'package:flutter/services.dart'
         FilteringTextInputFormatter,
         LengthLimitingTextInputFormatter,
         MethodChannel;
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 
 import 'app_update.dart';
 import 'app_update_dialog.dart';
@@ -2329,9 +2330,10 @@ class _LoginDialogState extends State<LoginDialog> {
     final send = OutlinedButton(
       onPressed: _busy || _sendingCode || _codeCooldown > 0 ? null : _sendCode,
       child: _sendingCode
-          ? const SizedBox.square(
-              dimension: 18,
-              child: CircularProgressIndicator(strokeWidth: 2),
+          ? LoadingIndicator(
+              size: 18,
+              color: colors.primary,
+              semanticsLabel: '正在发送验证码',
             )
           : Text(_codeCooldown > 0 ? '重新发送（${_codeCooldown}s）' : '发送验证码'),
     );
@@ -2690,12 +2692,17 @@ class _LoginDialogState extends State<LoginDialog> {
                   SizedBox(
                     height: 52,
                     child: FilledButton(
+                      style: _busy
+                          ? FilledButton.styleFrom(
+                              disabledBackgroundColor: colors.primary,
+                            )
+                          : null,
                       onPressed: _busy ? null : _submit,
                       child: _busy
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
+                          ? LoadingIndicator(
+                              size: 20,
+                              color: colors.onPrimary,
+                              semanticsLabel: '正在提交',
                             )
                           : Text(
                               _mode == _AccountMode.login

@@ -7,7 +7,8 @@ import 'kazumi/bean/widget/collect_button.dart';
 import 'kazumi/pages/collect/collect_controller.dart';
 import 'kazumi/repositories/collect_crud_repository.dart';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 
 import 'package:hive_ce/hive.dart';
 import 'package:path_provider/path_provider.dart';
@@ -438,7 +439,13 @@ class _RoomVideoState extends State<RoomVideo> {
               child: const Text('播放器初始化失败，返回房间'),
             ),
           );
-        if (!s.hasData) return const Center(child: CircularProgressIndicator());
+        if (!s.hasData) {
+          return Center(
+            child: LoadingIndicator(
+              color: Theme.of(context).colorScheme.tertiaryContainer,
+            ),
+          );
+        }
         return _Session(
           ValueKey((
             r.id,

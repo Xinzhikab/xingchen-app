@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../app_update.dart';
@@ -223,9 +224,9 @@ class _ProfileEditorState extends State<ProfileEditor> {
             child: FilledButton.tonalIcon(
               onPressed: _busy ? null : _changeAvatar,
               icon: _uploading
-                  ? const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
+                  ? LoadingIndicator(
+                      size: 18,
+                      color: theme.colorScheme.onSurface,
                     )
                   : const Icon(Icons.add_photo_alternate_outlined, size: 20),
               label: Text(

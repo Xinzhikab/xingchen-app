@@ -3,7 +3,8 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:xingchen/kazumi/bean/widget/kazumi_menu.dart';
@@ -701,9 +702,10 @@ class _PlayerScreenshotSheetState extends State<_PlayerScreenshotSheet> {
               ? _save
               : null,
           icon: collection.saving
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+              ? LoadingIndicator(
+                  size: 18,
+                  color: Theme.of(context).colorScheme.onSurface,
+                  semanticsLabel: '正在保存截图',
                 )
               : const Icon(Icons.save_alt_rounded, size: 20),
           label: Text(

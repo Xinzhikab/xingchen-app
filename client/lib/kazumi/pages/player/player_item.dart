@@ -21,7 +21,8 @@ import 'package:xingchen/kazumi/services/player/pip_utils.dart';
 import 'package:xingchen/kazumi/services/sync/webdav.dart';
 import 'package:flutter/gestures.dart';
 import 'package:xingchen/kazumi/pages/player/player_controller.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:xingchen/kazumi/pages/video/video_controller.dart';
@@ -1575,8 +1576,14 @@ class _PlayerItemState extends State<PlayerItem>
                       // a permanent spinner over a playable frame.
                       (playerController.playback.showBuffering ||
                               videoPageController.loading)
-                          ? const Positioned.fill(
-                              child: Center(child: CircularProgressIndicator()),
+                          ? Positioned.fill(
+                              child: Center(
+                                child: LoadingIndicator(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .tertiaryContainer,
+                                ),
+                              ),
                             )
                           : Container(),
                       GestureDetector(

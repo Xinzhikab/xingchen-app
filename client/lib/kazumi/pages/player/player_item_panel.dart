@@ -7,7 +7,8 @@ import 'package:xingchen/kazumi/pages/player/player_sheet.dart';
 import 'package:xingchen/kazumi/room_interface.dart';
 import 'package:xingchen/kazumi/bean/dialog/material_bottom_sheet.dart';
 import 'package:xingchen/kazumi/bean/widget/content_section.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:xingchen/kazumi/bean/widget/kazumi_menu.dart';
@@ -117,7 +118,6 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   late final Widget _cachedDanmakuSettingsIcon;
 
   static const double _danmakuIconSize = 24.0;
-  static const double _loadingIndicatorStrokeWidth = 2.0;
 
   KazumiDialogHandle<void>? _danmakuSettingsPanel;
   KazumiDialogHandle<void>? _autoNextPanel;
@@ -414,12 +414,10 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
         return IconButton(
           color: Colors.white,
           icon: danmakuLoading
-              ? SizedBox(
-                  width: _danmakuIconSize,
-                  height: _danmakuIconSize,
-                  child: CircularProgressIndicator(
-                    strokeWidth: _loadingIndicatorStrokeWidth,
-                  ),
+              ? const LoadingIndicator(
+                  size: 20,
+                  color: Colors.white,
+                  semanticsLabel: '弹幕加载中',
                 )
               : (danmakuOn ? _danmakuOnIcon(context) : _cachedDanmakuOffIcon),
           onPressed: danmakuLoading ? null : widget.handleDanmaku,
