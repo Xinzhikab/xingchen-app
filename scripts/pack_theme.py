@@ -27,7 +27,7 @@ NUMBERS = set('''cardOpacity cardRadius cardBorderWidth scrimOpacity navBgOpacit
 profileCardRadius'''.split())
 SLOTS = set('''nav_bg nav_indicator nav_room_on nav_room_off nav_library_on nav_library_off
 nav_source_on nav_source_off nav_mine_on nav_mine_off home_bg home_header_bg home_tab_bg
-room_card_bg profile_card_bg avatar_frame other_bg library_bg source_bg mine_bg settings_bg'''.split())
+room_card_bg profile_card_bg avatar_frame other_bg library_bg source_bg mine_bg settings_bg player_bg'''.split())
 
 
 def require(condition, message):

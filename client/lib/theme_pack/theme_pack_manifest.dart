@@ -24,6 +24,9 @@ abstract final class ThemeAssetSlot {
   static const sourceBg = 'source_bg';
   static const mineBg = 'mine_bg';
   static const settingsBg = 'settings_bg';
+
+  /// 22 号可选槽位：播放页背景，缺失时兜底 [otherBg]。
+  static const playerBg = 'player_bg';
 }
 
 const themePackSlots = {
@@ -48,12 +51,14 @@ const themePackSlots = {
   ThemeAssetSlot.sourceBg,
   ThemeAssetSlot.mineBg,
   ThemeAssetSlot.settingsBg,
+  ThemeAssetSlot.playerBg,
 };
 const _otherPages = {
   ThemeAssetSlot.libraryBg,
   ThemeAssetSlot.sourceBg,
   ThemeAssetSlot.mineBg,
   ThemeAssetSlot.settingsBg,
+  ThemeAssetSlot.playerBg,
 };
 const _colorNames = {
   'seed',

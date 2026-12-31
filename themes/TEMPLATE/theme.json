@@ -99,6 +99,7 @@
     "source_bg": "assets/wave.png",
     "mine_bg": "assets/wave.png",
     "settings_bg": "assets/wave.png",
+    "player_bg": "assets/wave.png",
     "light": {
       "home_bg": "assets/light/wave.png"
     },

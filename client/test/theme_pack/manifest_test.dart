@@ -75,7 +75,12 @@ void main() {
       files['light.jpg'],
     );
     expect(dark.asset('mine_bg'), files['mine.svg']);
-    for (final slot in ['library_bg', 'source_bg', 'settings_bg']) {
+    for (final slot in [
+      'library_bg',
+      'source_bg',
+      'settings_bg',
+      'player_bg',
+    ]) {
       expect(dark.asset(slot), files['other.png']);
     }
     expect(dark.asset('nav_bg'), isNull);
