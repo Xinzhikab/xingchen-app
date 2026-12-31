@@ -1,13 +1,22 @@
 {
-  "version": "1.1.38",
-  "buildNumber": 154,
-  "tag": "client-release-20261231-v1.1.38",
-  "apkName": "xingchen-v1.1.38-arm64-v8a.apk",
-  "apkSize": 57303014,
-  "sha256": "9c0d198dde13dc7a41922417df84a2979f0fd84e25ab618a860d3a9370d95467",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261231-v1.1.38/xingchen-v1.1.38-arm64-v8a.apk",
+  "version": "1.1.39",
+  "buildNumber": 155,
+  "tag": "client-release-20261231-v1.1.39",
+  "apkName": "xingchen-v1.1.39-arm64-v8a.apk",
+  "apkSize": 57565894,
+  "sha256": "7341b6c8d75247330693705b032d172cdb4e7bef7ea0e5ee34d258250dced3a9",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261231-v1.1.39/xingchen-v1.1.39-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "星辰客户端 v1.1.38 正式版"
+    "Android MPV 软解黑屏。所有 Android MPV 播放路径统一启用 SurfaceProducer，修复《瑞克和莫蒂》等 VC-1 蓝光 1080p 片源首帧已就绪、画面仍黑屏的问题。",
+    "键盘弹出时背景保持原位。打开搜索框或在竖屏播放页聊天时，页面背景不再随输入法上移或缩放，输入区域仍会按页面设置避让键盘。",
+    "切线后继续选片。同一账号在主备线路间切换后，已打开的直播关注和 B 站收藏页仍可确认播放。退出或换号后，旧的直播请求自动失效。",
+    "每日签到领星尘。连续 7 天签到，奖励逐日增加，第 7 天可领 60 星尘。管理后台新增「发星尘」测试入口。",
+    "装扮中心。主题、头像框、个人卡面和聊天气泡集中管理，首发 12 套精选装扮。素材从 GitHub 分发，不占 NAS 带宽。全站头像框与个人卡面可独立混搭，同房好友能实时看到彼此的头像框和聊天气泡。",
+    "全平台直播关注。在直播广场右上角点爱心，集中查看 B 站、虎牙、斗鱼和抖音的关注列表，已开播的主播排在最前。播放页顶部点爱心即可关注主播或收藏 B 站视频。",
+    "B 站收藏。在 B 站片源页右上角点爱心即可查看收藏和完整视频 URL，支持一键复制或填入解析框。",
+    "主题槽位从 21 个扩展到 31 个。竖屏播放页下半区新增 player_bg，未设置时沿用 other_bg，背景不会覆盖视频。首页 4 张功能卡新增 1 张共用底图、4 张独立底图和 4 个图标，共 9 个槽位。",
+    "首页与主题商店。移除浅色主题下让首页大卡面发灰的遮罩，商店精简为美乐蒂和蜡笔小新两套主题。",
+    "观影历史与相册。历史记录恢复「B 站」标签和真实封面。相册按影片自动归类，「B 站」和「直播」各自独立成组，支持主题背景和系统原生照片分享。"
   ]
 }
