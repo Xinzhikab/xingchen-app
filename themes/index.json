@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "_comment": "themes 按 id 唯一。用 scripts/pack_theme.py --update-index 生成条目。url、preview 相对于本清单，也可用 HTTPS 地址。size 为 ZIP 字节数，sha256 为 64 位十六进制摘要。",
+  "_fields": [
+    "id",
+    "name",
+    "author",
+    "version",
+    "description",
+    "mode",
+    "preview",
+    "url",
+    "size",
+    "sha256"
+  ],
+  "themes": []
+}

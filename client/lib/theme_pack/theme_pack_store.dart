@@ -1,0 +1,447 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
+
+import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:synchronized/synchronized.dart';
+
+import 'theme_pack_manifest.dart';
+
+const _mib = 1024 * 1024, _maxZip = 64 * _mib;
+const _github = 'https://raw.githubusercontent.com/Xinzhikab/xingchen-app';
+
+class ThemeStoreItem {
+  ThemeStoreItem.fromJson(Map<String, dynamic> json, Uri index)
+    : id = themePackId(json['id']),
+      name = themePackText(json, 'name'),
+      author = themePackText(json, 'author'),
+      version = themePackText(json, 'version'),
+      description = json['description'] as String? ?? '',
+      mode = ThemePackMode.parse(json['mode']),
+      url = _resolve(index, themePackText(json, 'url')),
+      preview = json['preview'] == null
+          ? null
+          : _resolve(index, themePackText(json, 'preview')),
+      sha256 = themePackText(json, 'sha256').toLowerCase(),
+      size = json['size'] as int {
+    if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(sha256) ||
+        size < 1 ||
+        size > _maxZip) {
+      throw const FormatException('无效的主题摘要或大小');
+    }
+  }
+  static Uri _resolve(Uri index, String path) {
+    final uri = index.resolve(path);
+    if (uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        !(uri.scheme == 'https' ||
+            (index.scheme == 'http' && uri.scheme == 'http'))) {
+      throw const FormatException('无效的商店链接');
+    }
+    return uri;
+  }
+
+  final String id, name, author, version, description, sha256;
+  final int size;
+  final ThemePackMode mode;
+  final Uri url;
+  final Uri? preview;
+}
+
+class InstalledThemePack {
+  InstalledThemePack(
+    this.manifest,
+    Directory dir,
+    Iterable<String> paths,
+    this.fingerprint,
+  ) : files = Map.unmodifiable({
+        for (final path in paths) path: File(p.join(dir.path, path)),
+      });
+  final ThemePackManifest manifest;
+  final Map<String, File> files;
+  final String fingerprint;
+  String get id => manifest.id;
+  File? get preview => files[manifest.preview];
+}
+
+class ThemeDownload {
+  final _abort = Completer<void>();
+  bool get cancelled => _abort.isCompleted;
+  void cancel() {
+    if (!cancelled) _abort.complete();
+  }
+
+  void _check() {
+    if (cancelled) throw http.RequestAbortedException();
+  }
+}
+
+class ThemePackStore {
+  ThemePackStore({
+    this._root,
+    this._preferences,
+    this._client,
+    Uri? indexUrl,
+    Uri? fallbackUrl,
+  }) : indexUrl =
+           indexUrl ??
+           Uri.parse('$_github/feature/source-picker/themes/index.json'),
+       fallbackUrl =
+           fallbackUrl ??
+           (indexUrl == null
+               ? Uri.parse('$_github/main/themes/index.json')
+               : null);
+  final Uri indexUrl;
+  final Uri? fallbackUrl;
+  final http.Client? _client;
+  Directory? _root;
+  SharedPreferences? _preferences;
+  static const activeKey = 'theme_packs.active',
+      indexKey = 'theme_packs.installed';
+  static final _lock = Lock();
+  Future<SharedPreferences> get _prefs async =>
+      _preferences ??= await SharedPreferences.getInstance();
+  Future<Directory> get _directory async {
+    final dir = _root ??= Directory(
+      p.join((await getApplicationSupportDirectory()).path, 'theme_packs'),
+    );
+    if (await FileSystemEntity.isLink(dir.path)) {
+      throw const FormatException('主题目录异常');
+    }
+    return dir.create(recursive: true);
+  }
+
+  Future<Map<String, String>> _index() async {
+    final value = (await _prefs).getString(indexKey);
+    if (value == null) return {};
+    try {
+      final raw = jsonDecode(value) as Map<String, dynamic>;
+      return {
+        for (final e in raw.entries) themePackId(e.key): e.value as String,
+      };
+    } catch (_) {
+      debugPrint('主题索引损坏，已跳过');
+      return {};
+    }
+  }
+
+  Future<void> _saveIndex(Map<String, String> index) async {
+    if (!await (await _prefs).setString(indexKey, jsonEncode(index))) {
+      throw const FileSystemException('无法保存主题列表');
+    }
+  }
+
+  Future<String?> get activeId async => (await _prefs).getString(activeKey);
+  Future<void> setActive(String? id) async {
+    final prefs = await _prefs;
+    final ok = id == null
+        ? await prefs.remove(activeKey)
+        : await prefs.setString(activeKey, themePackId(id));
+    if (!ok) throw const FileSystemException('无法保存主题选择');
+  }
+
+  Future<List<InstalledThemePack>> installed() => _lock.synchronized(() async {
+    final root = await _directory;
+    final index = await _index();
+    final result = <InstalledThemePack>[];
+    for (final e in index.entries) {
+      try {
+        final dir = Directory(p.join(root.path, e.key));
+        final backup = Directory(p.join(root.path, '.old-${e.key}'));
+
+        Future<InstalledThemePack> verified(Directory source) async {
+          final pack = await compute(_inspect, source.path);
+          if (pack.id != e.key || pack.fingerprint != e.value) {
+            throw const FormatException('主题文件损坏');
+          }
+          return pack;
+        }
+
+        try {
+          result.add(await verified(dir));
+          await _cleanup(backup);
+        } catch (_) {
+          // Process exit between the two renames and the index commit.
+          if (!await backup.exists()) rethrow;
+          final old = await verified(backup);
+          if (await dir.exists()) await dir.delete(recursive: true);
+          await backup.rename(dir.path);
+          result.add(
+            InstalledThemePack(
+              old.manifest,
+              dir,
+              old.files.keys,
+              old.fingerprint,
+            ),
+          );
+        }
+      } catch (_) {
+        debugPrint('主题 ${e.key} 缺失或损坏，已跳过');
+      }
+    }
+    return result;
+  });
+  Future<InstalledThemePack> importFromZipFile(File file) async {
+    if (await file.length() > _maxZip) {
+      throw const FormatException('压缩包超过 64 MiB');
+    }
+    return importFromZipBytes(await file.readAsBytes());
+  }
+
+  Future<InstalledThemePack> importFromZipBytes(List<int> bytes) =>
+      _install(bytes);
+  Future<InstalledThemePack> _install(
+    List<int> bytes, {
+    ThemeStoreItem? expected,
+    ThemeDownload? download,
+  }) => _lock.synchronized(() async {
+    download?._check();
+    if (bytes.isEmpty || bytes.length > _maxZip) {
+      throw const FormatException('无效的压缩包大小');
+    }
+    final root = await _directory;
+    final stage = await root.createTemp('.install-');
+    try {
+      final pack = await compute(_extract, (
+        stage.path,
+        bytes is Uint8List ? bytes : Uint8List.fromList(bytes),
+      ));
+      final id = pack.id;
+      if (expected != null &&
+          (id != expected.id || pack.manifest.version != expected.version)) {
+        throw const FormatException('主题与商店条目不一致');
+      }
+      final index = await _index();
+      final target = Directory(p.join(root.path, id));
+      final backup = Directory(p.join(root.path, '.old-$id'));
+      if (await FileSystemEntity.isLink(target.path) ||
+          await FileSystemEntity.isLink(backup.path)) {
+        throw const FormatException('主题目录异常');
+      }
+      if (await backup.exists()) await backup.delete(recursive: true);
+      final hadOld = await target.exists();
+      download?._check();
+      if (hadOld) await target.rename(backup.path);
+      var moved = false;
+      try {
+        await stage.rename(target.path);
+        moved = true;
+        await _saveIndex({...index, id: pack.fingerprint});
+      } catch (_) {
+        if (moved) await target.delete(recursive: true);
+        if (hadOld) await backup.rename(target.path);
+        rethrow;
+      }
+      if (hadOld) await _cleanup(backup);
+      return InstalledThemePack(
+        pack.manifest,
+        target,
+        pack.files.keys,
+        pack.fingerprint,
+      );
+    } finally {
+      await _cleanup(stage);
+    }
+  });
+  Future<void> deletePack(String id) => _lock.synchronized(() async {
+    final dir = Directory(p.join((await _directory).path, themePackId(id)));
+    final index = await _index();
+    if (await activeId == id) await setActive(null);
+    if (await dir.exists()) await dir.delete(recursive: true);
+    await _saveIndex(index..remove(id));
+  });
+  Future<List<ThemeStoreItem>> fetchIndex() async {
+    for (final url in [indexUrl, ?fallbackUrl]) {
+      try {
+        final bytes = await _read(url, _mib);
+        final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+        if (json['schemaVersion'] != 1) throw const FormatException('不支持的商店版本');
+        final items = [
+          for (final row in json['themes'] as List)
+            ThemeStoreItem.fromJson(row as Map<String, dynamic>, url),
+        ];
+        if (items.map((e) => e.id).toSet().length != items.length) {
+          throw const FormatException('商店主题 ID 重复');
+        }
+        return items;
+      } catch (_) {
+        if (fallbackUrl == null || url == fallbackUrl) rethrow;
+      }
+    }
+    throw const FormatException('商店加载失败');
+  }
+
+  Future<InstalledThemePack> downloadAndInstall(
+    ThemeStoreItem item, {
+    ValueChanged<double>? onProgress,
+    ThemeDownload? download,
+  }) async {
+    final bytes = await _read(
+      item.url,
+      item.size,
+      onProgress: onProgress,
+      download: download,
+    );
+    if (bytes.length != item.size ||
+        await compute(_digest, bytes) != item.sha256) {
+      throw const FormatException('主题包大小或 SHA-256 校验失败');
+    }
+    return _install(bytes, expected: item, download: download);
+  }
+
+  Future<Uint8List> _read(
+    Uri uri,
+    int limit, {
+    ValueChanged<double>? onProgress,
+    ThemeDownload? download,
+  }) async {
+    const timeout = Duration(seconds: 25);
+    final token = download ?? ThemeDownload();
+    token._check();
+    final client = _client ?? http.Client();
+    try {
+      final response = await client
+          .send(
+            http.AbortableRequest(
+              'GET',
+              uri,
+              abortTrigger: token._abort.future,
+            ),
+          )
+          .timeout(timeout);
+      if (response.statusCode != 200 || (response.contentLength ?? 0) > limit) {
+        await response.stream.listen(null).cancel();
+        throw const HttpException('商店请求失败或文件过大');
+      }
+      final data = BytesBuilder(copy: false);
+      await for (final chunk in response.stream.timeout(timeout)) {
+        token._check();
+        if (data.length + chunk.length > limit) {
+          throw const FormatException('文件超过大小限制');
+        }
+        data.add(chunk);
+        onProgress?.call(data.length / limit);
+        token._check();
+      }
+      return data.takeBytes();
+    } on TimeoutException {
+      token.cancel();
+      rethrow;
+    } finally {
+      if (_client == null) client.close();
+    }
+  }
+}
+
+Future<void> _cleanup(Directory dir) async {
+  try {
+    if (await dir.exists()) await dir.delete(recursive: true);
+  } on FileSystemException {
+    debugPrint('主题临时目录清理失败');
+  }
+}
+
+String _digest(Uint8List bytes) => sha256.convert(bytes).toString();
+void _checkLimits(String name, int size, int total, int count) {
+  if (count > 200 ||
+      size < 0 ||
+      size > (name.toLowerCase().endsWith('.json') ? _mib : 12 * _mib) ||
+      total > 60 * _mib) {
+    throw const FormatException('主题文件数量或大小超限');
+  }
+}
+
+// Walk central records before decoding. This preserves duplicate names and
+// link attributes. The pinned ZIP decoder bounds actual output by the declared
+// size and checks the CRC and size with verify enabled.
+InstalledThemePack _extract((String, Uint8List) args) {
+  final (path, bytes) = args;
+  final entries = <String, ZipFile>{};
+  final names = <String>{};
+  var total = 0;
+  for (final h in ZipDirectory().headers(
+    InputMemoryStream(bytes),
+    verify: true,
+  )) {
+    final dir = h.filename.endsWith('/');
+    final name = checkThemePath(
+      dir ? h.filename.substring(0, h.filename.length - 1) : h.filename,
+      directory: dir,
+      json: true,
+    );
+    final type = (h.externalFileAttributes >> 16) & 0xf000;
+    if (!names.add(name.toLowerCase()) ||
+        names.length > 400 ||
+        (type != 0 && type != (dir ? 0x4000 : 0x8000))) {
+      throw const FormatException('主题包含重复路径、链接或特殊文件');
+    }
+    if (dir) {
+      if (h.uncompressedSize != 0) throw const FormatException('无效目录');
+      continue;
+    }
+    final zip = h.file!;
+    if (zip.uncompressedSize != h.uncompressedSize ||
+        zip.flags & 1 != 0 ||
+        zip.unsupportedMethod != null ||
+        !{
+          CompressionType.none,
+          CompressionType.deflate,
+        }.contains(zip.compressionMethod)) {
+      throw const FormatException('不支持的压缩方式');
+    }
+    total += zip.uncompressedSize;
+    _checkLimits(name, zip.uncompressedSize, total, entries.length + 1);
+    entries[name] = zip
+      ..verify = true
+      ..throwOnError = true;
+  }
+  if (!entries.containsKey('theme.json')) {
+    throw const FormatException('主题包根目录缺少 theme.json');
+  }
+  for (final e in entries.entries) {
+    final output = OutputMemoryStream(size: e.value.uncompressedSize + 1);
+    e.value.decompress(output);
+    final file = File(p.join(path, e.key));
+    file.parent.createSync(recursive: true);
+    file.writeAsBytesSync(output.getBytes());
+  }
+  return _inspect(path);
+}
+
+InstalledThemePack _inspect(String path) {
+  final dir = Directory(path);
+  if (FileSystemEntity.isLinkSync(path)) throw const FormatException('主题目录异常');
+  final hashes = <String, String>{};
+  var total = 0;
+  final files = dir.listSync(recursive: true, followLinks: false)
+    ..sort((a, b) => a.path.compareTo(b.path));
+  for (final file in files) {
+    if (file is Directory) continue;
+    if (file is! File) throw const FormatException('主题包含特殊文件');
+    final name = checkThemePath(
+      p.relative(file.path, from: path).replaceAll(Platform.pathSeparator, '/'),
+      json: true,
+    );
+    final size = file.lengthSync();
+    total += size;
+    _checkLimits(name, size, total, hashes.length + 1);
+    hashes[name] = _digest(file.readAsBytesSync());
+  }
+  final json = jsonDecode(File(p.join(path, 'theme.json')).readAsStringSync());
+  if (json is! Map<String, dynamic>) {
+    throw const FormatException('无效的 theme.json');
+  }
+  return InstalledThemePack(
+    ThemePackManifest.fromJson(json),
+    dir,
+    hashes.keys,
+    _digest(utf8.encode(jsonEncode(hashes))),
+  );
+}
