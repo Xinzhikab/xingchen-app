@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'kazumi/utils/async_serial_queue.dart';
+import 'library_entry.dart';
+import 'party_covers.dart';
 
 const _progressPrefix = 'watch.v1.';
 const _historyPrefix = 'watch.meta.v1.';
@@ -89,6 +91,42 @@ bool _ownsCache(String account, String cache) {
       a[1] == c[1];
 }
 
+String? _watchSourceKind(Object? value) => switch (value) {
+  'bili' => 'bili',
+  'live' => 'live',
+  'drive' => 'drive',
+  'web' => 'web',
+  _ => null,
+};
+
+String? _providerKind(Object? value) => switch (value) {
+  'bilibili' => 'bili',
+  'openlist' || 'quark' || 'webdav' => 'drive',
+  'network' || 'kazumi' || 'tvbox' => 'web',
+  _ => _watchSourceKind(value),
+};
+
+final _libraryCoverPath = RegExp(
+  r'^/(?:[\w-]+/)*[\w-]+\.(?:jpg|jpeg|png|webp|avif)$',
+  caseSensitive: false,
+);
+
+String? _watchCoverUrl(Object? value) {
+  if (value is! String || value.length > 512 || !value.startsWith('https://')) {
+    return null;
+  }
+  if (publicCover(value) == value) return value;
+  final uri = Uri.tryParse(value);
+  if (uri != null &&
+      uri.authority == uri.host &&
+      uri.toString() == value &&
+      _libraryCoverPath.hasMatch(uri.path) &&
+      LibraryEntry.artworkUrl(value, false) == value) {
+    return value;
+  }
+  return null;
+}
+
 class WatchMedia {
   const WatchMedia._({
     required this.cacheScope,
@@ -100,6 +138,8 @@ class WatchMedia {
     required this.episodeTitle,
     required this.episodeNumber,
     required this.coverKey,
+    this.sourceKind,
+    this.coverUrl,
   });
 
   static WatchMedia? forFile({
@@ -107,6 +147,8 @@ class WatchMedia {
     required String roomId,
     required Map file,
     Object? title,
+    String? sourceKind,
+    String? coverUrl,
   }) {
     final id = _mediaId(file['id']);
     if (id == null || _array(cacheScope)?.elementAtOrNull(2) != roomId) {
@@ -136,6 +178,16 @@ class WatchMedia {
           _mediaId(file['coverKey'])?.toString() ??
           work?.toString() ??
           id.toString(),
+      sourceKind:
+          _watchSourceKind(sourceKind) ??
+          (file['isLive'] == true
+              ? 'live'
+              : _watchSourceKind(file['sourceKind']) ??
+                    _providerKind(file['provider'])),
+      coverUrl:
+          _watchCoverUrl(coverUrl) ??
+          _watchCoverUrl(file['coverUrl']) ??
+          _watchCoverUrl(file['cover']),
     );
   }
 
@@ -143,6 +195,24 @@ class WatchMedia {
   final Object fileId, episodeId;
   final Object? work;
   final int? episodeNumber;
+  final String? sourceKind, coverUrl;
+
+  WatchMedia _withCover(String? candidate) {
+    if (coverUrl != null || _watchCoverUrl(candidate) == null) return this;
+    return WatchMedia._(
+      cacheScope: cacheScope,
+      roomId: roomId,
+      fileId: fileId,
+      work: work,
+      episodeId: episodeId,
+      title: title,
+      episodeTitle: episodeTitle,
+      episodeNumber: episodeNumber,
+      coverKey: coverKey,
+      sourceKind: sourceKind,
+      coverUrl: candidate,
+    );
+  }
 
   String get key => _positionKey(cacheScope, work, episodeId);
 
@@ -166,6 +236,8 @@ class WatchMedia {
     'episodeTitle': episodeTitle,
     'episode': episodeNumber,
     'coverKey': coverKey,
+    'sourceKind': ?sourceKind,
+    'coverUrl': ?coverUrl,
   };
 }
 
@@ -225,6 +297,8 @@ class WatchHistoryEntry {
         episodeTitle: watchDisplayTitle(map['episodeTitle'], fallback: ''),
         episodeNumber: map['episode'] is int ? map['episode'] as int : null,
         coverKey: (_storedId(map['coverKey']) ?? work ?? id).toString(),
+        sourceKind: _watchSourceKind(map['sourceKind']),
+        coverUrl: _watchCoverUrl(map['coverUrl']),
       );
       final duration = map['durationMs'] as int;
       return WatchHistoryEntry(
@@ -428,6 +502,7 @@ class WatchHistoryWriter {
     required this.media,
     required this.isLive,
     required this.isCurrent,
+    this.resolveCover,
     int Function()? nowMs,
     this.interval = const Duration(seconds: 10),
   }) : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
@@ -437,6 +512,7 @@ class WatchHistoryWriter {
   final WatchMedia media;
   final bool isLive;
   final bool Function() isCurrent;
+  final String? Function()? resolveCover;
   final Duration interval;
   final int Function() _nowMs;
   WatchHistoryEntry? _latest, _submitted;
@@ -457,13 +533,18 @@ class WatchHistoryWriter {
     final position = completed ? durationMs : positionMs.clamp(0, durationMs);
     final previous = _latest;
     if (position == 0 && previous == null) return Future.value();
+    final previousMedia = previous?.media ?? media;
+    final currentMedia = previousMedia.coverUrl == null
+        ? previousMedia._withCover(resolveCover?.call())
+        : previousMedia;
     final changed =
         previous?.positionMs != position ||
         previous?.durationMs != durationMs ||
-        previous?.completed != completed;
+        previous?.completed != completed ||
+        !identical(currentMedia, previousMedia);
     if (changed) {
       _latest = WatchHistoryEntry(
-        media: media,
+        media: currentMedia,
         positionMs: position,
         durationMs: durationMs,
         watchedAtMs: _nowMs(),
