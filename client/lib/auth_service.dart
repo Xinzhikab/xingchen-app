@@ -1075,7 +1075,9 @@ class AuthService {
         return data;
       }
 
-      return await send().timeout(const Duration(seconds: 22));
+      return await send().timeout(
+        silent ? RoomStreamCache.prewarmTimeout : const Duration(seconds: 22),
+      );
     } catch (error) {
       if (!silent) _logRequestFailure(revision, label, error);
       rethrow;
@@ -1400,21 +1402,25 @@ class AuthService {
         r.playback['isLive'] == true) {
       return load();
     }
-    if (!current()) throw const SourceFailure('STALE_REQUEST');
+    void checkCurrent() {
+      if (_roomStreamKey(r, id) != key || !current()) {
+        throw const SourceFailure('STALE_REQUEST');
+      }
+    }
+
+    checkCurrent();
     final response = await _roomStreams.resolve(
       key,
       origin: adminPage!,
       fileId: id,
+      selectionVersion: r.selection,
+      checkCurrent: checkCurrent,
       load: () {
-        if (_roomStreamKey(r, id) != key || !current()) {
-          throw const SourceFailure('STALE_REQUEST');
-        }
+        checkCurrent();
         return load();
       },
     );
-    if (_roomStreamKey(r, id) != key || !current()) {
-      throw const SourceFailure('STALE_REQUEST');
-    }
+    checkCurrent();
     // The selected version's offset can change while its URL is cached.
     return {
       ...response,

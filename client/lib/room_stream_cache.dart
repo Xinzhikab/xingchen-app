@@ -5,11 +5,15 @@ import 'dart:io';
 class RoomStreamCache {
   RoomStreamCache(this._now);
 
+  static const prewarmTimeout = Duration(seconds: 6);
   static const _capacity = 16;
   static const _ttl = Duration(seconds: 90);
   final DateTime Function() _now;
   final _ready = <Object, ({Map<String, dynamic> stream, DateTime expires})>{};
-  final _pending = <Object, Future<Map<String, dynamic>?>>{};
+  // Only foreground requests depend on the current selection. Validated
+  // links and prewarms are shared by file across selection changes.
+  final _pending =
+      <Object, ({int? selection, Future<Map<String, dynamic>?> result})>{};
 
   void clear() {
     _ready.clear();
@@ -25,16 +29,33 @@ class RoomStreamCache {
     Object key, {
     required Uri origin,
     required String fileId,
+    required int selectionVersion,
     required Future<Map<String, dynamic>> Function() load,
+    void Function()? checkCurrent,
   }) async {
-    while (true) {
-      if (_read(key) case final saved?) return saved;
-      final pending = _pending[key];
-      if (pending == null) break;
-      if (await pending case final stream?) return stream;
-      // A failed or non-cacheable prewarm lets the normal endpoint take over.
+    if (_read(key) case final saved?) return saved;
+    final pending = _pending[key];
+    if (pending != null &&
+        (pending.selection == null || pending.selection == selectionVersion)) {
+      try {
+        if (await pending.result case final stream?) return stream;
+      } catch (_) {
+        // A shared request may have lost its selection or connection.
+      }
+      checkCurrent?.call();
+      // Other waiters may already have started the one foreground retry.
+      final retry = _pending[key];
+      if (retry != null && retry.selection == selectionVersion) {
+        return (await retry.result)!;
+      }
     }
-    return (await _start(key, origin, fileId, load, speculative: false))!;
+    return (await _start(
+      key,
+      origin,
+      fileId,
+      load,
+      selection: selectionVersion,
+    ))!;
   }
 
   Future<void> prewarm(
@@ -46,9 +67,9 @@ class RoomStreamCache {
     if (_read(key) != null) return;
     try {
       if (_pending[key] case final existing?) {
-        await existing;
+        await existing.result;
       } else if (_pending.length < _capacity) {
-        await _start(key, origin, fileId, load, speculative: true);
+        await _start(key, origin, fileId, load);
       }
     } catch (_) {
       // The drawer has no loading or error state for speculative requests.
@@ -69,13 +90,16 @@ class RoomStreamCache {
     Uri origin,
     String fileId,
     Future<Map<String, dynamic>> Function() load, {
-    required bool speculative,
+    int? selection,
   }) {
+    final speculative = selection == null;
     late final Future<Map<String, dynamic>?> pending;
     pending = Future<void>.value().then((_) async {
       try {
-        final response = await load();
-        if (!identical(_pending[key], pending)) {
+        final response = await (speculative
+            ? load().timeout(prewarmTimeout)
+            : load());
+        if (!identical(_pending[key]?.result, pending)) {
           if (speculative) return null;
           return response;
         }
@@ -88,10 +112,11 @@ class RoomStreamCache {
         if (!speculative) rethrow;
         return null;
       } finally {
-        if (identical(_pending[key], pending)) _pending.remove(key);
+        if (identical(_pending[key]?.result, pending)) _pending.remove(key);
       }
     });
-    return _pending[key] = pending;
+    _pending[key] = (selection: selection, result: pending);
+    return pending;
   }
 
   ({Map<String, dynamic> stream, DateTime expires})? _validate(
@@ -146,7 +171,7 @@ bool roomStreamNeedsRefresh(Object error) =>
     (error is String && _staleStreamIssue.hasMatch(error));
 
 final _staleStreamIssue = RegExp(
-  r'\b(?:403|410)\b|\bHTTP\s+5\d\d\b|\bMedia3 2\d{3}\b|timed?\s*out|timeout|network|socket|'
+  r'\b(?:403|408|410|429)\b|\bHTTP\s+5\d\d\b|\bMedia3 2\d{3}\b|timed?\s*out|timeout|network|socket|'
   r'connection (?:reset|refused|closed)|failed to open|网络|超时|续传',
   caseSensitive: false,
 );

@@ -1327,7 +1327,10 @@ class _SessionState extends State<_Session> {
       bool active() => attempt.active;
 
       final hints = PlaybackCodecHints.shared;
-      final hintScope = link.scope;
+      final hintScope = PlaybackCodecHints.roomScope(
+        link.scope,
+        link.snapshot.data['generation'],
+      );
       Object? resolvedFileId;
       final hintFile = <String, Object?>{};
       bool canRemember() =>
@@ -1363,7 +1366,7 @@ class _SessionState extends State<_Session> {
                   : null,
               onResolvedFile: (id) => resolvedFileId = id,
             )
-            .timeout(const Duration(seconds: 25));
+            .timeout(link.resolveTimeout);
         if (!active()) return;
         hintFile['fileId'] = resolvedFileId;
         final eligibleForMedia3 = params.useMedia3 && Platform.isAndroid;

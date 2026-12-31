@@ -37,6 +37,19 @@ void main() {
     expect(reopened.shouldPreferSoftware('account-A/room-A', vc1), isFalse);
   });
 
+  test('同房同文件重建房间后不继承旧代次软解记忆', () async {
+    const file = {'id': 'vc1'};
+    final original = PlaybackCodecHints.roomScope('account/room', 7)!;
+    final next = PlaybackCodecHints.roomScope('account/room', 8)!;
+    await PlaybackCodecHints().markPreferSoftware(original, file);
+    final restored = PlaybackCodecHints();
+    await restored.prepare();
+    expect(restored.shouldPreferSoftware(original, file), isTrue);
+    expect(restored.shouldPreferSoftware(next, file), isFalse);
+    expect(PlaybackCodecHints.roomScope(null, 7), isNull);
+    expect(PlaybackCodecHints.roomScope('account/room', null), isNull);
+  });
+
   test('未显式预加载也可即时记忆并持久化', () async {
     final hints = PlaybackCodecHints();
     final write = hints.markPreferSoftware('scope', {'id': 'film'});

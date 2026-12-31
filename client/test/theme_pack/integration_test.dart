@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -338,7 +337,7 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('首页播放卡使用美乐蒂浅色墨字与柔光，深色主题和默认剧照分别使用对应遮罩', (t) async {
+  testWidgets('首页播放卡使用浅色主题墨字与柔光，深色主题和默认剧照分别使用对应遮罩', (t) async {
     auth.room.value = Room.parse({
       'id': 'DEMO',
       'name': '测试放映室',
@@ -369,24 +368,38 @@ void main() {
     expect(scrim(), original);
     expect(ink('测试影片'), Colors.white);
     await t.runAsync(() async {
-      final index =
-          jsonDecode(await File('../themes/index.json').readAsString()) as Map;
-      final row = (index['themes'] as List).singleWhere(
-        (item) => item['id'] == 'my_melody',
+      final file = File('${temp.path}/light.zip');
+      final png = await File('../themes/TEMPLATE/assets/wave.png')
+          .readAsBytes();
+      await file.writeAsBytes(
+        makeZip(
+          values: {
+            'id': 'light_card',
+            'mode': 'light',
+            'assets': {'room_card_bg': 'card.png'},
+            'colors': {
+              'profileCardText': '#123456',
+              'profileCardMuted': '#567890',
+              'primary': '#223344',
+              'surface': '#F1F2F3',
+            },
+          },
+          extra: [ArchiveFile.bytes('card.png', png)],
+        ),
       );
-      await controller.importLocalZip('../themes/${row['url']}');
+      await controller.importLocalZip(file.path);
     });
     await t.pumpAndSettle();
-    expect(controller.activeId, 'my_melody');
-    expect(ink('测试影片'), const Color(0xff4a2432));
-    expect(ink('已暂停'), const Color(0xff4a2432));
+    expect(controller.activeId, 'light_card');
+    expect(ink('测试影片'), const Color(0xff123456));
+    expect(ink('已暂停'), const Color(0xff123456));
     expect(
       t.widgetList<Text>(find.text('测试放映室')).map((w) => w.style?.color),
-      contains(const Color(0xff8a5a6b)),
+      contains(const Color(0xff567890)),
     );
-    expect(dot(), const Color(0xffdb2777));
+    expect(dot(), const Color(0xff223344));
     expect(scrim().first.a, 0);
-    expect(scrim().last, const Color(0xfffff5f7).withValues(alpha: .28));
+    expect(scrim().last, const Color(0xfff1f2f3).withValues(alpha: .28));
     expect(scrim().every((c) => c.a <= .28), isTrue);
     auth.recovering.value = true;
     await t.pump();

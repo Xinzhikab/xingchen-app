@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import '../auth_service.dart';
 import '../room.dart';
+import '../room_stream_cache.dart';
 import '../live/live_site.dart';
 import '../bilibili/bili_service.dart';
 import '../bilibili/bili_models.dart';
@@ -43,6 +44,16 @@ class RoomInterface extends ChangeNotifier {
   late final bool isLive =
       snapshot.playback['isLive'] == true ||
       snapshot.currentFile?['isLive'] == true;
+  // Joining a drawer prewarm must leave the full foreground budget intact.
+  Duration get resolveTimeout {
+    const foreground = Duration(seconds: 25);
+    return snapshot.party == null &&
+            !isLive &&
+            snapshot.currentFile?['provider'] == 'openlist'
+        ? foreground + RoomStreamCache.prewarmTimeout
+        : foreground;
+  }
+
   static String? workId(Map? file) {
     final id = (file?['work'] ?? file?['workId'])?.toString().trim();
     return id == null || id.isEmpty ? null : id;

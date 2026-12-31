@@ -339,6 +339,16 @@ class MpvPrefetchProxyTest {
         assertEquals(expected, ranges.toList())
     }
 
+    @Test fun ignoredSecondTailBlockResumesOpenEndedReadAtFirstMissingByte() {
+        val start = total - 2 * mib + 153
+        val resume = start + mib
+        verify("0-127", 0, 127)
+        beforeHeaders = { if (it == start) ignoreBounded = true }
+        verify("$start-", start)
+        assertEquals(listOf("bytes=$start-${resume - 1}", "bytes=$resume-${total - 1}",
+            "bytes=$resume-"), ranges.drop(1))
+    }
+
     @Test fun boundedProbeDoesNotCancelPlaybackAndRequestsOnlyItsBytes() {
         val blocked = CountDownLatch(1)
         val release = CountDownLatch(1)

@@ -433,7 +433,7 @@ internal class PrefetchStream(
             if (error != null) {
                 releaseRetained()
                 tailRead = false
-                if (block.tail && (error !is MpvRetainedRanges.IgnoredRange || length >= 0)) throw error
+                if (block.tail && (error !is MpvRetainedRanges.IgnoredRange || this.length >= 0)) throw error
                 // Resume via the existing entity-validated path at the exact
                 // byte consumed. An origin may reject bounded ranges.
                 discard()

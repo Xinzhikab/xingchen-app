@@ -76,6 +76,23 @@ class _Player extends Fake implements Player {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('网盘预热额外预留 6 秒，前台解析仍有 25 秒', () {
+    final service = _Service();
+    final room = service.room.value!;
+    final normal = RoomInterface(service, room, room.files);
+    addTearDown(normal.dispose);
+    expect(normal.resolveTimeout, const Duration(seconds: 25));
+    final drive = Room.parse({
+      ...room.data,
+      'files': [
+        {'id': '1', 'provider': 'openlist'},
+      ],
+    })!;
+    final link = RoomInterface(service, drive, drive.files);
+    addTearDown(link.dispose);
+    expect(link.resolveTimeout, const Duration(seconds: 31));
+  });
+
   test('仅 Android 强制软解在打开前启用快速探测和关键帧跳转', () async {
     for (final android in [true, false]) {
       for (final software in [true, false]) {

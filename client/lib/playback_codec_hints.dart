@@ -6,6 +6,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Stores only opaque fingerprints in least-to-most-recent order.
 class PlaybackCodecHints {
+  static String? roomScope(String? cacheScope, Object? generation) =>
+      cacheScope == null || generation is! int
+      ? null
+      : jsonEncode([cacheScope, generation]);
+
   static final shared = PlaybackCodecHints();
   static const _preference = 'playbackSoftwareHints.v1';
   static const _capacity = 120;

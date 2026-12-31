@@ -20,7 +20,7 @@ class ThemePackagingTest(unittest.TestCase):
         self.root = Path(tmp.name)
         self.src = shutil.copytree(ROOT / 'themes/TEMPLATE', self.root / 'tide')
         self.index = self.root / 'index.json'
-        shutil.copy(ROOT / 'themes/index.json', self.index)
+        self.index.write_text(json.dumps({'schemaVersion': 1, 'themes': [], '_comment': 'fixture'}))
         self.manifest = self.src / 'theme.json'
 
     def pack(self, *flags, valid=True):
