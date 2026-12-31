@@ -737,7 +737,7 @@ class RoomPlaybackAttempt {
     if (player.playback.usingMedia3) return;
     final output = player.playback.videoController;
     if (output == null) throw StateError('无画面输出');
-    if (params.audioUrl case final audio? when software) {
+    if (params.audioUrl case final audio? when software || Platform.isIOS) {
       final mpv = player.playback.mediaPlayer!;
       await _waitForMpvDuration();
       if (!active) return;
@@ -1297,18 +1297,28 @@ class _SessionState extends State<_Session> {
   Future<WatchAlbumPhoto?> _recordFrame(String account) async {
     final attempt = currentAttempt;
     final native = player.playback.media3;
-    if (attempt == null || native == null) return null;
+    final mpv = Platform.isIOS ? player.playback.mediaPlayer : null;
+    if (attempt == null || (native == null && mpv == null)) return null;
     bool current() =>
         mounted &&
         attempt.active &&
         identical(attempt, currentAttempt) &&
         identical(native, player.playback.media3) &&
+        (mpv == null || identical(mpv, player.playback.mediaPlayer)) &&
         !player.playback.loading &&
         !player.seeking.hasActiveInteractiveSeek &&
         link.service.accountScope == account &&
         _isCurrentSelection();
     if (!current()) return null;
-    final frame = await native.captureFrame();
+    final Map<Object?, Object?>? frame;
+    if (mpv != null) {
+      final position = mpv.state.position.inMilliseconds;
+      final jpeg = await mpv.screenshot();
+      if (jpeg == null || jpeg.isEmpty || !current()) return null;
+      frame = await WatchAlbumPlatform.storeFrame(jpeg, position);
+    } else {
+      frame = await native!.captureFrame();
+    }
     if (frame?['path'] case final String path) {
       var saved = false;
       try {

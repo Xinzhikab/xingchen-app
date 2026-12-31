@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'kazumi/utils/async_serial_queue.dart';
@@ -80,7 +82,7 @@ class WatchAlbumPhoto {
     'caption': caption,
   };
 
-  static WatchAlbumPhoto? decode(Object? value) {
+  static WatchAlbumPhoto? decode(Object? value, {String? directory}) {
     if (value is! Map ||
         value['path'] is! String ||
         value['width'] is! int ||
@@ -91,8 +93,11 @@ class WatchAlbumPhoto {
       return null;
     }
     try {
+      final path = value['path'] as String;
+      if (!_validPath(path)) return null;
       return WatchAlbumPhoto.capture(
-        path: value['path'] as String,
+        // An iOS update can move the sandbox to a different container UUID.
+        path: directory == null ? path : '$directory/${path.split('/').last}',
         width: value['width'] as int,
         height: value['height'] as int,
         title: value['title'],
@@ -150,6 +155,14 @@ class WatchAlbumExport {
 class WatchAlbumPlatform {
   static const channel = MethodChannel('xingchen/watch_album');
 
+  static Future<Map<Object?, Object?>?> storeFrame(
+    Uint8List jpeg,
+    int positionMs,
+  ) => channel.invokeMapMethod<Object?, Object?>('storeFrame', {
+    'jpeg': jpeg,
+    'positionMs': positionMs,
+  });
+
   static Future<void> deleteFrame(String path) =>
       channel.invokeMethod<void>('deleteFrame', {'path': path});
 
@@ -159,6 +172,18 @@ class WatchAlbumPlatform {
     WatchAlbumExport export,
   ) async {
     export.check();
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      // PhotoKit add-only cannot roll back a published photo. Wait for consent
+      // first, then recheck the account before submitting the single change.
+      final allowed = await channel.invokeMethod<bool>('authorizeExport');
+      export.check();
+      if (allowed != true) throw PlatformException(code: 'PHOTO_ACCESS_DENIED');
+      await channel.invokeMethod<void>('saveToGallery', {
+        'path': path,
+        'displayName': displayName,
+      });
+      return;
+    }
     final identity = {'exportId': export.id};
     var finished = false;
     Future<void>? cancellation;
@@ -198,13 +223,23 @@ class WatchAlbumStore extends ChangeNotifier {
     Future<SharedPreferences> Function()? preferences,
     Future<void> Function(String)? deleteFrame,
     Future<void> Function(String, String, WatchAlbumExport)? saveToGallery,
-  }) : _preferences = preferences ?? SharedPreferences.getInstance,
+  }) : _loadPreferences = preferences ?? SharedPreferences.getInstance,
        _deleteFrame = deleteFrame ?? WatchAlbumPlatform.deleteFrame,
        _saveToGallery = saveToGallery ?? WatchAlbumPlatform.saveToGallery;
 
   static final instance = WatchAlbumStore();
   static const _prefix = 'watch.album.v1.';
-  final Future<SharedPreferences> Function() _preferences;
+  final Future<SharedPreferences> Function() _loadPreferences;
+  String? _directory;
+
+  Future<SharedPreferences> _preferences() async {
+    if (Platform.isIOS) {
+      _directory ??=
+          '${(await getApplicationSupportDirectory()).path}/watch_album';
+    }
+    return _loadPreferences();
+  }
+
   final Future<void> Function(String) _deleteFrame;
   final Future<void> Function(String, String, WatchAlbumExport) _saveToGallery;
   final _queue = AsyncSerialQueue();
@@ -216,7 +251,10 @@ class WatchAlbumStore extends ChangeNotifier {
     final value = prefs.get(key);
     if (value is! String) return null;
     try {
-      final photo = WatchAlbumPhoto.decode(jsonDecode(value));
+      final photo = WatchAlbumPhoto.decode(
+        jsonDecode(value),
+        directory: _directory,
+      );
       return photo != null && key.endsWith('.${photo.id}') ? photo : null;
     } on FormatException {
       return null;

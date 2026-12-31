@@ -392,7 +392,7 @@ class RoomInterface extends ChangeNotifier {
       final tracks = await client.playSources(
         bvid: video.bvid,
         cid: video.cid,
-        mp4Only: !Platform.isAndroid,
+        mp4Only: !Platform.isAndroid && !Platform.isIOS,
       );
       final track =
           tracks

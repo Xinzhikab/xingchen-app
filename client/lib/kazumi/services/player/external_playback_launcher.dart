@@ -26,7 +26,7 @@ class ExternalPlaybackLauncher {
           message: '唤起外部播放器失败',
         );
       }
-    } else if (Platform.isMacOS || Platform.isIOS) {
+    } else if (Platform.isMacOS) {
       if (await ExternalPlayer.launchUrlWithReferer(
           currentVideoUrl, currentReferer)) {
         KazumiDialog.showToast(

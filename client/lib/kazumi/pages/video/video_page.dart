@@ -241,9 +241,11 @@ class _VideoPageState extends State<VideoPage>
     _desktopPipEntry?.remove();
     _desktopPipEntry = null;
     if (!isDesktop()) {
-      try {
-        ScreenBrightnessPlatform.instance.resetApplicationScreenBrightness();
-      } catch (_) {}
+      unawaited(
+        ScreenBrightnessPlatform.instance
+            .resetApplicationScreenBrightness()
+            .catchError((Object _) {}),
+      );
     }
     videoPageController.closeOwnedFullscreen();
     keyboardFocus.dispose();

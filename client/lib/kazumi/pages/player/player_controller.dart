@@ -49,6 +49,8 @@ class PlayerController implements Disposable {
   void Function(bool paused)? onMedia3Progress;
   void Function()? onHistoryBoundary;
   Future<WatchAlbumPhoto?> Function()? recordRoomFrame;
+  bool get recordsToWatchAlbum =>
+      playback.usingMedia3 || (Platform.isIOS && recordRoomFrame != null);
   bool Function()? isWatchAlbumAccountCurrent;
   Listenable? watchAlbumAccountChanges;
   String? watchAlbumAccount;

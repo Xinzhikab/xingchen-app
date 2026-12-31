@@ -40,9 +40,9 @@ void main() {
     expect(methods, isEmpty);
   });
 
-  test('缺少原生实现或非 Android 平台使用系统剪贴板', () async {
+  test('旧 Android 宿主和桌面平台使用系统剪贴板', () async {
     await copySensitiveText('sample');
-    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     messenger.setMockMethodCallHandler(native, (_) async => false);
     await copySensitiveText('sample');
     expect(methods, ['Clipboard.setData', 'Clipboard.setData']);

@@ -901,7 +901,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                 )
               else if (!compact &&
                   !widget.fillsWindow &&
-                  playerController.playback.usingMedia3)
+                  playerController.recordsToWatchAlbum)
                 IconButton(
                   style: playerControlStyle,
                   tooltip: '记录此刻',
@@ -962,7 +962,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         child: const Text('片尾自动下一集'),
                       ),
                     ),
-                  if (compact && playerController.playback.usingMedia3)
+                  if (compact && playerController.recordsToWatchAlbum)
                     KazumiMenuItem(
                       onPressed: widget.handleScreenShot,
                       label: '记录此刻',
@@ -1057,7 +1057,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   Icons.photo_camera_outlined,
                   color: Colors.white,
                 ),
-                tooltip: playerController.playback.usingMedia3 ? '记录此刻' : '截图',
+                tooltip: playerController.recordsToWatchAlbum ? '记录此刻' : '截图',
                 onPressed: widget.handleScreenShot,
               ),
             IconButton(

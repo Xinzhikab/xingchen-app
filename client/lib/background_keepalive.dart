@@ -28,7 +28,8 @@ class KeepAliveStatus {
 
 /// Bridges a signed-in room session to Android without prompting for privileges.
 class BackgroundKeepAlive with WidgetsBindingObserver {
-  BackgroundKeepAlive(this._channel);
+  BackgroundKeepAlive(this._channel, {bool observeLifecycle = false})
+    : _observeLifecycle = observeLifecycle || _channel != null;
 
   // AuthService and the settings page must share one channel handler.
   factory BackgroundKeepAlive.platform() => _platform;
@@ -36,9 +37,11 @@ class BackgroundKeepAlive with WidgetsBindingObserver {
     Platform.isAndroid
         ? const MethodChannel('xingchen/background_keepalive')
         : null,
+    observeLifecycle: Platform.isIOS,
   );
 
   final MethodChannel? _channel;
+  final bool _observeLifecycle;
   bool get supported => _channel != null;
   final status = ValueNotifier(const KeepAliveStatus());
   int _session = 0;
@@ -84,7 +87,7 @@ class BackgroundKeepAlive with WidgetsBindingObserver {
     if (_onForeground != null) return;
     _onForeground = onForeground;
     _onNetwork = onNetwork;
-    if (_channel == null) return;
+    if (!_observeLifecycle) return;
     final binding = WidgetsBinding.instance;
     _foreground = switch (binding.lifecycleState) {
       AppLifecycleState.paused ||
@@ -93,6 +96,8 @@ class BackgroundKeepAlive with WidgetsBindingObserver {
       _ => true,
     };
     binding.addObserver(this);
+    // iOS needs room presence and reconnect on resume, without an Android service.
+    if (_channel == null) return;
     final session = ++_session;
     _channel.setMethodCallHandler((call) async {
       if (session != _session) return;
@@ -230,9 +235,9 @@ class BackgroundKeepAlive with WidgetsBindingObserver {
     _pausing = false;
     status.value = const KeepAliveStatus();
     final stopNative = _channel != null && _onForeground != null;
-    if (stopNative) {
+    if (_observeLifecycle && _onForeground != null) {
       WidgetsBinding.instance.removeObserver(this);
-      _channel.setMethodCallHandler(null);
+      _channel?.setMethodCallHandler(null);
     }
     _onForeground = null;
     _onNetwork = null;

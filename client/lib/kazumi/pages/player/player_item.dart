@@ -807,7 +807,7 @@ class _PlayerItemState extends State<PlayerItem>
 
   Future<void> handleScreenshot() async {
     if (!mounted) return;
-    if (playerController.playback.usingMedia3) {
+    if (playerController.recordsToWatchAlbum) {
       await _recordRoomFrame();
       return;
     }
@@ -1150,6 +1150,17 @@ class _PlayerItemState extends State<PlayerItem>
     }
   }
 
+  Future<void> _refreshBrightness() async {
+    try {
+      final value = await ScreenBrightnessPlatform.instance.application;
+      if (mounted && !playerController.panel.brightnessSeeking) {
+        playerController.panel.brightness = value;
+      }
+    } catch (_) {
+      // A host without brightness controls can still play video.
+    }
+  }
+
   Future<void> setBrightness(double value) async {
     try {
       await ScreenBrightnessPlatform.instance.setApplicationScreenBrightness(
@@ -1258,10 +1269,7 @@ class _PlayerItemState extends State<PlayerItem>
         }
       }
       if (!isDesktop() && !playerController.panel.brightnessSeeking) {
-        ScreenBrightnessPlatform.instance.application.then((value) {
-          if (!mounted) return;
-          playerController.panel.brightness = value;
-        });
+        unawaited(_refreshBrightness());
       }
       final historyIdentity = videoPageController.currentHistoryIdentity;
       if (playerController.playback.playerPlaying &&

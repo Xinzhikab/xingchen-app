@@ -1,0 +1,111 @@
+name: iOS unsigned IPA
+
+on:
+  push:
+    tags:
+      - 'client-release-*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：同步上传到已有 GitHub Release Tag（留空则仅保留 Workflow Artifact）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: client
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.3'
+          cache: true
+
+      - name: Resolve plugins and analyze
+        run: |
+          flutter pub get
+          flutter analyze --no-pub --no-fatal-infos
+
+      - name: Build unsigned iOS app
+        run: flutter build ios --release --no-codesign --no-pub
+
+      - name: Verify app and package IPA
+        id: package
+        run: |
+          set -euo pipefail
+          app=build/ios/iphoneos/Runner.app
+          test -d "$app"
+          test -x "$app/Runner"
+          test -d "$app/Frameworks/App.framework"
+          test -s "$app/Frameworks/App.framework/App"
+          test -s "$app/Frameworks/Mpv.framework/Mpv"
+          test ! -e "$app/embedded.mobileprovision"
+          if codesign --verify "$app" 2>/dev/null; then
+            echo 'Unexpected signed Runner.app' >&2
+            exit 1
+          fi
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Info.plist"; }
+          [[ "$(plist CFBundleIdentifier)" == top.syncwe.xingchen ]]
+          [[ "$(plist CFBundleDisplayName)" == 星辰 ]]
+          version=$(plist CFBundleShortVersionString)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version+$(plist CFBundleVersion)" == "$(awk '/^version:/ {print $2}' pubspec.yaml)" ]]
+          printf 'Minimum iOS version: %s\n' "$(plist MinimumOSVersion)" >> "$GITHUB_STEP_SUMMARY"
+          ipa="xingchen-v$version-ios-unsigned.ipa"
+          mkdir -p build/ios/unsigned/Payload
+          ditto "$app" build/ios/unsigned/Payload/Runner.app
+          cd build/ios/unsigned
+          zip -q -r -y "$ipa" Payload
+          unzip -tq "$ipa"
+          shasum -a 256 "$ipa" > "$ipa.sha256"
+          shasum -a 256 -c "$ipa.sha256"
+          echo "ipa=$ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Keep IPA and checksum for 14 days
+        uses: actions/upload-artifact@v7
+        with:
+          name: xingchen-ios-unsigned
+          path: |
+            client/build/ios/unsigned/${{ steps.package.outputs.ipa }}
+            client/build/ios/unsigned/${{ steps.package.outputs.ipa }}.sha256
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Attach to existing GitHub Release
+        if: github.event_name == 'push' || inputs.release_tag != ''
+        working-directory: client/build/ios/unsigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+          IPA: ${{ steps.package.outputs.ipa }}
+        run: |
+          set -euo pipefail
+          [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != -* ]]
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          # The tag push can reach Actions before the Android publisher creates the Release.
+          for attempt in {1..12}; do
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" "$IPA" "$IPA.sha256" --clobber
+              exit 0
+            fi
+            if [[ "$GITHUB_EVENT_NAME" != push || "$attempt" == 12 ]]; then
+              echo 'Release unavailable. The IPA and checksum remain in the workflow artifact.' >&2
+              exit 1
+            fi
+            sleep 10
+          done
