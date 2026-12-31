@@ -51,6 +51,65 @@ Future<void> openMpvMedia(
   if (isCurrent()) await player.open(media, play: play && !forceSoftwareDecode);
 }
 
+/// media_kit forwards the same message through two asynchronous streams.
+/// Match each error once, even when ad and vd emit identical text in a burst.
+@visibleForTesting
+void listenMpvErrors({
+  required Stream<String> errors,
+  required Stream<PlayerLog> logs,
+  required MpvAudioFallback? fallback,
+  required bool Function() isCurrent,
+  required void Function(String, String?) report,
+}) {
+  if (fallback == null) {
+    errors.listen((event) {
+      if (isCurrent()) report(event, null);
+    });
+    return;
+  }
+  final pending = <({String text, String prefix, bool handled})>[];
+  final messages = <String>[];
+  void scheduleReport() {
+    if (pending.isNotEmpty || messages.isNotEmpty) return;
+    // Let both streams drain their microtasks. Don't retain a log-only
+    // event as the source of a later, unrelated error.
+    Timer.run(() {
+      for (final event in messages) {
+        if (!isCurrent()) break;
+        final index = pending.indexWhere((log) => log.text == event);
+        final log = index < 0 ? null : pending.removeAt(index);
+        if (log?.handled == true ||
+            ((log == null || log.prefix == 'cplayer') &&
+                fallback.handleError(event))) {
+          continue;
+        }
+        report(event, log?.prefix);
+      }
+      pending.clear();
+      messages.clear();
+    });
+  }
+
+  logs.listen((log) {
+    if (!isCurrent() ||
+        log.level != 'error' ||
+        !const {'ad', 'vd', 'cplayer'}.contains(log.prefix)) {
+      return;
+    }
+    scheduleReport();
+    pending.add((
+      text: log.text,
+      prefix: log.prefix,
+      handled: log.prefix == 'ad' && fallback.handleLog(log),
+    ));
+  });
+  errors.listen((event) {
+    if (!isCurrent()) return;
+    scheduleReport();
+    messages.add(event);
+  });
+}
+
 final class _OwnedPlayer {
   _OwnedPlayer(this.player);
 
@@ -757,34 +816,6 @@ abstract class _PlayerPlaybackController with Store {
             KazumiDialog.showToast(message: message, showActionButton: true);
           },
         );
-        var audioRevision = 0;
-        Future<void> refreshAudio() async {
-          final revision = ++audioRevision;
-          if (!current()) return;
-          AudioTrack? active;
-          if (player.state.track.audio.id == 'auto') {
-            try {
-              final id = await pp.getProperty('aid');
-              active = player.state.tracks.audio
-                  .where((t) => t.id == id && id != 'auto' && id != 'no')
-                  .firstOrNull;
-              if (active?.codec == null && id != 'no' && current()) {
-                final codec = await pp.getProperty(
-                  'current-tracks/audio/codec',
-                );
-                if (codec.isNotEmpty) {
-                  active = AudioTrack(id, null, null, codec: codec);
-                }
-              }
-            } catch (_) {
-              // MPV may not have an active track while probing.
-            }
-          }
-          if (revision == audioRevision && current()) {
-            fallback.update(activeTrack: active);
-          }
-        }
-
         player.stream.tracks.listen((tracks) {
           if (!current()) return;
           if (!loggedTracks &&
@@ -794,28 +825,34 @@ abstract class _PlayerPlaybackController with Store {
               'MPV 轨道就绪 · 打开后 ${opening.elapsedMilliseconds} ms',
             );
           }
-          unawaited(refreshAudio());
+          unawaited(fallback.refreshAudio(pp.getProperty));
         });
-        player.stream.track.listen((_) => unawaited(refreshAudio()));
-      }
-      player.stream.error.listen((event) {
-        if (!current() || candidate.audioFallback?.handleError(event) == true) {
-          return;
-        }
-        final issue = VideoLog.issue(event);
-        VideoLog.instance.add('MPV 播放错误 · $issue');
-        final actionableMessage = PlayerErrorMapper.toActionableMessage(
-          event,
-          isBuffering: playerBuffering,
+        player.stream.track.listen(
+          (_) => unawaited(fallback.refreshAudio(pp.getProperty)),
         );
-        if (actionableMessage != null || showPlayerError) {
-          KazumiDialog.showToast(
-            message: actionableMessage ?? issue,
-            showActionButton: true,
+      }
+      listenMpvErrors(
+        errors: player.stream.error,
+        logs: player.stream.log,
+        fallback: candidate.audioFallback,
+        isCurrent: current,
+        report: (event, prefix) {
+          final issue = VideoLog.issue(event);
+          final source = prefix == null ? '' : '($prefix)';
+          VideoLog.instance.add('MPV 播放错误$source · $issue');
+          final actionableMessage = PlayerErrorMapper.toActionableMessage(
+            event,
+            isBuffering: playerBuffering,
           );
-        }
-        KazumiLogger().e('PlayerController: $issue');
-      });
+          if (actionableMessage != null || showPlayerError) {
+            KazumiDialog.showToast(
+              message: actionableMessage ?? issue,
+              showActionButton: true,
+            );
+          }
+          KazumiLogger().e('PlayerController: $issue');
+        },
+      );
 
       if (superResolutionMode != SuperResolutionMode.off) {
         await setShader(superResolutionMode, player: player);

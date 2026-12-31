@@ -59,6 +59,39 @@ class _PlayerDanmakuScreenState extends State<PlayerDanmakuScreen> {
     );
   }
 
+  void applyOptions() {
+    var next = fit();
+    final controller = canvas;
+    if (controller != null) {
+      // canvas_danmaku compares lineHeight exactly and returns early on a
+      // change, skipping other settings. Keep the applied value for noise.
+      final old = effective;
+      if ((old.lineHeight - next.lineHeight).abs() < 1e-6) {
+        if (old.area == next.area &&
+            old.safeArea == next.safeArea &&
+            old.fontSize == next.fontSize &&
+            old.fontWeight == next.fontWeight &&
+            old.fontFamily == next.fontFamily &&
+            old.strokeWidth == next.strokeWidth &&
+            old.opacity == next.opacity &&
+            old.duration == next.duration &&
+            old.staticDuration == next.staticDuration &&
+            old.hideTop == next.hideTop &&
+            old.hideBottom == next.hideBottom &&
+            old.hideScroll == next.hideScroll &&
+            old.hideSpecial == next.hideSpecial &&
+            old.massiveMode == next.massiveMode) {
+          return;
+        }
+        if (old.lineHeight != next.lineHeight) {
+          next = next.copyWith(lineHeight: old.lineHeight);
+        }
+      }
+    }
+    effective = next;
+    controller?.updateOption(next);
+  }
+
   void attach(DanmakuController controller) {
     canvas = controller;
     widget.createdController(
@@ -67,7 +100,7 @@ class _PlayerDanmakuScreenState extends State<PlayerDanmakuScreen> {
         updateOption: (option) {
           if (!mounted) return;
           requested = option;
-          controller.updateOption(effective = fit());
+          applyOptions();
         },
         addDanmaku: controller.addDanmaku,
         pause: controller.pause,
@@ -90,8 +123,7 @@ class _PlayerDanmakuScreenState extends State<PlayerDanmakuScreen> {
     builder: (_, constraints) {
       if (height != constraints.maxHeight) {
         height = constraints.maxHeight;
-        effective = fit();
-        canvas?.updateOption(effective);
+        applyOptions();
       }
       return DanmakuScreen(option: effective, createdController: attach);
     },

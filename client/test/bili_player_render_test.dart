@@ -15,6 +15,8 @@ import 'package:xingchen/bilibili/bili_danmaku.dart';
 import 'package:xingchen/kazumi/pages/player/media3_bridge.dart';
 import 'package:xingchen/kazumi/pages/player/media3_video_surface.dart';
 import 'package:xingchen/kazumi/pages/player/player_item.dart';
+import 'package:xingchen/kazumi/pages/player/player_danmaku_screen.dart';
+import 'package:xingchen/kazumi/pages/player/player_item_surface.dart';
 import 'package:xingchen/kazumi/pages/player/player_controller.dart';
 import 'package:xingchen/kazumi/pages/video/video_controller.dart';
 import 'package:xingchen/kazumi/pages/download/download_controller.dart';
@@ -73,6 +75,56 @@ void main() {
     messenger.setMockMethodCallHandler(paths, null);
     await temp.delete(recursive: true);
   });
+  testWidgets('高度微变与行高浮点误差不重复更新画布，真实设置变化生效', (t) async {
+    late DanmakuController canvas;
+    Widget view(double height) => MaterialApp(
+      home: Center(
+        child: SizedBox(
+          width: 360,
+          height: height,
+          child: PlayerDanmakuScreen(
+            option: const DanmakuOption(area: .5),
+            createdController: (controller) => canvas = controller,
+          ),
+        ),
+      ),
+    );
+    await t.pumpWidget(view(202));
+    final original = canvas;
+    final updates = <DanmakuOption>[];
+    // Count calls at the boundary to the canvas_danmaku library.
+    t
+        .widget<DanmakuScreen>(find.byType(DanmakuScreen))
+        .createdController(
+          DanmakuController(
+            getOption: original.getOption,
+            updateOption: updates.add,
+            addDanmaku: original.addDanmaku,
+            pause: original.pause,
+            resume: original.resume,
+            clear: original.clear,
+            isRunning: original.isRunning,
+            findDanmaku: original.findDanmaku,
+            findSingleDanmaku: original.findSingleDanmaku,
+            getViewWidth: original.getViewWidth,
+            getViewHeight: original.getViewHeight,
+            scrollDanmaku: original.scrollDanmaku,
+            staticDanmaku: original.staticDanmaku,
+            specialDanmaku: original.specialDanmaku,
+          ),
+        );
+    await t.pumpWidget(view(202.1));
+    await t.pumpWidget(view(205));
+    canvas.updateOption(canvas.option.copyWith(lineHeight: 1.60000001));
+    expect(updates, isEmpty);
+    canvas.updateOption(canvas.option.copyWith(opacity: .6));
+    expect(updates.single.opacity, .6);
+    expect(updates.single.lineHeight, 1.6);
+    await t.pumpWidget(view(40));
+    expect(updates, hasLength(2));
+    expect(updates.last.area, greaterThan(.5));
+  });
+
   testWidgets('Media3 状态、延迟原生弹幕、跳转、前后台及竖屏单轨实际绘制', (t) async {
     for (final channel in [
       SystemChannels.platform_views,
@@ -179,6 +231,7 @@ void main() {
       int ms, {
       bool playing = true,
       bool buffering = false,
+      bool live = false,
     }) async {
       await messenger.handlePlatformMessage(
         Media3Bridge.events.name,
@@ -186,6 +239,7 @@ void main() {
           ...native.identity,
           'seq': ++seq,
           'type': 'position',
+          'isLive': live,
           'positionMs': ms,
           'durationMs': 600000,
           'bufferedMs': 550000,
@@ -255,11 +309,40 @@ void main() {
     await t.pump(const Duration(milliseconds: 16));
     await t.pump(const Duration(milliseconds: 250));
     expect(canvas.scrollDanmaku.single.xPosition, lessThan(canvas.viewWidth));
+    // Exercise the fullscreen cursor branch even on the Linux test host.
+    final item = canvas.scrollDanmaku.single;
+    page.fullscreen.attach(ModalRoute.of(t.element(find.byType(PlayerItem)))!);
+    page.fullscreen.onDesktopFullscreenChanged(true);
+    await t.pump();
+    expect(canvas.scrollDanmaku.single, same(item));
+    final screens = find.byType(PlayerDanmakuScreen);
+    final before = t.widgetList<PlayerDanmakuScreen>(screens).toList();
+    final surface = t.widget<PlayerItemSurface>(find.byType(PlayerItemSurface));
+    final startX = item.xPosition;
+    for (final visible in [false, true, false, true]) {
+      await t.tapAt(t.getCenter(find.byType(PlayerItem)));
+      await t.pump(const Duration(milliseconds: 350));
+      await t.pump();
+      expect(player.panel.showVideoController, visible);
+      expect(t.widgetList<PlayerDanmakuScreen>(screens), orderedEquals(before));
+      expect(
+        t.widget<PlayerItemSurface>(find.byType(PlayerItemSurface)),
+        same(surface),
+      );
+      expect(layer.canvasController, same(canvas));
+      expect(canvas.running, isTrue);
+      expect(canvas.scrollDanmaku.single, same(item));
+    }
+    expect(item.xPosition, lessThan(startX));
+    page.fullscreen.onDesktopFullscreenChanged(false);
+    await t.pump();
+    expect(canvas.scrollDanmaku.single, same(item));
     await event(3400, playing: false, buffering: true);
     expect(canvas.running, isFalse);
     await event(3500);
     expect(canvas.staticDanmaku.single.content.text, 'top');
     await t.pumpWidget(view(700, 360));
+    expect(canvas.scrollDanmaku.single, same(item));
     canvas.updateOption(canvas.option.copyWith(fontSize: 40, lineHeight: 2));
     await t.pumpWidget(view(360, 202));
     await event(538000);
@@ -284,7 +367,26 @@ void main() {
       VideoLog.instance.entries.where((e) => e.message.contains('首条已入画布')),
       hasLength(1),
     );
+    final clears = VideoLog.instance.entries.where(
+      (e) => e.message.contains('清空画布'),
+    );
+    expect(clears.single.message, '视频弹幕 · 清空画布(点播进度跳变)');
+    await event(3200);
+    expect(canvas.scrollDanmaku.single.content.text, 'late');
+    await event(95000, live: true);
+    expect(native.isLive, isTrue);
+    expect(canvas.scrollDanmaku.single.content.text, 'late');
     lane.stop();
+    layer.danDanmakus.clear();
+    canvas.clear();
+    canvas.addDanmaku(DanmakuContentItem('直播中'));
+    final liveItem = canvas.scrollDanmaku.single;
+    for (final ms in [94950, 500, 10000, 0]) {
+      await event(ms, live: ms != 0);
+      expect(state.playerPosition.inMilliseconds, ms);
+      expect(canvas.scrollDanmaku.single, same(liveItem));
+      expect(canvas.running, isTrue);
+    }
     await t.pumpWidget(const SizedBox());
     player.dispose();
     page.dispose();

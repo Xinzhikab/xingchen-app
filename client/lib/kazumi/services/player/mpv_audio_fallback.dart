@@ -24,6 +24,10 @@ class MpvAudioFallback {
     r'^(?:failed to (?:initialize|open) (?:an? )?audio decoder|audio decod(?:er|ing) failed|failed to decode audio)[.!]?$',
     caseSensitive: false,
   );
+  static final _openCodecFailure = RegExp(
+    r'^could not open codec[.!]?$',
+    caseSensitive: false,
+  );
   static const _preferred = {
     'ac3',
     'eac3',
@@ -56,14 +60,75 @@ class MpvAudioFallback {
   }
 
   List<(String, String)> _generation = [];
+  int _audioRevision = 0;
+  AudioTrack? _activeAuto;
   String? _errorCodec;
   bool _attempted = false;
   bool _reported = false;
   Timer? _pending;
 
   void dispose() {
+    _audioRevision++;
     _pending?.cancel();
     _generation = [];
+  }
+
+  Future<void> refreshAudio(Future<String> Function(String) getProperty) async {
+    if (!isCurrent()) return;
+    final revision = ++_audioRevision;
+    AudioTrack? active;
+    if (player.state.track.audio.id == 'auto') {
+      try {
+        final id = await getProperty('aid');
+        if (!isCurrent() || revision != _audioRevision) return;
+        if (id == 'no') {
+          active = AudioTrack.no();
+        } else {
+          active = player.state.tracks.audio
+              .where((t) => t.id == id && id != 'auto')
+              .firstOrNull;
+          if (active?.codec?.isNotEmpty != true) {
+            final codec = await getProperty('current-tracks/audio/codec');
+            if (codec.isNotEmpty) {
+              active = AudioTrack(id, null, null, codec: codec);
+            }
+          }
+        }
+      } catch (_) {
+        // No active track may be available while probing.
+      }
+    }
+    if (revision == _audioRevision && isCurrent()) {
+      update(activeTrack: active);
+    }
+  }
+
+  // Generic codec errors have identical text for audio and video.
+  bool handleLog(PlayerLog log) {
+    if (!isCurrent() || log.level != 'error' || log.prefix != 'ad') {
+      return false;
+    }
+    if (!_openCodecFailure.hasMatch(log.text.trim())) {
+      return handleError(log.text);
+    }
+    final selected = player.state.track.audio;
+    if (selected.id != 'auto' || selected.uri || _reported) return false;
+    final source = _unsupportedTrack(player.state.tracks.audio) ?? _errorCodec;
+    if (source == null || _supported(_codec(_activeAuto?.codec))) return false;
+    update(errorCodec: source);
+    return true;
+  }
+
+  static bool _supported(String name) =>
+      _preferred.contains(name) || _secondary(name);
+
+  static String? _unsupportedTrack(Iterable<AudioTrack> tracks) {
+    for (final track in tracks) {
+      if (track.uri) continue;
+      final name = _codec(track.codec);
+      if (name == 'truehd' || name == 'mlp') return name;
+    }
+    return null;
   }
 
   /// Other failures stay on the normal error path, including failures of
@@ -71,7 +136,11 @@ class MpvAudioFallback {
   bool handleError(String message) {
     if (!isCurrent()) return false;
     final match = _unsupported.firstMatch(message);
-    if (match != null && message.toLowerCase().contains('audio decoder')) {
+    final text = message.toLowerCase();
+    if (match != null &&
+        (text.contains('decoder') || text.contains('codec')) &&
+        !text.contains('video decoder') &&
+        !text.contains('video codec')) {
       update(errorCodec: _codec(match.group(0)));
       return true;
     }
@@ -99,6 +168,7 @@ class MpvAudioFallback {
       // Carry an early error into the first real list, never into a new file.
       if (_generation.isNotEmpty) _errorCodec = null;
       _generation = signature;
+      _activeAuto = null;
       _attempted = false;
       _reported = false;
       _pending?.cancel();
@@ -106,22 +176,24 @@ class MpvAudioFallback {
     }
     if (_attempted || _reported) return;
     // MPV can prefer a later track by language or default disposition.
-    final current = selected.id == 'auto' ? activeTrack : selected;
+    if (errorCodec == null) _activeAuto = activeTrack;
+    final current = selected.id == 'auto' ? _activeAuto : selected;
     final codec = _codec(
       current?.codec ??
           tracks.where((t) => t.id == current?.id).firstOrNull?.codec,
     );
-    if (selected.uri ||
-        selected.id == 'no' ||
-        _preferred.contains(codec) ||
-        _secondary(codec)) {
+    if (selected.uri || selected.id == 'no' || _supported(codec)) {
       _pending?.cancel();
       _pending = null;
       _errorCodec = null;
       return;
     }
     _errorCodec ??= errorCodec;
-    final source = _errorCodec ?? codec;
+    // A native aid=no under automatic selection means MPV dropped the
+    // track. A null probe is inconclusive and must never imply track 1.
+    final source =
+        _errorCodec ??
+        (current?.id == 'no' ? _unsupportedTrack(tracks) : codec);
     if (source != 'truehd' && source != 'mlp' && source != 'audio') return;
     final generation = _generation;
     void report() {
@@ -142,6 +214,7 @@ class MpvAudioFallback {
       if (_secondary(name)) fallback ??= t;
     }
     if (fallback == null) {
+      if (tracks.isEmpty) return; // Still probing a network source.
       // Allow a split track-list update before reporting a missing backup.
       _pending ??= Timer(const Duration(seconds: 2), report);
       return;
@@ -151,7 +224,8 @@ class MpvAudioFallback {
     final target = fallback;
     unawaited(() async {
       try {
-        await player.setAudioTrack(target).timeout(const Duration(seconds: 5));
+        // The native command can queue behind an Android network read.
+        await player.setAudioTrack(target).timeout(const Duration(seconds: 30));
       } catch (_) {
         report();
         return;

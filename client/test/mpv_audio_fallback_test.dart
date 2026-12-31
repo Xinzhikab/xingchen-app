@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:xingchen/kazumi/pages/player/controller/player_playback_controller.dart';
 import 'package:xingchen/kazumi/services/player/mpv_audio_fallback.dart';
 import 'package:xingchen/video_log.dart';
 
@@ -62,6 +63,128 @@ void main() {
       onUnavailable: () => errors++,
     );
     addTearDown(fallback.dispose);
+  });
+
+  for (final message in [
+    "Failed to initialize a decoder for codec 'truehd'.",
+    "Cannot find codec 'truehd' in libavcodec...",
+    "Cannot find codec 'mlpa' in libavcodec...",
+  ]) {
+    test('吸收 libmpv 报错并切换 AC3 · $message', () async {
+      final isMlp = message.contains('mlpa');
+      player.tracks([isMlp ? mlp : hd, ac3]);
+      expect(fallback.handleError(message), isTrue);
+      await Future<void>.delayed(Duration.zero);
+      expect(player.selections, [ac3]);
+      expect(errors, 0);
+      expect(
+        VideoLog.instance.entries.single.message,
+        'MPV 音轨不支持 ${isMlp ? "mlp" : "truehd"} · 自动切换至 ac3',
+      );
+    });
+  }
+
+  const generic = 'Could not open codec.';
+  test('通用错误只匹配 ad 的 error，不匹配 vd、警告或切换后备轨失败', () async {
+    player.tracks([hd, ac3]);
+    bool log(String prefix, String level) => fallback.handleLog(
+      PlayerLog(prefix: prefix, level: level, text: generic),
+    );
+    expect(fallback.handleError(generic), isFalse);
+    expect(log('vd', 'error'), isFalse);
+    expect(log('ad', 'warn'), isFalse);
+    expect(player.selections, isEmpty);
+    expect(log('ad', 'error'), isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(player.selections, [ac3]);
+    expect(log('ad', 'error'), isFalse);
+  });
+
+  testWidgets('日志与错误流同文案逐条配对，保留视频错误与安全前缀', (t) async {
+    player.tracks([hd, ac3]);
+    final logs = StreamController<PlayerLog>();
+    final events = StreamController<String>();
+    final reports = <(String, String?)>[];
+    listenMpvErrors(
+      errors: events.stream,
+      logs: logs.stream,
+      fallback: fallback,
+      isCurrent: () => current,
+      report: (message, prefix) => reports.add((message, prefix)),
+    );
+    logs.add(const PlayerLog(prefix: 'ad', level: 'info', text: 'probe'));
+    for (final prefix in ['ad', 'vd', 'cplayer', 'private']) {
+      logs.add(PlayerLog(prefix: prefix, level: 'error', text: generic));
+      events.add(generic);
+    }
+    await t.pump(Duration.zero);
+    await t.pump(Duration.zero);
+    expect(player.selections, [ac3]);
+    expect(reports, [(generic, 'vd'), (generic, 'cplayer'), (generic, null)]);
+    current = false;
+    events.add('stale');
+    await logs.close();
+    await events.close();
+    await t.pump(Duration.zero);
+    expect(reports, hasLength(3));
+  });
+
+  testWidgets('4G 轨道晚到 7.9 秒也不提前提示无备轨', (t) async {
+    expect(fallback.handleError(failure), isTrue);
+    await t.pump(const Duration(milliseconds: 7900));
+    player.tracks([hd, ac3]);
+    player.pending = Completer<void>();
+    await fallback.refreshAudio((key) async => key == 'aid' ? 'no' : '');
+    await t.pump(const Duration(seconds: 6));
+    player.pending!.complete();
+    await t.pump();
+    expect(
+      VideoLog.instance.entries.single.message,
+      'MPV 音轨不支持 truehd · 自动切换至 ac3',
+    );
+    expect(player.selections, [ac3]);
+    expect(errors, 0);
+  });
+
+  test('过期 aid=no 探测不覆盖较新的 AAC，手动关闭后不再探测', () async {
+    player.tracks([hd, ac3, aac]);
+    final early = Completer<String>();
+    final stale = fallback.refreshAudio((_) => early.future);
+    await fallback.refreshAudio((key) async => key == 'aid' ? aac.id : '');
+    early.complete('no');
+    await stale;
+    player.tracks([hd, ac3], selected: AudioTrack.no());
+    var reads = 0;
+    await fallback.refreshAudio((_) async {
+      reads++;
+      return 'no';
+    });
+    expect(reads, 0);
+    expect(player.selections, isEmpty);
+  });
+
+  test('自动选轨后 aid=no 仅对含不支持音轨的媒体恢复声音', () async {
+    Future<String> dropped(String key) async => key == 'aid' ? 'no' : '';
+    player.tracks([aac, ac3]);
+    await fallback.refreshAudio(dropped);
+    expect(player.selections, isEmpty);
+    player.tracks([hd, ac3]);
+    await fallback.refreshAudio(dropped);
+    await fallback.refreshAudio(dropped);
+    expect(player.selections, [ac3]);
+  });
+
+  test('已自动选中 AAC 或手动关闭声音时，迟到的失败也不覆盖当前选择', () {
+    player.tracks([hd, ac3, aac]);
+    fallback.update(activeTrack: aac);
+    fallback.handleError(failure);
+    const log = PlayerLog(prefix: 'ad', level: 'error', text: generic);
+    expect(fallback.handleLog(log), isFalse);
+    player.tracks([hd, ac3], selected: AudioTrack.no());
+    fallback.update(activeTrack: AudioTrack.no());
+    fallback.handleError(failure);
+    expect(fallback.handleLog(log), isFalse);
+    expect(player.selections, isEmpty);
   });
 
   testWidgets('auto 不凭首轨推测，已选 AAC 或未知均保持原轨', (tester) async {
