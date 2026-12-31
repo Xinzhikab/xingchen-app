@@ -64,6 +64,7 @@ class PlaybackInitParams {
     bool? forceSoftwareDecode,
     bool? autoPlay,
     int? offset,
+    int? startPositionMs,
     String? playbackRouteReason,
   }) => PlaybackInitParams(
     videoUrl: videoUrl,
@@ -87,7 +88,7 @@ class PlaybackInitParams {
     bangumiName: bangumiName,
     useMedia3: useMedia3 ?? this.useMedia3,
     forceSoftwareDecode: forceSoftwareDecode ?? this.forceSoftwareDecode,
-    startPositionMs: startPositionMs,
+    startPositionMs: startPositionMs ?? this.startPositionMs,
     isLive: isLive,
     roomSpeed: roomSpeed,
     autoPlay: autoPlay ?? this.autoPlay,

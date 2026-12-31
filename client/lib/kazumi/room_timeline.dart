@@ -429,6 +429,9 @@ class RoomTimeline {
 
 /// One automatic reopen per stall. Growing buffers get a bounded grace period.
 class RoomProgress {
+  // Allow an Android MPV network read (30 s) to complete before timing out.
+  static const softwareTimeout = Duration(seconds: 35);
+
   int stalled = 0, unchanged = 0;
   bool retried = false;
   bool exhausted = false;
@@ -442,11 +445,19 @@ class RoomProgress {
     position = buffer = null;
   }
 
-  bool sample(PlayerState state, {required bool playing}) => sampleMedia3(
+  bool sample(
+    PlayerState state, {
+    required bool playing,
+    bool software = false,
+  }) => sampleMedia3(
     position: state.position,
     buffer: state.buffer,
     completed: state.completed,
     playing: playing,
+    retryingLoad:
+        software &&
+        state.buffering &&
+        unchanged + 1 < softwareTimeout.inSeconds,
   );
 
   bool sampleMedia3({

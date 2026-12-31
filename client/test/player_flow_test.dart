@@ -16,7 +16,10 @@ import 'package:xingchen/kazumi/pages/history/history_controller.dart';
 import 'package:xingchen/kazumi/services/download/download_manager.dart';
 import 'package:xingchen/kazumi/repositories/download_repository.dart';
 import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
-import 'package:media_kit/media_kit.dart' show Player, PlayerState;
+import 'package:media_kit/media_kit.dart'
+    show Player, PlayerState, PlayerStream;
+import 'package:media_kit_video/media_kit_video.dart' show VideoController;
+import 'package:xingchen/kazumi/pages/player/controller/player_playback_controller.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -62,6 +65,45 @@ class _RejectedOpen extends _PlaybackPlayer {
   Future<bool> init(PlaybackInitParams params) async {
     opens.add(params);
     return false;
+  }
+}
+
+class _Output extends Fake implements VideoController {
+  late final frame = Completer<void>();
+  @override
+  Future<void> get waitUntilFirstFrameRendered => frame.future;
+}
+
+class _SoftwarePlayback extends PlayerPlaybackController {
+  _SoftwarePlayback(_PlaybackPlayer owner, this.mediaPlayer)
+    : super(
+        shaderAssetService: owner.shaderAssetService,
+        debug: owner.debug,
+        videoUrl: () => '',
+        isLocalPlayback: () => false,
+      );
+  @override
+  final Player mediaPlayer;
+}
+
+class _SoftwarePlayer extends _PlaybackPlayer {
+  _SoftwarePlayer(this.media);
+  final _Media media;
+  final output = _Output();
+  final opens = <PlaybackInitParams>[];
+  late final ready = Completer<void>();
+  late final _playback = _SoftwarePlayback(this, media);
+  @override
+  PlayerPlaybackController get playback => _playback;
+
+  @override
+  Future<bool> init(PlaybackInitParams params) async {
+    opens.add(params);
+    playback.resetForInit();
+    await ready.future;
+    playback.videoController = output;
+    playback.loading = false;
+    return true;
   }
 }
 
@@ -279,14 +321,25 @@ class _RoomService extends Fake implements AuthService {
   }
 }
 
+class _MediaStream extends Fake implements PlayerStream {
+  final durations = StreamController<Duration>.broadcast();
+  @override
+  Stream<Duration> get duration => durations.stream;
+}
+
 class _Media extends Fake implements Player {
+  @override
+  late final _MediaStream stream = _MediaStream();
   @override
   PlayerState state = const PlayerState();
   final seeks = <Duration>[];
+  bool failSeek = false;
+  int plays = 0;
   Completer<void>? pending;
   @override
   Future<void> seek(Duration pos) async {
     seeks.add(pos);
+    if (failSeek) throw StateError('seek failed');
     await pending?.future;
     state = state.copyWith(position: pos);
   }
@@ -303,6 +356,7 @@ class _Media extends Fake implements Player {
 
   @override
   Future<void> play() async {
+    plays++;
     state = state.copyWith(playing: true);
   }
 }
@@ -581,6 +635,137 @@ void main() {
     expect(retry.episode, original.episode);
     expect(retry.danmakuEpisodeNumber, original.danmakuEpisodeNumber);
     expect(auth.resolveCount, 1);
+  });
+
+  group('Media3 转 MPV 软解', () {
+    late _SoftwarePlayer player;
+    late RoomPlaybackAttempt attempt;
+    late PlaybackInitParams params;
+    setUp(() async {
+      player = _SoftwarePlayer(media);
+      addTearDown(player.dispose);
+      attempt = RoomPlaybackAttempt(
+        page: filePage(),
+        player: player,
+        progress: RoomProgress(),
+        isMounted: () => true,
+        onTick: (_) {},
+        requireFirstFrame: true,
+      );
+      addTearDown(attempt.cancel);
+      params = await link.resolve(bangumiId: 1);
+    });
+    test('保留毫秒进度，未收到时长也能起播，重复回退只打开一次', () async {
+      const position = Duration(milliseconds: 13579);
+      final open = attempt.startSoftware(
+        link,
+        params,
+        before: link.current().playback,
+        position: position,
+      );
+      expect(attempt.startSoftware(link, params), same(open));
+      expect(attempt.startingSoftware, isTrue);
+      expect(player.opens.single.startPositionMs, 13579);
+      expect(player.opens.single.offset, 0);
+      expect(player.opens.single.autoPlay, isFalse);
+      player.ready.complete();
+      await open;
+      expect(attempt.startingSoftware, isFalse);
+      expect(media.seeks, isEmpty);
+      expect(media.plays, 1);
+      expect(player.playback.playing, isTrue);
+      expect(player.playback.startOffset, 13);
+      await attempt.startSoftware(link, params);
+      expect(media.plays, 1);
+      expect(player.opens, hasLength(1));
+    });
+    test('房间改进度时跳转失败，继续按最新倍速播放并同步首帧尺寸', () async {
+      media.state = const PlayerState(duration: Duration(minutes: 20));
+      media.failSeek = true;
+      final open = attempt.startSoftware(link, params);
+      update({'currentTime': 44, 'playbackRate': 1.5});
+      player.ready.complete();
+      await open;
+      expect(media.seeks, [const Duration(seconds: 44)]);
+      expect(media.plays, 1);
+      expect(media.state.rate, 1.5);
+      media.state = media.state.copyWith(width: 1920, height: 1080);
+      player.output.frame.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(attempt.mpvFrameReady, isTrue);
+      expect(
+        (player.debug.playerWidth, player.debug.playerHeight),
+        (1920, 1080),
+      );
+    });
+    test('初始化中房间暂停，缓冲未清且尺寸迟到也在首帧后撤掉遮罩', () async {
+      media.state = const PlayerState(buffering: true);
+      final open = attempt.startSoftware(link, params);
+      update({'isPlaying': false});
+      player.ready.complete();
+      await open;
+      expect(media.plays, 0);
+      expect(player.playback.showBuffering, isTrue);
+      player.output.frame.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(player.playback.loading, isFalse);
+      expect(player.playback.showBuffering, isFalse);
+      expect(player.playback.isBuffering, isTrue);
+      player.playback.resetForInit();
+      expect(player.playback.showBuffering, isTrue);
+    });
+    testWidgets('时长迟到且房间持续更新，跳转等待超时后只起播一次', (tester) async {
+      addTearDown(media.stream.durations.close);
+      final open = attempt.startSoftware(link, params);
+      update({'currentTime': 52});
+      player.ready.complete();
+      await tester.pump();
+      expect(media.stream.durations.hasListener, isTrue);
+      update({'currentTime': 54, 'playbackRate': 1.25});
+      await tester.pump(const Duration(seconds: 3));
+      expect(media.plays, 1);
+      expect(media.state.rate, 1.25);
+      media.stream.durations.add(const Duration(minutes: 20));
+      await tester.pump();
+      await open;
+      expect(media.seeks, isEmpty);
+      expect(media.plays, 1);
+      await tester.pump(const Duration(seconds: 28));
+      expect(attempt.active, isTrue);
+      player.output.frame.complete();
+      await tester.pump();
+      expect(attempt.mpvFrameReady, isTrue);
+    });
+
+    test('软解缓冲能等完 30 秒网络读取，35 秒无进度仍会超时', () {
+      final progress = RoomProgress();
+      for (var i = 1; i <= 35; i++) {
+        expect(
+          progress.sample(
+            const PlayerState(buffering: true),
+            playing: true,
+            software: true,
+          ),
+          i == 35,
+        );
+      }
+    });
+
+    test('等待跳转中取消，旧播放器不能再起播或同步首帧', () async {
+      media.state = const PlayerState(duration: Duration(minutes: 20));
+      media.pending = Completer<void>();
+      final open = attempt.startSoftware(link, params);
+      update({'currentTime': 52});
+      player.ready.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(media.seeks, [const Duration(seconds: 52)]);
+      attempt.cancel();
+      media.pending!.complete();
+      player.output.frame.complete();
+      await open;
+      expect(media.plays, 0);
+      expect(attempt.mpvFrameReady, isFalse);
+    });
   });
 
   void lead({String key = 'work:w', int seconds = 30}) {
