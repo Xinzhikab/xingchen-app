@@ -7,10 +7,10 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本** `v1.1.39 (+155)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/latest)，[发版记录](docs/releases/v1.1.39-20261231.md)）
-- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261231-v1.1.39/xingchen-v1.1.39-arm64-v8a.apk)，57,565,894 字节。标签 `client-release-20261231-v1.1.39`，SHA-256 `7341b6c8d75247330693705b032d172cdb4e7bef7ea0e5ee34d258250dced3a9`。
+- **当前版本** `v1.1.40 (+156)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261231-v1.1.40)，[发版记录](docs/releases/v1.1.40-20261231.md)）
+- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261231-v1.1.40/xingchen-v1.1.40-arm64-v8a.apk)，57,565,894 字节。标签 `client-release-20261231-v1.1.40`，SHA-256 `63a2879ffc53576cdefc4b979a72bdf1deac445c112ed99d490d781cef92733c`。
 - **开发分支** `feature/source-picker`，稳定分支 `main`。
-- **下一步** [v1.1.40 规划与 v1.1.39 实机验收](docs/handoff/current.md)
+- **下一步** [v1.1.40 发布后验收与复盘](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
@@ -21,12 +21,12 @@
 - 决策与交接归档：[docs/decisions/README.md](docs/decisions/README.md) / [docs/handoff/archive/](docs/handoff/archive/)
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
+- [x] `v1.1.40 (+156)` 正式发布。加入分房间代次的软解记忆、选源静默预热与 90 秒直链缓存、MPV 首块预拉与尾部续读，支持粘贴四平台直播分享链接直达画质选择。
 - [x] `v1.1.39 (+155)` 正式发布。修复 Android MPV Impeller 黑屏与键盘背景上移，上线每日签到/星尘装扮中心与同房好友互见、31 槽位主题（含 `player_bg` 与首页 4 卡）、全平台直播关注与 B 站收藏 URL、观影历史 B 站封面及相册分类分享。
 - [x] `v1.1.38 (+154)` 正式发布。新增 Android MPV 4×1MB 预取代理、M3E 选源抽屉/观影历史/底栏切换动画与双列主题商店。
 - [x] `v1.1.37 (+153)` 正式发布。统一在线与离线成员列表，升级编辑资料抽屉，优化 Android 软解起播并补充首帧诊断。
 - [x] `v1.1.36 (+152)` 正式发布。新增 21 槽位主题装扮、沉浸个人卡面和成员动态，修复 TrueHD 备轨切换、弹幕消失和账号资料同步问题。
 - [x] `v1.1.35 (+151)` 正式发布。统一竖屏播放抽屉与加载动画，新增片库预热和头像磁盘缓存，修复 B 站弹幕、蓝光起播及弱网播放问题。
-- [x] `v1.1.34 (+150)` 正式发布。合入 iOS 与无签 IPA 云构建，退出清理失败时阻止旧会话恢复，更新检查从五个来源取最高构建号。
 
 ## 当前风险与外部待办
 - [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。
