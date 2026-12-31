@@ -5,6 +5,9 @@ import 'package:flutter_svg/flutter_svg.dart';
 import 'package:http/http.dart' show RequestAbortedException;
 import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 
+import '../decorations/decoration_controller.dart';
+import '../decorations/decoration_models.dart';
+import '../decorations/decoration_shop_widgets.dart';
 import '../kazumi/bean/widget/loading_indicator.dart';
 import 'theme_pack_controller.dart';
 import 'theme_pack_manifest.dart';
@@ -23,6 +26,18 @@ class ThemePackPage extends StatefulWidget {
 class _ThemePackPageState extends State<ThemePackPage> {
   ThemePackController? _owned;
   bool _shop = false;
+  int _index = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final decorations = DecorationScope.maybeOf(context);
+      if (decorations?.service != null) unawaited(decorations!.refresh());
+    });
+  }
+
   Future<void> _run(Future<void> Function() action) async {
     try {
       await action();
@@ -131,6 +146,7 @@ class _ThemePackPageState extends State<ThemePackPage> {
                                   'library_bg',
                                   'source_bg',
                                   'settings_bg',
+                                  'player_bg',
                                 }.contains(slot),
                                 _ => slot.startsWith(group.value),
                               },
@@ -163,6 +179,7 @@ class _ThemePackPageState extends State<ThemePackPage> {
 
   @override
   Widget build(BuildContext context) {
+    final decorations = DecorationScope.maybeOf(context);
     final c =
         widget.controller ??
         ThemePackScope.maybeOf(context) ??
@@ -176,9 +193,17 @@ class _ThemePackPageState extends State<ThemePackPage> {
         final count = _shop ? items.length : installed.length;
         return Scaffold(
           appBar: AppBar(
-            title: const Text('主题装扮'),
+            title: const Text('装扮中心'),
             actions: [
-              if (_shop)
+              if (_index != 0 && decorations != null)
+                IconButton(
+                  tooltip: '刷新装扮',
+                  onPressed: decorations.loading
+                      ? null
+                      : () => decorations.refresh(forceCatalog: true),
+                  icon: const Icon(Icons.refresh_rounded),
+                )
+              else if (_shop)
                 IconButton(
                   tooltip: '刷新商店',
                   onPressed: c.refreshing ? null : c.refreshStore,
@@ -191,84 +216,105 @@ class _ThemePackPageState extends State<ThemePackPage> {
               alignment: Alignment.topCenter,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 720),
-                child: !c.ready
+                child: _index == 0 && !c.ready
                     ? const Center(child: LoadingIndicator())
                     : CustomScrollView(
+                        key: PageStorageKey('decoration.scroll.$_index'),
                         slivers: [
-                          SliverPadding(
-                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                            sliver: SliverToBoxAdapter(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  _current(c),
-                                  const SizedBox(height: 14),
-                                  _switcher(c),
-                                  if (_shop && c.refreshing)
-                                    const Padding(
-                                      padding: EdgeInsets.all(24),
-                                      child: Center(
-                                        child: LoadingIndicator(
-                                          semanticsLabel: '正在加载商店',
-                                        ),
-                                      ),
-                                    )
-                                  else if (_shop && c.storeError != null)
-                                    _empty(
-                                      Icons.cloud_off_rounded,
-                                      c.storeError!,
-                                      TextButton(
-                                        onPressed: c.refreshStore,
-                                        child: const Text('重试'),
-                                      ),
-                                    )
-                                  else if (count == 0)
-                                    _shop
-                                        ? _empty(
-                                            Icons.auto_awesome_rounded,
-                                            '官方主题即将上架，也支持直接导入本地 .zip 主题包',
-                                            null,
-                                          )
-                                        : _empty(
-                                            Icons.palette_outlined,
-                                            '还没有安装主题',
-                                            TextButton(
-                                              onPressed: () {
-                                                setState(() => _shop = true);
-                                                if (c.storeItems == null) {
-                                                  unawaited(c.refreshStore());
-                                                }
-                                              },
-                                              child: const Text('逛逛主题商店'),
-                                            ),
-                                          ),
-                                ],
+                          if (decorations != null)
+                            SliverToBoxAdapter(
+                              child: DecorationShopHeader(
+                                index: _index,
+                                onSelected: (index) =>
+                                    setState(() => _index = index),
                               ),
                             ),
-                          ),
-                          if (count > 0)
+                          if (_index != 0)
+                            DecorationGrid(
+                              category: DecorationCategory.values[_index - 1],
+                            )
+                          else ...[
                             SliverPadding(
-                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
-                              sliver: SliverGrid(
-                                delegate: SliverChildBuilderDelegate((
-                                  context,
-                                  index,
-                                ) {
-                                  final item = _shop ? items[index] : null;
-                                  final pack = item == null
-                                      ? installed[index]
-                                      : c.findPack(item.id);
-                                  return _tile(c, pack, item);
-                                }, childCount: count),
-                                gridDelegate:
-                                    const SliverGridDelegateWithFixedCrossAxisCount(
-                                      crossAxisCount: 2,
-                                      crossAxisSpacing: 12,
-                                      mainAxisSpacing: 12,
-                                      childAspectRatio: .46,
-                                    ),
+                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                              sliver: SliverToBoxAdapter(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    _current(c),
+                                    const SizedBox(height: 14),
+                                    _switcher(c),
+                                    if (_shop && c.refreshing)
+                                      const Padding(
+                                        padding: EdgeInsets.all(24),
+                                        child: Center(
+                                          child: LoadingIndicator(
+                                            semanticsLabel: '正在加载商店',
+                                          ),
+                                        ),
+                                      )
+                                    else if (_shop && c.storeError != null)
+                                      _empty(
+                                        Icons.cloud_off_rounded,
+                                        c.storeError!,
+                                        TextButton(
+                                          onPressed: c.refreshStore,
+                                          child: const Text('重试'),
+                                        ),
+                                      )
+                                    else if (count == 0)
+                                      _shop
+                                          ? _empty(
+                                              Icons.auto_awesome_rounded,
+                                              '官方主题即将上架，也支持直接导入本地 .zip 主题包',
+                                              null,
+                                            )
+                                          : _empty(
+                                              Icons.palette_outlined,
+                                              '还没有安装主题',
+                                              TextButton(
+                                                onPressed: () {
+                                                  setState(() => _shop = true);
+                                                  if (c.storeItems == null) {
+                                                    unawaited(c.refreshStore());
+                                                  }
+                                                },
+                                                child: const Text('逛逛主题商店'),
+                                              ),
+                                            ),
+                                  ],
+                                ),
                               ),
                             ),
+                            if (count > 0)
+                              SliverPadding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  0,
+                                  16,
+                                  32,
+                                ),
+                                sliver: SliverGrid(
+                                  delegate: SliverChildBuilderDelegate((
+                                    context,
+                                    index,
+                                  ) {
+                                    final item = _shop ? items[index] : null;
+                                    final pack = item == null
+                                        ? installed[index]
+                                        : c.findPack(item.id);
+                                    return _tile(c, pack, item);
+                                  }, childCount: count),
+                                  gridDelegate:
+                                      const SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: 2,
+                                        crossAxisSpacing: 12,
+                                        mainAxisSpacing: 12,
+                                        childAspectRatio: .46,
+                                      ),
+                                ),
+                              ),
+                          ],
                         ],
                       ),
               ),

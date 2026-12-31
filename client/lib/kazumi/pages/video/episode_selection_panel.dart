@@ -371,8 +371,7 @@ class EpisodeSelectionPanelState extends State<EpisodeSelectionPanel> {
     final typicalUnits = _typicalLabelUnits(road);
     final viewMode = _effectiveViewMode(typicalUnits);
 
-    return ColoredBox(
-      color: colors.surface,
+    return ClipRect(
       child: LayoutBuilder(
         builder: (context, constraints) {
           final gutter = playerPanelGutter(constraints.maxWidth);

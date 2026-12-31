@@ -114,7 +114,7 @@ class DecoratedAvatarFrame extends StatelessWidget {
     }
     if (!offline) return result;
     return Opacity(
-      opacity: .72,
+      opacity: .6,
       child: ColorFiltered(colorFilter: _grayscale, child: result),
     );
   }

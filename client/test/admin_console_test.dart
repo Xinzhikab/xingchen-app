@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,8 +10,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/admin_console_page.dart';
 import 'package:xingchen/admin_console_service.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/decorations/decoration_controller.dart';
+import 'package:xingchen/decorations/decoration_widgets.dart';
 import 'package:xingchen/settings_page.dart';
 import 'package:xingchen/ui/liquid_glass/controls.dart';
+
+import 'decorations/decoration_fixtures.dart';
 
 const _accountToken = 'test-account-session';
 const _adminToken = 'test-short-admin-session';
@@ -230,11 +235,99 @@ void main() {
   Future<void> openConsole(WidgetTester tester, {bool dark = false}) async {
     auth.signIn();
     await settings(tester, dark: dark);
+    expect(
+      tester
+          .widget<DecoratedAvatarFrame>(find.byType(DecoratedAvatarFrame))
+          .radius,
+      22,
+    );
     await tap(tester, find.text(_entry));
   }
 
   Finder inCard(String id, String text) =>
       find.descendant(of: find.byKey(ValueKey(id)), matching: find.text(text));
+
+  testWidgets('管理员快捷和自定义发放同步刷新账号列表与本人钱包', (t) async {
+    auth.signIn();
+    final wallet = FakeDecorationServer(stardust: 50);
+    final controller = DecorationController(
+      service: wallet.service(),
+      store: FakeDecorationStore(Directory.systemTemp, items: const []),
+    );
+    addTearDown(controller.dispose);
+    server.override = (call) async {
+      if (call.action == 'accounts') {
+        return _Server.ok({
+          'accounts': [
+            {
+              'username': 'root',
+              'status': 'active',
+              'stardust': wallet.stardust,
+              'checkInStreak': 3,
+              'totalCheckIns': 14,
+            },
+            {'username': 'other', 'status': 'active'},
+          ],
+        });
+      }
+      if (call.action == 'grant-stardust') {
+        expectSync(call.authorization == 'Bearer $_adminToken', isTrue);
+        if (call.body['username'] == 'root') {
+          wallet.stardust += call.body['delta'] as int;
+        }
+        return _Server.ok({
+          'ok': true,
+          ...call.body,
+          'stardust': wallet.stardust,
+        });
+      }
+      return null;
+    };
+    await t.pumpWidget(
+      DecorationScope(
+        controller: controller,
+        child: MaterialApp(
+          home: AdminConsolePage(
+            auth: auth,
+            account: AdminAccount.current(auth)!,
+            service: AdminConsoleService(client: server.client),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(inCard('root', '50 星尘 · 连签 3 天'), findsOneWidget);
+    await tap(t, inCard('root', '发星尘'));
+    expect(find.textContaining('累计签到 14 天'), findsOneWidget);
+    for (final amount in [100, 500, 1000]) {
+      expect(find.text('+$amount'), findsOneWidget);
+    }
+    await tap(t, find.text('+500'));
+    expect(server.requests('grant-stardust').single.body, {
+      'username': 'root',
+      'delta': 500,
+    });
+    expect(controller.walletState.stardust, 550);
+    expect(inCard('root', '550 星尘 · 连签 3 天'), findsOneWidget);
+    await tap(t, inCard('other', '发星尘'));
+    await t.enterText(find.byType(TextField), '-5');
+    await t.pump();
+    expect(
+      t
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '确认发放'))
+          .onPressed,
+      isNull,
+    );
+    await t.enterText(find.byType(TextField), '227');
+    await t.pump();
+    await tap(t, find.text('确认发放'));
+    expect(server.requests('grant-stardust').last.body, {
+      'username': 'other',
+      'delta': 227,
+    });
+    expect(wallet.requests, hasLength(1));
+    expect(server.requests('accounts'), hasLength(3));
+  });
 
   testWidgets('未登录和无账号身份的游客均不发资格请求', (tester) async {
     await settings(tester);

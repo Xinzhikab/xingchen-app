@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/decorations/decoration_controller.dart';
+import 'package:xingchen/decorations/decoration_widgets.dart';
 import 'package:xingchen/profile/profile_components.dart';
 import 'package:xingchen/room.dart';
 
@@ -84,7 +86,7 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
             ? live
             : widget.room;
         final members = {
-          for (final member in room.members)
+          for (final member in [...room.offlineMembers, ...room.members])
             if (member['username'] is String) member['username']: member,
         };
         final received = messages
@@ -170,10 +172,22 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
                             field(sender) ??
                             '房间成员';
                         final mine =
-                            message['_mine'] == true ||
-                            (widget.auth.username != null &&
-                                (widget.auth.username == sender ||
-                                    widget.auth.username == message['from']));
+                            widget.auth.username == sender ||
+                            (widget.auth.username == null &&
+                                message['_mine'] == true);
+                        final own = mine
+                            ? DecorationScope.maybeOf(context)?.equipped
+                            : null;
+                        // Explicit null means the sender removed the item. Only
+                        // legacy messages and pending echoes need a fallback.
+                        String? decoration(String key, String? local) {
+                          if (message.containsKey(key)) {
+                            return field(message[key]);
+                          }
+                          if (own != null) return local;
+                          return field(member?[key]);
+                        }
+
                         return _ChatBubble(
                           key: ValueKey(
                             message['messageId'] ??
@@ -181,18 +195,31 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
                                 '${sender}_${message['text']}_$index',
                           ),
                           sender: name,
-                          avatar: UserAvatar(
-                            displayName: name,
-                            serverOrigin: widget.auth.adminPage,
-                            avatarUrl:
-                                field(message['avatarUrl']) ??
-                                field(member?['avatarUrl']),
-                            palette: option(
-                              'avatarPalette',
-                              profilePalettes.length,
+                          bubbleId: decoration('chatBubbleId', own?.chatBubble),
+                          avatar: DecoratedAvatarFrame(
+                            radius: 15,
+                            frameIdOverride: decoration(
+                              'avatarFrameId',
+                              own?.avatarFrame,
                             ),
-                            glyph: option('avatarGlyph', profileGlyphs.length),
-                            size: 30,
+                            useOwnEquipped: false,
+                            fallbackToTheme: false,
+                            child: UserAvatar(
+                              displayName: name,
+                              serverOrigin: widget.auth.adminPage,
+                              avatarUrl:
+                                  field(message['avatarUrl']) ??
+                                  field(member?['avatarUrl']),
+                              palette: option(
+                                'avatarPalette',
+                                profilePalettes.length,
+                              ),
+                              glyph: option(
+                                'avatarGlyph',
+                                profileGlyphs.length,
+                              ),
+                              size: 30,
+                            ),
                           ),
                           text: message['text']?.toString() ?? '',
                           mine: mine,
@@ -241,35 +268,36 @@ class _ChatBubble extends StatelessWidget {
     super.key,
     required this.sender,
     required this.avatar,
+    required this.bubbleId,
     required this.text,
     required this.mine,
     required this.colors,
   });
   final String sender;
-  final UserAvatar avatar;
+  final Widget avatar;
+  final String? bubbleId;
   final String text;
   final bool mine;
   final ColorScheme colors;
 
   @override
   Widget build(BuildContext context) {
-    final bubble = Container(
+    final bubble = ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 300),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: mine ? colors.primaryContainer : colors.surfaceContainerHigh,
-        borderRadius: BorderRadius.only(
-          topLeft: const Radius.circular(16),
-          topRight: const Radius.circular(16),
-          bottomLeft: Radius.circular(mine ? 16 : 4),
-          bottomRight: Radius.circular(mine ? 4 : 16),
+      child: DecoratedChatBubble(
+        bubbleId: bubbleId,
+        isMine: mine,
+        defaultTextColor: mine ? colors.onPrimaryContainer : colors.onSurface,
+        defaultDecoration: BoxDecoration(
+          color: mine ? colors.primaryContainer : colors.surfaceContainerHigh,
+          borderRadius: BorderRadius.only(
+            topLeft: const Radius.circular(16),
+            topRight: const Radius.circular(16),
+            bottomLeft: Radius.circular(mine ? 16 : 4),
+            bottomRight: Radius.circular(mine ? 4 : 16),
+          ),
         ),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          color: mine ? colors.onPrimaryContainer : colors.onSurface,
-        ),
+        child: Text(text),
       ),
     );
     return Padding(

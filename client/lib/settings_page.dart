@@ -10,6 +10,7 @@ import 'admin_console_service.dart';
 import 'app_update.dart';
 import 'app_update_dialog.dart';
 import 'auth_service.dart';
+import 'decorations/decoration_widgets.dart';
 import 'background_keepalive.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'drive_cache.dart';
@@ -715,13 +716,16 @@ class _SettingsPageState extends State<SettingsPage> {
                       : roomId;
                   return Row(
                     children: [
-                      UserAvatar(
-                        displayName: account,
-                        serverOrigin: auth.adminPage,
-                        avatarUrl: profile?.avatarUrl,
-                        palette: profile?.avatarPalette ?? 0,
-                        glyph: profile?.avatarGlyph ?? 0,
-                        size: 44,
+                      DecoratedAvatarFrame(
+                        radius: 22,
+                        child: UserAvatar(
+                          displayName: account,
+                          serverOrigin: auth.adminPage,
+                          avatarUrl: profile?.avatarUrl,
+                          palette: profile?.avatarPalette ?? 0,
+                          glyph: profile?.avatarGlyph ?? 0,
+                          size: 44,
+                        ),
                       ),
                       const SizedBox(width: 12),
                       Expanded(

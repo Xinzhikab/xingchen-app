@@ -211,13 +211,37 @@ class AdminSession {
     return [
       for (final row in _rows(data['accounts']))
         if (_text(row['username']) case final String name)
-          AdminUser(name, _text(row['status'])),
+          AdminUser(
+            name,
+            _text(row['status']),
+            stardust: _number(row['stardust']) ?? 0,
+            checkInStreak: _number(row['checkInStreak']) ?? 0,
+            totalCheckIns: _number(row['totalCheckIns']) ?? 0,
+          ),
     ]..sort((a, b) {
       final order = (a.status == 'pending' ? 0 : 1).compareTo(
         b.status == 'pending' ? 0 : 1,
       );
       return order == 0 ? a.username.compareTo(b.username) : order;
     });
+  }
+
+  Future<void> grantStardust({
+    required String username,
+    required int delta,
+    String? reason,
+  }) async {
+    final data = await _request('grant-stardust', {
+      'username': username,
+      'delta': delta,
+      if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+    });
+    if (data['ok'] != true ||
+        data['username'] != username ||
+        data['delta'] != delta ||
+        data['stardust'] is! int) {
+      throw AdminError.invalidResponse;
+    }
   }
 
   Future<void> approve(String username) async {
@@ -295,7 +319,14 @@ class AdminSession {
 }
 
 class AdminUser {
-  const AdminUser(this.username, this.status);
+  const AdminUser(
+    this.username,
+    this.status, {
+    this.stardust = 0,
+    this.checkInStreak = 0,
+    this.totalCheckIns = 0,
+  });
+  final int stardust, checkInStreak, totalCheckIns;
   final String username;
   final String? status;
 }

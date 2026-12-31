@@ -160,7 +160,9 @@ class DecorationService {
     };
     final http.Response response;
     try {
-      final request = http.Request(method, uri)..headers.addAll(headers);
+      final request = http.Request(method, uri)
+        ..followRedirects = false
+        ..headers.addAll(headers);
       if (payload != null) request.body = jsonEncode(payload);
       response = await http.Response.fromStream(
         await _client.send(request).timeout(timeout),

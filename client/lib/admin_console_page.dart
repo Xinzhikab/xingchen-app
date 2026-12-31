@@ -5,6 +5,7 @@ import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 
 import 'admin_console_service.dart';
 import 'auth_service.dart';
+import 'decorations/decoration_controller.dart';
 import 'sensitive_clipboard.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'ui/liquid_glass/surfaces.dart';
@@ -279,6 +280,22 @@ class _AdminConsolePageState extends State<AdminConsolePage>
         ),
       ) ??
       false;
+
+  Future<void> _grant(AdminSession session, AdminUser user) async {
+    final delta = await _showDialog<int>((context) => _GrantDialog(user));
+    if (delta == null || !_owns(session)) return;
+    await _run(
+      session,
+      () => session.grantStardust(username: user.username, delta: delta),
+      '已向 ${user.username} 发放 $delta 星尘',
+      reload: () {
+        _accounts = _read(session, session.accounts);
+        if (user.username == session.username) {
+          unawaited(DecorationScope.maybeOf(context)?.refreshWallet());
+        }
+      },
+    );
+  }
 
   Future<void> _ban(AdminSession session, AdminUser user) async {
     if (user.username == session.username ||
@@ -611,6 +628,10 @@ class _AdminConsolePageState extends State<AdminConsolePage>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _rowTitle(user.username),
+                Text(
+                  '${user.stardust} 星尘 · 连签 ${user.checkInStreak} 天',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
                 const SizedBox(height: 4),
                 Wrap(
                   spacing: 6,
@@ -623,12 +644,17 @@ class _AdminConsolePageState extends State<AdminConsolePage>
               ],
             ),
           ),
-          if (user.status == 'pending' || (user.status == 'active' && !self))
+          if (user.status == 'pending' || user.status == 'active')
             Expanded(
               child: Wrap(
                 alignment: WrapAlignment.end,
                 spacing: 6,
                 children: [
+                  if (user.status == 'active')
+                    FilledButton.tonal(
+                      onPressed: _working ? null : () => _grant(session, user),
+                      child: const Text('发星尘'),
+                    ),
                   if (user.status == 'pending')
                     FilledButton(
                       style: FilledButton.styleFrom(
@@ -856,6 +882,64 @@ class _AdminCard extends StatelessWidget {
       ),
     ),
   );
+}
+
+class _GrantDialog extends StatefulWidget {
+  const _GrantDialog(this.user);
+  final AdminUser user;
+  @override
+  State<_GrantDialog> createState() => _GrantDialogState();
+}
+
+class _GrantDialogState extends State<_GrantDialog> {
+  int? _amount;
+  @override
+  Widget build(BuildContext context) {
+    final user = widget.user;
+    return AlertDialog(
+      scrollable: true,
+      title: Text('给 ${user.username} 发星尘'),
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('余额 ${user.stardust} 星尘 · 累计签到 ${user.totalCheckIns} 天'),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 6,
+            children: [
+              for (final n in [100, 500, 1000])
+                FilledButton.tonal(
+                  onPressed: () => Navigator.pop(context, n),
+                  child: Text('+$n'),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              labelText: '自定义数量',
+              hintText: '请输入正整数',
+            ),
+            onChanged: (value) =>
+                setState(() => _amount = int.tryParse(value.trim())),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: (_amount ?? 0) > 0
+              ? () => Navigator.pop(context, _amount)
+              : null,
+          child: const Text('确认发放'),
+        ),
+      ],
+    );
+  }
 }
 
 class _RoomLimitDialog extends StatefulWidget {

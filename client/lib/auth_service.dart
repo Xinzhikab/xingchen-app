@@ -607,6 +607,7 @@ class AuthService {
         // danmaku as a conversation message.
         final message = <String, dynamic>{
           ...Map<String, dynamic>.from(value),
+          '_mine': false,
           'destination': event == 'chat-message' ? 'chat' : 'video',
           if (value['username'] == null && value['from'] != null)
             'username': value['from'],
@@ -897,7 +898,7 @@ class AuthService {
       state['generation'] = response['generation'];
     }
     if (response['roomId'] != null) state['roomId'] = response['roomId'];
-    for (final key in ['members', 'offlineMembers']) {
+    for (final key in ['members', 'users', 'offlineMembers']) {
       if (response[key] is List) state[key] ??= response[key];
     }
     final next = Room.parse(state);

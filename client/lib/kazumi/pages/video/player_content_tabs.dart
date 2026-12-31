@@ -24,7 +24,7 @@ class PlayerContentTabs extends StatelessWidget {
       builder: (context, constraints) {
         final gutter = playerPanelGutter(constraints.maxWidth);
         return Material(
-          color: colors.surface,
+          color: hasClose ? colors.surface : Colors.transparent,
           child: Padding(
             padding: EdgeInsets.fromLTRB(gutter, 12, hasClose ? 12 : gutter, 8),
             child: Row(

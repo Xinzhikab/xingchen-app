@@ -409,7 +409,7 @@ void main() {
     expect(auth.room.value?.members.single['username'], 'Alex');
     updated = Completer<void>();
     socket.add(
-      '42["users",{"roomId":"C","generation":4,"payload":{"members":[{"username":"Alex","online":true,"activity":"source"}],"offlineMembers":[{"username":"Bob","role":"admin"}]}}]',
+      '42["users",{"roomId":"C","generation":4,"payload":{"members":[{"username":"Alex","online":true,"activity":"source","avatarFrameId":"frame:starlight_ring","chatBubbleId":"bubble:cloud_soft"}],"offlineMembers":[{"username":"Bob","role":"admin","avatarFrameId":"frame:golden_film"}]}}]',
     );
     await updated.future.timeout(const Duration(seconds: 3));
     expect(auth.room.value!.members.single['activity'], 'source');
@@ -422,7 +422,28 @@ void main() {
     auth.room.removeListener(onUpdate);
     expect(auth.room.value!.members.first['activity'], 'source');
     expect(auth.room.value!.members.last['username'], 'Charlie');
+    expect(
+      auth.room.value!.members.first['avatarFrameId'],
+      'frame:starlight_ring',
+    );
+    expect(auth.room.value!.members.first['chatBubbleId'], 'bubble:cloud_soft');
+    expect(auth.room.value!.members.last['avatarFrameId'], isNull);
     expect(auth.room.value!.offlineMembers.single['username'], 'Bob');
+    expect(
+      auth.room.value!.offlineMembers.single['avatarFrameId'],
+      'frame:golden_film',
+    );
+    updated = Completer<void>();
+    auth.danmaku.addListener(onUpdate);
+    socket.add(
+      '42["chat-message",{"roomId":"C","generation":4,"payload":{"roomId":"C","username":"Alex","text":"Hi","avatarFrameId":"frame:sakura_petal","chatBubbleId":"bubble:cloud_soft"}}]',
+    );
+    await updated.future.timeout(const Duration(seconds: 3));
+    auth.danmaku.removeListener(onUpdate);
+    final message = auth.danmaku.value.single;
+    expect(message['avatarFrameId'], 'frame:sakura_petal');
+    expect(message['chatBubbleId'], 'bubble:cloud_soft');
+    expect(message['destination'], 'chat');
     await socket.close();
     await disconnected.future.timeout(const Duration(seconds: 3));
     expect(auth.signedIn.value, isTrue);

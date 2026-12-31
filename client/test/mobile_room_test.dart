@@ -262,7 +262,13 @@ void main() {
     );
     expect(filter, findsOneWidget);
     expect(
-      t.widget<ColorFiltered>(filter).child,
+      find.descendant(of: filter, matching: find.byType(UserAvatar)),
+      findsOneWidget,
+    );
+    expect(
+      t.widget<UserAvatar>(
+        find.descendant(of: filter, matching: find.byType(UserAvatar)),
+      ),
       same(t.widget<UserAvatar>(avatars.last)),
     );
     final fade = find

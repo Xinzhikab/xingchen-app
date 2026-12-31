@@ -48,6 +48,10 @@ class DecorationController extends ChangeNotifier {
       _catalogFetched = false;
   String? _error;
   int? _lastCheckInReward;
+  int _generation = 0;
+  bool _stale(int generation) => _disposed || generation != _generation;
+  bool get mutating =>
+      _checkingIn || _purchasing.isNotEmpty || _equipping != null;
 
   String get _walletKey => 'decorations.wallet.v1$storageScope';
   String get _equippedKey => 'decorations.equipped.v1$storageScope';
@@ -112,8 +116,10 @@ class DecorationController extends ChangeNotifier {
   Future<void> initialize() => _initialization ??= _restore();
 
   Future<void> _restore() async {
+    final generation = _generation;
     try {
       final prefs = await _prefs;
+      if (_stale(generation)) return;
       final raw = prefs.getString(_walletKey);
       var restoredWallet = false;
       if (raw != null) {
@@ -150,13 +156,15 @@ class DecorationController extends ChangeNotifier {
   }
 
   Future<void> _persist() async {
+    final generation = _generation;
     try {
-      final prefs = await _prefs;
-      await prefs.setString(_walletKey, jsonEncode(_wallet.toJson()));
-      await prefs.setString(
-        _equippedKey,
-        jsonEncode(_wallet.equipped.toJson()),
-      );
+      final prefs = _preferences ?? await _prefs;
+      // A completed mutation may still need persisting on normal disposal.
+      if (generation != _generation) return;
+      await Future.wait([
+        prefs.setString(_walletKey, jsonEncode(_wallet.toJson())),
+        prefs.setString(_equippedKey, jsonEncode(_wallet.equipped.toJson())),
+      ]);
     } catch (_) {
       debugPrint('无法保存装扮缓存');
     }
@@ -170,6 +178,8 @@ class DecorationController extends ChangeNotifier {
 
   /// 退出登录时清除本账号的装扮状态与缓存记录（素材缓存保留，可跨账号复用）。
   Future<void> reset() async {
+    _generation++;
+    _checkingIn = false;
     _wallet = const WalletDecorationState();
     _error = null;
     _lastCheckInReward = null;
@@ -177,8 +187,7 @@ class DecorationController extends ChangeNotifier {
     _equipping = null;
     try {
       final prefs = await _prefs;
-      await prefs.remove(_walletKey);
-      await prefs.remove(_equippedKey);
+      await Future.wait([prefs.remove(_walletKey), prefs.remove(_equippedKey)]);
     } catch (_) {
       debugPrint('无法清除装扮缓存');
     }
@@ -189,20 +198,21 @@ class DecorationController extends ChangeNotifier {
   Future<void> refresh({bool forceCatalog = false}) async {
     if (_disposed) return;
     final running = _refreshing;
-    if (running != null && !forceCatalog) return running;
+    if (running != null) return running;
     return _refreshing = _refresh(forceCatalog).whenComplete(() {
       _refreshing = null;
     });
   }
 
   Future<void> _refresh(bool forceCatalog) async {
+    final generation = _generation;
     _loading = true;
     _error = null;
     _notify();
     try {
       await initialize();
-      if (_disposed) return;
-      await Future.wait([_refreshCatalog(forceCatalog), _refreshWallet()]);
+      if (_stale(generation)) return;
+      await Future.wait([_refreshCatalog(forceCatalog), refreshWallet()]);
     } finally {
       _loading = false;
       _notify();
@@ -221,13 +231,25 @@ class DecorationController extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshWallet() async {
+  /// A balance update must not wait for (or be swallowed by) the CDN fetch.
+  Future<void> refreshWallet() async {
     final svc = service;
-    if (svc == null) return;
+    if (svc == null || _disposed || mutating) return;
+    final initial = _generation;
+    await initialize();
+    if (_stale(initial)) return;
+    final generation = ++_generation;
+    _error = null;
     try {
-      _setWallet(await svc.fetchState());
+      final state = await svc.fetchState();
+      if (_stale(generation)) return;
+      _setWallet(state);
+      _notify();
     } on DecorationException catch (e) {
-      _error = e.userMessage;
+      if (!_stale(generation)) {
+        _error = e.userMessage;
+        _notify();
+      }
     }
   }
 
@@ -247,12 +269,14 @@ class DecorationController extends ChangeNotifier {
       _notify();
       return null;
     }
-    if (_checkingIn || _wallet.checkedInToday) return null;
+    if (_disposed || mutating || _wallet.checkedInToday) return null;
+    final generation = ++_generation;
     _checkingIn = true;
     _error = null;
     _notify();
     try {
       final result = await svc.checkIn();
+      if (_stale(generation)) return null;
       _setWallet(result.state);
       if (result.alreadyCheckedIn) {
         _error = const DecorationException(DecorationException.alreadyCheckedIn)
@@ -262,6 +286,7 @@ class DecorationController extends ChangeNotifier {
       _lastCheckInReward = result.reward;
       return result.reward;
     } on DecorationException catch (e) {
+      if (_stale(generation)) return null;
       if (e.isAlreadyCheckedIn) {
         _wallet = _wallet.copyWith(checkedInToday: true);
         unawaited(_persist());
@@ -269,8 +294,10 @@ class DecorationController extends ChangeNotifier {
       _error = e.userMessage;
       return null;
     } finally {
-      _checkingIn = false;
-      _notify();
+      if (!_stale(generation)) {
+        _checkingIn = false;
+        _notify();
+      }
     }
   }
 
@@ -278,7 +305,7 @@ class DecorationController extends ChangeNotifier {
   Future<bool> purchase(DecorationItem item) async {
     final svc = service;
     if (isOwned(item)) return true;
-    if (_purchasing.contains(item.id)) return false;
+    if (_disposed || mutating) return false;
     if (svc == null) {
       _error = const DecorationException(DecorationException.notConfigured)
           .userMessage;
@@ -292,6 +319,7 @@ class DecorationController extends ChangeNotifier {
       _notify();
       return false;
     }
+    final generation = ++_generation;
     _purchasing.add(item.id);
     _error = null;
     _notify();
@@ -301,9 +329,11 @@ class DecorationController extends ChangeNotifier {
         price: item.price,
         category: item.category,
       );
+      if (_stale(generation)) return false;
       _setWallet(state);
       return true;
     } on DecorationException catch (e) {
+      if (_stale(generation)) return false;
       if (e.isAlreadyOwned) {
         _wallet = _wallet.copyWith(
           ownedItems: {..._wallet.ownedItems, item.id},
@@ -314,15 +344,17 @@ class DecorationController extends ChangeNotifier {
       _error = e.userMessage;
       return false;
     } finally {
-      _purchasing.remove(item.id);
-      _notify();
+      if (!_stale(generation)) {
+        _purchasing.remove(item.id);
+        _notify();
+      }
     }
   }
 
   /// 佩戴或卸下（[itemId] 为 null）装扮。界面即时响应，失败时回滚。
   Future<bool> equip(DecorationCategory category, String? itemId) async {
     final svc = service;
-    if (_equipping != null) return false;
+    if (_disposed || mutating) return false;
     if (_wallet.equipped[category] == itemId) return true;
     if (itemId != null) {
       final item = resolveItem(itemId);
@@ -345,6 +377,7 @@ class DecorationController extends ChangeNotifier {
       _notify();
       return false;
     }
+    final generation = ++_generation;
     final previous = _wallet;
     _equipping = category;
     _error = null;
@@ -354,15 +387,20 @@ class DecorationController extends ChangeNotifier {
     _notify();
     unawaited(_warmEquipped());
     try {
-      _setWallet(await svc.equip(category, itemId));
+      final state = await svc.equip(category, itemId);
+      if (_stale(generation)) return false;
+      _setWallet(state);
       return true;
     } on DecorationException catch (e) {
+      if (_stale(generation)) return false;
       _wallet = previous;
       _error = e.userMessage;
       return false;
     } finally {
-      _equipping = null;
-      _notify();
+      if (!_stale(generation)) {
+        _equipping = null;
+        _notify();
+      }
     }
   }
 

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -301,10 +302,12 @@ void main() {
     expect(_image('settings_bg'), findsOneWidget);
     await t.pageBack();
     await t.pumpAndSettle();
-    await t.ensureVisible(find.text('主题装扮'));
+    expect(find.text('每日签到 · 星尘'), findsOneWidget);
+    expect(find.text('+10 星尘'), findsOneWidget);
+    await t.ensureVisible(find.text('装扮中心'));
     await t.pumpAndSettle();
     expect(find.text('海潮'), findsOneWidget);
-    await t.tap(find.text('主题装扮'));
+    await t.tap(find.text('装扮中心'));
     await t.pumpAndSettle();
     expect(find.byType(ThemePackPage), findsOneWidget);
     expect(find.text('已安装'), findsOneWidget);
@@ -333,6 +336,74 @@ void main() {
     expect(t.getRect(find.text('房间成员')), roomBounds);
     expect(await pixels(t), original);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('首页播放卡使用美乐蒂浅色墨字与柔光，深色主题和默认剧照分别使用对应遮罩', (t) async {
+    auth.room.value = Room.parse({
+      'id': 'DEMO',
+      'name': '测试放映室',
+      'files': [
+        {'id': 'demo', 'title': '测试影片'},
+      ],
+      'playback': {'fileId': 'demo'},
+    });
+    await mount(t);
+    Color? ink(String label) => t.widget<Text>(find.text(label)).style?.color;
+    List<Color> scrim() {
+      final box = t.widget<DecoratedBox>(
+        find.byKey(const ValueKey('room.card.scrim')),
+      );
+      return ((box.decoration as BoxDecoration).gradient! as LinearGradient)
+          .colors;
+    }
+
+    Color? dot() =>
+        (t
+                    .widget<Container>(
+                      find.byKey(const ValueKey('room.card.statusDot')),
+                    )
+                    .decoration!
+                as BoxDecoration)
+            .color;
+    const original = [Color(0x80081430), Color(0x52081430), Color(0xb0081430)];
+    expect(scrim(), original);
+    expect(ink('测试影片'), Colors.white);
+    await t.runAsync(() async {
+      final index =
+          jsonDecode(await File('../themes/index.json').readAsString()) as Map;
+      final row = (index['themes'] as List).singleWhere(
+        (item) => item['id'] == 'my_melody',
+      );
+      await controller.importLocalZip('../themes/${row['url']}');
+    });
+    await t.pumpAndSettle();
+    expect(controller.activeId, 'my_melody');
+    expect(ink('测试影片'), const Color(0xff4a2432));
+    expect(ink('已暂停'), const Color(0xff4a2432));
+    expect(
+      t.widgetList<Text>(find.text('测试放映室')).map((w) => w.style?.color),
+      contains(const Color(0xff8a5a6b)),
+    );
+    expect(dot(), const Color(0xffdb2777));
+    expect(scrim().first.a, 0);
+    expect(scrim().last, const Color(0xfffff5f7).withValues(alpha: .28));
+    expect(scrim().every((c) => c.a <= .28), isTrue);
+    auth.recovering.value = true;
+    await t.pump();
+    expect(dot(), const Color(0xff9ca3af));
+    auth.recovering.value = false;
+    await t.runAsync(() => controller.applyPack('tide'));
+    await t.pumpAndSettle();
+    expect(ink('测试影片'), Colors.white);
+    expect(scrim(), const [
+      Color(0x30081430),
+      Color(0x1a081430),
+      Color(0x7a081430),
+    ]);
+    await t.runAsync(controller.resetToDefault);
+    await t.pumpAndSettle();
+    expect(scrim(), original);
+    expect(ink('测试影片'), Colors.white);
   });
 
   testWidgets('缺图回落原图标与共用背景，片源页切换和还原主题保留页面状态', (t) async {

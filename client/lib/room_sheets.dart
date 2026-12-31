@@ -4,6 +4,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 
 import 'auth_service.dart';
+import 'decorations/decoration_widgets.dart';
 import 'kazumi/bean/widget/loading_indicator.dart';
 import 'profile/profile_components.dart';
 import 'room.dart';
@@ -473,20 +474,14 @@ class _MemberTile extends StatelessWidget {
                   shape: BoxShape.circle,
                   border: Border.all(color: dot.withValues(alpha: .55)),
                 ),
-                child: online
-                    ? avatar
-                    : Opacity(
-                        opacity: .6,
-                        child: ColorFiltered(
-                          colorFilter: const ColorFilter.matrix([
-                            .2126, .7152, .0722, 0, 0, // red
-                            .2126, .7152, .0722, 0, 0, // green
-                            .2126, .7152, .0722, 0, 0, // blue
-                            0, 0, 0, 1, 0, // alpha
-                          ]),
-                          child: avatar,
-                        ),
-                      ),
+                child: DecoratedAvatarFrame(
+                  radius: 22,
+                  frameIdOverride: field('avatarFrameId'),
+                  useOwnEquipped: false,
+                  fallbackToTheme: false,
+                  offline: !online,
+                  child: avatar,
+                ),
               ),
               Positioned(
                 bottom: 0,

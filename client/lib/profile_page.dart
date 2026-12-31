@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import 'app_update.dart';
 import 'app_update_dialog.dart';
 import 'auth_service.dart';
+import 'decorations/decoration_controller.dart';
+import 'decorations/decoration_shop_widgets.dart';
 import 'drive_cache.dart';
 import 'profile/avatar_cache.dart';
 import 'profile/profile_components.dart';
@@ -612,6 +614,7 @@ class _ProfilePageState extends State<ProfilePage> {
     final isCurrent = _accountGuard();
     final roomRequest = _roomRevision;
 
+    final wallet = DecorationScope.maybeOf(context)?.walletState;
     final themeName = ThemePackScope.resolve(context).manifest?.name ?? '默认主题';
     final content = ThemePackBackground(
       slot: ThemeAssetSlot.mineBg,
@@ -666,9 +669,19 @@ class _ProfilePageState extends State<ProfilePage> {
                 ProfileSection(
                   title: '常用服务',
                   rows: [
+                    if (wallet != null)
+                      ProfileLink(
+                        icon: Icons.auto_awesome_rounded,
+                        title: '每日签到 · 星尘',
+                        detail: wallet.checkedInToday
+                            ? '已签到 · ${wallet.stardust} 星尘'
+                            : '+${wallet.nextReward} 星尘',
+                        highlightDetail: !wallet.checkedInToday,
+                        onTap: () => showCheckInSheet(context),
+                      ),
                     ProfileLink(
                       icon: Icons.palette_outlined,
-                      title: '主题装扮',
+                      title: '装扮中心',
                       detail: themeName,
                       onTap: () => Navigator.push<void>(
                         context,

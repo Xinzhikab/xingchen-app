@@ -3,6 +3,8 @@ import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 
 import '../auth_service.dart';
+import '../decorations/decoration_controller.dart';
+import '../decorations/decoration_widgets.dart';
 import '../profile_store.dart';
 import '../room.dart';
 import '../theme_pack/theme_pack_manifest.dart';
@@ -87,6 +89,7 @@ class ProfileHero extends StatelessWidget {
     final username = auth.username;
     final name = profile.nameFor(username);
     final pack = ThemePackScope.resolve(context);
+    final equipped = DecorationScope.maybeOf(context)?.equipped;
     final cover = pack.asset(ThemeAssetSlot.profileCardBg);
     final border = pack.surfaces['profileCardBorderColor'] as Color?;
     final text = pack.colors['profileCardText'];
@@ -116,14 +119,26 @@ class ProfileHero extends StatelessWidget {
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    _NebulaCover(dark: theme.brightness == Brightness.dark),
-                    if (coverImage != null)
-                      Image(
-                        image: coverImage!,
-                        fit: BoxFit.cover,
-                        excludeFromSemantics: true,
+                    DecoratedProfileCardCanvas(
+                      cardId: equipped?.profileCard,
+                      height: 108,
+                      borderRadius: BorderRadius.zero,
+                      fallback: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          _NebulaCover(
+                            dark: theme.brightness == Brightness.dark,
+                          ),
+                          if (coverImage != null)
+                            Image(
+                              image: coverImage!,
+                              fit: BoxFit.cover,
+                              excludeFromSemantics: true,
+                            ),
+                          if (cover != null) ThemePackImage(file: cover),
+                        ],
                       ),
-                    if (cover != null) ThemePackImage(file: cover),
+                    ),
                     Positioned(
                       top: 8,
                       left: 14,
@@ -240,8 +255,8 @@ class ProfileHero extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.all(3),
                         child: ExcludeSemantics(
-                          child: ThemePackAvatarFrame(
-                            size: 72,
+                          child: DecoratedAvatarFrame(
+                            radius: 36,
                             child: UserAvatar(
                               displayName: name,
                               serverOrigin: auth.adminPage,
@@ -254,6 +269,7 @@ class ProfileHero extends StatelessWidget {
                         ),
                       ),
                       if (avatarFrame != null &&
+                          equipped?.avatarFrame == null &&
                           pack.asset(ThemeAssetSlot.avatarFrame) == null)
                         Positioned.fill(
                           child: Image(

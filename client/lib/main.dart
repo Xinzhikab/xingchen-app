@@ -46,6 +46,9 @@ import 'auth_service.dart';
 import 'room.dart';
 import 'room_notifications.dart';
 import 'sensitive_clipboard.dart';
+import 'decorations/decoration_controller.dart';
+import 'decorations/decoration_service.dart';
+import 'decorations/decoration_store.dart';
 import 'drive_cache.dart';
 import 'sources.dart';
 import 'room_dialog.dart';
@@ -210,30 +213,132 @@ class _SwAppState extends State<SwApp> {
   @override
   Widget build(BuildContext context) => ThemePackScope(
     controller: _controller,
-    child: ValueListenableBuilder<ThemeMode>(
-      valueListenable: AuthService.instance.themeMode,
-      child: MainPage(
-        loginAction: widget.loginAction,
-        accountAction: widget.accountAction,
+    child: AccountDecorationScope(
+      auth: AuthService.instance,
+      child: ValueListenableBuilder<ThemeMode>(
+        valueListenable: AuthService.instance.themeMode,
+        child: MainPage(
+          loginAction: widget.loginAction,
+          accountAction: widget.accountAction,
+        ),
+        builder: (context, mode, home) {
+          final controller = ThemePackScope.maybeOf(context)!;
+          return MaterialApp(
+            scaffoldMessengerKey: kazumi.rootScaffoldMessengerKey,
+            navigatorKey: kazumi.rootNavigatorKey,
+            navigatorObservers: [kazumi.rootRouteObserver],
+            title: '星辰',
+            debugShowCheckedModeBanner: false,
+            theme: controller
+                .resolve(Brightness.light)
+                .applyToThemeData(_light),
+            darkTheme: controller
+                .resolve(Brightness.dark)
+                .applyToThemeData(_dark),
+            themeMode: controller.themeModeOverride ?? mode,
+            home: home,
+          );
+        },
       ),
-      builder: (context, mode, home) {
-        final controller = ThemePackScope.maybeOf(context)!;
-        return MaterialApp(
-          scaffoldMessengerKey: kazumi.rootScaffoldMessengerKey,
-          navigatorKey: kazumi.rootNavigatorKey,
-          navigatorObservers: [kazumi.rootRouteObserver],
-          title: '星辰',
-          debugShowCheckedModeBanner: false,
-          theme: controller.resolve(Brightness.light).applyToThemeData(_light),
-          darkTheme: controller
-              .resolve(Brightness.dark)
-              .applyToThemeData(_dark),
-          themeMode: controller.themeModeOverride ?? mode,
-          home: home,
-        );
-      },
     ),
   );
+}
+
+/// Bind above the Navigator so sheets, settings and playback share one wallet.
+class AccountDecorationScope extends StatefulWidget {
+  const AccountDecorationScope({
+    super.key,
+    required this.auth,
+    required this.child,
+    this.store,
+  });
+  final AuthService auth;
+  final Widget child;
+  final DecorationStore? store;
+
+  @override
+  State<AccountDecorationScope> createState() => _AccountDecorationScopeState();
+}
+
+class _AccountDecorationScopeState extends State<AccountDecorationScope> {
+  late Listenable _signals;
+  DecorationController _controller = DecorationController();
+  String? _account;
+  bool _recovering = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _listen();
+  }
+
+  void _listen() {
+    final auth = widget.auth;
+    _signals = Listenable.merge([auth.signedIn, auth.recovering, auth.room])
+      ..addListener(_sync);
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(AccountDecorationScope oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.auth != oldWidget.auth) {
+      _signals.removeListener(_sync);
+      _listen();
+    }
+  }
+
+  void _sync() {
+    final auth = widget.auth;
+    final account = auth.signedIn.value ? auth.accountScope : null;
+    final resumed = _recovering && !auth.recovering.value;
+    _recovering = auth.recovering.value;
+    if (account == _account && !resumed) return;
+    final old = _controller;
+    if (_account != null && account != _account) unawaited(old.reset());
+    old.service?.dispose();
+    old.dispose();
+    _account = account;
+    final next = account == null
+        ? DecorationController()
+        : DecorationController(
+            storageScope: ':$account',
+            store: widget.store,
+            service: DecorationService(
+              baseUrlProvider: () =>
+                  _active(account) ? widget.auth.adminPage?.origin : null,
+              authHeadersProvider: () {
+                final token = widget.auth.sessionToken;
+                if (!_active(account) || token == null || token.isEmpty) {
+                  throw const DecorationException(
+                    DecorationException.unauthorized,
+                  );
+                }
+                return {'Authorization': 'Bearer $token'};
+              },
+            ),
+          );
+    setState(() => _controller = next);
+    if (account != null && !_recovering) unawaited(next.refresh());
+  }
+
+  bool _active(String account) =>
+      mounted &&
+      widget.auth.signedIn.value &&
+      !widget.auth.recovering.value &&
+      widget.auth.accountScope == account;
+
+  @override
+  void dispose() {
+    _signals.removeListener(_sync);
+    _controller.service?.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      DecorationScope(controller: _controller, child: widget.child);
 }
 
 class MainPage extends StatefulWidget {
@@ -1435,6 +1540,24 @@ class _NowPlayingCard extends StatelessWidget {
         : room?.currentFile;
     final pack = ThemePackScope.resolve(context);
     final image = pack.asset(ThemeAssetSlot.roomCardBg);
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final lightCard = image != null && theme.brightness == Brightness.light;
+    final ink = lightCard
+        ? pack.colors['profileCardText'] ??
+              pack.colors['onSurface'] ??
+              cs.onSurface
+        : Colors.white;
+    final muted = lightCard
+        ? pack.colors['profileCardMuted'] ??
+              pack.colors['onSurfaceMuted'] ??
+              cs.onSurfaceVariant
+        : const Color(0xFFC9D3EA);
+    final scrim = image == null
+        ? const [Color(0x80081430), Color(0x52081430), Color(0xb0081430)]
+        : lightCard
+        ? [cs.surface.withValues(alpha: 0), cs.surface.withValues(alpha: .28)]
+        : const [Color(0x30081430), Color(0x1A081430), Color(0x7A081430)];
     final border = pack.data.cardBorder;
     final radius = pack.data.radiusForCard(24);
     final backdrop = Container(
@@ -1513,19 +1636,21 @@ class _NowPlayingCard extends StatelessWidget {
               ),
             ),
           if (image != null)
-            Positioned.fill(child: ThemePackImage(file: image)),
+            Positioned.fill(
+              child: ColoredBox(
+                color: lightCard ? cs.surface : Colors.transparent,
+                child: ThemePackImage(file: image),
+              ),
+            ),
           if (file != null || party != null || image != null)
-            const Positioned.fill(
+            Positioned.fill(
               child: DecoratedBox(
+                key: const ValueKey('room.card.scrim'),
                 decoration: BoxDecoration(
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [
-                      Color(0x80081430),
-                      Color(0x52081430),
-                      Color(0xb0081430),
-                    ],
+                    colors: scrim,
                   ),
                 ),
               ),
@@ -1558,11 +1683,14 @@ class _NowPlayingCard extends StatelessWidget {
                     builder: (context, offline, _) => Row(
                       children: [
                         Container(
+                          key: const ValueKey('room.card.statusDot'),
                           width: 9,
                           height: 9,
                           decoration: BoxDecoration(
                             color: offline
                                 ? const Color(0xFF9CA3AF)
+                                : lightCard
+                                ? pack.colors['primary'] ?? cs.primary
                                 : hasRoom
                                 ? const Color(0xFF70F6CA)
                                 : isAuthenticated
@@ -1574,10 +1702,7 @@ class _NowPlayingCard extends StatelessWidget {
                         const SizedBox(width: 8),
                         Text(
                           offline ? '正在重连…' : room?.status ?? '未加入房间',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 13,
-                          ),
+                          style: TextStyle(color: ink, fontSize: 13),
                         ),
                       ],
                     ),
@@ -1587,8 +1712,8 @@ class _NowPlayingCard extends StatelessWidget {
                     room?.title ?? '准备开始观影',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: ink,
                       fontSize: 26,
                       fontWeight: FontWeight.w700,
                     ),
@@ -1601,16 +1726,13 @@ class _NowPlayingCard extends StatelessWidget {
                           : '点击查看房间',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: Color(0xFFC9D3EA)),
+                      style: TextStyle(color: muted),
                     ),
                   ] else ...[
                     const SizedBox(height: 6),
                     Text(
                       isAuthenticated ? '点击左上角加入房间' : '点击卡片登录',
-                      style: const TextStyle(
-                        color: Color(0xFFC9D3EA),
-                        fontSize: 14,
-                      ),
+                      style: TextStyle(color: muted, fontSize: 14),
                     ),
                   ],
                 ],

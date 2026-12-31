@@ -39,8 +39,7 @@ class EpisodeCommentsView extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
 
-    return ColoredBox(
-      color: colors.surface,
+    return ClipRect(
       child: LayoutBuilder(
         builder: (context, constraints) {
           final gutter = playerPanelGutter(constraints.maxWidth);

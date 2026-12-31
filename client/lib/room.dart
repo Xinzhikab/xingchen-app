@@ -110,6 +110,8 @@ class Room {
               'avatarUrl',
               'avatarPalette',
               'avatarGlyph',
+              'avatarFrameId',
+              'chatBubbleId',
             ])
               if (old.containsKey(key)) key: old[key],
             ...m,

@@ -20,6 +20,8 @@ import 'package:xingchen/kazumi/pages/history/history_controller.dart';
 import 'package:xingchen/kazumi/pages/player/episode_comments_sheet.dart';
 import 'package:xingchen/kazumi/pages/player/room_chat_panel.dart';
 import 'package:xingchen/room.dart';
+import 'package:xingchen/theme_pack/theme_pack_manifest.dart';
+import 'package:xingchen/theme_pack/theme_pack_widgets.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/kazumi/pages/player/player_controller.dart';
 import 'package:xingchen/kazumi/pages/player/player_item.dart';
@@ -596,6 +598,7 @@ class _VideoPageState extends State<VideoPage>
     final int episodeNum = videoPageController.commentsEpisode;
 
     Widget body = buildVideoTabSurface(
+      portrait: onClose == null,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -639,9 +642,23 @@ class _VideoPageState extends State<VideoPage>
 }
 
 // Resolve the surface below VideoSidePanelSurface's local dark theme.
-Widget buildVideoTabSurface({required Widget child}) => Builder(
-  builder: (context) {
-    final colors = Theme.of(context).colorScheme;
-    return ColoredBox(color: colors.surface, child: child);
-  },
-);
+Widget buildVideoTabSurface({required Widget child, bool portrait = false}) =>
+    Builder(
+      builder: (context) {
+        final colors = Theme.of(context).colorScheme;
+        return ColoredBox(
+          color: colors.surface,
+          child: !portrait
+              ? child
+              : ClipRect(
+                  child: ThemePackBackground(
+                    slot: ThemeAssetSlot.playerBg,
+                    child: ColoredBox(
+                      color: colors.surface.withValues(alpha: .60),
+                      child: child,
+                    ),
+                  ),
+                ),
+        );
+      },
+    );
