@@ -181,6 +181,7 @@ class VideoDanmaku {
   final Duration Function()? position;
   final Stream<Duration>? positions;
   StreamSubscription<Duration>? _segments;
+  Timer? _segmentRetry;
   final _pending = <LiveDanmakuMessage>[];
   int? _session;
   void flushCanvas() {
@@ -210,6 +211,8 @@ class VideoDanmaku {
     _revision++;
     unawaited(_segments?.cancel());
     _segments = null;
+    _segmentRetry?.cancel();
+    _segmentRetry = null;
     _pending.clear();
     _cancel?.cancel();
     _cancel = null;
@@ -264,18 +267,25 @@ class VideoDanmaku {
     ];
     Future<List<DanmakuEntry>> native(BiliService client, int cid) async {
       int index() => (position?.call().inSeconds ?? 0) ~/ 360 + 1;
-      int? segment;
-      var rows = await client.danmaku(
-        cid,
-        fallbackSegment: () => segment = index(),
-      );
+      bool terminal(Object error) =>
+          error == BiliDanmaku.wireLimitError ||
+          error == BiliDanmaku.expandedLimitError;
+      int? requested;
+      List<BiliDanmakuItem>? rows;
+      try {
+        rows = await client.danmaku(
+          cid,
+          fallbackSegment: () => requested = index(),
+        );
+      } catch (error) {
+        if (requested == null || positions == null || terminal(error)) rethrow;
+        report('B站分段加载', error);
+      }
       if (!active()) return const [];
-      if (positions == null) return convert(rows);
+      if (positions == null) return convert(rows!);
 
-      // XML is a snapshot. Keep it for every six-minute window it covers,
-      // and fetch a segment only when the current window is entirely absent.
-      // A null target denotes the XML snapshot, never a second overlay.
-      final snapshot = segment == null ? rows : null;
+      // Null denotes the XML snapshot, zero means no window is loaded.
+      final snapshot = requested == null ? rows : null;
       final covered = <int>{
         if (snapshot != null)
           for (final row in snapshot) row.timeSeconds ~/ 360 + 1,
@@ -285,45 +295,76 @@ class VideoDanmaku {
         return covered.contains(next) ? null : next;
       }
 
-      Future<List<BiliDanmakuItem>> fetch(int? target) async =>
-          target == null ? snapshot! : client.danmakuSegment(cid, target);
-      while (active() && segment != targetIndex()) {
-        try {
-          rows = await fetch(segment = targetIndex());
-        } catch (error) {
-          report('B站分段加载', error);
-          rows = const [];
-        }
+      int? loaded = rows == null ? 0 : requested;
+      int? failed;
+      var retries = 0, loading = false;
+      late final Future<void> Function() refresh;
+      void backoff(int target, {bool stop = false}) {
+        failed = target;
+        if (stop || retries >= 2) return;
+        _segmentRetry = Timer(Duration(seconds: 1 << retries++), () {
+          if (!active()) return;
+          _segmentRetry = null;
+          failed = null;
+          unawaited(refresh());
+        });
       }
-      if (!active()) return const [];
 
-      // Keep one download in flight, coalescing seeks during a slow response.
-      var loading = false;
-      Future<void> refresh() async {
-        if (loading || segment == targetIndex() || !active()) return;
-        loading = true;
-        try {
-          while (active() && segment != targetIndex()) {
-            final target = segment = targetIndex();
-            clear();
-            try {
-              final next = await fetch(target);
-              if (!active() || target != targetIndex()) continue;
-              apply(convert(next));
-              if (target != null) {
-                report('B站分段加载成功 (${next.length} 条)');
-              }
-            } catch (error) {
-              report('B站分段加载', error);
-            }
+      Future<List<BiliDanmakuItem>> fetchCurrent() async {
+        while (active()) {
+          final target = targetIndex();
+          if (target == null) {
+            loaded = null;
+            return snapshot!;
           }
+          try {
+            final next = await client.danmakuSegment(cid, target);
+            if (!active() || target != targetIndex()) continue;
+            loaded = target;
+            retries = 0;
+            report('B站分段加载成功 (${next.length} 条)');
+            return next;
+          } catch (error) {
+            if (!active() || target != targetIndex()) continue;
+            report('B站分段加载', error);
+            backoff(target, stop: terminal(error));
+            break;
+          }
+        }
+        return const [];
+      }
+
+      // Only one download at a time. Moving to another window cancels backoff.
+      refresh = () async {
+        if (!active() || loading) return;
+        final target = targetIndex();
+        if (failed != null) {
+          if (failed == target) return;
+          _segmentRetry?.cancel();
+          _segmentRetry = null;
+          failed = null;
+          retries = 0;
+        }
+        if (loaded == target) return;
+        loading = true;
+        loaded = 0;
+        clear();
+        try {
+          final next = await fetchCurrent();
+          if (active() && loaded == targetIndex()) apply(convert(next));
         } finally {
           loading = false;
         }
+      };
+      if (rows == null && requested == targetIndex()) {
+        backoff(requested!);
+      } else if (loaded != targetIndex()) {
+        loaded = 0;
+        rows = await fetchCurrent();
       }
-
+      if (!active()) return const [];
       _segments = positions!.listen((_) => unawaited(refresh()));
-      return convert(rows);
+      return convert(rows ?? const []);
     }
 
     var stage = lane.name;

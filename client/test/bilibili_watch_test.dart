@@ -609,6 +609,15 @@ void main() {
       );
     }
   });
+  test('空 XML 后分段失败会通知分段调用者重试', () async {
+    http.overrideResponse = (uri) => uri.path.endsWith('/seg.so')
+        ? ResponseBody.fromString('', 503)
+        : ResponseBody.fromString('<i/>', 200);
+    await expectLater(
+      service.danmaku(101, fallbackSegment: () => 2),
+      throwsA(isA<BiliException>()),
+    );
+  });
   test('主入口失败后关闭服务阻止继续拉取', () async {
     final pending = Completer<ResponseBody>();
     http.overrideResponse = (_) => pending.future;

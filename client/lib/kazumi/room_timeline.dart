@@ -20,9 +20,21 @@ _PlaybackStamp _stamp(Map playback) => (
 
 /// Keeps clock corrections out of native buffering and invalidates old seeks.
 class RoomTimeline {
-  RoomTimeline(this.link, {Stopwatch? clock})
+  RoomTimeline(this.link, {Stopwatch? clock, this.isBackgroundPaused})
     : _clock = clock ?? (Stopwatch()..start());
   final RoomInterface link;
+  final bool Function()? isBackgroundPaused;
+  bool get backgroundPaused => isBackgroundPaused?.call() ?? false;
+  Object? _realignment;
+  bool get needsRealignment => _realignment != null;
+
+  // Keep the request through recovery, gesture completion and unavailable
+  // seek maps. An older in-flight seek cannot consume a newer rejection.
+  void forceRealign() {
+    resetLocalIntent();
+    _realignment = Object();
+  }
+
   final Stopwatch _clock;
   _PlaybackStamp? _anchor;
   int _anchorAt = 0;
@@ -111,6 +123,7 @@ class RoomTimeline {
   int _generation = 0;
   void invalidate() {
     _lastCommand = null;
+    _realignment = null;
     _openingRevision = _dispatchedSeekRevision = null;
     _inFlightSeek = null;
     _pendingSeek = false;
@@ -218,10 +231,15 @@ class RoomTimeline {
 
   Future<void> apply(Player media, Future<void> Function(double) rate) async {
     final ticket = ++_generation;
+    if (backgroundPaused) {
+      if (media.state.playing) await media.pause();
+      return;
+    }
     if (link.service.recovering.value) return;
     final room = link.current(), playback = room.playback;
     bool active() =>
         ticket == _generation &&
+        !backgroundPaused &&
         !link.service.recovering.value &&
         identical(room, link.service.room.value);
     if (playback['isLive'] != true && room.currentFile?['isLive'] != true) {
@@ -232,10 +250,13 @@ class RoomTimeline {
         milliseconds: milliseconds < 0 ? 0 : milliseconds,
       );
       final state = media.state;
-      if ((!room.isPlaying || !state.buffering) &&
-          (state.position - target).inMilliseconds.abs() >
-              (room.isPlaying ? 1200 : 150)) {
+      final rollback = _realignment;
+      if (rollback != null ||
+          ((!room.isPlaying || !state.buffering) &&
+              (state.position - target).inMilliseconds.abs() >
+                  (room.isPlaying ? 1200 : 150))) {
         await media.seek(target);
+        if (identical(rollback, _realignment)) _realignment = null;
       }
       if (!active()) return;
       final speed = (playback['playbackRate'] as num?)?.toDouble() ?? 1;
@@ -266,6 +287,10 @@ class RoomTimeline {
     required Future<void> Function() play,
     required Future<void> Function() pause,
   }) async {
+    if (backgroundPaused) {
+      if (wantsPlay) await pause();
+      return;
+    }
     if (link.service.recovering.value) return;
     final room = link.current(), playback = room.playback;
     // Start the grace period on recovery, even if no room update arrived
@@ -282,13 +307,17 @@ class RoomTimeline {
     final ticket = ++_generation;
     bool active() =>
         ticket == _generation &&
+        !backgroundPaused &&
         (isCurrent?.call() ?? true) &&
         !link.service.recovering.value &&
         identical(room, link.service.room.value);
     final live =
         playback['isLive'] == true || room.currentFile?['isLive'] == true;
     final allowRateWrite = _manualRateCommands == 0;
-    if (protectLocalIntent && (live || !_explicitSeek(playback))) {
+    final rollback = _realignment;
+    if (rollback == null &&
+        protectLocalIntent &&
+        (live || !_explicitSeek(playback))) {
       // Keep the room rate current while deferring automatic correction.
       final baseSpeed = _rate(playback);
       if (!live && allowRateWrite && currentBaseRate != baseSpeed) {
@@ -300,7 +329,7 @@ class RoomTimeline {
     final stamp = _stamp(playback);
     // A users-list update after EOF can still carry the pre-EOF clock sample.
     if (completed &&
-        (_appliedPlayback == stamp ||
+        ((_appliedPlayback == stamp && rollback == null) ||
             live ||
             !seekable ||
             buffering ||
@@ -317,16 +346,23 @@ class RoomTimeline {
       final changed = hasNewMedia3Target(room);
       // Missing and empty member lists are inconclusive. Recheck on every
       // sample so joins restore sync and departures restore the base speed.
-      final solo = room.members.length == 1;
+      final members = room.members;
+      final solo =
+          members.length == 1 &&
+          members.single['username'] is String &&
+          members.single['username'] != '' &&
+          members.single['username'] == link.service.username &&
+          link.service.canControl(room);
       // Older snapshots can lack the action. Only infer a discontinuity from
       // a large clock jump across revisions, never from startup lag alone.
       final inferSeek = !solo || playback['action'] == null;
       final newTarget =
+          rollback != null ||
           changed &&
-          (_pendingSeek ||
-              (inferSeek &&
-                  (_revisionJumpMs?.abs() ?? 0) >
-                      _hardThresholdMs * baseSpeed));
+              (_pendingSeek ||
+                  (inferSeek &&
+                      (_revisionJumpMs?.abs() ?? 0) >
+                          _hardThresholdMs * baseSpeed));
       if (newTarget) {
         _pendingSeek = true;
       } else if (changed && starting && !completed) {
@@ -342,7 +378,7 @@ class RoomTimeline {
       }
       final target = link.targetPositionMs(
         room,
-        elapsedMs: elapsedMs ?? _age(room),
+        elapsedMs: rollback != null ? 0 : elapsedMs ?? _age(room),
       );
       final end = duration > Duration.zero ? duration : position;
       if (completed && target >= end.inMilliseconds) return;
@@ -425,6 +461,7 @@ class RoomTimeline {
           ).wait;
           if (_inFlightSeek != attempt) return;
           if (accepted) {
+            if (identical(rollback, _realignment)) _realignment = null;
             _lastCommand = command;
             if (newTarget) _dispatchedSeekRevision = command.$1;
             _pendingSeek = false;

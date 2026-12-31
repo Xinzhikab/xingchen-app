@@ -141,6 +141,23 @@ class AvatarCache {
     });
   }
 
+  // Codec creation can succeed even when decoding the first frame fails.
+  static Future<void> _validate(Uint8List bytes) async {
+    if (bytes.isEmpty || bytes.length > avatarByteLimit) {
+      throw const FormatException('Invalid avatar size');
+    }
+    final codec = await ui.instantiateImageCodec(
+      bytes,
+      targetWidth: 1,
+      targetHeight: 1,
+    );
+    try {
+      (await codec.getNextFrame()).image.dispose();
+    } finally {
+      codec.dispose();
+    }
+  }
+
   Future<Uint8List> _load(
     String key,
     Uri uri,
@@ -152,34 +169,35 @@ class AvatarCache {
         await _open();
         if (!_files.contains(key)) return null;
         final file = _file(key);
-        if (await file.length() > avatarByteLimit) return null;
-        final bytes = await file.readAsBytes();
-        if (bytes.isEmpty || bytes.length > avatarByteLimit) return null;
+        final bytes = await file.length() > avatarByteLimit
+            ? Uint8List(0)
+            : await file.readAsBytes();
         _files
           ..remove(key)
           ..add(key);
         return bytes;
       });
-      if (disk != null) return disk;
+      if (disk != null) {
+        try {
+          await _validate(disk);
+          return disk;
+        } catch (_) {
+          // Preserve member ownership and share the single download below.
+          await _lock.synchronized(() async {
+            if (!current()) return;
+            _files.remove(key);
+            await _file(key).delete();
+            await _persist();
+          });
+        }
+      }
     } catch (_) {
       // Storage may be unavailable or cleared by the OS.
     }
     if (!current()) throw StateError('Avatar replaced');
     final bytes = await download(uri, origin);
-    if (bytes.isEmpty || bytes.length > avatarByteLimit) {
-      throw const FormatException('Invalid avatar size');
-    }
     // A 200 error page or truncated image must not become a persistent hit.
-    final codec = await ui.instantiateImageCodec(
-      bytes,
-      targetWidth: 1,
-      targetHeight: 1,
-    );
-    try {
-      (await codec.getNextFrame()).image.dispose();
-    } finally {
-      codec.dispose();
-    }
+    await _validate(bytes);
     try {
       await _lock.synchronized(() async {
         if (!current() || _root == null) return;

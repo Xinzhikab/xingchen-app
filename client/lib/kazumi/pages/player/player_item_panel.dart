@@ -592,9 +592,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     if (_showingAutoNext) return;
     _showingAutoNext = true;
     final sidePanel = widget.onToggleSidePanel != null;
-    final handle = _autoNextPanel = sidePanel
-        ? KazumiDialogHandle<void>()
-        : null;
+    final handle = _autoNextPanel = KazumiDialogHandle<void>();
     try {
       await showRoomAutoNext(
         context,
@@ -1090,13 +1088,23 @@ Future<void> showRoomAutoNext(
   bool disableAnimations = false,
   KazumiDialogHandle<void>? handle,
 }) async {
-  await PlayerSheet.autoNext.show<void>(
-    context,
-    useSidePanel: sidePanel,
-    handle: handle,
-    disableAnimations: disableAnimations,
-    builder: (_) => _AutoNextEditor(link: link),
-  );
+  final owner = handle ?? KazumiDialogHandle<void>();
+  void checkSelection() {
+    if (link.selectedRoom == null) owner.dismiss();
+  }
+
+  link.service.room.addListener(checkSelection);
+  try {
+    await PlayerSheet.autoNext.show<void>(
+      context,
+      useSidePanel: sidePanel,
+      handle: owner,
+      disableAnimations: disableAnimations,
+      builder: (_) => _AutoNextEditor(link: link),
+    );
+  } finally {
+    link.service.room.removeListener(checkSelection);
+  }
 }
 
 class _SkipEditor extends StatefulWidget {

@@ -522,6 +522,7 @@ class _VideoPageState extends State<VideoPage>
           child: playerLoading
               ? const SizedBox.shrink()
               : PlayerItem(
+                  roomLifecycleManaged: widget.room != null,
                   fillsWindow: layout.fillsWindow,
                   playerController: playerController,
                   videoPageController: videoPageController,

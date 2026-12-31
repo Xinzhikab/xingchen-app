@@ -390,7 +390,8 @@ class BiliService {
       return await _segment(cid, fallbackSegment?.call() ?? 1);
     } on Exception catch (error) {
       check();
-      if (!emptyXml || limit(error)) rethrow;
+      // A window-aware caller needs to distinguish failure from an empty segment.
+      if (fallbackSegment != null || !emptyXml || limit(error)) rethrow;
       VideoLog.instance.addFailure('B站 · 空弹幕分段补充', error);
       return const [];
     }

@@ -20,15 +20,13 @@ permissions:
   contents: write
 
 jobs:
-  package:
+  resolve:
     if: >-
       github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' ||
       startsWith(github.event.head_commit.message, 'build: prepare client ')
-    concurrency:
-      group: ios-unsigned-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.sha }}
-      cancel-in-progress: true
-    runs-on: macos-latest
-    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
     defaults:
       run:
         working-directory: client
@@ -62,6 +60,22 @@ jobs:
             exit 1
           fi
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: resolve
+    concurrency:
+      group: ios-release-${{ needs.resolve.outputs.tag || 'latest' }}
+      cancel-in-progress: false
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: client
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: subosito/flutter-action@v2
         with:
@@ -123,12 +137,12 @@ jobs:
           compression-level: 0
 
       - name: Attach to existing GitHub Release
-        if: steps.target.outputs.tag != ''
+        if: needs.resolve.outputs.tag != ''
         working-directory: client/build/ios/unsigned
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ steps.target.outputs.tag }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
           IPA: ${{ steps.package.outputs.ipa }}
         run: |
           set -euo pipefail
@@ -152,13 +166,12 @@ jobs:
           done
 
       - name: Update IPA checksum in release notes
-        if: steps.target.outputs.tag != ''
-        continue-on-error: true
+        if: needs.resolve.outputs.tag != ''
         working-directory: client/build/ios/unsigned
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ steps.target.outputs.tag }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
           IPA: ${{ steps.package.outputs.ipa }}
         run: |
           set -euo pipefail
@@ -179,23 +192,29 @@ jobs:
               sys.exit("Invalid IPA checksum")
 
           def read_body():
-              return json.loads(subprocess.check_output(
-                  ["gh", "release", "view", tag, "--json", "body"]
-              ))["body"] or ""
+              release = json.loads(subprocess.check_output(
+                  ["gh", "api", f"repos/{os.environ['GH_REPO']}/releases/tags/{tag}"]
+              ))
+              assets = [asset for asset in release["assets"] if asset["name"] == ipa.name]
+              if len(assets) != 1 or assets[0].get("digest") != f"sha256:{digest}":
+                  sys.exit("Uploaded IPA missing or SHA-256 mismatch. Release notes unchanged.")
+              return release.get("body") or ""
 
           body = read_body()
           marker = "<!-- ios-ipa-row -->"
           if body.count(marker) != 1:
-              sys.exit(0)
+              sys.exit("Missing or ambiguous IPA checksum marker")
           # Keep the anchor for rebuilt IPAs. Preserve all other bytes, including CRLF.
           line = next(line for line in body.splitlines() if marker in line)
           if line.strip() != marker and not (
               line.strip().startswith("| iOS 无签 IPA |") and line.strip().endswith(f"{marker} |")
           ):
-              sys.exit(0)
+              sys.exit("Invalid IPA checksum row")
           size = ipa.stat().st_size / (1024 ** 2)
           row = f"| iOS 无签 IPA | `{ipa.name}` | {size:.2f} MiB | `{digest}` {marker} |"
-          if line != row and read_body() == body:
+          if line != row:
+              if read_body() != body:
+                  sys.exit("Release notes changed during checksum update")
               sys.stdout.buffer.write(body.replace(line, row, 1).encode("utf-8"))
           PY
           if [[ -s "$notes" ]]; then

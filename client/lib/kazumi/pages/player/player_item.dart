@@ -58,6 +58,7 @@ class PlayerItem extends StatefulWidget {
     required this.keyboardFocus,
     required this.pauseForTimedShutdown,
     this.disableAnimations = false,
+    this.roomLifecycleManaged = false,
   });
 
   final PlayerController playerController;
@@ -69,6 +70,7 @@ class PlayerItem extends StatefulWidget {
   final VoidCallback onBackPressed;
   final FocusNode keyboardFocus;
   final bool disableAnimations;
+  final bool roomLifecycleManaged;
   final VoidCallback pauseForTimedShutdown;
 
   // Both room engines share one guarded next-episode request.
@@ -177,6 +179,7 @@ class _PlayerItemState extends State<PlayerItem>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) async {
     super.didChangeAppLifecycleState(state);
+    if (widget.roomLifecycleManaged) return;
     final native = playerController.playback.media3;
     if (native != null) {
       if (state == AppLifecycleState.paused && !backgroundPlayback) {
@@ -1463,7 +1466,8 @@ class _PlayerItemState extends State<PlayerItem>
     // ExoPlayer owns focus and handles noisy output on Android room sessions.
     if (!playerController.playback.usingMedia3) {
       unawaited(_bindAudioService());
-    } else if (!backgroundPlayback &&
+    } else if (!widget.roomLifecycleManaged &&
+        !backgroundPlayback &&
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) {
       unawaited(playerController.playback.media3?.setSuspended(true));
     }

@@ -199,6 +199,32 @@ void main() {
     expect(service.calls, hasLength(1));
   });
 
+  testWidgets('竖屏片尾连播抽屉在切集时关闭，不影响底层页面', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 760);
+    addTearDown(t.view.reset);
+    final service = _Service();
+    final r = service.room.value!;
+    final link = RoomInterface(service, r, r.files);
+    addTearDown(link.dispose);
+    await t.pumpWidget(const MaterialApp(home: Scaffold(body: Text('播放页'))));
+    final closed = showRoomAutoNext(
+      t.element(find.text('播放页')),
+      link,
+      sidePanel: false,
+    );
+    await t.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    service.room.value = r.apply('playback-state', {
+      ...r.playback,
+      'selectionVersion': 6,
+    }, envelope: false);
+    await t.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('播放页'), findsOneWidget);
+    await closed;
+  });
+
   for (final landscape in [false, true]) {
     testWidgets('片尾设置随广播更新、校验输入并确认同步，横屏=$landscape', (t) async {
       t.view.devicePixelRatio = 1;

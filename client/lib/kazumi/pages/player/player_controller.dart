@@ -43,6 +43,7 @@ class PlayerController implements Disposable {
   }
 
   Future<void> Function(String, double?, double?)? roomCommand;
+  void Function()? onRoomSeekEnded;
   Future<void> Function(String, {required bool chat})? roomSend;
   void Function(String reason)? onMedia3Failure;
   void Function()? onMedia3Sync;
@@ -90,6 +91,7 @@ class PlayerController implements Disposable {
     pause: pause,
     play: play,
     onSeekCompleted: _onSeekCompleted,
+    onInteractiveSeekEnded: () => onRoomSeekEnded?.call(),
   );
   late final ExternalPlaybackLauncher externalPlayback =
       ExternalPlaybackLauncher(
@@ -466,6 +468,7 @@ class PlayerController implements Disposable {
   }
 
   Future<void> play({bool enableSync = true}) async {
+    if (playback.backgroundPaused) return;
     if (enableSync && roomCommand != null)
       return roomCommand!('play', null, null);
     final native = playback.media3;

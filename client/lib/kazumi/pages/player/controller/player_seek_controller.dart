@@ -20,6 +20,7 @@ class _InteractiveSeekSession {
 
 class PlayerSeekController {
   PlayerSeekController({
+    this.onInteractiveSeekEnded,
     required PlayerPlaybackController playback,
     required PlayerDanmakuController danmaku,
     required Future<void> Function({bool enableSync}) pause,
@@ -32,6 +33,7 @@ class PlayerSeekController {
        _play = play,
        _onSeekCompleted = onSeekCompleted;
 
+  final void Function()? onInteractiveSeekEnded;
   final PlayerPlaybackController _playback;
   final PlayerDanmakuController _danmaku;
   final Future<void> Function({bool enableSync}) _pause;
@@ -189,6 +191,7 @@ class PlayerSeekController {
         }
         _playback.previewingSeek = false;
         _interactiveSession = null;
+        onInteractiveSeekEnded?.call();
       }
     }
   }

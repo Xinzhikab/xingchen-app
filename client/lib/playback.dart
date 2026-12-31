@@ -77,6 +77,29 @@ extension RoomPlayerSync on RoomTimeline {
     double? rate,
     VoidCallback markIntent,
   ) async {
+    if (action == 'seek') {
+      final identity = player.playback.playbackIdentity;
+      try {
+        final room = link.current(control: true);
+        if (room.playback['isLive'] == true ||
+            room.currentFile?['isLive'] == true) {
+          return;
+        }
+        await command(
+          link.service,
+          room,
+          action,
+          seconds: _roomSeconds(seconds),
+        );
+      } catch (_) {
+        if (identity != null &&
+            identical(identity, player.playback.playbackIdentity)) {
+          forceRealign();
+        }
+        rethrow;
+      }
+      return;
+    }
     final native = player.playback.media3;
     if (action == 'play' &&
         native != null &&
@@ -93,7 +116,7 @@ extension RoomPlayerSync on RoomTimeline {
     final r = link.current(control: true);
     final live =
         r.playback['isLive'] == true || r.currentFile?['isLive'] == true;
-    if (live && (action == 'seek' || rate != null)) return;
+    if (live && rate != null) return;
     if (action == 'rate' && rate != null && native != null) {
       return duringManualRate(() async {
         await Future.wait([
@@ -127,12 +150,14 @@ extension RoomPlayerSync on RoomTimeline {
       link.service,
       r,
       action,
-      seconds: seconds == null
-          ? null
-          : (seconds - link.delayMs / 1000).clamp(0.0, double.infinity),
+      seconds: _roomSeconds(seconds),
       rate: rate,
     );
   }
+
+  double? _roomSeconds(double? seconds) => seconds == null
+      ? null
+      : (seconds - link.delayMs / 1000).clamp(0.0, double.infinity);
 
   Future<void> syncMedia3Player(
     PlayerController player, {
@@ -793,9 +818,13 @@ class RoomPlaybackAttempt {
         }
         final latest = link.current();
         if (!identical(room.playback, latest.playback)) continue;
-        if (latest.isPlaying != media.state.playing) {
-          await (latest.isPlaying ? media.play() : media.pause());
+        final play = latest.isPlaying && !player.playback.backgroundPaused;
+        if (play != media.state.playing) {
+          await (play ? media.play() : media.pause());
           if (!current()) return;
+          if (play != (latest.isPlaying && !player.playback.backgroundPaused)) {
+            continue;
+          }
         }
         if (!identical(latest.playback, link.current().playback)) continue;
         player.syncPlaybackState();
@@ -834,6 +863,10 @@ class RoomPlaybackAttempt {
     if (!active) return;
     if (!ready) throw StateError('初始化失败');
     if (player.playback.usingMedia3) return;
+    if (player.playback.backgroundPaused) {
+      await player.playback.setPrefetchSuspended(true);
+      if (!active) return;
+    }
     final output = player.playback.videoController;
     if (output == null) throw StateError('无画面输出');
     if (params.audioUrl case final audio? when software || Platform.isIOS) {
@@ -855,8 +888,13 @@ class RoomPlaybackAttempt {
       final timeout = software
           ? RoomProgress.softwareTimeout
           : const Duration(seconds: 20);
-      _firstFrameTimer = Timer(timeout, () {
-        if (current()) _failMpv(firstFrame: true, timedOut: true);
+      // A suspended output may not render a frame until the app returns.
+      var remaining = timeout.inSeconds;
+      _firstFrameTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+        if (!current()) return timer.cancel();
+        if (!player.playback.backgroundPaused && --remaining == 0) {
+          _failMpv(firstFrame: true, timedOut: true);
+        }
       });
     }
     unawaited(
@@ -945,6 +983,71 @@ class RoomPlaybackAttempt {
   }
 }
 
+/// Lives above the loading placeholder, including the Media3 → MPV handoff.
+class RoomPlaybackLifecycle with WidgetsBindingObserver {
+  RoomPlaybackLifecycle(
+    this.player, {
+    required this.allowBackground,
+    required this.onResume,
+  }) {
+    final binding = WidgetsBinding.instance;
+    binding.addObserver(this);
+    final initial = binding.lifecycleState;
+    if (initial != null) didChangeAppLifecycleState(initial);
+  }
+
+  final PlayerController player;
+  final bool Function() allowBackground;
+  final VoidCallback onResume;
+  int _generation = 0;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive) return;
+    final paused = state != AppLifecycleState.resumed && !allowBackground();
+    final playback = player.playback;
+    if (paused == playback.backgroundPaused) return;
+    playback.backgroundPaused = paused;
+    final ticket = ++_generation;
+    unawaited(
+      _apply(paused).whenComplete(() {
+        if (!paused && ticket == _generation) onResume();
+      }),
+    );
+  }
+
+  Future<void> _apply(bool paused) async {
+    final playback = player.playback;
+    final native = playback.media3;
+    if (paused) {
+      playback.playing = false;
+      player.danmaku.syncCanvas(false);
+    }
+    if (native != null) {
+      await Future.wait([
+        native.setSuspended(paused),
+        if (paused) playback.restoreMedia3BaseSpeed(),
+      ]);
+    } else {
+      final prefetch = playback.setPrefetchSuspended(paused);
+      final media = playback.mediaPlayer;
+      if (paused && media != null) {
+        try {
+          await media.pause();
+        } catch (_) {
+          // The old player can already have been released during a handoff.
+        }
+      }
+      await prefetch;
+    }
+  }
+
+  void dispose() {
+    _generation++;
+    WidgetsBinding.instance.removeObserver(this);
+  }
+}
+
 class _Session extends StatefulWidget {
   final VoidCallback onBack;
   final VideoFullscreenController fullscreen;
@@ -980,6 +1083,7 @@ class _SessionState extends State<_Session> {
   );
   late final OnlineVideoPlaybackArgs args;
   late final RoomInterface link;
+  late final RoomPlaybackLifecycle lifecycle;
   @override
   void initState() {
     super.initState();
@@ -999,6 +1103,16 @@ class _SessionState extends State<_Session> {
         )
         .toList();
     link = RoomInterface(widget.host.service ?? AuthService.instance, r, items);
+    lifecycle = RoomPlaybackLifecycle(
+      player,
+      allowBackground: () =>
+          GStorage.getSetting(SettingsKeys.backgroundPlayback),
+      onResume: () {
+        _playbackIntentAt = null;
+        _intentTimer?.cancel();
+        reconnect();
+      },
+    );
     final auth = link.service, account = link.service.accountScope;
     if (account != null) {
       player.watchAlbumAccount = account;
@@ -1071,7 +1185,8 @@ class _SessionState extends State<_Session> {
           final attempt = currentAttempt;
           if (attempt != null) _sampleHistory(attempt);
           final media = player.playback.mediaPlayer;
-          if (link.service.recovering.value) {
+          if (player.playback.backgroundPaused ||
+              link.service.recovering.value) {
             progress.resetSamples();
             return;
           }
@@ -1223,6 +1338,7 @@ class _SessionState extends State<_Session> {
         }
         final software = _softwareFallback.used;
         final requestPlay =
+            !player.playback.backgroundPaused &&
             !software &&
             (initialOpen || !Platform.isAndroid) &&
             !params.autoPlay &&
@@ -1237,7 +1353,9 @@ class _SessionState extends State<_Session> {
         if (!active()) return;
         _videoReady = true;
         _videoEnabled();
-        if (requestPlay && !link.current().isPlaying) {
+        if (requestPlay &&
+            !player.playback.backgroundPaused &&
+            !link.current().isPlaying) {
           _markPlaybackIntent();
           await command(link.service, link.current(control: true), 'play');
           if (!active()) return;
@@ -1292,9 +1410,13 @@ class _SessionState extends State<_Session> {
         }
       }
     });
+    player.onRoomSeekEnded = () {
+      if (timeline.needsRealignment) reconnect();
+    };
     player.roomCommand = (action, seconds, rate) async {
       if (!mounted) return;
-      if (action == 'seek') currentAttempt?.interruptProgress();
+      final attempt = currentAttempt;
+      if (action == 'seek') attempt?.interruptProgress();
       try {
         await timeline.handlePlayerCommand(
           player,
@@ -1304,7 +1426,7 @@ class _SessionState extends State<_Session> {
           _markPlaybackIntent,
         );
       } catch (_) {
-        if (mounted) {
+        if (mounted && identical(attempt, currentAttempt)) {
           _playbackIntentAt = null;
           reconnect();
         }
@@ -1692,7 +1814,10 @@ class _SessionState extends State<_Session> {
   Timer? _intentTimer;
   final progress = RoomProgress();
   DateTime? _playbackIntentAt;
-  late final timeline = RoomTimeline(link);
+  late final timeline = RoomTimeline(
+    link,
+    isBackgroundPaused: () => player.playback.backgroundPaused,
+  );
   StreamSubscription<bool>? buffering;
   Future<void> sync() async {
     final media = player.playback.mediaPlayer;
@@ -1708,7 +1833,11 @@ class _SessionState extends State<_Session> {
       );
       return;
     }
-    if (media == null) return;
+    if (media == null ||
+        (timeline.needsRealignment &&
+            player.seeking.hasActiveInteractiveSeek)) {
+      return;
+    }
     final output = player.playback.videoController;
     if (output != null) {
       try {
@@ -1744,6 +1873,8 @@ class _SessionState extends State<_Session> {
   @override
   void dispose() {
     _finishHistory();
+    lifecycle.dispose();
+    player.onRoomSeekEnded = null;
     player.onHistoryBoundary = null;
     player.danmaku.onRoomCanvasReady = null;
     link.service.danmakuEnabled.removeListener(_videoEnabled);

@@ -106,6 +106,8 @@ abstract class _PlayerPlaybackController with Store {
   set media3(Media3Bridge? value) => runInAction(() => _media3.value = value);
   Object? get playbackIdentity => media3 ?? mediaPlayer;
   bool get usingMedia3 => media3 != null;
+  // Session-owned. Survives resetForInit and engine replacement.
+  bool backgroundPaused = false;
   final _mpvFrameReady = Observable(false);
   bool get showBuffering =>
       isBuffering &&
@@ -227,6 +229,7 @@ abstract class _PlayerPlaybackController with Store {
       },
     );
     media3 = session;
+    if (backgroundPaused) unawaited(session.setSuspended(true));
     if (session.isLive) startOffset = 0;
     final startMs = params.startPositionMs ?? params.offset * 1000;
     _setMedia3Position(
@@ -538,7 +541,10 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Future<void> startIfCurrent(Player player, bool Function() canInstall) async {
-    if (autoPlay && canInstall() && isCurrentPlayer(player)) {
+    if (autoPlay &&
+        !backgroundPaused &&
+        canInstall() &&
+        isCurrentPlayer(player)) {
       await player.play();
     }
   }
@@ -751,6 +757,34 @@ abstract class _PlayerPlaybackController with Store {
             KazumiDialog.showToast(message: message, showActionButton: true);
           },
         );
+        var audioRevision = 0;
+        Future<void> refreshAudio() async {
+          final revision = ++audioRevision;
+          if (!current()) return;
+          AudioTrack? active;
+          if (player.state.track.audio.id == 'auto') {
+            try {
+              final id = await pp.getProperty('aid');
+              active = player.state.tracks.audio
+                  .where((t) => t.id == id && id != 'auto' && id != 'no')
+                  .firstOrNull;
+              if (active?.codec == null && id != 'no' && current()) {
+                final codec = await pp.getProperty(
+                  'current-tracks/audio/codec',
+                );
+                if (codec.isNotEmpty) {
+                  active = AudioTrack(id, null, null, codec: codec);
+                }
+              }
+            } catch (_) {
+              // MPV may not have an active track while probing.
+            }
+          }
+          if (revision == audioRevision && current()) {
+            fallback.update(activeTrack: active);
+          }
+        }
+
         player.stream.tracks.listen((tracks) {
           if (!current()) return;
           if (!loggedTracks &&
@@ -760,9 +794,9 @@ abstract class _PlayerPlaybackController with Store {
               'MPV 轨道就绪 · 打开后 ${opening.elapsedMilliseconds} ms',
             );
           }
-          fallback.update();
+          unawaited(refreshAudio());
         });
-        player.stream.track.listen((_) => fallback.update());
+        player.stream.track.listen((_) => unawaited(refreshAudio()));
       }
       player.stream.error.listen((event) {
         if (!current() || candidate.audioFallback?.handleError(event) == true) {
@@ -825,7 +859,7 @@ abstract class _PlayerPlaybackController with Store {
         forceSoftwareDecode: forceSoftwareDecode,
         isCurrent: () => canInstall() && isCurrentPlayer(player),
         // An Android open can outlive the room selection, even at offset 0.
-        play: Platform.isAndroid ? false : autoPlay,
+        play: !Platform.isAndroid && !backgroundPaused && autoPlay,
       );
       if (deferStartOffset && canInstall() && isCurrentPlayer(player)) {
         final pp = player.platform as NativePlayer;

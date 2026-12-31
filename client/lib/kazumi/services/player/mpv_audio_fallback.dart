@@ -20,6 +20,10 @@ class MpvAudioFallback {
     r'\b(true[-_ ]?hd|mlpa?)\b',
     caseSensitive: false,
   );
+  static final _decoderFailure = RegExp(
+    r'^(?:failed to (?:initialize|open) (?:an? )?audio decoder|audio decod(?:er|ing) failed|failed to decode audio)[.!]?$',
+    caseSensitive: false,
+  );
   static const _preferred = {
     'ac3',
     'eac3',
@@ -65,14 +69,25 @@ class MpvAudioFallback {
   /// Other failures stay on the normal error path, including failures of
   /// the replacement decoder.
   bool handleError(String message) {
-    if (!message.toLowerCase().contains('audio decoder')) return false;
+    if (!isCurrent()) return false;
     final match = _unsupported.firstMatch(message);
-    if (match == null) return false;
-    update(errorCodec: _codec(match.group(0)));
+    if (match != null && message.toLowerCase().contains('audio decoder')) {
+      update(errorCodec: _codec(match.group(0)));
+      return true;
+    }
+    // Some builds omit the codec in this error. Don't treat an explicit
+    // failure of another codec (e.g. AC3) as a TrueHD failure.
+    if (!_decoderFailure.hasMatch(message.trim()) ||
+        player.state.track.audio.id != 'auto' ||
+        _attempted ||
+        _reported) {
+      return false;
+    }
+    update(errorCodec: 'audio');
     return true;
   }
 
-  void update({String? errorCodec}) {
+  void update({String? errorCodec, AudioTrack? activeTrack}) {
     if (!isCurrent()) return;
     final state = player.state;
     final selected = state.track.audio;
@@ -90,15 +105,16 @@ class MpvAudioFallback {
       _pending = null;
     }
     if (_attempted || _reported) return;
-    final current = selected.id == 'auto' ? tracks.firstOrNull : selected;
+    // MPV can prefer a later track by language or default disposition.
+    final current = selected.id == 'auto' ? activeTrack : selected;
     final codec = _codec(
       current?.codec ??
           tracks.where((t) => t.id == current?.id).firstOrNull?.codec,
     );
     if (selected.uri ||
         selected.id == 'no' ||
-        (selected.id != 'auto' &&
-            (_preferred.contains(codec) || _secondary(codec)))) {
+        _preferred.contains(codec) ||
+        _secondary(codec)) {
       _pending?.cancel();
       _pending = null;
       _errorCodec = null;
@@ -106,7 +122,7 @@ class MpvAudioFallback {
     }
     _errorCodec ??= errorCodec;
     final source = _errorCodec ?? codec;
-    if (source != 'truehd' && source != 'mlp') return;
+    if (source != 'truehd' && source != 'mlp' && source != 'audio') return;
     final generation = _generation;
     void report() {
       if (!isCurrent() || !identical(generation, _generation) || _reported) {

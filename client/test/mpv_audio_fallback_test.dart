@@ -64,6 +64,35 @@ void main() {
     addTearDown(fallback.dispose);
   });
 
+  testWidgets('auto 不凭首轨推测，已选 AAC 或未知均保持原轨', (tester) async {
+    player.tracks([hd, ac3, aac]);
+    fallback.update(activeTrack: aac);
+    fallback.update();
+    await tester.pump(const Duration(seconds: 3));
+    expect(player.selections, isEmpty);
+    expect(errors, 0);
+    expect(fallback.handleError(failure), isTrue);
+    expect(player.selections, [ac3]);
+  });
+
+  test('auto 未知音轨时只响应明确的音频解码失败，其他错误不触发', () {
+    player.tracks([hd, ac3, aac]);
+    expect(fallback.handleError('audio decoder failed for ac3'), isFalse);
+    expect(fallback.handleError('network error'), isFalse);
+    expect(player.selections, isEmpty);
+    expect(
+      fallback.handleError('Failed to initialize an audio decoder'),
+      isTrue,
+    );
+    expect(player.selections, [ac3]);
+  });
+
+  test('auto 确认实际 TrueHD 时即使非首轨也切换 AC3', () {
+    player.tracks([ac3, hd, aac]);
+    fallback.update(activeTrack: hd);
+    expect(player.selections, [ac3]);
+  });
+
   test('VC-1 REMUX 默认 TrueHD 5.1 仅切一次 AC3 5.1，切轨前后均无误报', () async {
     player.tracks([hd, ac3, aac]);
     player.pending = Completer<void>();
@@ -140,7 +169,7 @@ void main() {
     expect(errors, 1);
     player.fail = false;
     player.tracks([hd, ac3]);
-    fallback.update();
+    fallback.update(activeTrack: hd);
     await Future<void>.delayed(Duration.zero);
     expect(player.selections, [aac, ac3]);
     expect(errors, 1);
@@ -149,7 +178,7 @@ void main() {
   test('旧播放器切轨完成或再次收到错误均不影响新播放器', () async {
     player.tracks([hd, ac3]);
     player.pending = Completer<void>();
-    fallback.update();
+    fallback.update(activeTrack: hd);
     current = false;
     player.pending!.complete();
     await Future<void>.delayed(Duration.zero);

@@ -83,18 +83,22 @@ class _Bili extends Fake implements BiliService {
 class _Segmented extends _Bili {
   _Segmented({this.snapshot = false});
   final bool snapshot;
+  int failures = 0;
   final pending = Completer<List<BiliDanmakuItem>>();
   @override
   Future<List<BiliDanmakuItem>> danmaku(
     int cid, {
     int Function()? fallbackSegment,
   }) {
-    return super.danmaku(snapshot ? cid : fallbackSegment!());
+    final target = snapshot ? cid : fallbackSegment!();
+    if (!snapshot && failures-- > 0) return Future.error(StateError('offline'));
+    return super.danmaku(target);
   }
 
   @override
   Future<List<BiliDanmakuItem>> danmakuSegment(int cid, int index) {
     calls.add('segment:$index');
+    if (failures-- > 0) return Future.error(StateError('offline'));
     return pending.future;
   }
 }
@@ -116,6 +120,69 @@ void main() {
   final library = _room('film'),
       live = _room('remote:live://bilibili/99'),
       native = _room('remote:bili://BV1xx411c7mD/23/2');
+
+  for (final initial in [true, false]) {
+    testWidgets('分段暂时失败后退避重试，同段只应用一次，初始分段=$initial', (tester) async {
+      final client = _Segmented(snapshot: !initial)..failures = 1;
+      final positions = StreamController<Duration>.broadcast(sync: true);
+      addTearDown(positions.close);
+      var position = initial ? const Duration(minutes: 7) : Duration.zero;
+      final shown = <String>[];
+      final lane = VideoDanmaku(
+        current: () => true,
+        clear: shown.clear,
+        apply: (rows) => shown.addAll(rows.map((e) => e.message)),
+        message: (_) {},
+        bili: () => client,
+        live: (_) async => null,
+        position: () => position,
+        positions: positions.stream,
+      );
+      addTearDown(lane.stop);
+      await lane.load(native);
+      positions.add(position = const Duration(minutes: 7));
+      await tester.pump();
+      positions.add(position);
+      client.pending.complete(await _Bili().danmaku(2));
+      await tester.pump(const Duration(milliseconds: 999));
+      expect(shown, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      positions.add(position);
+      expect(shown, ['P2']);
+      expect(
+        client.calls.where((c) => c == 'segment:2'),
+        hasLength(initial ? 1 : 2),
+      );
+    });
+  }
+
+  testWidgets('连续失败最多重试两次，换段重置预算，切集取消等待', (tester) async {
+    final client = _Segmented(snapshot: true)..failures = 10;
+    final positions = StreamController<Duration>.broadcast(sync: true);
+    addTearDown(positions.close);
+    var position = const Duration(minutes: 7);
+    final lane = VideoDanmaku(
+      current: () => true,
+      clear: () {},
+      apply: (_) {},
+      message: (_) {},
+      bili: () => client,
+      live: (_) async => null,
+      position: () => position,
+      positions: positions.stream,
+    );
+    await lane.load(native);
+    for (final seconds in [1, 2, 4, 8]) {
+      await tester.pump(Duration(seconds: seconds));
+      positions.add(position);
+    }
+    expect(client.calls.where((c) => c == 'segment:2'), hasLength(3));
+    positions.add(position = const Duration(minutes: 13));
+    await tester.pump();
+    lane.stop();
+    await tester.pump(const Duration(seconds: 5));
+    expect(client.calls.where((c) => c == 'segment:3'), hasLength(1));
+  });
 
   test('XML 有首段但缺第二段，跳转补齐空窗，退回首段沿用原快照', () async {
     final client = _Segmented(snapshot: true);

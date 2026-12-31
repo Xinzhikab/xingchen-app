@@ -269,10 +269,9 @@ class _AvatarImage extends ImageProvider<Uri> {
   @override
   ImageStreamCompleter loadImage(Uri key, ImageDecoderCallback decode) {
     Future<ui.Codec> load() async {
-      var loaded = false;
       try {
+        // The shared load has already decoded a frame and repaired bad disk hits.
         final bytes = await AvatarCache.shared.load(key, serverOrigin);
-        loaded = true;
         return await decode(
           await ui.ImmutableBuffer.fromUint8List(bytes),
           getTargetSize: (w, h) => w >= h
@@ -280,7 +279,6 @@ class _AvatarImage extends ImageProvider<Uri> {
               : ui.TargetImageSize(height: h.clamp(1, 256)),
         );
       } catch (_) {
-        if (loaded) unawaited(AvatarCache.shared.discard(key));
         // A failed completer otherwise remains pending for this same URI.
         scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
         rethrow;

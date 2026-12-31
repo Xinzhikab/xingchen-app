@@ -247,6 +247,9 @@ class _RoomService extends Fake implements AuthService {
 
   bool owner = true;
   @override
+  String? username = 'u0';
+  bool rejectSeek = false;
+  @override
   String? sessionToken = "fixture";
   String? mode;
   final failures = <String>[];
@@ -292,6 +295,9 @@ class _RoomService extends Fake implements AuthService {
         'isPlaying': false,
       }, envelope: false);
     } else if (event == 'playback-command') {
+      if (rejectSeek && fields['action'] == 'seek') {
+        throw StateError('rejected');
+      }
       final Room latest;
       if (fields['action'] == 'rate') {
         await rateAck?.future;
@@ -655,6 +661,75 @@ void main() {
       addTearDown(attempt.cancel);
       params = await link.resolve(bangumiId: 1);
     });
+    for (final initiallyPaused in [false, true]) {
+      testWidgets('关闭后台播放时软解切换保持暂停，前台按最新房间快照同步一次，初始后台=$initiallyPaused', (
+        t,
+      ) async {
+        final binding = t.binding;
+        binding.handleAppLifecycleStateChanged(
+          initiallyPaused
+              ? AppLifecycleState.paused
+              : AppLifecycleState.resumed,
+        );
+        addTearDown(
+          () =>
+              binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+        );
+        var resumes = 0;
+        timeline = RoomTimeline(
+          link,
+          isBackgroundPaused: () => player.playback.backgroundPaused,
+        );
+        final lifecycle = RoomPlaybackLifecycle(
+          player,
+          allowBackground: () => false,
+          onResume: () {
+            resumes++;
+            unawaited(sync());
+          },
+        );
+        addTearDown(lifecycle.dispose);
+        final open = attempt.startSoftware(link, params);
+        if (!initiallyPaused) {
+          binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        }
+        player.ready.complete();
+        await open;
+        await t.pump(const Duration(seconds: 40));
+        expect(attempt.active, isTrue);
+        expect(player.playback.backgroundPaused, isTrue);
+        update({'currentTime': 24});
+        await sync();
+        expect(media.plays, 0);
+        expect(media.seeks, isEmpty);
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await t.pump();
+        player.output.frame.complete();
+        await t.pump();
+        expect(resumes, 1);
+        expect(media.plays, 1);
+        expect(media.seeks, [const Duration(seconds: 24)]);
+        binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await t.pump();
+        expect(media.state.playing, isFalse);
+      });
+    }
+
+    testWidgets('允许后台播放时不阻止软解起播', (t) async {
+      final lifecycle = RoomPlaybackLifecycle(
+        player,
+        allowBackground: () => true,
+        onResume: () => fail('unexpected resume'),
+      );
+      addTearDown(lifecycle.dispose);
+      lifecycle.didChangeAppLifecycleState(AppLifecycleState.paused);
+      player.ready.complete();
+      await attempt.startSoftware(link, params);
+      player.output.frame.complete();
+      await t.pump();
+      expect(media.plays, 1);
+    });
+
     test('保留毫秒进度，未收到时长也能起播，重复回退只打开一次', () async {
       const position = Duration(milliseconds: 13579);
       final open = attempt.startSoftware(
@@ -2228,11 +2303,86 @@ void main() {
     });
 
     void setMembers(int count, {String key = 'users'}) {
+      auth.owner = true;
       auth.room.value = Room.parse({
         ...link.current().data,
         key: List.generate(count, (i) => {'username': 'u$i'}),
       });
     }
+
+    test('后台门禁禁止 Media3 同步恢复，回前台解除限制', () async {
+      var paused = true;
+      timeline = RoomTimeline(
+        link,
+        clock: clock,
+        isBackgroundPaused: () => paused,
+      );
+      await emit('position', 12000, playWhenReady: false);
+      await timeline.syncMedia3Player(player);
+      expect(calls, isEmpty);
+      paused = false;
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['play']);
+    });
+
+    for (final owner in [true, false]) {
+      test('唯一成员不同或没有控制权时保留时间纠偏，控制权=$owner', () async {
+        setMembers(1);
+        auth.owner = owner;
+        if (owner) auth.username = 'other';
+        await emit('ready', 0);
+        await emit('firstFrame', 0);
+        await timeline.syncMedia3Player(player);
+        expect(calls, ['seek 12750']);
+      });
+    }
+
+    test('单人拖动被拒后手势结束按原快照回滚一次，不加预估偏移', () async {
+      setMembers(1);
+      await emit('ready', 12000);
+      await emit('firstFrame', 12000);
+      clock.elapsedMilliseconds = 4500;
+      auth.rejectSeek = true;
+      final send = player.roomCommand!;
+      player.roomCommand = (action, seconds, rate) async {
+        try {
+          await send(action, seconds, rate);
+        } on StateError {
+          await timeline.syncMedia3Player(player);
+          expect(timeline.needsRealignment, isTrue);
+        }
+      };
+      player.onRoomSeekEnded = () => synced = timeline.syncMedia3Player(player);
+      player.seeking.beginInteractiveSeek();
+      player.seeking.updateInteractiveSeek(const Duration(seconds: 50));
+      await player.seeking.finishInteractiveSeek();
+      await synced;
+      expect(auth.requests.single.$2['currentTime'], 50);
+      expect(calls.where((c) => c.startsWith('seek')), [
+        'seek 50000',
+        'seek 12000',
+      ]);
+      expect(player.playback.playerPosition.inMilliseconds, 12000);
+      expect(timeline.needsRealignment, isFalse);
+      clock.elapsedMilliseconds += 20000;
+      await timeline.syncMedia3Player(player);
+      expect(calls.where((c) => c.startsWith('seek')), hasLength(2));
+    });
+
+    test('强制对齐在重连、不可跳转期间保留，成功后恢复单人保护', () async {
+      setMembers(1);
+      auth.recovering.value = true;
+      timeline.forceRealign();
+      await timeline.syncMedia3Player(player);
+      auth.recovering.value = false;
+      await emit('position', 60000, seekable: false);
+      await timeline.syncMedia3Player(player);
+      expect(timeline.needsRealignment, isTrue);
+      await emit('ready', 60000);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 12000']);
+      expect(timeline.needsRealignment, isFalse);
+    });
 
     test('单人弱网卡顿后保留 23106 ms 和原速，暂停、播放、调速不追房间时钟', () async {
       setMembers(1);

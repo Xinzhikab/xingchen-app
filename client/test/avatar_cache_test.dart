@@ -112,6 +112,31 @@ void main() {
     expect(await file(uri).readAsBytes(), bytes);
   });
 
+  test('磁盘图片截断时并发读取只重试一次，修复后保持成员关联', () async {
+    final uri = first.resolve(path);
+    await sync(open(), [member(path)]);
+    await file(uri).writeAsBytes(bytes.sublist(0, 40));
+    final cache = open();
+    calls.clear();
+    await Future.wait([cache.load(uri, first), cache.load(uri, first)]);
+    expect(await open().load(uri, first), bytes);
+    expect(calls, [uri]);
+    await sync(open(), [member(null)]);
+    expect(await file(uri).exists(), isFalse);
+  });
+
+  test('磁盘和网络图片都损坏时删除坏文件且不循环请求', () async {
+    final uri = first.resolve(path);
+    final cache = open();
+    await cache.load(uri, first);
+    await file(uri).writeAsBytes(Uint8List(20));
+    calls.clear();
+    response = (_) async => Uint8List(10);
+    await expectLater(cache.load(uri, first), throwsA(anything));
+    expect(calls, [uri]);
+    expect(await file(uri).exists(), isFalse);
+  });
+
   test('并发加载合并，旧图迟到不会重新落盘，文件数有上限', () async {
     final cache = open(limit: 1);
     final started = Completer<void>();
