@@ -1,9 +1,24 @@
-# Android MPV 并发预取与首帧诊断
+# v1.1.39 规划与发布后验收
 
-分支 `feature/source-picker`，基线 [v1.1.37](archive/2026-12-31-v1.1.37.md)。本次仅本地提交，版本号、APK 和远端保持不变。
+分支 `feature/source-picker`，`v1.1.38 (+154)` 已正式发布。
 
-- [x] Android MPV 点播复用 Media3 的 4×1 MB 预取与 HTTPS 校验。按现有白名单过滤请求头，切集释放代理，新增轨道就绪后 5 秒未出首帧快照。
-- [x] Android 单测 117 项通过，Flutter 定向测试 199 项通过，改动文件静态分析无问题。
-- [ ] 由主会话在合并后统一执行 Flutter 全量测试。本工作区首次全量测试收到 SIGTERM，已按用户要求停止重跑。
-- [ ] 用户安排只读 P0/P1 审查后再发 v1.1.38。
-- [ ] 实机复测夸克 VC-1 + TrueHD 原盘，检查代理首字节、轨道就绪、自动切换 AC3、84 秒续播、连续跳转与前后台恢复。
+## v1.1.38 发布证据
+
+- GitHub Release：[client-release-20261231-v1.1.38](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20261231-v1.1.38)
+- ARM64 APK：57,303,014 字节，SHA-256 `9c0d198dde13dc7a41922417df84a2979f0fd84e25ab618a860d3a9370d95467`
+- 构建提交：`bf864b03e7d0f09dd07c955b65886d5d7b51fa3d`
+- 全量 Flutter 门禁：754 项通过，3 项既有跳过。Android Release 单测、更新清单和主题打包脚本均通过。
+- 远端主题清单保留 5 套主题，按 `sakura-breeze`、`starlight-cinema`、`mist-aurora`、`my_melody`、`shinchan` 顺序展示。
+
+## v1.1.39 下一里程碑
+
+- [ ] 每日签到
+- [ ] 「星尘」商店
+- [ ] 装扮中心，支持主题、头像框、个人卡面、聊天气泡
+- [ ] 头像框与聊天气泡在同房好友之间互见
+
+## 发布后外部验收
+
+- [ ] Android 实机回归登录、4K 播放、连续切集、断网重连与多人联播。
+- [ ] 核验双线更新源、GitHub 主题商店直链和 iOS Actions 无签 IPA 附件。
+- [ ] 完成远端更新清单缓存刷新与客户端更新提示检查。

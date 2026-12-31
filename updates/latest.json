@@ -1,17 +1,13 @@
 {
-  "version": "1.1.37",
-  "buildNumber": 153,
-  "tag": "client-release-20261231-v1.1.37",
-  "apkName": "xingchen-v1.1.37-arm64-v8a.apk",
-  "apkSize": 57302702,
-  "sha256": "b72d44f9607fa0e89ec9a01e0640ba2469f39a5e0bbffdaef07af3e389c5db49",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261231-v1.1.37/xingchen-v1.1.37-arm64-v8a.apk",
+  "version": "1.1.38",
+  "buildNumber": 154,
+  "tag": "client-release-20261231-v1.1.38",
+  "apkName": "xingchen-v1.1.38-arm64-v8a.apk",
+  "apkSize": 57303014,
+  "sha256": "9c0d198dde13dc7a41922417df84a2979f0fd84e25ab618a860d3a9370d95467",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261231-v1.1.38/xingchen-v1.1.38-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "首页「房间成员」统一展示全部成员，在线成员置顶，离线成员紧随其后。",
-    "离线成员使用淡灰色头像和灰点。同步服务端完整名册后，历史成员也能立即看到。",
-    "有离线成员时，顶部胶囊显示「在线人数/总人数 在线」，例如「1/2 在线」。",
-    "「编辑资料」换用跟随主题的实底抽屉，点头像即可选图。昵称与签名的字数更清晰，观影状态排成两行两列，使用图片头像时自动收起预设样式。",
-    "Android 软解起播改用关键帧跳转并缩短媒体探测，保留不支持音轨的自动切换。等待首帧达 6 秒时记录脱敏播放状态，方便定位卡顿。"
+    "星辰客户端 v1.1.38 正式版"
   ]
 }
