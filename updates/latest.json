@@ -1,14 +1,16 @@
 {
-  "version": "1.1.32",
-  "buildNumber": 148,
-  "tag": "client-release-20261231-v1.1.32",
-  "apkName": "xingchen-v1.1.32-arm64-v8a.apk",
-  "apkSize": 56515362,
-  "sha256": "c9eadd73e659842957b9baa89b439db968f71225ff53d29e901149f7ea0e551f",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261231-v1.1.32/xingchen-v1.1.32-arm64-v8a.apk",
+  "version": "1.1.33",
+  "buildNumber": 149,
+  "tag": "client-release-20261231-v1.1.33",
+  "apkName": "xingchen-v1.1.33-arm64-v8a.apk",
+  "apkSize": 56646654,
+  "sha256": "6c963bdd27de638ac8572890d519b14fd6c5634279b12a8ce05a793017f4b751",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261231-v1.1.33/xingchen-v1.1.33-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修复部分夸克网盘视频读取 MKV 尾部索引或 MP4 尾部信息时，播放器提示「片源不支持此范围请求」的问题。",
-    "部分节点忽略预读范围时，播放器会重试一次开放式请求，并核对文件版本与返回范围。"
+    "支持自定义头像和云端资料同步，个人页、聊天室和房间成员共用头像。",
+    "房主可改名，首页即时刷新。优化管理与更新弹窗，豆瓣支持多季匹配。",
+    "横屏切集保留全屏，支持全房片尾连播。Media3 遇到特定解码错误时切换 MPV 软解，视频详情实时更新。",
+    "B 站直播优先选择 HLS 和 AVC，过短视频不会在开播时误跳。"
   ]
 }
