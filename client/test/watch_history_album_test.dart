@@ -4,18 +4,24 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 import 'package:shared_preferences/shared_preferences.dart';
 // Exercise a platform write returning false through the real preferences API.
 // ignore: depend_on_referenced_packages
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
+import 'package:xingchen/artwork_cache.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_models.dart';
 import 'package:xingchen/kazumi/pages/player/media3_bridge.dart';
 import 'package:xingchen/main.dart';
 import 'package:xingchen/playback.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/settings_page.dart';
+import 'package:xingchen/theme_pack/theme_pack_controller.dart';
+import 'package:xingchen/theme_pack/theme_pack_manifest.dart';
+import 'package:xingchen/theme_pack/theme_pack_scope.dart';
+import 'package:xingchen/theme_pack/theme_pack_widgets.dart';
 import 'package:xingchen/watch_album.dart';
 import 'package:xingchen/watch_album_page.dart';
 import 'package:xingchen/watch_history.dart';
@@ -74,6 +80,18 @@ WatchAlbumPhoto photo(int id, {String root = '/tmp', String title = '远行'}) =
       positionMs: 255000,
       createdAt: DateTime(2026, 12, 29, 0, id),
     );
+
+class _HistoryTheme extends ThemePackController {
+  ResolvedThemePack pack = const ResolvedThemePack();
+
+  void apply(ResolvedThemePack value) {
+    pack = value;
+    notifyListeners();
+  }
+
+  @override
+  ResolvedThemePack resolve(Brightness brightness) => pack;
+}
 
 class _HistoryWriteProbe extends InMemorySharedPreferencesStore {
   _HistoryWriteProbe(super.data) : super.withData();
@@ -146,9 +164,9 @@ void main() {
   });
 
   Future<void> settle(WidgetTester tester) async {
-    await tester.pumpAndSettle();
-    // A singleton's storage queue may already contain work scheduled by a
-    // regular test or a real platform callback.
+    // Start the read, then let the real storage queue run before waiting
+    // for the indeterminate loading animation to leave the tree.
+    await tester.pump();
     await tester.runAsync(() async => Future<void>.delayed(Duration.zero));
     await tester.pumpAndSettle();
   }
@@ -718,6 +736,316 @@ void main() {
     expect(find.text('在放映室播放时点击截图，即可记录精彩瞬间'), findsOneWidget);
     expect(t.takeException(), isNull);
   });
+
+  testWidgets('观影历史按自然日分组，跨午夜、六天与七天边界和组内顺序准确', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 1100);
+    addTearDown(t.view.reset);
+    final now = DateTime.now();
+    final dates = {
+      '本日': DateTime(now.year, now.month, now.day),
+      '前夜': DateTime(now.year, now.month, now.day - 1, 23, 59),
+      '两天': DateTime(now.year, now.month, now.day - 2),
+      '六天': DateTime(now.year, now.month, now.day - 6),
+      '七天': DateTime(now.year, now.month, now.day - 7, 23, 59),
+    };
+    const files = {
+      '本日': {'id': 'film'},
+      '前夜': {'id': 'series', 'episode': 3},
+      '两天': {'id': 'BV1xx411c7mD'},
+      '六天': {'id': 'live:123'},
+      '七天': {'id': 'quark:456'},
+    };
+    await t.runAsync(() async {
+      for (final row in dates.entries.toList().reversed) {
+        await history.save(
+          alice,
+          entry(
+            media(data: {...files[row.key]!, 'title': row.key}),
+            row.value.millisecondsSinceEpoch,
+          ),
+        );
+      }
+    });
+    await t.pumpWidget(
+      MaterialApp(
+        home: WatchHistoryPage(accountScope: alice, store: history),
+      ),
+    );
+    await settle(t);
+    expect(find.text('共 5 条记录'), findsOneWidget);
+    expect(find.text('1'), findsNWidgets(3));
+    expect(find.text('2'), findsOneWidget);
+    var previous = 0.0;
+    for (final label in [
+      '今天',
+      '本日',
+      '昨天',
+      '前夜',
+      '近 7 天',
+      '两天',
+      '六天',
+      '更早',
+      '七天',
+    ]) {
+      final y = t.getTopLeft(find.text(label)).dy;
+      expect(y, greaterThan(previous), reason: label);
+      previous = y;
+    }
+    expect(find.byType(LinearProgressIndicator), findsNWidgets(5));
+    for (final icon in [
+      Icons.movie_filter_rounded,
+      Icons.video_library_rounded,
+      Icons.tv_rounded,
+      Icons.sensors_rounded,
+      Icons.cloud_outlined,
+    ]) {
+      expect(find.byIcon(icon), findsOneWidget);
+    }
+    expect(
+      t
+          .widget<LinearProgressIndicator>(
+            find.byType(LinearProgressIndicator).first,
+          )
+          .value,
+      1455000 / 5520000,
+    );
+    expect(
+      t.widget<Text>(find.text('已看 24:15 / 1:32:00').first).style!.fontFeatures,
+      const [FontFeature.tabularFigures()],
+    );
+  });
+
+  testWidgets('点击卡片与按钮遵守续播权限，删除只影响目标记录，取消清空保留进度', (t) async {
+    final opened = <Object>[];
+    await t.runAsync(() async {
+      await history.save(alice, entry(media(), 3));
+      await history.save(
+        alice,
+        entry(
+          media(data: {'id': 'finished', 'title': '终章'}),
+          2,
+          completed: true,
+        ),
+      );
+      await history.save(
+        alice,
+        entry(media(data: {'id': 'locked', 'title': '其他房间'}), 1),
+      );
+    });
+    await t.pumpWidget(
+      MaterialApp(
+        home: WatchHistoryPage(
+          accountScope: alice,
+          store: history,
+          canResume: (row) => row.media.fileId != 'locked',
+          onResume: (row) async => opened.add(row.media.fileId),
+        ),
+      ),
+    );
+    await settle(t);
+    expect(find.text('今天'), findsNothing);
+    expect(find.text('昨天'), findsNothing);
+    expect(find.text('近 7 天'), findsNothing);
+    expect(find.text('已看完'), findsOneWidget);
+    expect(find.byTooltip('继续播放'), findsOneWidget);
+    await t.tap(find.text('远行'));
+    await t.tap(find.byTooltip('重新播放'));
+    await t.tap(find.text('其他房间'));
+    await t.tap(find.byTooltip('删除记录').first);
+    await settle(t);
+    expect(opened, ['file-1', 'finished']);
+    expect(find.text('共 2 条记录'), findsOneWidget);
+    expect(find.text('远行'), findsNothing);
+    expect(find.text('终章'), findsOneWidget);
+    expect(find.text('其他房间'), findsOneWidget);
+    await t.tap(find.byTooltip('清空历史'));
+    await settle(t);
+    await t.tap(find.text('取消'));
+    await settle(t);
+    expect(find.text('共 2 条记录'), findsOneWidget);
+  });
+
+  testWidgets('清空确认期间切换账号，旧弹窗不能删除原账号的历史', (t) async {
+    final current = ValueNotifier(true);
+    addTearDown(current.dispose);
+    await t.runAsync(() => history.save(alice, entry(media(), 1)));
+    await t.pumpWidget(
+      MaterialApp(
+        home: WatchHistoryPage(
+          accountScope: alice,
+          store: history,
+          accountChanges: current,
+          isAccountCurrent: () => current.value,
+        ),
+      ),
+    );
+    await settle(t);
+    await t.tap(find.byTooltip('清空历史'));
+    await settle(t);
+    current.value = false;
+    await t.pump();
+    await t.tap(find.text('清空'));
+    await settle(t);
+    expect(find.text('登录后可查看观影历史'), findsOneWidget);
+    expect(await t.runAsync(() => history.entries(alice)), hasLength(1));
+  });
+
+  testWidgets('观影历史加载、读取失败、未登录与空记录状态互斥', (t) async {
+    final pending = Completer<SharedPreferences>();
+    final delayed = WatchHistoryStore(preferences: () => pending.future);
+    addTearDown(delayed.dispose);
+    Widget page(String? scope, WatchHistoryStore store) => MaterialApp(
+      home: WatchHistoryPage(accountScope: scope, store: store),
+    );
+    await t.pumpWidget(page(alice, delayed));
+    await t.pump();
+    expect(find.byType(LoadingIndicator), findsOneWidget);
+    expect(find.byTooltip('清空历史'), findsNothing);
+    pending.completeError(StateError('unavailable'));
+    await t.pumpAndSettle();
+    expect(find.byType(LoadingIndicator), findsNothing);
+    expect(find.text('暂时无法读取观影历史'), findsOneWidget);
+    expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+    await t.pumpWidget(page(null, history));
+    await settle(t);
+    expect(find.text('登录后可查看观影历史'), findsOneWidget);
+    expect(find.byTooltip('清空历史'), findsNothing);
+    await t.pumpWidget(page(alice, history));
+    await settle(t);
+    expect(find.text('共 0 条记录'), findsOneWidget);
+    expect(find.text('在放映室观看影片后，进度会显示在这里'), findsOneWidget);
+    expect(find.byIcon(Icons.history_rounded), findsOneWidget);
+    expect(find.byTooltip('清空历史'), findsNothing);
+  });
+
+  testWidgets('按房间命中本地海报，其他房间同名作品与未命中封面不发起请求', (t) async {
+    final bytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    );
+    var reads = 0;
+    final artwork = ArtworkCache(
+      read: (_) async {
+        reads++;
+        return (
+          bytes: bytes,
+          expires: DateTime.now().add(const Duration(hours: 1)),
+        );
+      },
+    );
+    const url = 'https://image.tmdb.org/t/p/w342/poster.jpg';
+    await artwork.load(
+      ArtworkRequest(Room.parse({'id': 'A'})!, null, null, url),
+    );
+    artwork.resolve(cache(alice), 'work-1', 'poster', url);
+    artwork.resolve(
+      cache(alice, 'B'),
+      'work-1',
+      'poster',
+      'https://image.tmdb.org/t/p/w342/missing.jpg',
+    );
+    await artwork.flushUrls();
+    await t.runAsync(() async {
+      await history.save(alice, entry(media(), 2));
+      await history.save(
+        alice,
+        entry(
+          media(
+            room: 'B',
+            data: {...file, 'episodeId': 'other', 'workTitle': '另一个房间'},
+          ),
+          1,
+        ),
+      );
+    });
+    await t.pumpWidget(
+      MaterialApp(
+        home: WatchHistoryPage(
+          accountScope: alice,
+          store: history,
+          artworkCache: artwork,
+        ),
+      ),
+    );
+    await settle(t);
+    expect(find.byType(Image), findsOneWidget);
+    expect(
+      t.getCenter(find.byType(Image)).dy,
+      lessThan(t.getTopLeft(find.text('另一个房间')).dy),
+    );
+    final image = t.widget<Image>(find.byType(Image)).image as ResizeImage;
+    expect((image.imageProvider as MemoryImage).bytes, same(bytes));
+    expect(reads, 1, reason: '只允许测试预先填充缓存');
+  });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('观影历史 ${brightness.name} 窄屏长标题及主题包实时切换', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 620);
+      addTearDown(t.view.reset);
+      final theme = ThemeData(brightness: brightness);
+      final controller = _HistoryTheme();
+      addTearDown(controller.dispose);
+      final title = '长标题' * 20;
+      final item = media(
+        data: {'id': 'season', 'title': title, 'episode': 1, 'season': 1},
+      );
+      await t.runAsync(() async {
+        await history.save(alice, entry(item, 1));
+      });
+      await t.pumpWidget(
+        ThemePackScope(
+          controller: controller,
+          child: MaterialApp(
+            theme: theme,
+            home: MediaQuery(
+              data: const MediaQueryData(textScaler: TextScaler.linear(1.4)),
+              child: WatchHistoryPage(
+                accountScope: alice,
+                store: history,
+                onResume: (_) async {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await settle(t);
+      expect(find.text('第 1 季 · 第 1 集'), findsOneWidget);
+      expect(t.widget<Text>(find.text(title)).maxLines, 2);
+      expect(
+        t.widget<ThemePackBackground>(find.byType(ThemePackBackground)).slot,
+        ThemeAssetSlot.otherBg,
+      );
+      expect(find.byType(ThemePackImage), findsNothing);
+      Material card() => t.widget<Material>(
+        find
+            .ancestor(of: find.text(title), matching: find.byType(Material))
+            .first,
+      );
+      expect(card().color, theme.colorScheme.surfaceContainerLow);
+      const fill = Color(0xff375889);
+      const border = Color(0xff02a189);
+      controller.apply(
+        const ResolvedThemePack(
+          data: ThemePackData(
+            colors: {'card': fill},
+            surfaces: {
+              'cardOpacity': .62,
+              'cardRadius': 26.0,
+              'cardBorderColor': border,
+              'cardBorderWidth': 2.0,
+            },
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(card().color, fill.withValues(alpha: .62));
+      final shape = card().shape! as RoundedRectangleBorder;
+      expect(shape.borderRadius, BorderRadius.circular(26));
+      expect(shape.side, const BorderSide(color: border, width: 2));
+      expect(t.takeException(), isNull);
+    });
+  }
 
   testWidgets('首页历史入口可定位并续播当前房间影片', (t) async {
     final auth = _RoomAuth(alice);
