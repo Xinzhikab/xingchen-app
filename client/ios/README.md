@@ -6,7 +6,7 @@
 
 ## 依赖核查
 
-按当前锁文件和 Flutter 生成的 iOS 插件清单核对。工程使用 CocoaPods，关闭项目级 Swift Package Manager 集成，避免重复链接。post_install 在 Flutter 设置之后将各 Pod 的下限提升到 Runner 的平台版本，保留更高要求。
+项目在 pubspec.yaml 启用 Swift Package Manager。Flutter 3.50.3 只对缺少 Package.swift 的插件回退到 CocoaPods，当前包括 flutter_foreground_task、flutter_inappwebview_ios、open_filex 和 saver_gallery。保留 Podfile，post_install 将各 Pod 的下限提升到 Runner 的平台版本，保留更高要求。
 
 | podspec 下限 | 插件 |
 | --- | --- |
@@ -15,9 +15,9 @@
 | 13.0 | media_kit_video、shared_preferences_foundation、url_launcher_ios |
 | 15.0 | video_player_avfoundation |
 
-- 上述 16 个插件的注册类名互不重复。file_picker 引入 DKImagePickerController/PhotoGallery，flutter_inappwebview_ios 引入 OrderedSet。path_provider_foundation 走 FFI。仅声明 Android、Linux、macOS 或 Windows 的插件不参与 iOS 注册。ech_http 通过构建钩子下载 iOS SDK 并编译 C++ 桥，需要 CMake 和 Xcode。
+- 上述 16 个插件的注册类名互不重复。file_picker 通过 SwiftPM 引入 DKImagePickerController，flutter_inappwebview_ios 引入 OrderedSet。path_provider_foundation 走 FFI。仅声明 Android、Linux、macOS 或 Windows 的插件不参与 iOS 注册。ech_http 通过构建钩子下载 iOS SDK 并编译 C++ 桥，需要 CMake 和 Xcode。
 - Predidit/media-kit 的 `733f5d6b87fdec8773bd13b89225cbd54df2ccc3` 没有 libs 目录和 media_kit_libs_ios_video 包。media_kit/hook/build.dart 使用 native_bundles.json 中的 ios_arm64 清单下载并校验 0.7.0 视频版 XCFramework，选择设备切片并交给 Flutter 嵌入。media_kit_video 提供纹理输出，动态绑定同一份 Mpv。重复引入另一套 libmpv 存在同名框架和 ABI 冲突风险。
-- 已核对下载包的 SHA-256、arm64 Mach-O 与包内框架引用。最终链接、Xcode 编译及运行仍需 macOS 验证。CI 检查 Runner、App.framework 和 Mpv.framework 后再打包。
+- media_kit_video 通过 SwiftPM 的 Mpv 产品编译 common/mpv 下的 C 绑定。运行时仍需加载构建钩子提供的动态库，CI 因此保留 Runner、App.framework 和 Frameworks/Mpv.framework/Mpv 检查。
 
 ## 无签 IPA
 

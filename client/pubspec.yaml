@@ -129,7 +129,7 @@ dev_dependencies:
 # The following section is specific to Flutter packages.
 flutter:
   config:
-    enable-swift-package-manager: false
+    enable-swift-package-manager: true
   shaders:
     - shaders/kyant_capsule_lens.frag
     - shaders/mochi_metaball_glass.frag
