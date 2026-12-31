@@ -33,9 +33,11 @@ import 'package:screen_brightness_platform_interface/screen_brightness_platform_
 import 'package:xingchen/kazumi/pages/history/history_controller.dart';
 import 'package:xingchen/kazumi/services/storage/storage.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/video_log.dart';
 import 'package:xingchen/kazumi/modules/danmaku/danmaku_module.dart';
 import 'package:xingchen/kazumi/pages/player/danmaku_source_sheet.dart';
 import 'package:xingchen/kazumi/pages/player/player_item_surface.dart';
+import 'package:xingchen/kazumi/pages/player/player_danmaku_screen.dart';
 import 'package:mobx/mobx.dart' as mobx;
 import 'package:xingchen/kazumi/pages/my/my_controller.dart';
 import 'package:saver_gallery/saver_gallery.dart';
@@ -136,6 +138,10 @@ class _PlayerItemState extends State<PlayerItem>
   Timer? _adjustmentHudHideTimer;
   late final StreamSubscription<Duration> _danmakuPositionSubscription;
   late Duration _lastDanmakuPosition;
+  bool _reportedFirstComment = false;
+  Duration _danmakuFloor = Duration.zero;
+  DanmakuController? _canvas;
+  DanmakuController? _chatCanvas;
   final Set<PlayerPanelHold> _playerPanelHolds = <PlayerPanelHold>{};
   int _openPlayerMenuCount = 0;
   PlayerPanelHold? _progressBarDragHold;
@@ -175,14 +181,15 @@ class _PlayerItemState extends State<PlayerItem>
     if (native != null) {
       if (state == AppLifecycleState.paused && !backgroundPlayback) {
         playerController.playback.playing = false;
-        if (playerController.danmaku.roomCanvasReady) {
-          playerController.danmaku.canvasController.pause();
-        }
+        playerController.danmaku.syncCanvas(false);
         final restore = playerController.playback.restoreMedia3BaseSpeed();
         await native.setSuspended(true);
         await restore;
       } else if (state == AppLifecycleState.resumed) {
         await native.setSuspended(false);
+        if (mounted && identical(native, playerController.playback.media3)) {
+          _syncCanvas();
+        }
       }
       return;
     }
@@ -1200,24 +1207,47 @@ class _PlayerItemState extends State<PlayerItem>
   // Wall-clock playback beyond which a position change is a jump.
   static const _maxPlaybackStep = Duration(milliseconds: 1500);
 
+  bool _syncCanvas() {
+    final state = playerController.playback;
+    final playing =
+        state.playerPlaying &&
+        !state.playerBuffering &&
+        !state.playerCompleted &&
+        state.media3?.blocked != true;
+    playerController.danmaku.syncCanvas(playing);
+    return playing;
+  }
+
+  void _timedCommentsReady() {
+    if (!mounted || !playerController.danmaku.roomCanvasReady) return;
+    final state = playerController.playback;
+    final position = state.playerPosition;
+    // Catch only recently missed items. A late response must never replay
+    // the entire elapsed video or cross the last seek boundary.
+    final start = position - _maxPlaybackStep * state.playerSpeed;
+    _lastDanmakuPosition = start > _danmakuFloor ? start : _danmakuFloor;
+    if (!_syncCanvas()) {
+      // Reserve room for the first playing tick after a paused late load.
+      _lastDanmakuPosition = position;
+      return;
+    }
+    _emitDanmakusPlayedTo(position);
+  }
+
   void _emitDanmakusPlayedTo(Duration position) {
     if (!mounted || !playerController.danmaku.roomCanvasReady) return;
+    final playing = _syncCanvas();
     final previous = _lastDanmakuPosition;
     final step = position - previous;
-    if (step.abs() > _maxPlaybackStep * playerController.playback.playerSpeed) {
-      _lastDanmakuPosition = position;
+    if (step < Duration.zero ||
+        step > _maxPlaybackStep * playerController.playback.playerSpeed) {
+      _danmakuFloor = _lastDanmakuPosition = position;
       playerController.danmaku.canvasController.clear();
       return;
     }
-    if (step <= Duration.zero) {
-      return;
-    }
+    if (step == Duration.zero || !playing) return;
     _lastDanmakuPosition = position;
-    if (!playerController.playback.playerPlaying ||
-        playerController.playback.playerBuffering ||
-        !playerController.danmaku.danmakuOn) {
-      return;
-    }
+    if (!playerController.danmaku.danmakuOn) return;
 
     for (final danmaku in playerController.danmaku.danmakusPlayedBetween(
       previous,
@@ -1227,13 +1257,21 @@ class _PlayerItemState extends State<PlayerItem>
           myController.isDanmakuBlocked(danmaku.message)) {
         continue;
       }
-      playerController.danmaku.canvasController.addDanmaku(
+      final canvas = playerController.danmaku.canvasController;
+      final count = canvas.scrollDanmaku.length + canvas.staticDanmaku.length;
+      canvas.addDanmaku(
         DanmakuContentItem(
           danmaku.message,
           color: _danmakuColor ? danmaku.color : Colors.white,
           type: _danmakuItemType(danmaku),
         ),
       );
+      if (!_reportedFirstComment &&
+          danmaku.source == 'BiliBili' &&
+          canvas.scrollDanmaku.length + canvas.staticDanmaku.length > count) {
+        _reportedFirstComment = true;
+        VideoLog.instance.add('视频弹幕 · B站首条已入画布');
+      }
     }
   }
 
@@ -1431,6 +1469,7 @@ class _PlayerItemState extends State<PlayerItem>
     }
     playerTimer = getPlayerTimer();
     _lastDanmakuPosition = playerController.playback.playerPosition;
+    playerController.danmaku.onTimedCommentsReady = _timedCommentsReady;
     _danmakuPositionSubscription = playerController.playback.positionStream
         .listen(_emitDanmakusPlayedTo);
     windowManager.addListener(this);
@@ -1452,8 +1491,14 @@ class _PlayerItemState extends State<PlayerItem>
     hideTimer?.cancel();
     mouseScrollerTimer?.cancel();
     _adjustmentHudHideTimer?.cancel();
-    playerController.danmaku.roomCanvasReady = false;
-    playerController.danmaku.chatCanvas = null;
+    final layer = playerController.danmaku;
+    if (layer.onTimedCommentsReady == _timedCommentsReady) {
+      layer.onTimedCommentsReady = null;
+    }
+    if (_canvas != null && identical(layer.canvasController, _canvas)) {
+      layer.roomCanvasReady = false;
+    }
+    if (identical(layer.chatCanvas, _chatCanvas)) layer.chatCanvas = null;
     _danmakuPositionSubscription.cancel();
     _panelVisibilityController.dispose();
     _screenshotFeedbackController.dispose();
@@ -1594,17 +1639,24 @@ class _PlayerItemState extends State<PlayerItem>
                         ),
                       ),
                       Positioned.fill(
-                        child: DanmakuScreen(
+                        child: PlayerDanmakuScreen(
                           key: _danmuKey,
                           createdController: (DanmakuController e) {
-                            playerController.danmaku.canvasController = e;
-                            playerController.danmaku.roomCanvasReady = true;
+                            final layer = playerController.danmaku;
+                            layer.canvasController = _canvas = e;
+                            layer.roomCanvasReady = false;
                             WidgetsBinding.instance.addPostFrameCallback((_) {
                               if (!mounted ||
-                                  !playerController.danmaku.roomCanvasReady) {
+                              if (!mounted ||
+                                  !identical(layer.canvasController, e)) {
                                 return;
                               }
+                              layer.roomCanvasReady = true;
                               playerController.updateDanmakuSpeed();
+                              _syncCanvas();
+                              if (layer.danDanmakus.isNotEmpty) {
+                                _timedCommentsReady();
+                              }
                               playerController.danmaku.onRoomCanvasReady
                                   ?.call();
                             });
@@ -1631,10 +1683,10 @@ class _PlayerItemState extends State<PlayerItem>
                       if (playerController.danmaku.toggleRoomVideo != null)
                         Positioned.fill(
                           child: IgnorePointer(
-                            child: DanmakuScreen(
+                            child: PlayerDanmakuScreen(
                               createdController: (controller) =>
                                   playerController.danmaku.chatCanvas =
-                                      controller,
+                                      _chatCanvas = controller,
                               option: DanmakuOption(
                                 area: _danmakuArea,
                                 opacity: _opacity,

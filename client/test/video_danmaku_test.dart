@@ -35,7 +35,10 @@ class _Bili extends Fake implements BiliService {
   }
 
   @override
-  Future<List<BiliDanmakuItem>> danmaku(int cid) async {
+  Future<List<BiliDanmakuItem>> danmaku(
+    int cid, {
+    int Function()? fallbackSegment,
+  }) async {
     calls.add('cid:$cid');
     return [
       BiliDanmakuItem(
@@ -77,6 +80,25 @@ class _Bili extends Fake implements BiliService {
       );
 }
 
+class _Segmented extends _Bili {
+  _Segmented({this.snapshot = false});
+  final bool snapshot;
+  final pending = Completer<List<BiliDanmakuItem>>();
+  @override
+  Future<List<BiliDanmakuItem>> danmaku(
+    int cid, {
+    int Function()? fallbackSegment,
+  }) {
+    return super.danmaku(snapshot ? cid : fallbackSegment!());
+  }
+
+  @override
+  Future<List<BiliDanmakuItem>> danmakuSegment(int cid, int index) {
+    calls.add('segment:$index');
+    return pending.future;
+  }
+}
+
 Room _room(String id) => Room.parse({
   'id': 'ABC',
   'generation': 1,
@@ -94,6 +116,69 @@ void main() {
   final library = _room('film'),
       live = _room('remote:live://bilibili/99'),
       native = _room('remote:bili://BV1xx411c7mD/23/2');
+
+  test('XML 有首段但缺第二段，跳转补齐空窗，退回首段沿用原快照', () async {
+    final client = _Segmented(snapshot: true);
+    final positions = StreamController<Duration>.broadcast(sync: true);
+    addTearDown(positions.close);
+    var position = Duration.zero;
+    final shown = <String>[];
+    final lane = VideoDanmaku(
+      current: () => true,
+      clear: shown.clear,
+      apply: (rows) => shown.addAll(rows.map((e) => e.message)),
+      message: (_) {},
+      bili: () => client,
+      live: (_) async => null,
+      position: () => position,
+      positions: positions.stream,
+    );
+    addTearDown(lane.stop);
+    expect(await lane.load(native), isTrue);
+    expect(shown, ['P23']);
+    positions.add(position = const Duration(minutes: 8, seconds: 58));
+    client.pending.complete(const [
+      BiliDanmakuItem(timeSeconds: 538.5, text: '第二段', mode: 1, color: 1),
+    ]);
+    await Future<void>.delayed(Duration.zero);
+    expect(shown, ['第二段']);
+    positions.add(position = Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(shown, ['P23']);
+    expect(client.calls, ['cid:23', 'segment:2']);
+  });
+
+  test('按当前时间请求分段，同段不重复，切集后迟到回包不落画布或成功日志', () async {
+    final client = _Segmented();
+    final positions = StreamController<Duration>.broadcast(sync: true);
+    addTearDown(positions.close);
+    final shown = <String>[];
+    var position = const Duration(minutes: 8, seconds: 58);
+    final lane = VideoDanmaku(
+      current: () => true,
+      clear: shown.clear,
+      apply: (rows) => shown.addAll(rows.map((e) => e.message)),
+      message: (_) {},
+      bili: () => client,
+      live: (_) async => null,
+      position: () => position,
+      positions: positions.stream,
+    );
+    expect(await lane.load(native), isTrue);
+    expect(shown, ['P2']);
+    positions.add(position);
+    positions.add(position = const Duration(minutes: 12));
+    positions.add(position);
+    expect(client.calls, ['cid:2', 'segment:3']);
+    expect(shown, isEmpty);
+    lane.stop();
+    VideoLog.instance.clear();
+    client.pending.complete(await _Bili().danmaku(3));
+    await Future<void>.delayed(Duration.zero);
+    expect(shown, isEmpty);
+    expect(VideoLog.instance.entries, isEmpty);
+    expect(positions.hasListener, isFalse);
+  });
 
   test('四平台只走直播通道，画布就绪后补送，切台关弹幕丢弃旧队列', () async {
     for (final platform in LivePlatform.values) {

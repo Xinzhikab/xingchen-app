@@ -139,6 +139,8 @@ abstract class _PlayerPlaybackController with Store {
     debug.playerWidth = debug.playerHeight = 0;
     debug.playerLog.clear();
     duration = buffer = Duration.zero;
+    playing = completed = false;
+    isBuffering = true;
     startOffset = params.offset;
     autoPlay = params.autoPlay;
     playerSpeed = params.roomSpeed ?? playerSpeed;
@@ -160,11 +162,6 @@ abstract class _PlayerPlaybackController with Store {
       },
       onEvent: (event) {
         if (!identical(session, media3)) return;
-        if (event['positionMs'] case final int ms) {
-          final position = Duration(milliseconds: ms);
-          _setMedia3Position(position);
-          _positions.add(position);
-        }
         final type = event['type'];
         if (type == 'decoder') {
           final kind = event['kind'] == 'video' ? '视频' : '音频';
@@ -197,7 +194,10 @@ abstract class _PlayerPlaybackController with Store {
         if (event['bufferedMs'] case final int ms) {
           buffer = Duration(milliseconds: ms);
         }
-        if (event['positionMs'] is int) {
+        if (event['positionMs'] case final int ms) {
+          final position = Duration(milliseconds: ms);
+          _setMedia3Position(position);
+          _positions.add(position);
           onProgress?.call(!session.wantsPlay);
         }
         if (previousPlaying != playing) onPlaying(playing);
@@ -266,7 +266,7 @@ abstract class _PlayerPlaybackController with Store {
       return null;
     }
     final token = Object();
-    _heldSpeed.value = (token: token, speed: speed);
+    runInAction(() => _heldSpeed.value = (token: token, speed: speed));
     unawaited(_setEffectiveSpeed(speed));
     return () {
       if (!identical(_heldSpeed.value?.token, token) ||
@@ -300,7 +300,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Future<void> restoreBaseSpeed() {
-    _heldSpeed.value = null;
+    runInAction(() => _heldSpeed.value = null);
     return _setEffectiveSpeed(playerSpeed);
   }
 
@@ -308,7 +308,7 @@ abstract class _PlayerPlaybackController with Store {
       media3 == null ? Future.value() : restoreBaseSpeed();
 
   final StreamController<Duration> _positions =
-      StreamController<Duration>.broadcast();
+      StreamController<Duration>.broadcast(sync: true);
 
   // Positions of whichever player is current.
   Stream<Duration> get positionStream => _positions.stream;
@@ -973,7 +973,7 @@ abstract class _PlayerPlaybackController with Store {
     _ownedPlayer = null;
     videoController = null;
     final release = detachMedia3();
-    _heldSpeed.value = null;
+    runInAction(() => _heldSpeed.value = null);
     playing = false;
     loading = true;
     // media_kit stops playback as part of disposal before releasing native

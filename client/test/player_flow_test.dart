@@ -356,6 +356,22 @@ void main() {
     link = RoomInterface(auth, r, r.files);
     timeline = RoomTimeline(link);
   });
+  test('同集 play 与恢复连接保留 B站公开弹幕归属，换集或换代立即失效', () {
+    update({'fileId': 'remote:bili://BV1xx411c7mD/23/2'});
+    final selected = auth.room.value!;
+    final owner = RoomInterface(auth, selected, selected.files);
+    addTearDown(owner.dispose);
+    update({'isPlaying': true, 'revision': 3});
+    expect(owner.selectedRoom, same(auth.room.value));
+    auth.recovering.value = true;
+    expect(owner.current, throwsStateError);
+    expect(owner.selectedRoom, same(auth.room.value));
+    auth.recovering.value = false;
+    update({'fileId': 'remote:bili://BV1xx411c7mD/24/3'});
+    expect(owner.selectedRoom, isNull);
+    auth.room.value = Room.parse({...selected.data, 'generation': 42});
+    expect(owner.selectedRoom, isNull);
+  });
   testWidgets('单人重新选同一部影片恢复正常速度，多人保留房间倍速', (t) async {
     for (final count in [1, 2]) {
       final auth = _RoomService();

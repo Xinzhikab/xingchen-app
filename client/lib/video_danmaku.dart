@@ -4,6 +4,7 @@ import 'dart:ui';
 import 'package:dio/dio.dart' show CancelToken;
 
 import 'bilibili/bili_service.dart';
+import 'bilibili/bili_danmaku.dart';
 import 'remote_diagnostics.dart';
 import 'cupo_matching.dart';
 import 'kazumi/modules/danmaku/danmaku_episode_response.dart';
@@ -164,6 +165,8 @@ class VideoDanmaku {
     required this.bili,
     required this.live,
     this.canvasReady,
+    this.position,
+    this.positions,
     this.lookup,
     this.configured,
     this.fetchManual,
@@ -175,6 +178,9 @@ class VideoDanmaku {
   final BiliService Function() bili;
   final Future<LiveDanmakuClient?> Function(PartySource) live;
   final bool Function()? canvasReady;
+  final Duration Function()? position;
+  final Stream<Duration>? positions;
+  StreamSubscription<Duration>? _segments;
   final _pending = <LiveDanmakuMessage>[];
   int? _session;
   void flushCanvas() {
@@ -202,6 +208,8 @@ class VideoDanmaku {
 
   void stop() {
     _revision++;
+    unawaited(_segments?.cancel());
+    _segments = null;
     _pending.clear();
     _cancel?.cancel();
     _cancel = null;
@@ -244,8 +252,8 @@ class VideoDanmaku {
       }
     }
 
-    Future<List<DanmakuEntry>> native(BiliService client, int cid) async => [
-      for (final row in await client.danmaku(cid))
+    List<DanmakuEntry> convert(List<BiliDanmakuItem> rows) => [
+      for (final row in rows)
         DanmakuEntry(
           message: row.text,
           time: row.timeSeconds,
@@ -254,6 +262,70 @@ class VideoDanmaku {
           source: 'BiliBili',
         ),
     ];
+    Future<List<DanmakuEntry>> native(BiliService client, int cid) async {
+      int index() => (position?.call().inSeconds ?? 0) ~/ 360 + 1;
+      int? segment;
+      var rows = await client.danmaku(
+        cid,
+        fallbackSegment: () => segment = index(),
+      );
+      if (!active()) return const [];
+      if (positions == null) return convert(rows);
+
+      // XML is a snapshot. Keep it for every six-minute window it covers,
+      // and fetch a segment only when the current window is entirely absent.
+      // A null target denotes the XML snapshot, never a second overlay.
+      final snapshot = segment == null ? rows : null;
+      final covered = <int>{
+        if (snapshot != null)
+          for (final row in snapshot) row.timeSeconds ~/ 360 + 1,
+      };
+      int? targetIndex() {
+        final next = index();
+        return covered.contains(next) ? null : next;
+      }
+
+      Future<List<BiliDanmakuItem>> fetch(int? target) async =>
+          target == null ? snapshot! : client.danmakuSegment(cid, target);
+      while (active() && segment != targetIndex()) {
+        try {
+          rows = await fetch(segment = targetIndex());
+        } catch (error) {
+          report('B站分段加载', error);
+          rows = const [];
+        }
+      }
+      if (!active()) return const [];
+
+      // Keep one download in flight, coalescing seeks during a slow response.
+      var loading = false;
+      Future<void> refresh() async {
+        if (loading || segment == targetIndex() || !active()) return;
+        loading = true;
+        try {
+          while (active() && segment != targetIndex()) {
+            final target = segment = targetIndex();
+            clear();
+            try {
+              final next = await fetch(target);
+              if (!active() || target != targetIndex()) continue;
+              apply(convert(next));
+              if (target != null) {
+                report('B站分段加载成功 (${next.length} 条)');
+              }
+            } catch (error) {
+              report('B站分段加载', error);
+            }
+          }
+        } finally {
+          loading = false;
+        }
+      }
+
+      _segments = positions!.listen((_) => unawaited(refresh()));
+      return convert(rows);
+    }
+
     var stage = lane.name;
     try {
       List<DanmakuEntry> entries = [];
@@ -306,6 +378,8 @@ class VideoDanmaku {
           await socket.connect();
           return active() && !failed;
         case VideoLane.native:
+          stage = 'B站原生加载';
+          report('B站原生加载开始');
           entries = await native(_client = bili(), room.party!.video!.cid);
         case VideoLane.library:
           final id = manual ?? _locked;
@@ -354,10 +428,11 @@ class VideoDanmaku {
       }
       if (!active()) return false;
       if (entries.isEmpty) {
-        report('本集暂无弹幕');
+        report(lane == VideoLane.native ? 'B站原生暂无弹幕' : '本集暂无弹幕');
         return false;
       }
       apply(entries);
+      if (lane == VideoLane.native) report('B站原生加载成功 (${entries.length} 条)');
       if (stage == 'B站兜底拉取') report('B站兜底加载成功');
       return true;
     } catch (error) {

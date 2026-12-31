@@ -355,14 +355,68 @@ class BiliService {
     ];
   });
 
-  Future<List<BiliDanmakuItem>> danmaku(int cid) => _safe('弹幕', () async {
+  Future<List<BiliDanmakuItem>> danmaku(
+    int cid, {
+    int Function()? fallbackSegment,
+  }) => _safe('弹幕', () async {
     if (cid <= 0) throw const BiliException('弹幕编号无效');
+    final revision = RemoteDiagnostics.sessionRevision;
+    void check() {
+      if (_closed || revision != RemoteDiagnostics.sessionRevision) {
+        throw _expired;
+      }
+    }
+
+    var emptyXml = false;
+    bool limit(Object error) =>
+        error == BiliDanmaku.wireLimitError ||
+        error == BiliDanmaku.expandedLimitError;
+    for (final path in [
+      'https://comment.bilibili.com/$cid.xml',
+      'https://api.bilibili.com/x/v1/dm/list.so?oid=$cid',
+    ]) {
+      check();
+      try {
+        final entries = await _readComments(path);
+        if (entries.isNotEmpty) return entries;
+        emptyXml = true;
+      } on Exception catch (error) {
+        // A size trip is terminal, including when replaying a different codec.
+        if (limit(error)) rethrow;
+      }
+    }
+    check();
+    try {
+      return await _segment(cid, fallbackSegment?.call() ?? 1);
+    } on Exception catch (error) {
+      check();
+      if (!emptyXml || limit(error)) rethrow;
+      VideoLog.instance.addFailure('B站 · 空弹幕分段补充', error);
+      return const [];
+    }
+  });
+
+  Future<List<BiliDanmakuItem>> danmakuSegment(int cid, int index) =>
+      _safe('弹幕分段', () => _segment(cid, index));
+
+  Future<List<BiliDanmakuItem>> _segment(int cid, int index) {
+    if (cid <= 0 || index <= 0) throw const BiliException('弹幕编号无效');
+    return _readComments(
+      'https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=$cid&segment_index=$index',
+      binary: true,
+    );
+  }
+
+  Future<List<BiliDanmakuItem>> _readComments(
+    String path, {
+    bool binary = false,
+  }) async {
     // Consume the raw adapter stream so cancellation reaches the socket and
     // the wire limit applies before any automatic gzip decompression.
     const timeout = Duration(seconds: 15);
     final response = await _comments.fetch(
       RequestOptions(
-        path: 'https://comment.bilibili.com/$cid.xml',
+        path: path,
         responseType: ResponseType.stream,
         followRedirects: false,
         maxRedirects: 0,
@@ -376,9 +430,12 @@ class BiliService {
       null,
       null,
     );
-    final length = int.tryParse(
-      response.headers[Headers.contentLengthHeader]?.firstOrNull ?? '',
-    );
+    String? header(String name) => response.headers.entries
+        .where((entry) => entry.key.toLowerCase() == name)
+        .firstOrNull
+        ?.value
+        .firstOrNull;
+    final length = int.tryParse(header(Headers.contentLengthHeader) ?? '');
     if (response.statusCode != 200 ||
         (length ?? 0) > BiliDanmaku.maxWireBytes) {
       await response.stream.listen(null).cancel();
@@ -386,9 +443,15 @@ class BiliService {
         throw BiliException('弹幕请求失败，请重试', code: response.statusCode);
       throw BiliDanmaku.wireLimitError;
     }
-    final xml = await BiliDanmaku.readXml(response.stream.timeout(timeout));
+    final chunks = response.stream.timeout(timeout);
+    final encoding = header(HttpHeaders.contentEncodingHeader);
+    if (binary) {
+      final bytes = await BiliDanmaku.readSegment(chunks, encoding: encoding);
+      return compute(BiliDanmaku.parseSegment, bytes);
+    }
+    final xml = await BiliDanmaku.readXml(chunks, encoding: encoding);
     return compute(BiliDanmaku.parse, xml);
-  });
+  }
 }
 
 String _text(dynamic value) => value is String ? value : '';

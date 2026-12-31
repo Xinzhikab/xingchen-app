@@ -254,15 +254,8 @@ class PlayerController implements Disposable {
             }
           },
           onPlaying: (playing) {
-            if (!_isInitializationCurrent(initialization) ||
-                !danmaku.roomCanvasReady) {
-              return;
-            }
-            if (playing) {
-              danmaku.canvasController.resume();
-            } else {
-              danmaku.canvasController.pause();
-            }
+            if (!_isInitializationCurrent(initialization)) return;
+            danmaku.syncCanvas(playing && !playback.isBuffering);
           },
         );
         if (!_isInitializationCurrent(initialization)) return false;
