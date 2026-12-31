@@ -6,7 +6,37 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_service.dart';
 import 'room.dart';
 
-/// The enum names and avatar indices are stable values for a future sync API.
+final _avatarPath = RegExp(r'^/api/avatars/[a-f0-9-]{36}\.(jpg|png|webp)$');
+
+/// Accept only canonical avatar assets, including when reading older caches.
+String? _avatarReference(Object? value) {
+  if (value is! String) return null;
+  if (_avatarPath.hasMatch(value)) return value;
+  final uri = Uri.tryParse(value);
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.host.isEmpty ||
+      !_avatarPath.hasMatch(uri.path) ||
+      value != '${uri.origin}${uri.path}') {
+    return null;
+  }
+  return value;
+}
+
+Uri? resolveAvatarUrl(Object? value, Uri? serverOrigin) {
+  if (serverOrigin == null ||
+      serverOrigin.scheme != 'https' ||
+      serverOrigin.host.isEmpty ||
+      serverOrigin.userInfo.isNotEmpty) {
+    return null;
+  }
+  final reference = _avatarReference(value);
+  if (reference == null) return null;
+  final uri = serverOrigin.resolve(reference);
+  return uri.origin == serverOrigin.origin ? uri : null;
+}
+
+/// The enum names and avatar indices are stable wire values.
 enum ProfileStatus {
   watching('一起看片中'),
   browsing('寻片中'),
@@ -27,6 +57,7 @@ class UserProfile {
     this.avatarUrl,
     this.updatedAt,
     this.synced = false,
+    this.pendingFields = const {},
   });
 
   static const maxNameLength = 20;
@@ -42,6 +73,8 @@ class UserProfile {
   final String? avatarUrl;
   final DateTime? updatedAt;
   final bool synced;
+  // Only explicit edits are retried. Pre-sync local records were private.
+  final Set<String> pendingFields;
 
   String nameFor(String? username) =>
       displayName.isNotEmpty ? displayName : (username ?? '星辰用户');
@@ -57,11 +90,14 @@ class UserProfile {
           ProfileStatus.ready,
       avatarPalette: _index(json['avatarPalette']),
       avatarGlyph: _index(json['avatarGlyph']),
-      avatarUrl: _publicAvatarUrl(json['avatarUrl']),
+      avatarUrl: _avatarReference(json['avatarUrl']),
       updatedAt: updatedAt is String
           ? DateTime.tryParse(updatedAt)?.toUtc()
           : null,
       synced: json['synced'] == true,
+      pendingFields: json['pendingFields'] is List
+          ? (json['pendingFields'] as List).whereType<String>().toSet()
+          : const {},
     );
   }
 
@@ -71,29 +107,68 @@ class UserProfile {
     'statusTag': statusTag.name,
     'avatarPalette': _index(avatarPalette),
     'avatarGlyph': _index(avatarGlyph),
-    'avatarUrl': _publicAvatarUrl(avatarUrl),
+    'avatarUrl': _avatarReference(avatarUrl),
     'updatedAt': updatedAt?.toUtc().toIso8601String(),
     'synced': synced,
+    if (pendingFields.isNotEmpty) 'pendingFields': pendingFields.toList(),
   };
+
+  static const _editable = [
+    'displayName',
+    'bio',
+    'statusTag',
+    'avatarPalette',
+    'avatarGlyph',
+  ];
+
+  /// Preserve remote changes received while the editor was open.
+  UserProfile edited(UserProfile original, UserProfile draft) {
+    final before = original.toJson();
+    final defaults = const UserProfile().toJson();
+    final after = draft.toJson();
+    final changed = _editable.where((k) => before[k] != after[k]).toSet();
+    return UserProfile.fromJson({
+      ...toJson(),
+      for (final key in changed) key: after[key],
+      'updatedAt': after['updatedAt'],
+      'synced': false,
+      'pendingFields': {
+        ...pendingFields,
+        ...changed,
+        if (!original.synced && original.pendingFields.isEmpty)
+          for (final key in _editable)
+            if (before[key] != defaults[key]) key,
+      }.toList(),
+    });
+  }
+
+  bool get isServerDefault =>
+      updatedAt == null &&
+      displayName.isEmpty &&
+      bio.isEmpty &&
+      avatarUrl == null &&
+      avatarGlyph == 0 &&
+      avatarPalette == 0 &&
+      statusTag == ProfileStatus.ready;
+
+  UserProfile mergeCloud(UserProfile cloud) {
+    if (pendingFields.isEmpty) return cloud;
+    final local = toJson();
+    return UserProfile.fromJson({
+      ...cloud.toJson(),
+      for (final key in _editable)
+        if (pendingFields.contains(key)) key: local[key],
+      'updatedAt': local['updatedAt'],
+      'synced': false,
+      'pendingFields': pendingFields.toList(),
+    });
+  }
 
   static String _text(Object? value, int limit) =>
       value is String ? value.trim().characters.take(limit).toString() : '';
 
   static int _index(Object? value) =>
       value is int && value >= 0 && value < avatarOptionCount ? value : 0;
-
-  // Reserved for a public HTTPS asset. Never store a credential-bearing URL.
-  static String? _publicAvatarUrl(Object? value) {
-    final uri = value is String ? Uri.tryParse(value) : null;
-    return uri != null &&
-            uri.scheme == 'https' &&
-            uri.host.isNotEmpty &&
-            uri.userInfo.isEmpty &&
-            !uri.hasQuery &&
-            !uri.hasFragment
-        ? uri.toString()
-        : null;
-  }
 }
 
 abstract interface class ProfileRepository {
@@ -119,9 +194,12 @@ class LocalProfileRepository implements ProfileRepository {
     return 'profile.local.v1.$scope';
   }
 
-  @override
-  Future<UserProfile?> load(String scope) async {
-    final prefs = await SharedPreferences.getInstance();
+  // Reuse the already-open preferences for synchronous first-frame reads.
+  static final _opened = Expando<SharedPreferences>();
+
+  UserProfile? cached(String scope) {
+    final prefs = _opened[_auth];
+    if (prefs == null) return null;
     try {
       final raw = prefs.getString(_key(scope));
       if (raw == null) return null;
@@ -135,8 +213,15 @@ class LocalProfileRepository implements ProfileRepository {
   }
 
   @override
+  Future<UserProfile?> load(String scope) async {
+    _opened[_auth] = await SharedPreferences.getInstance();
+    return cached(scope);
+  }
+
+  @override
   Future<void> save(String scope, UserProfile profile) async {
     final prefs = await SharedPreferences.getInstance();
+    _opened[_auth] = prefs;
     try {
       if (!await prefs.setString(_key(scope), jsonEncode(profile.toJson()))) {
         throw StateError('Unable to save profile');

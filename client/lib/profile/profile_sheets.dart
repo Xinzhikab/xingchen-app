@@ -1,9 +1,12 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../app_update.dart';
 import '../app_update_dialog.dart';
 import '../profile_store.dart';
+import '../profile_sync_service.dart';
 import '../ui/liquid_glass/surfaces.dart';
 import 'profile_components.dart';
 
@@ -100,10 +103,14 @@ class ProfileEditor extends StatefulWidget {
     required this.profile,
     required this.username,
     required this.onSave,
+    required this.serverOrigin,
+    required this.onAvatar,
   });
 
   final UserProfile profile;
   final String? username;
+  final Uri? serverOrigin;
+  final Future<String?> Function(Uint8List?) onAvatar;
   final Future<void> Function(UserProfile) onSave;
 
   @override
@@ -116,7 +123,12 @@ class _ProfileEditorState extends State<ProfileEditor> {
   late var _status = widget.profile.statusTag;
   late var _palette = widget.profile.avatarPalette;
   late var _glyph = widget.profile.avatarGlyph;
+  late String? _avatarUrl = widget.profile.avatarUrl;
   bool _saving = false;
+  bool _uploading = false;
+  bool _clearing = false;
+  bool get _busy => _saving || _uploading;
+  String? _avatarError;
   String? _error;
 
   @override
@@ -126,8 +138,32 @@ class _ProfileEditorState extends State<ProfileEditor> {
     super.dispose();
   }
 
+  Future<void> _changeAvatar({bool clear = false}) async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _uploading = true;
+      _clearing = clear;
+      _avatarError = null;
+    });
+    try {
+      final bytes = clear ? null : await pickAvatar();
+      if (!mounted || (!clear && bytes == null)) return;
+      final url = await widget.onAvatar(bytes);
+      if (mounted) setState(() => _avatarUrl = url);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _avatarError = clear ? '未能恢复预设图标，请重试' : '上传失败，请检查图片和网络后重试',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _uploading = false);
+    }
+  }
+
   Future<void> _save() async {
-    if (_saving) return;
+    if (_busy) return;
     FocusScope.of(context).unfocus();
     setState(() {
       _saving = true;
@@ -139,7 +175,7 @@ class _ProfileEditorState extends State<ProfileEditor> {
       statusTag: _status,
       avatarPalette: _palette,
       avatarGlyph: _glyph,
-      avatarUrl: widget.profile.avatarUrl,
+      avatarUrl: _avatarUrl,
       updatedAt: DateTime.now().toUtc(),
     );
     try {
@@ -161,123 +197,178 @@ class _ProfileEditorState extends State<ProfileEditor> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return ProfileSheetContent(
-      title: '编辑资料',
-      closeEnabled: !_saving,
-      children: [
-        Center(
-          child: ValueListenableBuilder<TextEditingValue>(
-            valueListenable: _name,
-            builder: (_, value, _) => ProfileAvatar(
-              name: value.text.trim().isEmpty
-                  ? (widget.username ?? '星辰用户')
-                  : value.text,
-              palette: _palette,
-              glyph: _glyph,
-              size: 64,
+    return PopScope(
+      canPop: !_busy,
+      child: ProfileSheetContent(
+        title: '编辑资料',
+        closeEnabled: !_busy,
+        children: [
+          Center(
+            child: ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _name,
+              builder: (_, value, _) => UserAvatar(
+                serverOrigin: widget.serverOrigin,
+                avatarUrl: _avatarUrl,
+                displayName: value.text.trim().isEmpty
+                    ? (widget.username ?? '星辰用户')
+                    : value.text,
+                palette: _palette,
+                glyph: _glyph,
+                size: 88,
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 16),
-        TextField(
-          controller: _name,
-          enabled: !_saving,
-          maxLength: UserProfile.maxNameLength,
-          textInputAction: TextInputAction.next,
-          decoration: InputDecoration(
-            labelText: '昵称',
-            hintText: widget.username ?? '星辰用户',
-          ),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _bio,
-          enabled: !_saving,
-          maxLength: UserProfile.maxBioLength,
-          maxLines: 2,
-          decoration: const InputDecoration(labelText: '个人签名'),
-        ),
-        const SizedBox(height: 8),
-        Text('观影状态', style: theme.textTheme.titleSmall),
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          children: [
-            for (final status in ProfileStatus.values)
-              ChoiceChip(
-                label: Text(status.label),
-                selected: _status == status,
-                onSelected: _saving
-                    ? null
-                    : (_) => setState(() => _status = status),
+          const SizedBox(height: 12),
+          Center(
+            child: FilledButton.tonalIcon(
+              onPressed: _busy ? null : _changeAvatar,
+              icon: _uploading
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.add_photo_alternate_outlined, size: 20),
+              label: Text(
+                _uploading ? (_clearing ? '正在恢复…' : '正在上传头像…') : '从相册选择头像',
               ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Text('头像配色', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Wrap(
-          spacing: 4,
-          runSpacing: 4,
-          children: [
-            for (final (index, option) in profilePalettes.indexed)
-              _AvatarOption(
-                label: option.name,
-                selected: index == _palette,
-                onPressed: _saving
-                    ? null
-                    : () => setState(() => _palette = index),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: LinearGradient(
-                      colors: [option.light, option.dark],
+            ),
+          ),
+          if (_avatarUrl != null)
+            TextButton(
+              onPressed: _busy ? null : () => _changeAvatar(clear: true),
+              child: const Text('恢复预设图标'),
+            ),
+          Text(
+            _avatarError ?? '图片头像会立即同步到云端',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: _avatarError == null
+                  ? theme.colorScheme.onSurfaceVariant
+                  : theme.colorScheme.error,
+            ),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _name,
+            enabled: !_busy,
+            maxLength: UserProfile.maxNameLength,
+            textInputAction: TextInputAction.next,
+            decoration: InputDecoration(
+              labelText: '昵称',
+              hintText: widget.username ?? '星辰用户',
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _bio,
+            enabled: !_busy,
+            maxLength: UserProfile.maxBioLength,
+            maxLines: 2,
+            decoration: const InputDecoration(labelText: '个人签名'),
+          ),
+          const SizedBox(height: 8),
+          Text('观影状态', style: theme.textTheme.titleSmall),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final status in ProfileStatus.values)
+                ChoiceChip(
+                  label: Text(status.label),
+                  selected: _status == status,
+                  onSelected: _busy
+                      ? null
+                      : (_) => setState(() => _status = status),
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Text('头像配色', style: theme.textTheme.titleSmall),
+          const SizedBox(height: 4),
+          _AvatarGrid(
+            children: [
+              for (final (index, option) in profilePalettes.indexed)
+                _AvatarOption(
+                  label: option.name,
+                  selected: index == _palette,
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _palette = index),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: LinearGradient(
+                        colors: [option.light, option.dark],
+                      ),
+                    ),
+                    child: SizedBox.square(
+                      dimension: 26,
+                      child: index == _palette
+                          ? const Icon(
+                              Icons.check_rounded,
+                              size: 17,
+                              color: Colors.white,
+                            )
+                          : null,
                     ),
                   ),
-                  child: SizedBox.square(
-                    dimension: 26,
-                    child: index == _palette
-                        ? const Icon(
-                            Icons.check_rounded,
-                            size: 17,
-                            color: Colors.white,
-                          )
-                        : null,
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text('头像样式', style: theme.textTheme.titleSmall),
+          const SizedBox(height: 4),
+          _AvatarGrid(
+            children: [
+              for (final (index, option) in profileGlyphs.indexed)
+                _AvatarOption(
+                  label: option.name,
+                  selected: index == _glyph,
+                  onPressed: _busy
+                      ? null
+                      : () => setState(() => _glyph = index),
+                  child: Icon(
+                    option.icon ?? Icons.text_fields_rounded,
+                    size: 22,
                   ),
                 ),
-              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (_error != null) ...[
+            Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+            const SizedBox(height: 8),
           ],
-        ),
-        const SizedBox(height: 12),
-        Text('头像样式', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Wrap(
-          spacing: 4,
-          runSpacing: 4,
-          children: [
-            for (final (index, option) in profileGlyphs.indexed)
-              _AvatarOption(
-                label: option.name,
-                selected: index == _glyph,
-                onPressed: _saving
-                    ? null
-                    : () => setState(() => _glyph = index),
-                child: Icon(option.icon ?? Icons.text_fields_rounded, size: 22),
-              ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        if (_error != null) ...[
-          Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
-          const SizedBox(height: 8),
+          FilledButton(
+            onPressed: _busy ? null : _save,
+            child: Text(_saving ? '正在保存…' : '保存资料'),
+          ),
         ],
-        FilledButton(
-          onPressed: _saving ? null : _save,
-          child: Text(_saving ? '正在保存…' : '保存资料'),
-        ),
-      ],
+      ),
     );
   }
+}
+
+class _AvatarGrid extends StatelessWidget {
+  const _AvatarGrid({required this.children});
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (_, constraints) {
+      final columns = constraints.maxWidth >= 8 * 52 ? 8 : 4;
+      return Wrap(
+        runSpacing: 8,
+        children: [
+          for (final child in children)
+            SizedBox(
+              width: constraints.maxWidth / columns,
+              child: Center(child: child),
+            ),
+        ],
+      );
+    },
+  );
 }
 
 class _AvatarOption extends StatelessWidget {
@@ -408,7 +499,7 @@ class _ProfileAboutState extends State<ProfileAbout> {
             ProfileDivider(indent: 16),
             _InfoParagraph(
               title: '账号与隐私',
-              body: '个人资料按服务器和账号隔离保存在本机，当前不会上传。收藏也在本机按账号和房间隔离。远程诊断只在你主动使用时上传脱敏日志。',
+              body: '个人资料按服务器和账号隔离保存在本机，并与当前服务器同步。房间成员可看到你的昵称和头像。收藏也在本机按账号和房间隔离。远程诊断只在你主动使用时上传脱敏日志。',
             ),
           ],
         ),

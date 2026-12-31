@@ -152,8 +152,10 @@ class ProfileHero extends StatelessWidget {
                             customBorder: const CircleBorder(),
                             onTap: onEdit,
                             child: ExcludeSemantics(
-                              child: ProfileAvatar(
-                                name: name,
+                              child: UserAvatar(
+                                displayName: name,
+                                serverOrigin: auth.adminPage,
+                                avatarUrl: profile.avatarUrl,
                                 palette: profile.avatarPalette,
                                 glyph: profile.avatarGlyph,
                               ),
@@ -219,10 +221,14 @@ class ProfileHero extends StatelessWidget {
                           ),
                       ],
                     ),
-                    if (saved && !profile.synced) ...[
+                    if (saved) ...[
                       const SizedBox(height: 8),
                       Text(
-                        '本机已保存 · 待云端同步',
+                        profile.synced
+                            ? '已云端同步'
+                            : auth.sessionToken == null
+                            ? '本机已保存 · 待云端同步'
+                            : '本机已保存 · 稍后同步',
                         style: text.bodySmall?.copyWith(color: _secondary),
                       ),
                     ],

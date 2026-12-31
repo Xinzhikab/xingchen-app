@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/profile/profile_components.dart';
 import 'package:xingchen/room.dart';
 
 class RoomChatPanel extends StatefulWidget {
@@ -71,9 +72,21 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return ValueListenableBuilder<List<Map<String, dynamic>>>(
-      valueListenable: widget.auth.danmaku,
-      builder: (context, messages, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.auth.danmaku, widget.auth.room]),
+      builder: (context, _) {
+        final messages = widget.auth.danmaku.value;
+        final live = widget.auth.room.value;
+        final room =
+            live != null &&
+                live.id == widget.room.id &&
+                live.data['generation'] == widget.room.data['generation']
+            ? live
+            : widget.room;
+        final members = {
+          for (final member in room.members)
+            if (member['username'] is String) member['username']: member,
+        };
         final received = messages
             .where(
               (m) =>
@@ -136,18 +149,51 @@ class _RoomChatPanelState extends State<RoomChatPanel> {
                                     '房间成员')
                                 .toString()
                                 .trim();
-                        final safeSender = sender.isEmpty ? '房间成员' : sender;
+                        final member = sender.isEmpty ? null : members[sender];
+                        String? field(Object? value) =>
+                            value is String && value.trim().isNotEmpty
+                            ? value.trim()
+                            : null;
+                        int option(String key, int count) {
+                          for (final value in [message[key], member?[key]]) {
+                            if (value is int && value >= 0 && value < count) {
+                              return value;
+                            }
+                          }
+                          return 0;
+                        }
+
+                        final name =
+                            field(message['nickname']) ??
+                            field(member?['nickname']) ??
+                            field(member?['displayName']) ??
+                            field(sender) ??
+                            '房间成员';
                         final mine =
                             message['_mine'] == true ||
-                            widget.auth.username == safeSender ||
-                            widget.auth.username == message['from'];
+                            (widget.auth.username != null &&
+                                (widget.auth.username == sender ||
+                                    widget.auth.username == message['from']));
                         return _ChatBubble(
                           key: ValueKey(
                             message['messageId'] ??
                                 message['_clientSequence'] ??
                                 '${sender}_${message['text']}_$index',
                           ),
-                          sender: safeSender,
+                          sender: name,
+                          avatar: UserAvatar(
+                            displayName: name,
+                            serverOrigin: widget.auth.adminPage,
+                            avatarUrl:
+                                field(message['avatarUrl']) ??
+                                field(member?['avatarUrl']),
+                            palette: option(
+                              'avatarPalette',
+                              profilePalettes.length,
+                            ),
+                            glyph: option('avatarGlyph', profileGlyphs.length),
+                            size: 30,
+                          ),
                           text: message['text']?.toString() ?? '',
                           mine: mine,
                           colors: colors,
@@ -194,11 +240,13 @@ class _ChatBubble extends StatelessWidget {
   const _ChatBubble({
     super.key,
     required this.sender,
+    required this.avatar,
     required this.text,
     required this.mine,
     required this.colors,
   });
   final String sender;
+  final UserAvatar avatar;
   final String text;
   final bool mine;
   final ColorScheme colors;
@@ -232,35 +280,27 @@ class _ChatBubble extends StatelessWidget {
             : MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (!mine) ...[
-            CircleAvatar(
-              radius: 14,
-              backgroundColor: colors.secondaryContainer,
-              child: Text(
-                sender.isEmpty ? '房' : sender.characters.first,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: colors.onSecondaryContainer,
+          if (!mine) ...[avatar, const SizedBox(width: 8)],
+          Flexible(
+            child: Column(
+              crossAxisAlignment: mine
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, right: 4, bottom: 3),
+                  child: Text(
+                    sender,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: colors.outline),
+                  ),
                 ),
-              ),
+                bubble,
+              ],
             ),
-            const SizedBox(width: 8),
-          ],
-          Column(
-            crossAxisAlignment: mine
-                ? CrossAxisAlignment.end
-                : CrossAxisAlignment.start,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(left: 4, right: 4, bottom: 3),
-                child: Text(
-                  sender,
-                  style: TextStyle(fontSize: 11, color: colors.outline),
-                ),
-              ),
-              bubble,
-            ],
           ),
+          if (mine) ...[const SizedBox(width: 8), avatar],
         ],
       ),
     );

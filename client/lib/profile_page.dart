@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/services.dart'
     show Clipboard, ClipboardData, MethodChannel;
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +12,7 @@ import 'profile/profile_components.dart';
 import 'profile/profile_overview.dart';
 import 'profile/profile_sheets.dart';
 import 'profile_store.dart';
+import 'profile_sync_service.dart';
 import 'remote_diagnostics.dart';
 import 'room.dart';
 import 'settings_page.dart';
@@ -29,6 +32,7 @@ class ProfilePage extends StatefulWidget {
     this.appUpdate,
     this.auth,
     this.repository,
+    this.syncService,
   });
 
   final Room? room;
@@ -46,6 +50,7 @@ class ProfilePage extends StatefulWidget {
   final AppUpdate? appUpdate;
   final AuthService? auth;
   final ProfileRepository? repository;
+  final ProfileSyncService? syncService;
 
   @override
   State<ProfilePage> createState() => _ProfilePageState();
@@ -69,6 +74,11 @@ class _ProfilePageState extends State<ProfilePage> {
   bool _profileLoaded = false;
   int? _favorites;
   int _profileRequest = 0;
+  int _profileRevision = 0;
+  ProfileSyncService get _cloud =>
+      widget.syncService ?? ProfileSyncService(auth: _auth);
+  Future<void> _writes = Future.value();
+  bool _recovering = false;
   int _roomRevision = 0;
   bool _uploading = false;
   ModalRoute<void>? _privateSheet;
@@ -91,7 +101,9 @@ class _ProfilePageState extends State<ProfilePage> {
       _listen(_auth);
     }
     final changedRepository =
-        changedAuth || oldWidget.repository != widget.repository;
+        changedAuth ||
+        oldWidget.repository != widget.repository ||
+        oldWidget.syncService != widget.syncService;
     if (changedRepository) {
       _repository = widget.repository ?? LocalProfileRepository(auth: _auth);
     }
@@ -121,7 +133,9 @@ class _ProfilePageState extends State<ProfilePage> {
 
   void _refresh({bool force = false}) {
     final identity = _accountIdentity;
-    final scope = identity.$1;
+    final scope = identity.$4 ? identity.$1 : null;
+    final reconnected = _recovering && !_auth.recovering.value;
+    _recovering = _auth.recovering.value;
     final room = widget.room;
     final cacheScope = room == null ? null : _auth.cacheScope(room);
     final accountChanged = force || identity != _lastAccountIdentity;
@@ -137,10 +151,16 @@ class _ProfilePageState extends State<ProfilePage> {
     if (accountChanged) {
       _closePrivateSheet();
       _uploading = false;
-      _profile = null;
+      final repository = _repository;
+      _profile = scope != null && repository is LocalProfileRepository
+          ? repository.cached(scope)
+          : null;
       _profileLoaded = scope == null;
-      final request = ++_profileRequest;
-      if (scope != null) _loadProfile(scope, request);
+      ++_profileRequest;
+      _writes = Future.value();
+      if (scope != null) _loadProfile(scope);
+    } else if (reconnected && scope != null && _profileLoaded) {
+      _syncProfile(scope);
     }
     if (roomDataChanged) {
       if (_privateSheetRoomBound) _closePrivateSheet();
@@ -150,24 +170,65 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
-  Future<void> _loadProfile(String scope, int request) async {
+  Future<void> _loadProfile(String scope) async {
+    final current = _accountGuard();
     try {
       final profile = await _repository.load(scope);
-      if (mounted &&
-          request == _profileRequest &&
-          scope == _auth.accountScope) {
-        setState(() {
-          _profile = profile;
-          _profileLoaded = true;
-        });
-      }
+      if (!current()) return;
+      setState(() {
+        _profile = profile;
+        _profileLoaded = true;
+      });
     } catch (_) {
-      if (mounted &&
-          request == _profileRequest &&
-          scope == _auth.accountScope) {
-        setState(() => _profileLoaded = true);
-        _notice('无法读取本机资料');
-      }
+      if (!current()) return;
+      setState(() => _profileLoaded = true);
+      _notice('无法读取本机资料');
+    }
+    await _syncProfile(scope);
+  }
+
+  // Serialize mutations within this session. A slow GET may finish during an
+  // edit, but cannot overwrite a newer local save or avatar change.
+  Future<void> _write(Future<void> Function() action) {
+    final next = _writes.then((_) => action());
+    _writes = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> _syncProfile(String scope) async {
+    final current = _accountGuard();
+    final revision = ++_profileRevision;
+    try {
+      await _writes;
+      if (!current() || revision != _profileRevision) return;
+      final remote = await _cloud.fetchProfile();
+      if (!current() || revision != _profileRevision) return;
+      await _write(() async {
+        if (!current() || revision != _profileRevision) return;
+        final local = _profile;
+        // The old client explicitly kept edits local. Do not silently publish
+        // those records or replace them with a never-edited server default.
+        if (local != null &&
+            !local.synced &&
+            local.pendingFields.isEmpty &&
+            remote.isServerDefault) {
+          return;
+        }
+        final merged = local?.mergeCloud(remote) ?? remote;
+        setState(() => _profile = merged);
+        await _repository.save(scope, merged);
+        if (merged.pendingFields.isEmpty ||
+            !current() ||
+            revision != _profileRevision) {
+          return;
+        }
+        final synced = await _cloud.updateProfile(merged);
+        if (!current() || revision != _profileRevision) return;
+        setState(() => _profile = synced);
+        await _repository.save(scope, synced);
+      });
+    } catch (_) {
+      // Keep the cached profile and pending edits until reconnection or re-entry.
     }
   }
 
@@ -249,15 +310,53 @@ class _ProfilePageState extends State<ProfilePage> {
     final profile = _profile ?? const UserProfile();
     final username = _auth.username;
     final current = _accountGuard();
+    void checkAccount() {
+      if (!current()) throw StateError('Account changed');
+    }
+
+    Future<String?> changeAvatar(Uint8List? bytes) async {
+      checkAccount();
+      ++_profileRevision;
+      String? url;
+      await _write(() async {
+        checkAccount();
+        final result = bytes == null
+            ? await _cloud.clearAvatar()
+            : await _cloud.uploadAvatar(bytes, 'image/png');
+        checkAccount();
+        final updated = _profile?.mergeCloud(result) ?? result;
+        url = updated.avatarUrl;
+        setState(() => _profile = updated);
+        await repository.save(scope, updated);
+      });
+      return url;
+    }
+
     await _showPrivateSheet(
       (_) => ProfileEditor(
         profile: profile,
         username: username,
-        onSave: (value) async {
-          if (!current()) throw StateError('Account changed');
-          await repository.save(scope, value);
-          if (!current()) throw StateError('Account changed');
-          setState(() => _profile = value);
+        serverOrigin: _auth.adminPage,
+        onAvatar: changeAvatar,
+        onSave: (draft) {
+          checkAccount();
+          ++_profileRevision;
+          return _write(() async {
+            checkAccount();
+            final value = (_profile ?? profile).edited(profile, draft);
+            await repository.save(scope, value);
+            checkAccount();
+            setState(() => _profile = value);
+            try {
+              final synced = await _cloud.updateProfile(value);
+              checkAccount();
+              setState(() => _profile = synced);
+              await repository.save(scope, synced);
+            } catch (_) {
+              // The durable local draft is retried on reconnect or next entry.
+              checkAccount();
+            }
+          });
         },
       ),
     );

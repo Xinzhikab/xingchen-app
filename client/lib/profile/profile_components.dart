@@ -1,4 +1,10 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:material_ui/material_ui.dart';
+
+import '../profile_store.dart';
+import '../profile_sync_service.dart';
 
 Color profileCardColor(ColorScheme colors) => Color.alphaBlend(
   colors.primary.withValues(alpha: .04),
@@ -190,6 +196,75 @@ const profileGlyphs = [
 String profileInitial(String name) =>
     name.trim().characters.firstOrNull?.toUpperCase() ?? '星';
 
+/// Keep the preset visible until a decoded frame is ready. ImageCache shares
+/// a single request across repeated messages from the same sender.
+class UserAvatar extends StatelessWidget {
+  const UserAvatar({
+    super.key,
+    required this.displayName,
+    this.serverOrigin,
+    this.avatarUrl,
+    this.palette = 0,
+    this.glyph = 0,
+    this.size = 68,
+  });
+
+  final String displayName;
+  final Uri? serverOrigin;
+  final String? avatarUrl;
+  final int palette;
+  final int glyph;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final uri = resolveAvatarUrl(avatarUrl, serverOrigin);
+    final fallback = ProfileAvatar(
+      name: displayName,
+      palette: palette,
+      glyph: glyph,
+      size: size,
+    );
+    if (uri == null) return fallback;
+    return ClipOval(
+      child: Image(
+        key: ValueKey(uri),
+        image: _AvatarImage(uri, serverOrigin!),
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        frameBuilder: (_, child, frame, _) => frame == null ? fallback : child,
+        errorBuilder: (_, _, _) => fallback,
+      ),
+    );
+  }
+}
+
+class _AvatarImage extends ImageProvider<Uri> {
+  const _AvatarImage(this.uri, this.serverOrigin);
+  final Uri serverOrigin;
+  final Uri uri;
+
+  @override
+  Future<Uri> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture(uri);
+
+  @override
+  ImageStreamCompleter loadImage(Uri key, ImageDecoderCallback decode) {
+    Future<ui.Codec> load() async {
+      final bytes = await downloadAvatar(key, serverOrigin);
+      return decode(
+        await ui.ImmutableBuffer.fromUint8List(bytes),
+        getTargetSize: (w, h) => w >= h
+            ? ui.TargetImageSize(width: w.clamp(1, 256))
+            : ui.TargetImageSize(height: h.clamp(1, 256)),
+      );
+    }
+
+    return MultiFrameImageStreamCompleter(codec: load(), scale: 1);
+  }
+}
+
 class ProfileAvatar extends StatelessWidget {
   const ProfileAvatar({
     super.key,
@@ -206,8 +281,11 @@ class ProfileAvatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = profilePalettes[palette];
-    final icon = profileGlyphs[glyph].icon;
+    final colors =
+        profilePalettes[palette >= 0 && palette < profilePalettes.length
+            ? palette
+            : 0];
+    final icon = glyph < 0 ? null : profileGlyphs.elementAtOrNull(glyph)?.icon;
     return Container(
       width: size,
       height: size,
