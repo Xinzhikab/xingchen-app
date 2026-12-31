@@ -220,6 +220,11 @@ class DouyinLiveSite extends LiveSite {
     return LiveRoomDetail(
       platform: platform,
       roomId: numericId(room['id_str'] ?? room['id'] ?? id),
+      online: optionalCount(
+        object(room['room_view_stats'])['display_value'] ??
+            room['user_count'] ??
+            object(room['stats'])['user_count'],
+      ),
       title: plain(room['title']),
       anchor: str(owner['nickname']),
       cover: coverUrl(array(object(room['cover'])['url_list']).firstOrNull),

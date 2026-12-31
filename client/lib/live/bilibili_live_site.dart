@@ -111,6 +111,7 @@ class BilibiliLiveSite extends LiveSite {
       roomId: id,
       isLive: str(info['live_status'] ?? init['live_status']) == '1',
       title: plain(info['title']),
+      online: optionalCount(info['online']),
       anchor: str(anchor['uname'] ?? info['uname']),
       cover: [
         info['user_cover'],

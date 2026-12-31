@@ -195,6 +195,7 @@ class HuyaLiveSite extends LiveSite {
       platform: platform,
       roomId: str(live['profileRoom'] ?? profile['profileRoom'] ?? roomId),
       isLive: on,
+      online: optionalCount(live['totalCount'] ?? live['onlineCount']),
       danmakuParams: {
         'lTid': identifier(['lTid', 'topSid', 'lChannelId', 'channelId']),
         'lSid': identifier(['lSid', 'subSid', 'lSubChannelId', 'subChannelId']),

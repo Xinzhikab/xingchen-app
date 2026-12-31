@@ -63,12 +63,14 @@ class LiveRoomDetail {
     this.description = '',
     this.cover = '',
     this.userAvatar = '',
+    this.online,
     this.danmakuParams = const {},
     this.sources = const {},
   });
   final LivePlatform platform;
   final String roomId, title, anchor, description, cover, userAvatar;
   final bool isLive;
+  final int? online;
   // Only public identifiers. Fetch short-lived connection data at connect time.
   final Map<String, String> danmakuParams;
   // Some sites bundle playback with room info. Keep it scoped to this room.

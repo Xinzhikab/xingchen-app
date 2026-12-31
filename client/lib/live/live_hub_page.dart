@@ -7,6 +7,8 @@ import '../remote_diagnostics.dart';
 import '../party_covers.dart';
 import '../video_log.dart';
 import 'live_site.dart';
+import 'live_follow_page.dart';
+import 'live_follow_store.dart';
 
 export 'live_models.dart' show LivePlaybackRequest;
 
@@ -41,6 +43,7 @@ class LiveHubPage extends StatefulWidget {
 }
 
 class _LiveHubPageState extends State<LiveHubPage> {
+  final _session = LiveFollowStore.instance.generation;
   final _search = TextEditingController();
   final _scroll = ScrollController();
   final _rooms = <LiveRoomItem>[];
@@ -167,14 +170,48 @@ class _LiveHubPageState extends State<LiveHubPage> {
   Future<void> _open(String id, [String cover = '']) async {
     FocusManager.instance.primaryFocus?.unfocus();
     final site = _sites[_platform];
-    final request = await showModalBottomSheet<LivePlaybackRequest>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      builder: (_) => _PlaySheet(site: site, id: id, cover: cover),
+    final request = await _pick(context, site, id, cover);
+    if (mounted &&
+        request != null &&
+        identical(site, _sites[_platform]) &&
+        _session == LiveFollowStore.instance.generation) {
+      widget.onPlayLive(request);
+    }
+  }
+
+  Future<LivePlaybackRequest?> _pick(
+    BuildContext context,
+    LiveSite site,
+    String id,
+    String cover,
+  ) => showModalBottomSheet<LivePlaybackRequest>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Theme.of(context).colorScheme.surface,
+    builder: (_) =>
+        _PlaySheet(site: site, id: id, cover: cover, session: _session),
+  );
+
+  Future<void> _openFollows() async {
+    if (_session != LiveFollowStore.instance.generation) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final sites = _sites;
+    final request = await Navigator.push<LivePlaybackRequest>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => LiveFollowPage(
+          registry: sites,
+          session: _session,
+          onOpen: (context, entry) =>
+              _pick(context, sites[entry.platform], entry.roomId, entry.cover),
+        ),
+      ),
     );
-    if (mounted && request != null && identical(site, _sites[_platform])) {
+    if (mounted &&
+        request != null &&
+        sites == _sites &&
+        _session == LiveFollowStore.instance.generation) {
       widget.onPlayLive(request);
     }
   }
@@ -283,6 +320,11 @@ class _LiveHubPageState extends State<LiveHubPage> {
                 ),
               ),
               if (wide) Expanded(flex: 2, child: _platforms(colors)),
+              IconButton(
+                tooltip: '全平台关注',
+                icon: const Icon(Icons.favorite_outline_rounded),
+                onPressed: _openFollows,
+              ),
             ],
           ),
           const SizedBox(height: 12),

@@ -92,6 +92,9 @@ class DouyuLiveSite extends LiveSite {
       title: plain(data['room_name']),
       anchor: str(data['nickname'] ?? data['owner_name']),
       isLive: on,
+      online: optionalCount(
+        data['online'] ?? data['room_online'] ?? data['ol'],
+      ),
       cover: coverUrl(data['room_src'] ?? data['room_pic'] ?? data['roomSrc']),
       userAvatar: coverUrl(data['avatar'] ?? data['owner_avatar']),
       description: plain(data['show_details']),

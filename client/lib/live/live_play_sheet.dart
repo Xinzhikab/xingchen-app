@@ -1,7 +1,13 @@
 part of 'live_hub_page.dart';
 
 class _PlaySheet extends StatefulWidget {
-  const _PlaySheet({required this.site, required this.id, required this.cover});
+  const _PlaySheet({
+    required this.site,
+    required this.id,
+    required this.cover,
+    required this.session,
+  });
+  final int session;
   final String cover;
   final LiveSite site;
   final String id;
@@ -15,6 +21,7 @@ class _PlaySheetState extends State<_PlaySheet> {
   LivePlayQuality? _selected;
   LivePlayUrl? _source;
   String? _failure;
+  bool _followFailed = false;
   int _line = 0, _epoch = 0;
 
   @override
@@ -142,6 +149,43 @@ class _PlaySheetState extends State<_PlaySheet> {
                     ),
                   ),
                 ),
+                if (room != null)
+                  ListenableBuilder(
+                    listenable: LiveFollowStore.instance,
+                    builder: (context, _) {
+                      final store = LiveFollowStore.instance;
+                      if (widget.session != store.generation ||
+                          !store.available) {
+                        return const SizedBox.shrink();
+                      }
+                      final active = store.isFollowed(
+                        room.platform.name,
+                        widget.id,
+                      );
+                      return IconButton(
+                        tooltip: active ? '取消关注' : '关注主播',
+                        icon: Icon(
+                          active
+                              ? Icons.favorite_rounded
+                              : Icons.favorite_outline_rounded,
+                          color: active ? theme.colorScheme.primary : null,
+                        ),
+                        onPressed: () async {
+                          if (widget.session != store.generation) return;
+                          final saved = await store.toggle(
+                            LiveFollowEntry.fromRoom(
+                              room,
+                              widget.id,
+                              listCover: widget.cover,
+                            ),
+                          );
+                          if (mounted && store.generation == widget.session) {
+                            setState(() => _followFailed = !saved);
+                          }
+                        },
+                      );
+                    },
+                  ),
                 IconButton(
                   tooltip: '关闭',
                   onPressed: () => Navigator.pop(context),
@@ -149,6 +193,11 @@ class _PlaySheetState extends State<_PlaySheet> {
                 ),
               ],
             ),
+            if (_followFailed)
+              Text(
+                '关注状态保存失败，请重试',
+                style: TextStyle(color: theme.colorScheme.error),
+              ),
             if (room != null) ...[
               Text(
                 room.title.isEmpty ? '直播间 ${room.roomId}' : room.title,

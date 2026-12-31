@@ -15,10 +15,12 @@ List<dynamic> array(Object? value) => value is List ? value : const [];
 String str(Object? value) =>
     value is String || value is num ? value.toString().trim() : '';
 String plain(Object? value) => html.parseFragment(str(value)).text ?? '';
-int count(Object? value) {
+int count(Object? value) => optionalCount(value) ?? 0;
+
+int? optionalCount(Object? value) {
   final raw = str(value).replaceAll(',', '');
   final match = RegExp(r'^(\d+(?:\.\d+)?)\s*([万亿]?)').firstMatch(raw);
-  if (match == null) return 0;
+  if (match == null) return null;
   final n =
       (double.tryParse(match[1]!) ?? 0) *
       switch (match[2]) {
@@ -26,7 +28,7 @@ int count(Object? value) {
         '亿' => 100000000,
         _ => 1,
       };
-  return n.isFinite ? n.toInt() : 0;
+  return n.isFinite ? n.toInt() : null;
 }
 
 String absolute(Object? value) {
