@@ -126,10 +126,13 @@ void main() {
     await t.pumpAndSettle();
     expect(find.byType(BackdropFilter), findsNothing);
     if (size.width < size.height) {
+      expect(find.byType(GlassSurface), findsNothing);
+      expect(find.byType(BottomSheet), findsOneWidget);
       expect(
-        t.widget<GlassSurface>(find.byType(GlassSurface)).useBackdropBlur,
-        isFalse,
+        t.getTopLeft(find.byType(BottomSheet)).dy,
+        greaterThanOrEqualTo(size.width * 9 / 16),
       );
+      expect(Theme.of(t.element(find.text('播放信息'))).brightness, brightness);
     }
   }
 
@@ -369,7 +372,12 @@ void main() {
     await t.scrollUntilVisible(
       find.text('视频参数'),
       200,
-      scrollable: find.byType(Scrollable).first,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const PageStorageKey('video-details-overview')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
     );
     await t.tap(find.text('视频参数'));
     await t.pumpAndSettle();
@@ -400,7 +408,7 @@ void main() {
             Brightness.dark,
           );
         } else {
-          expect(find.byType(GlassSurface), findsOneWidget);
+          expect(find.byTooltip('关闭'), findsOneWidget);
         }
         await t.tap(find.text('日志'));
         await t.pumpAndSettle();

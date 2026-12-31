@@ -1,19 +1,32 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:xingchen/kazumi/bean/dialog/adaptive_bottom_sheet.dart';
+import 'package:xingchen/kazumi/bean/dialog/dialog.dart';
+import 'package:xingchen/kazumi/bean/dialog/material_bottom_sheet.dart';
+import 'package:xingchen/kazumi/bean/widget/content_section.dart';
+import 'package:xingchen/kazumi/pages/player/player_sheet.dart';
 
 enum DanmakuDestination { chatRoom, remoteDanmaku }
 
 Future<DanmakuDestination?> showDanmakuDestinationSheet(BuildContext context) {
-  return showAdaptiveBottomSheet<DanmakuDestination>(
-    context: context,
-    builder: (context) => Column(
-      mainAxisSize: MainAxisSize.min,
+  return PlayerSheet.destination.show<DanmakuDestination>(
+    context,
+    builder: (context) => PlayerSheetBody(
+      header: MaterialBottomSheetHeader(
+        title: '发送目标',
+        onClose: () => KazumiDialog.dismiss(context: context),
+      ),
       children: [
-        const Padding(padding: EdgeInsets.all(16), child: Text('聊天室发送')),
-        ListTile(
-          leading: const Icon(Icons.groups_rounded),
-          title: const Text('聊天室'),
-          onTap: () => Navigator.of(context).pop(DanmakuDestination.chatRoom),
+        ContentSection.group(
+          title: '聊天室发送',
+          children: [
+            ListTile(
+              leading: const Icon(Icons.groups_rounded),
+              title: const Text('聊天室'),
+              onTap: () => KazumiDialog.dismiss(
+                context: context,
+                popWith: DanmakuDestination.chatRoom,
+              ),
+            ),
+          ],
         ),
       ],
     ),

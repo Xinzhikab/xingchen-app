@@ -5,27 +5,31 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/physics.dart';
 
+import 'package:xingchen/kazumi/bean/dialog/dialog.dart';
 import 'package:xingchen/kazumi/bean/widget/expressive_motion.dart';
 
 BoxConstraints _adaptiveBottomSheetConstraints(
   BuildContext context, {
   required double maxHeightFactor,
+  required double reservedTop,
   required double compactLandscapeMaxHeightFactor,
 }) {
   final size = MediaQuery.sizeOf(context);
   final isLandscape = size.width > size.height;
   final useFullWidth = !isLandscape && size.width < 600;
-  final maxWidth =
-      useFullWidth ? size.width : math.min(size.width * 0.72, 640.0);
+  final maxWidth = useFullWidth
+      ? size.width
+      : math.min(size.width * 0.72, 640.0);
   final useExpandedLandscapeHeight = isLandscape && size.height < 600;
-  final maxHeight = size.height *
+  final maxHeight =
+      size.height *
       (useExpandedLandscapeHeight
           ? compactLandscapeMaxHeightFactor
           : maxHeightFactor);
 
   return BoxConstraints(
     maxWidth: maxWidth,
-    maxHeight: maxHeight,
+    maxHeight: math.min(maxHeight, math.max(0.0, size.height - reservedTop)),
   );
 }
 
@@ -44,6 +48,7 @@ const AnimationStyle _materialSheetAnimationStyle = AnimationStyle(
 ModalBottomSheetRoute<T> adaptiveBottomSheetRoute<T>({
   required BuildContext context,
   required WidgetBuilder builder,
+  double reservedTop = 0,
   double maxHeightFactor = 0.75,
   double compactLandscapeMaxHeightFactor = 0.9,
   bool enableDrag = true,
@@ -63,8 +68,9 @@ ModalBottomSheetRoute<T> adaptiveBottomSheetRoute<T>({
     ),
     isScrollControlled: true,
     barrierLabel: localizations.scrimLabel,
-    barrierOnTapHint:
-        localizations.scrimOnTapHint(localizations.bottomSheetLabel),
+    barrierOnTapHint: localizations.scrimOnTapHint(
+      localizations.bottomSheetLabel,
+    ),
     // A single surface owns the handle and background to avoid a second cap.
     backgroundColor: Colors.transparent,
     elevation: 0,
@@ -72,6 +78,7 @@ ModalBottomSheetRoute<T> adaptiveBottomSheetRoute<T>({
     clipBehavior: Clip.none,
     constraints: _adaptiveBottomSheetConstraints(
       context,
+      reservedTop: reservedTop,
       maxHeightFactor: maxHeightFactor,
       compactLandscapeMaxHeightFactor: compactLandscapeMaxHeightFactor,
     ),
@@ -89,23 +96,33 @@ ModalBottomSheetRoute<T> adaptiveBottomSheetRoute<T>({
 Future<T?> showAdaptiveBottomSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
+  double reservedTop = 0,
+  KazumiDialogHandle<T>? handle,
   double maxHeightFactor = 0.75,
   double compactLandscapeMaxHeightFactor = 0.9,
   bool enableDrag = true,
   bool useRootNavigator = false,
   RouteSettings? routeSettings,
 }) {
-  return Navigator.of(context, rootNavigator: useRootNavigator).push<T>(
-    adaptiveBottomSheetRoute<T>(
-      context: context,
-      builder: builder,
-      maxHeightFactor: maxHeightFactor,
-      compactLandscapeMaxHeightFactor: compactLandscapeMaxHeightFactor,
-      enableDrag: enableDrag,
-      useRootNavigator: useRootNavigator,
-      routeSettings: routeSettings,
-    ),
+  final navigator = Navigator.of(context, rootNavigator: useRootNavigator);
+  final route = adaptiveBottomSheetRoute<T>(
+    context: context,
+    reservedTop: reservedTop,
+    builder: builder,
+    maxHeightFactor: maxHeightFactor,
+    compactLandscapeMaxHeightFactor: compactLandscapeMaxHeightFactor,
+    enableDrag: enableDrag,
+    useRootNavigator: useRootNavigator,
+    routeSettings: routeSettings,
   );
+  if (handle != null) {
+    return KazumiDialog.push<T>(
+      navigator: navigator,
+      route: route,
+      handle: handle,
+    );
+  }
+  return navigator.push<T>(route);
 }
 
 class _MaterialSheetSurface extends StatefulWidget {
@@ -136,13 +153,15 @@ class _MaterialSheetSurfaceState extends State<_MaterialSheetSurface>
       _started = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted || MediaQuery.disableAnimationsOf(context)) return;
-        _entrance.animateWith(SpringSimulation(
-          ExpressiveMotion.defaultSpatial,
-          0,
-          1,
-          0,
-          snapToEnd: false,
-        ));
+        _entrance.animateWith(
+          SpringSimulation(
+            ExpressiveMotion.defaultSpatial,
+            0,
+            1,
+            0,
+            snapToEnd: false,
+          ),
+        );
       });
     }
   }
@@ -165,9 +184,7 @@ class _MaterialSheetSurfaceState extends State<_MaterialSheetSurface>
       shape: _materialSheetShape,
       clipBehavior: Clip.antiAlias,
       child: Theme(
-        data: theme.copyWith(
-          scaffoldBackgroundColor: Colors.transparent,
-        ),
+        data: theme.copyWith(scaffoldBackgroundColor: Colors.transparent),
         child: SafeArea(
           top: false,
           child: Column(

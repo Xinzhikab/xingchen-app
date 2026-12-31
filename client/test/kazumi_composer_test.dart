@@ -1,4 +1,5 @@
 import 'package:xingchen/kazumi/navigation.dart';
+import 'package:xingchen/kazumi/pages/video/video_side_panel.dart';
 import 'package:xingchen/kazumi/bean/widget/collect_button.dart';
 import 'package:xingchen/kazumi/pages/collect/collect_controller.dart';
 import 'package:xingchen/kazumi/modules/roads/road_module.dart';
@@ -45,8 +46,15 @@ class _Sync extends Fake implements PlayerSyncPlayController {
 
 class _Controller extends PlayerController {
   _Controller() : super(ShaderAssetService(), _Downloads(), AudioController());
+  final _sync = _Sync();
   @override
-  final syncplay = _Sync();
+  _Sync get syncplay => _sync;
+  final saved = <int>[];
+  @override
+  void setButtonForwardTime(int time) {
+    saved.add(time);
+    playback.buttonSkipTime = time;
+  }
 }
 
 Future<_Controller> _pumpPanel(
@@ -117,6 +125,50 @@ Future<_Controller> _pumpPanel(
 }
 
 void main() {
+  for (final size in [const Size(390, 844), const Size(844, 390)]) {
+    testWidgets('长按快进修改秒数、键盘避让和校验 $size', (t) async {
+      final player = await _pumpPanel(t, size: size);
+      final side = size.width > size.height;
+      await t.longPress(find.byTooltip('快进80秒，长按修改时间'));
+      await t.pumpAndSettle();
+      final panel = find.byType(side ? VideoSidePanelSurface : BottomSheet);
+      expect(panel, findsOneWidget);
+      expect(find.text('跳过秒数'), findsOneWidget);
+      expect(find.byType(ChoiceChip), findsNWidgets(6));
+      await t.tap(find.text('90 秒'));
+      await t.pumpAndSettle();
+      final input = find.descendant(
+        of: panel,
+        matching: find.byType(TextField),
+      );
+      expect(t.widget<TextField>(input).controller!.text, '90');
+      final confirm = find.widgetWithText(FilledButton, '确定');
+      await t.ensureVisible(input);
+      await t.showKeyboard(input);
+      t.view.viewInsets = FakeViewPadding(bottom: side ? 210 : 320);
+      await t.pumpAndSettle();
+      for (final invalid in ['', '0', '601', '1000']) {
+        await t.enterText(input, invalid);
+        await t.pump();
+        expect(t.widget<FilledButton>(confirm).onPressed, isNull);
+      }
+      expect(player.saved, isEmpty);
+      await t.enterText(input, side ? '600' : '1');
+      await t.pumpAndSettle();
+      await t.ensureVisible(confirm);
+      await t.pumpAndSettle();
+      expect(
+        t.getBottomLeft(confirm).dy,
+        lessThanOrEqualTo(size.height - t.view.viewInsets.bottom),
+      );
+      await t.tap(confirm);
+      await t.pumpAndSettle();
+      expect(player.saved, [side ? 600 : 1]);
+      expect(panel, findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   const part = 'P1 · 我们是特殊刑警课哦！)';
   for (final (identifier, expected) in [
     (part, part),

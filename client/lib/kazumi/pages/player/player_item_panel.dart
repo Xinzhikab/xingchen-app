@@ -3,10 +3,10 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:xingchen/ui/liquid_glass/player_glass.dart';
-import 'package:xingchen/ui/liquid_glass/surfaces.dart';
+import 'package:xingchen/kazumi/pages/player/player_sheet.dart';
 import 'package:xingchen/kazumi/room_interface.dart';
-import 'package:xingchen/kazumi/bean/widget/side_panel_transition.dart';
-import 'package:xingchen/kazumi/pages/video/video_side_panel.dart';
+import 'package:xingchen/kazumi/bean/dialog/material_bottom_sheet.dart';
+import 'package:xingchen/kazumi/bean/widget/content_section.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -121,6 +121,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
 
   KazumiDialogHandle<void>? _danmakuSettingsPanel;
   KazumiDialogHandle<void>? _autoNextPanel;
+  bool _showingAutoNext = false;
+  KazumiDialogHandle<void>? _forwardPanel;
   bool _showingDanmakuSettings = false;
 
   @override
@@ -129,6 +131,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     if ((widget.onToggleSidePanel == null) !=
         (oldWidget.onToggleSidePanel == null)) {
       _autoNextPanel?.dismiss();
+      _forwardPanel?.dismiss();
     }
     final panel = _danmakuSettingsPanel;
     if (panel != null && widget.onToggleSidePanel == null) {
@@ -139,6 +142,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   @override
   void dispose() {
     _autoNextPanel?.dismiss();
+    _forwardPanel?.dismiss();
     final panel = _danmakuSettingsPanel;
     if (panel != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => panel.dismiss());
@@ -203,8 +207,9 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   // everyone or undone by the next server state message.
   void _onDanmakuEditFocusChanged() {
     if (playerController.roomSend != null ||
-        playerController.syncplay.hasSession)
+        playerController.syncplay.hasSession) {
       return;
+    }
     if (textFieldFocus.hasFocus) {
       if (GStorage.getSetting<bool>(SettingsKeys.pauseOnDanmakuEdit) &&
           playerController.playback.playing) {
@@ -327,43 +332,29 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     );
   }
 
-  void _showForwardChange() {
-    KazumiDialog.show(
-      builder: (context) {
-        var input = '';
-        return AlertDialog(
-          title: const Text('跳过秒数'),
-          content: TextField(
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            decoration: InputDecoration(
-              floatingLabelBehavior: FloatingLabelBehavior.never,
-              labelText: playerController.playback.buttonSkipTime.toString(),
-            ),
-            onChanged: (value) {
-              input = value;
-            },
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => KazumiDialog.dismiss(),
-              child: Text(
-                '取消',
-                style: TextStyle(color: Theme.of(context).colorScheme.outline),
-              ),
-            ),
-            TextButton(
-              onPressed: () {
-                if (input.isNotEmpty) {
-                  playerController.setButtonForwardTime(int.parse(input));
-                }
-                KazumiDialog.dismiss();
-              },
-              child: const Text('确定'),
-            ),
-          ],
-        );
-      },
-    );
+  Future<void> _showForwardChange() async {
+    if (_forwardPanel != null) return;
+    final handle = _forwardPanel = KazumiDialogHandle<void>();
+    try {
+      await PlayerSheet.skip.show<void>(
+        context,
+        handle: handle,
+        useSidePanel:
+            widget.onToggleSidePanel != null ||
+            MediaQuery.orientationOf(context) == Orientation.landscape,
+        disableAnimations: widget.disableAnimations,
+        builder: (_) => _SkipEditor(
+          initial: playerController.playback.buttonSkipTime,
+          onConfirm: (seconds) {
+            if (mounted) {
+              setState(() => playerController.setButtonForwardTime(seconds));
+            }
+          },
+        ),
+      );
+    } finally {
+      _forwardPanel = null;
+    }
   }
 
   @override
@@ -598,18 +589,23 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   }
 
   Future<void> _showAutoNext(RoomInterface link) async {
-    if (_autoNextPanel != null) return;
-    final handle = _autoNextPanel = KazumiDialogHandle<void>();
+    if (_showingAutoNext) return;
+    _showingAutoNext = true;
+    final sidePanel = widget.onToggleSidePanel != null;
+    final handle = _autoNextPanel = sidePanel
+        ? KazumiDialogHandle<void>()
+        : null;
     try {
       await showRoomAutoNext(
         context,
         link,
-        sidePanel: widget.onToggleSidePanel != null,
+        sidePanel: sidePanel,
         disableAnimations: widget.disableAnimations,
         handle: handle,
       );
     } finally {
       _autoNextPanel = null;
+      _showingAutoNext = false;
     }
   }
 
@@ -1014,6 +1010,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                       KazumiMenuItem(
                         onPressed: () {
                           TimedShutdownService.showCustomTimerDialog(
+                            context: context,
+                            useSidePanel: widget.onToggleSidePanel != null,
                             onExpired: widget.pauseForTimedShutdown,
                           );
                         },
@@ -1092,56 +1090,131 @@ Future<void> showRoomAutoNext(
   bool disableAnimations = false,
   KazumiDialogHandle<void>? handle,
 }) async {
-  final reduced = disableAnimations || MediaQuery.disableAnimationsOf(context);
-  await KazumiDialog.show<void>(
-    context: context,
+  await PlayerSheet.autoNext.show<void>(
+    context,
+    useSidePanel: sidePanel,
     handle: handle,
-    useSafeArea: !sidePanel,
-    clickMaskDismiss: !sidePanel,
-    transitionDuration: reduced
-        ? Duration.zero
-        : sidePanel
-        ? SidePanelTransition.duration
-        : null,
-    transitionBuilder: !sidePanel
-        ? null
-        : (context, animation, _, child) => Stack(
-            fit: StackFit.expand,
-            children: [
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: Navigator.of(context).pop,
-              ),
-              Align(
-                alignment: Alignment.centerRight,
-                child: SidePanelTransition(animation: animation, child: child),
-              ),
-            ],
-          ),
-    builder: (context) {
-      final content = _AutoNextEditor(link: link);
-      final keyboard = MediaQuery.viewInsetsOf(context).bottom;
-      if (sidePanel) {
-        return LayoutBuilder(
-          builder: (context, constraints) => VideoSidePanelSurface(
-            width: constraints.maxWidth,
-            child: Padding(
-              padding: EdgeInsets.only(bottom: keyboard),
-              child: content,
-            ),
-          ),
-        );
-      }
-      return Padding(
-        padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + keyboard),
-        child: Center(
-          child: SizedBox(
-            width: 384,
-            child: GlassPopup(useBackdropBlur: false, child: content),
-          ),
+    disableAnimations: disableAnimations,
+    builder: (_) => _AutoNextEditor(link: link),
+  );
+}
+
+class _SkipEditor extends StatefulWidget {
+  const _SkipEditor({required this.initial, required this.onConfirm});
+  final int initial;
+  final ValueChanged<int> onConfirm;
+
+  @override
+  State<_SkipEditor> createState() => _SkipEditorState();
+}
+
+class _SkipEditorState extends State<_SkipEditor> {
+  late final _input = TextEditingController(text: '${widget.initial}');
+
+  @override
+  void dispose() {
+    _input.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final seconds = int.tryParse(_input.text);
+    final valid = seconds != null && seconds >= 1 && seconds <= 600;
+    void close() => KazumiDialog.dismiss(context: context);
+    void confirm() {
+      if (!valid || ModalRoute.of(context)?.isCurrent != true) return;
+      widget.onConfirm(seconds);
+      close();
+    }
+
+    return PlayerSheetBody(
+      header: MaterialBottomSheetHeader(
+        title: '跳过秒数',
+        description: '单次点击快进按钮跳过的时长',
+        onClose: close,
+      ),
+      children: [
+        _PresetSection(
+          presets: {
+            for (final n in [15, 30, 60, 80, 90, 120]) n: '$n 秒',
+          },
+          selected: seconds,
+          onSelect: (n) => setState(() => _input.text = '$n'),
         ),
-      );
-    },
+        ContentSection.group(
+          title: '自定义时长',
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: TextField(
+                controller: _input,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.done,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => confirm(),
+                onTap: () => _input.selection = TextSelection(
+                  baseOffset: 0,
+                  extentOffset: _input.text.length,
+                ),
+                decoration: InputDecoration(
+                  labelText: '秒',
+                  helperText: '1 至 600 秒',
+                  errorText: valid ? null : '请输入 1 至 600 的整数',
+                  border: const OutlineInputBorder(),
+                ),
+              ),
+            ),
+          ],
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+          onPressed: valid ? confirm : null,
+          child: const Text('确定'),
+        ),
+      ],
+    );
+  }
+}
+
+class _PresetSection extends StatelessWidget {
+  const _PresetSection({
+    required this.presets,
+    required this.selected,
+    required this.onSelect,
+  });
+  final Map<int, String> presets;
+  final int? selected;
+  final ValueChanged<int>? onSelect;
+
+  @override
+  Widget build(BuildContext context) => ContentSection.group(
+    title: '快捷预设',
+    children: [
+      Padding(
+        padding: const EdgeInsets.all(12),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            for (final preset in presets.entries)
+              ChoiceChip(
+                shape: const StadiumBorder(),
+                showCheckmark: false,
+                label: Text(preset.value),
+                selected: selected == preset.key,
+                onSelected: onSelect == null
+                    ? null
+                    : (_) {
+                        FocusScope.of(context).unfocus();
+                        onSelect!(preset.key);
+                      },
+              ),
+          ],
+        ),
+      ),
+    ],
   );
 }
 
@@ -1263,88 +1336,74 @@ class _AutoNextEditorState extends State<_AutoNextEditor> {
     final setting = link.autoNext;
     final total = _total;
     final error = total == null ? '请输入 0:00 至 10:00，秒数须小于 60' : _error;
-    return SingleChildScrollView(
-      primary: false,
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text('片尾自动下一集', style: theme.textTheme.titleMedium),
-              ),
-              IconButton(
-                tooltip: '关闭面板',
-                onPressed: Navigator.of(context).pop,
-                icon: const Icon(Icons.close_rounded),
-              ),
-            ],
-          ),
-          Text('仅对当前剧集生效 · 一人设置全房同步', style: secondary),
-          if (setting != null && setting.updatedBy.isNotEmpty)
-            Text(
-              '当前由 ${setting.updatedBy} 设置 · ${_leadLabel(setting.leadSeconds)}',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: secondary,
-            ),
-          const SizedBox(height: 16),
-          Wrap(
-            spacing: 8,
-            runSpacing: 4,
-            children: [
-              for (final preset in _presets.entries)
-                ChoiceChip(
-                  shape: const StadiumBorder(),
-                  showCheckmark: false,
-                  label: Text(preset.value),
-                  selected: total == preset.key,
-                  onSelected: _saving
-                      ? null
-                      : (_) {
-                          FocusScope.of(context).unfocus();
-                          setState(() {
-                            _edited = true;
-                            _error = null;
-                            _fill(preset.key);
-                          });
-                        },
-                ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              _field(_minutes, '分钟'),
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 12),
-                child: Text(':'),
-              ),
-              _field(_seconds, '秒'),
-            ],
-          ),
-          const SizedBox(height: 8),
-          if (link.seriesKey == null)
-            Text('暂未获取到当前剧集信息', style: secondary)
-          else if (error != null)
-            Text(
-              error,
-              style: secondary?.copyWith(color: theme.colorScheme.error),
-            )
-          else
-            Text('最多提前 10 分钟，0:00 关闭', style: secondary),
-          const SizedBox(height: 16),
-          FilledButton(
-            style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
-            onPressed: _saving || total == null || link.seriesKey == null
-                ? null
-                : _apply,
-            child: Text(_saving ? '同步中…' : '确认应用'),
-          ),
-        ],
+    return PlayerSheetBody(
+      header: MaterialBottomSheetHeader(
+        title: '片尾自动下一集',
+        description: '仅对当前剧集生效 · 一人设置全房同步',
+        onClose: () => KazumiDialog.dismiss(context: context),
       ),
+      children: [
+        if (setting != null && setting.updatedBy.isNotEmpty)
+          Text(
+            '当前由 ${setting.updatedBy} 设置 · ${_leadLabel(setting.leadSeconds)}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: secondary,
+          ),
+        _PresetSection(
+          presets: _presets,
+          selected: total,
+          onSelect: _saving
+              ? null
+              : (seconds) => setState(() {
+                  _edited = true;
+                  _error = null;
+                  _fill(seconds);
+                }),
+        ),
+        ContentSection.group(
+          title: '自定义提前时间',
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      _field(_minutes, '分钟'),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 12),
+                        child: Text(':'),
+                      ),
+                      _field(_seconds, '秒'),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (link.seriesKey == null)
+                    Text('暂未获取到当前剧集信息', style: secondary)
+                  else if (error != null)
+                    Text(
+                      error,
+                      style: secondary?.copyWith(
+                        color: theme.colorScheme.error,
+                      ),
+                    )
+                  else
+                    Text('最多提前 10 分钟，0:00 关闭', style: secondary),
+                ],
+              ),
+            ),
+          ],
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+          onPressed: _saving || total == null || link.seriesKey == null
+              ? null
+              : _apply,
+          child: Text(_saving ? '同步中…' : '确认应用'),
+        ),
+      ],
     );
   }
 }

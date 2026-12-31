@@ -983,35 +983,16 @@ class _PlayerItemState extends State<PlayerItem>
       );
 
       if (androidVideoRenderer == 'mediacodec_embed') {
-        await KazumiDialog.show(
-          builder: (context) {
-            return AlertDialog(
-              title: const Text('兼容性提示'),
-              content: const Text(
-                'MediaCodec 渲染器不支持超分辨率功能。\n\n'
-                '如需使用超分辨率，请在播放设置中将视频渲染器切换为 gpu 或 gpu-next。',
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    KazumiDialog.dismiss(context: context);
-                  },
-                  child: const Text('确定'),
-                ),
-              ],
-            );
-          },
-        );
+        await showSuperResolutionCompatibility(context);
         return;
       }
     }
 
-    final selection = await KazumiDialog.show<SuperResolutionSelection>(
-      builder: (context) => SuperResolutionDialog(
-        mode: playerController.playback.superResolutionMode,
-        shader: SuperResolutionShader.fromStorageValue(
-          GStorage.getSetting(SettingsKeys.superResolutionShader),
-        ),
+    final selection = await showSuperResolutionPicker(
+      context,
+      mode: playerController.playback.superResolutionMode,
+      shader: SuperResolutionShader.fromStorageValue(
+        GStorage.getSetting(SettingsKeys.superResolutionShader),
       ),
     );
     if (selection == null || !mounted) return;
@@ -1405,10 +1386,11 @@ class _PlayerItemState extends State<PlayerItem>
     );
     webDavEnable = GStorage.getSetting(SettingsKeys.webDavEnable);
     webDavEnableHistory = GStorage.getSetting(SettingsKeys.webDavEnableHistory);
-    if (playerController.danmaku.toggleRoomVideo == null)
+    if (playerController.danmaku.toggleRoomVideo == null) {
       playerController.danmaku.setDanmakuEnabled(
         GStorage.getSetting(SettingsKeys.danmakuEnabledByDefault),
       );
+    }
     _border = GStorage.getSetting(SettingsKeys.danmakuBorder);
     _opacity = GStorage.getSetting(SettingsKeys.danmakuOpacity);
     _danmakuArea = GStorage.getSetting(SettingsKeys.danmakuArea);
@@ -1619,8 +1601,9 @@ class _PlayerItemState extends State<PlayerItem>
                             playerController.danmaku.roomCanvasReady = true;
                             WidgetsBinding.instance.addPostFrameCallback((_) {
                               if (!mounted ||
-                                  !playerController.danmaku.roomCanvasReady)
+                                  !playerController.danmaku.roomCanvasReady) {
                                 return;
+                              }
                               playerController.updateDanmakuSpeed();
                               playerController.danmaku.onRoomCanvasReady
                                   ?.call();

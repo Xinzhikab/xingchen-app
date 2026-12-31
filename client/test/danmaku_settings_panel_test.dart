@@ -8,10 +8,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mobx/mobx.dart';
 import 'package:xingchen/kazumi/bean/widget/side_panel_transition.dart';
 import 'package:xingchen/kazumi/pages/my/my_controller.dart';
+import 'package:xingchen/kazumi/pages/player/controller/player_danmaku_controller.dart';
+import 'package:xingchen/kazumi/pages/player/danmaku_source_sheet.dart';
 import 'package:xingchen/kazumi/pages/settings/danmaku/danmaku_settings_sheet.dart';
 import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
 import 'package:xingchen/kazumi/pages/video/video_side_panel.dart';
 import 'package:xingchen/kazumi/services/storage/storage.dart';
+
+class _Danmaku extends Fake implements PlayerDanmakuController {}
 
 class _Canvas extends Fake implements DanmakuController<Object?> {
   @override
@@ -47,6 +51,51 @@ void main() {
     messenger.setMockMethodCallHandler(paths, null);
     await temp.delete(recursive: true);
   });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('弹幕切换跟随主题，小屏键盘下操作可见 $brightness', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 640);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(brightness: brightness),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => showDanmakuSourceSheet(
+                  context,
+                  bangumiId: 0,
+                  initialKeyword: '测试',
+                  danmakuController: _Danmaku(),
+                  onBeforeApply: () {},
+                ),
+                child: const Text('弹幕切换'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('弹幕切换'));
+      await t.pumpAndSettle();
+      expect(
+        t.getTopLeft(find.byType(BottomSheet)).dy,
+        greaterThanOrEqualTo(180),
+      );
+      expect(Theme.of(t.element(find.text('选择弹幕源'))).brightness, brightness);
+      t.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.byType(TextField));
+      await t.pumpAndSettle();
+      expect(find.byType(TextField).hitTestable(), findsOneWidget);
+      await t.ensureVisible(find.text('取消'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('取消'));
+      await t.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
 
   for (final (size, fullscreen, side) in [
     (const Size(900, 430), true, true),
@@ -95,6 +144,13 @@ void main() {
       await t.pumpAndSettle();
       expect(panel, side ? findsOneWidget : findsNothing);
       expect(find.byType(BottomSheet), side ? findsNothing : findsOneWidget);
+
+      if (!side) {
+        expect(
+          t.getTopLeft(find.byType(BottomSheet)).dy,
+          greaterThanOrEqualTo(size.width * 9 / 16),
+        );
+      }
 
       Future<void> openChild(String name) async {
         final playback = find.text('播放').hitTestable();

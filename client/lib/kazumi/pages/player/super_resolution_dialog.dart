@@ -1,6 +1,10 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:xingchen/kazumi/bean/dialog/dialog.dart';
+import 'package:xingchen/kazumi/bean/dialog/material_bottom_sheet.dart';
+import 'package:xingchen/kazumi/bean/widget/tonal_card.dart';
+import 'package:xingchen/kazumi/pages/player/player_sheet.dart';
 import 'package:xingchen/kazumi/bean/widget/connected_button_group.dart';
 import 'package:xingchen/kazumi/bean/widget/content_section.dart';
 import 'package:xingchen/kazumi/bean/widget/state_presentation.dart';
@@ -8,6 +12,48 @@ import 'package:xingchen/kazumi/pages/player/controller/player_super_resolution.
 import 'package:xingchen/kazumi/utils/constants.dart';
 
 typedef SuperResolutionSelection = (SuperResolutionMode, SuperResolutionShader);
+
+Future<void> showSuperResolutionCompatibility(BuildContext context) {
+  const message =
+      'MediaCodec 渲染器不支持超分辨率功能。\n\n'
+      '如需使用超分辨率，请在播放设置中将视频渲染器切换为 gpu 或 gpu-next。';
+  void close(BuildContext context) => KazumiDialog.dismiss(context: context);
+  return PlayerSheet.compatibility.show<void>(
+    context,
+    builder: (context) => PlayerSheetBody(
+      header: MaterialBottomSheetHeader(
+        title: '兼容性提示',
+        onClose: () => close(context),
+      ),
+      children: [
+        const TonalCard(padding: EdgeInsets.all(16), child: Text(message)),
+        FilledButton(onPressed: () => close(context), child: const Text('确定')),
+      ],
+    ),
+    landscapeDialog: (context) => AlertDialog(
+      title: const Text('兼容性提示'),
+      content: const Text(message),
+      scrollable: true,
+      actions: [
+        TextButton(onPressed: () => close(context), child: const Text('确定')),
+      ],
+    ),
+  );
+}
+
+Future<SuperResolutionSelection?> showSuperResolutionPicker(
+  BuildContext context, {
+  required SuperResolutionMode mode,
+  required SuperResolutionShader shader,
+}) {
+  Widget editor(BuildContext _) =>
+      SuperResolutionDialog(mode: mode, shader: shader);
+  return PlayerSheet.resolution.show<SuperResolutionSelection>(
+    context,
+    builder: editor,
+    landscapeDialog: editor,
+  );
+}
 
 class SuperResolutionDialog extends StatefulWidget {
   const SuperResolutionDialog({
@@ -34,7 +80,8 @@ class _SuperResolutionDialogState extends State<SuperResolutionDialog> {
     final buttonStyle = StateActionButton.styleOf(context);
     final size = MediaQuery.sizeOf(context);
     final compact = size.height < LayoutBreakpoint.compact['height']!;
-    final sideBySide = compact &&
+    final sideBySide =
+        compact &&
         size.width >= LayoutBreakpoint.compact['width']! &&
         SuperResolutionShader.selectable;
 
@@ -94,9 +141,49 @@ class _SuperResolutionDialogState extends State<SuperResolutionDialog> {
       ],
     );
 
+    final actions = <Widget>[
+      TextButton(
+        style: buttonStyle,
+        onPressed: () => KazumiDialog.dismiss(context: context),
+        child: const Text('取消'),
+      ),
+      FilledButton(
+        style: buttonStyle,
+        onPressed: () => KazumiDialog.dismiss<SuperResolutionSelection>(
+          context: context,
+          popWith: (_mode, _shader),
+        ),
+        child: const Text('应用'),
+      ),
+    ];
+    if (MediaQuery.orientationOf(context) == Orientation.portrait) {
+      return PlayerSheetBody(
+        header: MaterialBottomSheetHeader(
+          title: '超分辨率',
+          onClose: () => KazumiDialog.dismiss(context: context),
+        ),
+        children: [
+          ContentSection.group(
+            title: '画面增强',
+            children: [
+              Padding(padding: const EdgeInsets.all(12), child: modeGroup),
+              if (SuperResolutionShader.selectable)
+                Padding(padding: const EdgeInsets.all(12), child: shaderGroup),
+            ],
+          ),
+          OverflowBar(
+            alignment: MainAxisAlignment.end,
+            spacing: 8,
+            children: actions,
+          ),
+        ],
+      );
+    }
     return AlertDialog(
-      constraints:
-          BoxConstraints(minWidth: 280, maxWidth: sideBySide ? 560 : 440),
+      constraints: BoxConstraints(
+        minWidth: 280,
+        maxWidth: sideBySide ? 560 : 440,
+      ),
       insetPadding: const EdgeInsets.all(24),
       backgroundColor: colors.surfaceContainerHigh,
       surfaceTintColor: Colors.transparent,
@@ -122,8 +209,10 @@ class _SuperResolutionDialogState extends State<SuperResolutionDialog> {
               ),
             ),
       titlePadding: EdgeInsets.fromLTRB(24, compact ? 24 : 16, 24, 0),
-      title:
-          Text('超分辨率', textAlign: compact ? TextAlign.start : TextAlign.center),
+      title: Text(
+        '超分辨率',
+        textAlign: compact ? TextAlign.start : TextAlign.center,
+      ),
       titleTextStyle: theme.textTheme.headlineSmall?.copyWith(
         color: colors.onSurface,
         fontWeight: FontWeight.w600,
@@ -154,19 +243,7 @@ class _SuperResolutionDialogState extends State<SuperResolutionDialog> {
       ),
       actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
       actionsOverflowButtonSpacing: 8,
-      actions: [
-        TextButton(
-          style: buttonStyle,
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          style: buttonStyle,
-          onPressed: () => Navigator.of(context)
-              .pop<SuperResolutionSelection>((_mode, _shader)),
-          child: const Text('应用'),
-        ),
-      ],
+      actions: actions,
     );
   }
 }

@@ -201,10 +201,11 @@ void main() {
 
   for (final landscape in [false, true]) {
     testWidgets('片尾设置随广播更新、校验输入并确认同步，横屏=$landscape', (t) async {
-      await t.binding.setSurfaceSize(
-        landscape ? const Size(800, 360) : const Size(360, 760),
-      );
-      addTearDown(() => t.binding.setSurfaceSize(null));
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = landscape
+          ? const Size(800, 360)
+          : const Size(360, 760);
+      addTearDown(t.view.reset);
       final service = _Service();
       final r = service.room.value!;
       final link = RoomInterface(service, r, r.files);
@@ -232,16 +233,14 @@ void main() {
         find.byType(SidePanelTransition),
         landscape ? findsOneWidget : findsNothing,
       );
+      expect(find.byType(GlassPopup), findsNothing);
       expect(
-        find.byType(GlassPopup),
+        find.byType(BottomSheet),
         landscape ? findsNothing : findsOneWidget,
       );
-      if (!landscape) {
-        expect(
-          t.widget<GlassPopup>(find.byType(GlassPopup)).useBackdropBlur,
-          isFalse,
-        );
-      }
+      expect(find.byTooltip('关闭'), findsOneWidget);
+      expect(find.text('快捷预设'), findsOneWidget);
+      expect(find.text('自定义提前时间'), findsOneWidget);
       expect(find.byType(BackdropFilter), findsNothing);
       expect(find.text('仅对当前剧集生效 · 一人设置全房同步'), findsOneWidget);
       expect(find.byType(ChoiceChip), findsNWidgets(6));
@@ -256,12 +255,15 @@ void main() {
         t.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '1分30秒')).selected,
         isTrue,
       );
+      await t.ensureVisible(find.text('提前 30秒'));
       await t.tap(find.text('提前 30秒'));
       await t.pumpAndSettle();
       final minutes = find.byType(TextField).first;
       final seconds = find.byType(TextField).last;
       expect(t.widget<TextField>(minutes).controller!.text, '0');
       expect(t.widget<TextField>(seconds).controller!.text, '30');
+      await t.ensureVisible(minutes);
+      t.view.viewInsets = FakeViewPadding(bottom: landscape ? 180 : 320);
       await t.enterText(minutes, '10');
       await t.pump();
       expect(

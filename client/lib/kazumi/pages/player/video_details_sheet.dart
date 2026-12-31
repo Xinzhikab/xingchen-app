@@ -4,8 +4,7 @@ import 'package:flutter_mobx/flutter_mobx.dart';
 
 import 'package:xingchen/auth_service.dart' show NetworkLogLevel;
 import 'package:xingchen/video_log.dart';
-import 'package:xingchen/ui/liquid_glass/surfaces.dart';
-import 'package:xingchen/kazumi/pages/video/video_side_panel.dart';
+import 'package:xingchen/kazumi/pages/player/player_sheet.dart';
 import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
 import 'package:xingchen/kazumi/bean/dialog/material_bottom_sheet.dart';
 import 'package:xingchen/kazumi/bean/widget/connected_tabs.dart';
@@ -14,80 +13,13 @@ import 'package:xingchen/kazumi/bean/widget/empty_state_widget.dart';
 import 'package:xingchen/kazumi/bean/widget/tonal_card.dart';
 import 'package:xingchen/kazumi/pages/player/player_controller.dart';
 
-void showVideoDetailsSheet(
+Future<void> showVideoDetailsSheet(
   BuildContext context, {
   required PlayerController playerController,
-}) {
-  showGeneralDialog<void>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    barrierColor: Colors.black38,
-    transitionDuration: MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 220),
-    transitionBuilder: (context, animation, secondary, child) =>
-        SlideTransition(
-          position:
-              Tween<Offset>(
-                begin:
-                    MediaQuery.orientationOf(context) == Orientation.landscape
-                    ? const Offset(1, 0)
-                    : const Offset(0, 0.12),
-                end: Offset.zero,
-              ).animate(
-                CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
-              ),
-          child: FadeTransition(opacity: animation, child: child),
-        ),
-    pageBuilder: (context, animation, secondary) => LayoutBuilder(
-      builder: (context, constraints) {
-        final child = Padding(
-          padding: const EdgeInsets.only(top: 16),
-          child: _VideoDetailsSheet(playerController: playerController),
-        );
-        if (constraints.maxWidth > constraints.maxHeight) {
-          return Align(
-            alignment: Alignment.centerRight,
-            child: VideoSidePanelSurface(
-              width: constraints.maxWidth,
-              child: child,
-            ),
-          );
-        }
-        return SafeArea(
-          child: Align(
-            alignment: Alignment.bottomCenter,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: SizedBox(
-                width: 560,
-                height:
-                    (constraints.maxHeight -
-                        MediaQuery.paddingOf(context).vertical -
-                        24) *
-                    0.86,
-                child: Theme(
-                  data: ThemeData.from(
-                    colorScheme: ColorScheme.fromSeed(
-                      seedColor: Theme.of(context).colorScheme.primary,
-                      brightness: Brightness.dark,
-                    ),
-                  ),
-                  child: GlassSurface(
-                    radius: 28,
-                    useBackdropBlur: false,
-                    child: child,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    ),
-  );
-}
+}) => PlayerSheet.details.show<void>(
+  context,
+  builder: (_) => _VideoDetailsSheet(playerController: playerController),
+);
 
 class _LogEntry {
   const _LogEntry({
@@ -191,7 +123,7 @@ class _VideoDetailsSheetState extends State<_VideoDetailsSheet>
             children: [
               MaterialBottomSheetHeader(
                 title: '播放信息',
-                onClose: () => Navigator.of(context).pop(),
+                onClose: () => KazumiDialog.dismiss(context: context),
               ),
               ConnectedTabs(
                 padding: materialBottomSheetTabsPadding,
@@ -580,7 +512,7 @@ class _VideoDetailsSheetState extends State<_VideoDetailsSheet>
       'fatal' || 'error' => colorScheme.error,
       'warn' => colorScheme.tertiary,
       'info' || 'status' => colorScheme.primary,
-      _ => colorScheme.outline,
+      _ => colorScheme.onSurfaceVariant,
     };
 
     return InkWell(

@@ -1,7 +1,7 @@
 import 'package:canvas_danmaku/canvas_danmaku.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'package:xingchen/kazumi/bean/dialog/adaptive_bottom_sheet.dart';
+import 'package:xingchen/kazumi/pages/player/player_sheet.dart';
 import 'package:xingchen/kazumi/bean/dialog/dialog.dart';
 import 'package:xingchen/kazumi/bean/widget/side_panel_transition.dart';
 import 'package:xingchen/kazumi/pages/my/my_controller.dart';
@@ -92,17 +92,19 @@ Future<void> showDanmakuSettingsSheet({
     return;
   }
 
-  final destination =
-      await showAdaptiveBottomSheet<_DanmakuSettingsDestination>(
-        context: context,
+  final destination = await PlayerSheet.danmakuSettings
+      .show<_DanmakuSettingsDestination>(
+        context,
+        useSidePanel: false,
         builder: (context) => buildSettings(
           onClose: Navigator.of(context).pop,
           onSelect: Navigator.of(context).pop,
         ),
       );
   if (!context.mounted || destination == null) return;
-  await showAdaptiveBottomSheet<void>(
-    context: context,
+  await PlayerSheet.danmakuSettings.show<void>(
+    context,
+    useSidePanel: false,
     builder: (context) =>
         buildDestination(destination, onClose: Navigator.of(context).pop),
   );

@@ -1,8 +1,12 @@
 import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
 import 'package:xingchen/kazumi/bean/widget/scroll_field.dart';
-import 'package:xingchen/kazumi/bean/widget/state_presentation.dart';
+import 'package:xingchen/kazumi/bean/dialog/material_bottom_sheet.dart';
+import 'package:xingchen/kazumi/bean/widget/content_section.dart';
+import 'package:xingchen/kazumi/navigation.dart';
+import 'package:xingchen/kazumi/pages/player/player_sheet.dart';
 import 'package:xingchen/kazumi/services/logging/logger.dart';
 
 class TimedShutdownService {
@@ -68,51 +72,61 @@ class TimedShutdownService {
   void _onTimerExpired() {
     setMinutesNotifier.value = 0;
     expiryTicks.value++;
+    final callback = _onExpiredCallback;
+    _onExpiredCallback = null;
     try {
-      _onExpiredCallback?.call();
+      callback?.call();
     } catch (e) {
-      KazumiLogger()
-          .e('TimedShutdownService: onExpired callback failed', error: e);
+      KazumiLogger().e(
+        'TimedShutdownService: onExpired callback failed',
+        error: e,
+      );
     }
 
-    _showTimerExpiredDialog();
+    if (!isActive) unawaited(_showTimerExpiredDialog(callback));
   }
 
-  void _showTimerExpiredDialog() {
-    if (_expiryDialog?.isActive ?? false) return;
-    final dialog = _expiryDialog = KazumiDialogHandle<void>();
+  static BuildContext? get _navigatorContext =>
+      rootNavigatorKey.currentContext ??
+      KazumiDialog.observer.navigator?.context;
 
-    KazumiDialog.show<void>(
-      handle: dialog,
-      clickMaskDismiss: false,
-      onDismiss: () {
-        if (identical(_expiryDialog, dialog)) _expiryDialog = null;
-      },
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('定时关闭'),
-          content: const Text('定时时间已到，视频已暂停'),
-          actions: [
-            TextButton(
-              onPressed: () {
-                start(_lastSetMinutes, onExpired: _onExpiredCallback);
-                KazumiDialog.showToast(message: '已重新开始 $_lastSetMinutes 分钟定时');
-              },
-              child: const Text('重复'),
-            ),
-            TextButton(
-              onPressed: () {
-                dialog.dismiss();
-              },
-              child: Text(
-                '关闭',
-                style: TextStyle(color: Theme.of(context).colorScheme.outline),
-              ),
+  Future<void> _showTimerExpiredDialog(VoidCallback? callback) async {
+    final context = _navigatorContext;
+    if (context == null || !context.mounted || _expiryDialog != null) return;
+    final dialog = _expiryDialog = KazumiDialogHandle<void>();
+    void close() => dialog.dismiss();
+    void repeat() {
+      if (!dialog.isActive) return;
+      // start() cancels the previous timer and its exact route, even if covered.
+      start(_lastSetMinutes, onExpired: callback);
+      KazumiDialog.showToast(message: '已重新开始 $_lastSetMinutes 分钟定时');
+    }
+
+    try {
+      await PlayerSheet.expiry.show<void>(
+        context,
+        handle: dialog,
+        builder: (_) => PlayerSheetBody(
+          header: MaterialBottomSheetHeader(
+            title: '定时关闭',
+            description: '定时时间已到，视频已暂停',
+            onClose: close,
+          ),
+          children: [
+            OverflowBar(
+              alignment: MainAxisAlignment.end,
+              spacing: 8,
+              children: [
+                TextButton(onPressed: repeat, child: const Text('重复')),
+                FilledButton(onPressed: close, child: const Text('关闭')),
+              ],
             ),
           ],
-        );
-      },
-    );
+        ),
+      );
+    } finally {
+      if (identical(_expiryDialog, dialog)) _expiryDialog = null;
+    }
   }
 
   String formatRemainingTime() {
@@ -135,21 +149,25 @@ class TimedShutdownService {
     }
   }
 
-  static void showCustomTimerDialog({
+  static Future<void> showCustomTimerDialog({
+    BuildContext? context,
+    bool useSidePanel = false,
     VoidCallback? onExpired,
-  }) {
-    KazumiDialog.show(
-      builder: (context) => _CustomTimerDialog(
-        onExpired: onExpired,
-      ),
+  }) async {
+    final host = context ?? _navigatorContext;
+    if (host == null || !host.mounted) return;
+    await PlayerSheet.timer.show<void>(
+      host,
+      useSidePanel:
+          useSidePanel ||
+          MediaQuery.orientationOf(host) == Orientation.landscape,
+      builder: (_) => _CustomTimerDialog(onExpired: onExpired),
     );
   }
 }
 
 class _CustomTimerDialog extends StatefulWidget {
-  const _CustomTimerDialog({
-    required this.onExpired,
-  });
+  const _CustomTimerDialog({required this.onExpired});
 
   final VoidCallback? onExpired;
 
@@ -164,6 +182,7 @@ class _CustomTimerDialogState extends State<_CustomTimerDialog> {
   int get _totalMinutes => _hours * 60 + _minutes;
 
   void _confirm() {
+    if (_totalMinutes == 0 || ModalRoute.of(context)?.isCurrent != true) return;
     final totalMinutes = _totalMinutes;
     KazumiDialog.dismiss(context: context);
     TimedShutdownService().start(totalMinutes, onExpired: widget.onExpired);
@@ -215,9 +234,8 @@ class _CustomTimerDialogState extends State<_CustomTimerDialog> {
           child: ExcludeSemantics(
             child: Text(
               ':',
-              textScaler: MediaQuery.textScalerOf(context).clamp(
-                maxScaleFactor: ScrollField.maxTextScaleFactor,
-              ),
+              textScaler: MediaQuery.textScalerOf(context)
+                  .clamp(maxScaleFactor: ScrollField.maxTextScaleFactor),
               style: theme.textTheme.displayLarge?.copyWith(
                 color: theme.colorScheme.onSurface,
               ),
@@ -228,69 +246,57 @@ class _CustomTimerDialogState extends State<_CustomTimerDialog> {
     );
   }
 
-  // Follows the M3 Expressive vibrant time picker dialog: no headline, and a
-  // 12dp inset that keeps the 16dp fields concentric with the 28dp container.
   @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return Dialog(
-      constraints: const BoxConstraints(),
-      insetPadding: const EdgeInsets.all(24),
-      backgroundColor: colors.surfaceContainer,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-      clipBehavior: Clip.antiAlias,
-      child: Semantics(
-        scopesRoute: true,
-        namesRoute: true,
-        explicitChildNodes: true,
-        label: '自定义定时',
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(12),
-          child: IntrinsicWidth(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget build(BuildContext context) => PlayerSheetBody(
+    header: MaterialBottomSheetHeader(
+      title: '自定义定时关闭',
+      description: '到达设定时间后自动暂停播放',
+      onClose: () => KazumiDialog.dismiss(context: context),
+    ),
+    children: [
+      ContentSection.group(
+        title: '定时时长',
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildField(
-                      label: '小时',
-                      itemCount: 25,
-                      onChanged: (index) => setState(() => _hours = index),
-                    ),
-                    _buildSeparator(),
-                    _buildField(
-                      label: '分钟',
-                      itemCount: 60,
-                      onChanged: (index) => setState(() => _minutes = index),
-                    ),
-                  ],
+                Flexible(
+                  child: _buildField(
+                    label: '小时',
+                    itemCount: 25,
+                    onChanged: (index) => setState(() => _hours = index),
+                  ),
                 ),
-                const SizedBox(height: 12),
-                OverflowBar(
-                  alignment: MainAxisAlignment.end,
-                  spacing: 8,
-                  overflowAlignment: OverflowBarAlignment.end,
-                  overflowSpacing: 8,
-                  children: [
-                    TextButton(
-                      style: StateActionButton.styleOf(context),
-                      onPressed: () => KazumiDialog.dismiss(context: context),
-                      child: const Text('取消'),
-                    ),
-                    StateActionButton(
-                      onPressed: _totalMinutes > 0 ? _confirm : null,
-                      text: '开始',
-                    ),
-                  ],
+                _buildSeparator(),
+                Flexible(
+                  child: _buildField(
+                    label: '分钟',
+                    itemCount: 60,
+                    onChanged: (index) => setState(() => _minutes = index),
+                  ),
                 ),
               ],
             ),
           ),
-        ),
+        ],
       ),
-    );
-  }
+      OverflowBar(
+        alignment: MainAxisAlignment.end,
+        spacing: 8,
+        children: [
+          TextButton(
+            onPressed: () => KazumiDialog.dismiss(context: context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: _totalMinutes > 0 ? _confirm : null,
+            child: const Text('开始'),
+          ),
+        ],
+      ),
+    ],
+  );
 }
