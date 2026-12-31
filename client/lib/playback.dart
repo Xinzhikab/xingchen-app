@@ -14,6 +14,7 @@ import 'package:hive_ce/hive.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'room.dart';
+import 'party_covers.dart';
 import 'party_source.dart';
 import 'auth_service.dart';
 import 'kazumi/room_timeline.dart';
@@ -1573,13 +1574,24 @@ class _SessionState extends State<_Session> {
 
   void _startHistory(RoomPlaybackAttempt attempt, bool isLive) {
     final cache = link.scope, account = link.service.accountScope;
-    final room = link.snapshot, file = link.snapshot.currentFile;
+    final room = link.snapshot;
+    final file = room.currentFile;
     if (cache == null || account == null || file == null || isLive) return;
+    final party = room.party;
+    final cover = party == null
+        ? null
+        : PartyCovers.shared.watch(party, auth: link.service.biliAuth);
     final media = WatchMedia.forFile(
       cacheScope: cache,
       roomId: room.id,
       file: file,
       title: room.title,
+      sourceKind: switch (party?.isLive) {
+        true => 'live',
+        false => 'bili',
+        null => null,
+      },
+      coverUrl: cover?.value,
     );
     if (media == null) return;
     _historyWriter = WatchHistoryWriter(
@@ -1587,6 +1599,7 @@ class _SessionState extends State<_Session> {
       accountScope: account,
       media: media,
       isLive: isLive,
+      resolveCover: cover == null ? null : () => cover.value,
       isCurrent: () =>
           attempt.active &&
           link.service.accountScope == account &&

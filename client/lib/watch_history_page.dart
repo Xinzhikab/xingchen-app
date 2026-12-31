@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 
 import 'artwork_cache.dart';
 import 'kazumi/bean/widget/loading_indicator.dart';
+import 'party_covers.dart';
 import 'theme_pack/theme_pack_manifest.dart';
 import 'theme_pack/theme_pack_scope.dart';
 import 'theme_pack/theme_pack_widgets.dart';
@@ -469,8 +470,23 @@ enum _MediaKind {
     caseSensitive: false,
   );
   static final _bv = RegExp(r'^BV[a-zA-Z0-9]{10}(?:$|[\s:_-])');
+  static final _biliPart = RegExp(r'^P\d+\s*·\s*');
 
   static _MediaKind of(WatchMedia media) {
+    switch (media.sourceKind) {
+      case 'bili':
+        return bili;
+      case 'live':
+        return live;
+      case 'drive':
+        return drive;
+      case null:
+        return _legacyKind(media);
+    }
+    return _movieOrSeries(media);
+  }
+
+  static _MediaKind _legacyKind(WatchMedia media) {
     for (final value in {
       media.fileId,
       media.episodeId,
@@ -488,10 +504,14 @@ enum _MediaKind {
       if (source.startsWith('b')) return bili;
       return drive;
     }
-    return media.episodeNumber != null || media.episodeTitle.isNotEmpty
-        ? series
-        : movie;
+    if (_biliPart.hasMatch(media.title)) return bili;
+    return _movieOrSeries(media);
   }
+
+  static _MediaKind _movieOrSeries(WatchMedia media) =>
+      media.episodeNumber != null || media.episodeTitle.isNotEmpty
+      ? series
+      : movie;
 }
 
 // Read only existing bytes. ArtworkCache.load can fetch or refresh a URL.
@@ -585,7 +605,14 @@ class _HistoryCover extends StatelessWidget {
                   ),
                 ),
               ),
-            ],
+            ] else if (item.media.coverUrl case final url?)
+              Image.network(
+                url,
+                fit: BoxFit.cover,
+                headers: publicCoverHeaders(url),
+                excludeFromSemantics: true,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              ),
             PositionedDirectional(
               start: 8,
               end: 8,
