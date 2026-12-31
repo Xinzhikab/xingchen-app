@@ -64,13 +64,42 @@ for url in mirrors:
             raise ValueError()
     except ValueError:
         sys.exit("镜像必须为受信域名的 HTTPS 地址")
-notes = [
-    re.sub(r"^\s*(?:[-*]|#{1,6})\s+", "", line).strip()[:4000]
-    for line in body.splitlines()
-    if line.strip() and not re.match(r"^(星辰客户端 |构建提交 |SHA-256 |Build-Number:)", line)
-][:40]
+
+def extract_notes(markdown):
+    markdown = re.sub(r"<!--.*?(?:-->|\Z)", "", markdown, flags=re.S)
+    heading = re.compile(r"^[ \t]*#{1,6}[ \t]+(.+)", re.M)
+    # 旧说明没有分节。分节模板只读取更新部分，避免误收摘要、安装指引等。
+    in_changes = not heading.search(markdown)
+    items = []
+    for raw in markdown.splitlines():
+        line = raw.strip()
+        section = heading.match(line)
+        if section:
+            title = re.sub(r"^[^\w]+", "", section[1]).rstrip(" #*：:")
+            in_changes = title in {"新功能", "问题修复", "修复", "优化与改进", "优化", "改进", "更新内容", "更新日志"}
+            continue
+        if not in_changes or not line or line.startswith(">") or "|" in line:
+            continue
+        line = re.sub(r"^(?:[-*+•]|\d+[.)、])\s+", "", line)
+        line = re.sub(r"!?\[([^\]]*)\]\([^)]+\)", r"\1", line)
+        line = re.sub(r"<https?://[^>]+>|https?://\S+", "", line, flags=re.I)
+        line = re.sub(r"\*\*|__|`", "", line).strip()
+        line = re.sub(r"(?<!\w)\*([^*]+)\*(?!\w)", r"\1", line)
+        if (not line or re.fullmatch(r"[-_*\s]+", line)
+                or re.match(r"^(星辰客户端\s|构建提交|签名状态|Build-Number\s*:)", line, re.I)
+                or re.search(r"Full\s+Changelog|SHA[- ]?256|[0-9a-f]{64}", line, re.I)):
+            continue
+        items.append(line[:4000])
+        if len(items) == 40:
+            break
+    return items
+
+
+notes = extract_notes(body)
+if not notes and same:
+    notes = extract_notes("\n".join(old["notes"]))
 if not notes:
-    notes = old["notes"] if same else [f"星辰客户端 v{version} 正式版"]
+    notes = [f"星辰客户端 v{version} 正式版"]
 manifest = {
     "version": version,
     "buildNumber": build,

@@ -98,7 +98,9 @@ jobs:
           version=$(plist CFBundleShortVersionString)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$version+$(plist CFBundleVersion)" == "$(awk '/^version:/ {print $2}' pubspec.yaml)" ]]
-          printf 'Minimum iOS version: %s\n' "$(plist MinimumOSVersion)" >> "$GITHUB_STEP_SUMMARY"
+          minimum_ios=$(plist MinimumOSVersion)
+          [[ "$minimum_ios" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          printf 'Minimum iOS version: %s\n' "$minimum_ios" >> "$GITHUB_STEP_SUMMARY"
           ipa="xingchen-v$version-ios-unsigned.ipa"
           mkdir -p build/ios/unsigned/Payload
           ditto "$app" build/ios/unsigned/Payload/Runner.app
@@ -148,3 +150,54 @@ jobs:
             fi
             sleep 10
           done
+
+      - name: Update IPA checksum in release notes
+        if: steps.target.outputs.tag != ''
+        continue-on-error: true
+        working-directory: client/build/ios/unsigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
+          IPA: ${{ steps.package.outputs.ipa }}
+        run: |
+          set -euo pipefail
+          notes=$(mktemp)
+          trap 'rm -f "$notes"' EXIT
+          python3 - > "$notes" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+
+          tag = os.environ["RELEASE_TAG"]
+          ipa = Path(os.environ["IPA"])
+          digest = Path(f"{ipa}.sha256").read_text().split()[0]
+          if not re.fullmatch(r"[0-9a-f]{64}", digest):
+              sys.exit("Invalid IPA checksum")
+
+          def read_body():
+              return json.loads(subprocess.check_output(
+                  ["gh", "release", "view", tag, "--json", "body"]
+              ))["body"] or ""
+
+          body = read_body()
+          marker = "<!-- ios-ipa-row -->"
+          if body.count(marker) != 1:
+              sys.exit(0)
+          # Keep the anchor for rebuilt IPAs. Preserve all other bytes, including CRLF.
+          line = next(line for line in body.splitlines() if marker in line)
+          if line.strip() != marker and not (
+              line.strip().startswith("| iOS 无签 IPA |") and line.strip().endswith(f"{marker} |")
+          ):
+              sys.exit(0)
+          size = ipa.stat().st_size / (1024 ** 2)
+          row = f"| iOS 无签 IPA | `{ipa.name}` | {size:.2f} MiB | `{digest}` {marker} |"
+          if line != row and read_body() == body:
+              sys.stdout.buffer.write(body.replace(line, row, 1).encode("utf-8"))
+          PY
+          if [[ -s "$notes" ]]; then
+            gh release edit "$RELEASE_TAG" --notes-file "$notes"
+          fi
