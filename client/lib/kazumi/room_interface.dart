@@ -35,6 +35,7 @@ class RoomInterface extends ChangeNotifier {
   bool _disposed = false;
 
   LiveRoomDetail? liveDetail;
+  Future<BiliVideoDetail>? videoDetail;
   BiliService? _video;
   List<BiliEpisodeSection> _videoSections = const [];
   RoomEpisodePosition? _videoPosition;
@@ -136,7 +137,7 @@ class RoomInterface extends ChangeNotifier {
     final video = current().party?.video;
     if (video == null) return null;
     final client = await _biliClient();
-    final detail = await client.detail(bvid: video.bvid);
+    final detail = await (videoDetail = client.detail(bvid: video.bvid));
     current();
     final sections = detail.episodeSections;
     final position = _findPosition(

@@ -3,6 +3,8 @@ import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:flutter/services.dart';
 
 import 'bili_account.dart';
+import 'bili_favorite_page.dart';
+import 'bili_favorite_store.dart';
 import 'bili_auth.dart';
 import 'bili_models.dart';
 import 'bili_service.dart';
@@ -26,6 +28,7 @@ class BiliWatchPage extends StatefulWidget {
 }
 
 class _BiliWatchPageState extends State<BiliWatchPage> {
+  final _session = BiliFavoriteStore.instance.generation;
   final _input = TextEditingController();
   List<BiliSearchResult>? _results;
   BiliVideoDetail? _detail;
@@ -93,6 +96,19 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
   }
 
   bool _current(int request) => mounted && request == _request;
+
+  Future<void> _favorites() async {
+    final store = BiliFavoriteStore.instance;
+    if (_session != store.generation) return;
+    FocusScope.of(context).unfocus();
+    final url = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => BiliFavoritePage(session: _session)),
+    );
+    if (!mounted || url == null || _session != store.generation) return;
+    _input.text = url;
+    await _submit();
+  }
 
   Future<void> _paste() async {
     final request = ++_request;
@@ -231,6 +247,13 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
               ? null
               : BackButton(onPressed: () => setState(_reset)),
           title: Text(video == null ? 'B站视频一起看' : '选集与画质'),
+          actions: [
+            IconButton(
+              tooltip: 'B 站收藏',
+              icon: const Icon(Icons.favorite_outline_rounded),
+              onPressed: _favorites,
+            ),
+          ],
         ),
         body: SafeArea(
           top: false,

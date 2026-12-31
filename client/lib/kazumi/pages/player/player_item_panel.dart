@@ -926,7 +926,9 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   ),
                 ),
               if (compact) _buildDanmakuToggleButton(context),
-              if (!compact)
+              if (playerController.roomFavorite case final favorite?)
+                favorite
+              else if (!compact && videoPageController.roomLink == null)
                 PlayerPanelHoldCollectButton(
                   acquirePlayerPanelHold: widget.acquirePlayerPanelHold,
                   bangumiItem: videoPageController.bangumiItem,

@@ -118,5 +118,6 @@ class PartyCovers {
 
   ValueListenable<String> watch(PartySource source, {BiliAuth? auth}) =>
       _entry(source, fetch: true, auth: auth);
+  String cached(PartySource source) => _entries[source.descriptor]?.value ?? '';
   void clear() => _entries.clear();
 }

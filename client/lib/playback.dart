@@ -15,6 +15,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'room.dart';
 import 'party_source.dart';
+import 'party_favorite_button.dart';
 import 'auth_service.dart';
 import 'kazumi/room_timeline.dart';
 import 'settings_page.dart';
@@ -1122,6 +1123,18 @@ class _SessionState extends State<_Session> {
     );
     final auth = link.service, account = link.service.accountScope;
     if (account != null) {
+      if (r.party case final party?) {
+        player.roomFavorite = PartyFavoriteButton(
+          source: party,
+          current: () =>
+              mounted &&
+              auth.signedIn.value &&
+              auth.accountScope == account &&
+              link.selectedRoom != null,
+          liveDetail: () => link.liveDetail,
+          videoDetail: () => link.videoDetail,
+        );
+      }
       player.watchAlbumAccount = account;
       player.isWatchAlbumAccountCurrent = () =>
           auth.signedIn.value && auth.accountScope == account;

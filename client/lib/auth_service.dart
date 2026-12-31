@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'bilibili/bili_auth.dart';
+import 'bilibili/bili_favorite_store.dart';
+import 'live/live_follow_store.dart';
 import 'bilibili/bili_models.dart' show BiliException;
 
 import 'package:flutter/services.dart' show MethodChannel;
@@ -821,7 +823,13 @@ class AuthService {
     }
   }
 
+  void _bindCollections(String? scope) {
+    unawaited(LiveFollowStore.instance.load(scope));
+    unawaited(BiliFavoriteStore.instance.load(scope));
+  }
+
   Future<void> _syncBiliAccount(String? scope) async {
+    _bindCollections(scope);
     try {
       await biliAuth.bind(scope);
     } on BiliException {
@@ -833,6 +841,7 @@ class AuthService {
   Future<void> _endSession({bool signOut = false}) {
     partyChoice = null;
     PartyCovers.shared.clear();
+    _bindCollections(null);
     final biliCleared = signOut ? _clearBiliAccount() : Future<void>.value();
     if (!signOut) biliAuth.detach();
     _sourceUser = null;

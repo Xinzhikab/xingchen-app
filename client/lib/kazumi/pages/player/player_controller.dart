@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show Listenable;
+import 'package:flutter/widgets.dart' show Widget;
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:flutter_modular/flutter_modular.dart';
@@ -44,6 +45,7 @@ class PlayerController implements Disposable {
 
   Future<void> Function(String, double?, double?)? roomCommand;
   void Function()? onRoomSeekEnded;
+  Widget? roomFavorite;
   Future<void> Function(String, {required bool chat})? roomSend;
   void Function(String reason)? onMedia3Failure;
   void Function()? onMedia3Sync;
