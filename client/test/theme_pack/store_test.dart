@@ -24,7 +24,7 @@ void main() {
     store = ThemePackStore(root: root);
   });
   tearDown(() async => temp.delete(recursive: true));
-  test('制作模板可直接导入，明暗各覆盖全部 21 个槽位', () async {
+  test('制作模板可直接导入，明暗各覆盖全部 22 个槽位', () async {
     // CI can also feed this test the ZIP produced by scripts/pack_theme.py.
     final fixture = Platform.environment['XINGCHEN_THEME_TEMPLATE_ZIP'];
     final template = Directory('../themes/TEMPLATE');
@@ -44,7 +44,7 @@ void main() {
     expect(pack.preview!.existsSync(), isTrue);
     for (final b in Brightness.values) {
       final resolved = pack.manifest.resolve(b, files: pack.files);
-      expect(resolved.assets.length, 21);
+      expect(resolved.assets.length, 22);
       expect(resolved.asset('home_bg')!.parent.path, endsWith(b.name));
       expect(resolved.applyToThemeData(ThemeData(brightness: b)).brightness, b);
     }

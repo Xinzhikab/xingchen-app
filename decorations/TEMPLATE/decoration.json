@@ -1,0 +1,24 @@
+{
+  "_comment": "复制本目录后修改 id、名称、作者、价格与样式；asset 可省略（纯样式装扮）。详见 decorations/README.md。",
+  "schemaVersion": 1,
+  "id": "frame:template_example",
+  "category": "avatarFrame",
+  "name": "示例头像框",
+  "author": "示例作者",
+  "description": "替换为一句话介绍。",
+  "price": 30,
+  "rarity": "featured",
+  "style": {
+    "motif": "stars",
+    "gradient": [
+      "#8EC5FF",
+      "#B7E4D9",
+      "#8EC5FF"
+    ],
+    "glowColor": "#668EC5FF",
+    "glowBlur": 8,
+    "accentColor": "#FFFFFF"
+  },
+  "asset": "asset.png",
+  "preview": "preview.png"
+}

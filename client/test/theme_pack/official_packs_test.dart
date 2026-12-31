@@ -20,7 +20,7 @@ void main() {
 
   tearDown(() => root.delete(recursive: true));
 
-  test('五套官方主题真实导入并覆盖全部 21 个槽位', () async {
+  test('五套官方主题真实导入并覆盖全部 22 个槽位', () async {
     final index = jsonDecode(
       await File('../themes/index.json').readAsString(),
     ) as Map<String, dynamic>;

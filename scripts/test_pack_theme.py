@@ -88,6 +88,25 @@ class ThemePackagingTest(unittest.TestCase):
             self.assertNotIn('README.md', archive.namelist())
             self.assertIn('assets/dark/wave.png', archive.namelist())
 
+    def test_player_bg_and_dark_override(self):
+        manifest = json.loads(self.manifest.read_text())
+        assets = manifest['assets']
+        self.assertIn('player_bg', assets)
+        assets['dark']['player_bg'] = 'assets/dark/wave.png'
+        self.manifest.write_text(json.dumps(manifest))
+        item = self.pack()
+        with ZipFile(self.root / item['url']) as archive:
+            packed = json.loads(archive.read('theme.json'))['assets']
+            for layer in (packed, packed['dark']):
+                self.assertIn(layer['player_bg'], archive.namelist())
+            self.assertEqual(packed, assets)
+
+    def test_player_bg_requires_existing_asset(self):
+        manifest = json.loads(self.manifest.read_text())
+        manifest['assets']['player_bg'] = 'assets/missing.png'
+        self.manifest.write_text(json.dumps(manifest))
+        self.pack(valid=False)
+
     def test_bad_json(self):
         self.manifest.write_text('{')
         self.pack(valid=False)
