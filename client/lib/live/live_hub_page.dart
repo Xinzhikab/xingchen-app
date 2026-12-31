@@ -6,6 +6,8 @@ import '../bilibili/bili_auth.dart';
 import '../remote_diagnostics.dart';
 import '../party_covers.dart';
 import '../video_log.dart';
+import 'douyin_live_site.dart';
+import 'live_link_parser.dart';
 import 'live_site.dart';
 import 'live_follow_page.dart';
 import 'live_follow_store.dart';
@@ -33,11 +35,13 @@ class LiveHubPage extends StatefulWidget {
     super.key,
     required this.onPlayLive,
     this.registry,
+    this.linkParser = const LiveLinkParser(),
     this.auth,
   });
   final BiliAuth? auth;
   final ValueChanged<LivePlaybackRequest> onPlayLive;
   final LiveSiteRegistry? registry;
+  final LiveLinkParser linkParser;
   @override
   State<LiveHubPage> createState() => _LiveHubPageState();
 }
@@ -55,6 +59,8 @@ class _LiveHubPageState extends State<LiveHubPage> {
   int _epoch = 0, _page = 0;
   bool _loading = false, _more = true;
   String? _failure;
+  int _linkEpoch = 0;
+  bool _resolving = false;
 
   @override
   void initState() {
@@ -107,7 +113,13 @@ class _LiveHubPageState extends State<LiveHubPage> {
 
   void _submit(String text, {LiveCategory? category}) {
     FocusManager.instance.primaryFocus?.unfocus();
+    _cancelLink();
     final query = text.trim();
+    final link = LiveLinkParser.extract(query);
+    if (link != null) {
+      _openLink(link);
+      return;
+    }
     if (RegExp(r'^[0-9]+$').hasMatch(query)) {
       _open(query);
       return;
@@ -116,6 +128,43 @@ class _LiveHubPageState extends State<LiveHubPage> {
     _category = category;
     if (_scroll.hasClients) _scroll.jumpTo(0);
     _load(reset: true);
+  }
+
+  void _cancelLink() {
+    _linkEpoch++;
+    if (_resolving) setState(() => _resolving = false);
+  }
+
+  Future<void> _openLink(String url) async {
+    final epoch = _linkEpoch;
+    bool current() =>
+        epoch == _linkEpoch &&
+        _session == LiveFollowStore.instance.generation &&
+        ModalRoute.isCurrentOf(context) != false;
+
+    setState(() => _resolving = true);
+    try {
+      final link = await widget.linkParser.resolve(url);
+      if (!mounted || !current()) return;
+      if (!_sites.platforms.contains(link.platform)) {
+        throw const LiveLinkException('该直播平台暂不可用');
+      }
+      final site = _sites[link.platform];
+      final id = link.isBroadcastId && site is DouyinLiveSite
+          ? await site.resolveWebRid(link.roomId)
+          : link.roomId;
+      if (mounted && current()) _open(id, platform: link.platform);
+    } on Exception catch (error) {
+      if (!mounted || !current()) return;
+      final message = error is LiveLinkException
+          ? error.message
+          : '无法解析抖音直播间，请重试或粘贴网页版直播间链接';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
+    } finally {
+      if (mounted && epoch == _linkEpoch) setState(() => _resolving = false);
+    }
   }
 
   Future<void> _load({bool reset = false}) async {
@@ -167,13 +216,20 @@ class _LiveHubPageState extends State<LiveHubPage> {
     }
   }
 
-  Future<void> _open(String id, [String cover = '']) async {
+  Future<void> _open(
+    String id, {
+    String cover = '',
+    LivePlatform? platform,
+  }) async {
+    _cancelLink();
     FocusManager.instance.primaryFocus?.unfocus();
-    final site = _sites[_platform];
+    // Keep the current feed and tab intact when a share targets another site.
+    final sites = _sites;
+    final site = sites[platform ?? _platform];
     final request = await _pick(context, site, id, cover);
     if (mounted &&
         request != null &&
-        identical(site, _sites[_platform]) &&
+        identical(sites, _sites) &&
         _session == LiveFollowStore.instance.generation) {
       widget.onPlayLive(request);
     }
@@ -194,6 +250,7 @@ class _LiveHubPageState extends State<LiveHubPage> {
   );
 
   Future<void> _openFollows() async {
+    _cancelLink();
     if (_session != LiveFollowStore.instance.generation) return;
     FocusManager.instance.primaryFocus?.unfocus();
     final sites = _sites;
@@ -267,9 +324,10 @@ class _LiveHubPageState extends State<LiveHubPage> {
   Widget _field(ColorScheme colors) => TextField(
     controller: _search,
     onSubmitted: _submit,
+    onChanged: (_) => _cancelLink(),
     textInputAction: TextInputAction.search,
     decoration: InputDecoration(
-      hintText: '搜主播、标题或输入房间号',
+      hintText: '搜主播、房间号或粘贴直播链接',
       hintStyle: TextStyle(color: colors.onSurfaceVariant, fontSize: 14),
       filled: true,
       fillColor: _tint(colors),
@@ -280,7 +338,9 @@ class _LiveHubPageState extends State<LiveHubPage> {
       isDense: true,
       prefixIcon: IconButton(
         tooltip: '搜索',
-        icon: const Icon(Icons.search_rounded),
+        icon: _resolving
+            ? const LoadingIndicator(size: 22, semanticsLabel: '正在解析直播链接')
+            : const Icon(Icons.search_rounded),
         onPressed: () => _submit(_search.text),
       ),
       suffixIcon: ValueListenableBuilder(
@@ -410,7 +470,7 @@ class _LiveHubPageState extends State<LiveHubPage> {
                         final room = _rooms[i];
                         return _RoomCard(
                           room: room,
-                          onTap: () => _open(room.roomId, room.cover),
+                          onTap: () => _open(room.roomId, cover: room.cover),
                         );
                       },
                     ),

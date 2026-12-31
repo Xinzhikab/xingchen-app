@@ -201,6 +201,25 @@ class DouyinLiveSite extends LiveSite {
     return sources;
   }
 
+  /// Convert the broadcast id from a mobile reflow share before entering the
+  /// web room. No share parameters or visitor cookies go to the mobile API.
+  Future<String> resolveWebRid(String broadcastId) async {
+    final root = await _http.json(
+      'https://webcast.amemv.com/webcast/room/reflow/info/',
+      query: {
+        'app_id': '1128',
+        'type_id': '0',
+        'live_id': '1',
+        'room_id': numericId(broadcastId),
+      },
+    );
+    final data = object(root['data']);
+    final room = object(data['room']);
+    return numericId(
+      object(room['owner'])['web_rid'] ?? room['web_rid'] ?? data['web_rid'],
+    );
+  }
+
   @override
   Future<LiveRoomDetail> getRoomDetail(String roomId) async {
     final id = numericId(roomId);

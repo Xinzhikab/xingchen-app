@@ -41,6 +41,11 @@ String coverUrl(Object? value) {
   return isLiveHttpUrl(url) ? url : '';
 }
 
+bool isHuyaRoomId(String value) =>
+    RegExp(r'^[0-9]{1,20}$').hasMatch(value) ||
+    (RegExp(r'^[a-zA-Z0-9]{1,32}$').hasMatch(value) &&
+        RegExp(r'[a-zA-Z]').hasMatch(value));
+
 String numericId(Object? value) {
   // Never let trim() silently discard control characters in a room id.
   if (value is String && RegExp(r'[\x00-\x1f\x7f-\x9f]').hasMatch(value)) {
@@ -101,6 +106,37 @@ class LiveHttp {
     'User-Agent': liveUserAgent,
     'Referer': referer,
   };
+
+  /// Use a fresh client without account headers, interceptors or a cookie jar.
+  /// Only the parser decides whether to follow a Location.
+  static Future<String?> redirect(Uri uri, {HttpClientAdapter? adapter}) async {
+    const timeout = Duration(seconds: 5);
+    final client = Dio(BaseOptions(connectTimeout: timeout));
+    if (adapter != null) client.httpClientAdapter = adapter;
+    try {
+      final response = await client
+          .getUri<ResponseBody>(
+            uri,
+            options: Options(
+              headers: {'User-Agent': liveUserAgent},
+              followRedirects: false,
+              maxRedirects: 0,
+              responseType: ResponseType.stream,
+              receiveTimeout: timeout,
+              validateStatus: (_) => true,
+            ),
+          )
+          .timeout(timeout);
+      await response.data?.stream.listen(null).cancel();
+      if (!const [301, 302, 303, 307, 308].contains(response.statusCode)) {
+        return null;
+      }
+      final locations = response.headers['location'];
+      return locations?.length == 1 ? locations!.single : null;
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   Future<String> read(
     String url, {
