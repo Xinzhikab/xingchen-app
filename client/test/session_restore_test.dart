@@ -22,9 +22,12 @@ class _MemoryVault extends MethodChannel {
   String? saved;
   Completer<void>? reading;
   Completer<void>? writing;
+  bool failClear = false;
+  final calls = <String>[];
 
   @override
   Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    calls.add(method);
     switch (method) {
       case 'read':
         final snapshot = saved;
@@ -36,6 +39,7 @@ class _MemoryVault extends MethodChannel {
         writing = null;
         await pending?.future;
       case 'clear':
+        if (failClear) throw PlatformException(code: 'CLEAR_FAILED');
         saved = null;
       default:
         fail('Unexpected operation');
@@ -638,6 +642,56 @@ void main() {
     expect(vault.saved, isNull);
     expect(auth.sessionToken, isNull);
     expect(auth.recovering.value, isFalse);
+  });
+
+  test('退出清理失败后重启，先重试且绝不读取旧凭据', () async {
+    const marker = 'syncwatch_pending_session_clear';
+    final prefs = await SharedPreferences.getInstance();
+    final vault = _MemoryVault();
+    final auth = AuthService.forTest(
+      vault,
+      socketFactory: (url, options) =>
+          _TestSocket(url, options, null, signIn: true),
+    );
+    final login = await auth.login(
+      serverUrl: 'https://example.invalid',
+      username: 'alice',
+      password: 'fixture',
+      remember: true,
+    );
+    expect(login.success, isTrue);
+    expect(vault.saved, isNotNull);
+    expect(prefs.containsKey(marker), isFalse);
+    vault.failClear = true;
+    await auth.logout();
+    expect(auth.signedIn.value, isFalse);
+    expect(vault.saved, isNotNull);
+    await prefs.reload();
+    expect(prefs.getBool(marker), isTrue);
+
+    AuthService restart() => AuthService.forTest(
+      vault,
+      socketFactory: (_, _) => fail('Old session must never connect'),
+    );
+    vault.calls.clear();
+    final blocked = restart();
+    await blocked.restore();
+    expect(vault.calls, ['clear']);
+    expect(blocked.signedIn.value, isFalse);
+    expect(blocked.recovering.value, isFalse);
+    expect(blocked.sessionToken, isNull);
+    expect(prefs.getBool(marker), isTrue);
+
+    vault.failClear = false;
+    vault.calls.clear();
+    final cleared = restart();
+    await cleared.restore();
+    expect(vault.calls, ['clear']);
+    expect(vault.saved, isNull);
+    await prefs.reload();
+    expect(prefs.containsKey(marker), isFalse);
+    expect(cleared.signedIn.value, isFalse);
+    expect(cleared.recovering.value, isFalse);
   });
 
   test('重新启动验证会话，恢复房间、更新凭据、处理过期和不记住账号', () async {

@@ -659,7 +659,7 @@ void main() {
     await _tap(tester, row);
     final dialog = tester.widget<AppUpdateDialog>(find.byType(AppUpdateDialog));
     expect(dialog.service, same(update));
-    expect(metadata.requests, [AppUpdate.metadataSources.first]);
+    expect(metadata.requests, AppUpdate.metadataSources);
     expect(find.text('v1.1.21 (+137) → v1.1.22 (+138)'), findsOneWidget);
     expect(find.text('下载更新'), findsOneWidget);
     await _tap(tester, find.text('稍后再说'));

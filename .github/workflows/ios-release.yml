@@ -2,12 +2,16 @@ name: iOS unsigned IPA
 
 on:
   push:
+    branches:
+      - 'feature/source-picker'
+    paths:
+      - 'client/pubspec.yaml'
     tags:
       - 'client-release-*'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: '可选：同步上传到已有 GitHub Release Tag（留空则仅保留 Workflow Artifact）'
+        description: '可选：上传到与构建提交一致的 Release Tag（留空则仅保留 Workflow Artifact）'
         required: false
         default: ''
         type: string
@@ -17,6 +21,12 @@ permissions:
 
 jobs:
   package:
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' ||
+      startsWith(github.event.head_commit.message, 'build: prepare client ')
+    concurrency:
+      group: ios-unsigned-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.sha }}
+      cancel-in-progress: true
     runs-on: macos-latest
     timeout-minutes: 60
     defaults:
@@ -27,6 +37,31 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - name: Resolve and validate release tag
+        id: target
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="$INPUT_TAG"
+            [[ -n "$tag" ]] || exit 0
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            # The Android script pushes this commit before creating its Release via API.
+            version=$(awk '/^version: / {print $2}' pubspec.yaml)
+            [[ "$(git show -s --format=%s HEAD)" == "build: prepare client $version" ]]
+            date=$(git show -s --format=%cs HEAD | tr -d '-')
+            tag="client-release-$date-v${version%+*}"
+          fi
+          pattern='^client-(release|rc)-[0-9]{8}-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'
+          if [[ ! "$tag" =~ $pattern ]]; then
+            echo 'Invalid client release tag.' >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
 
       - uses: subosito/flutter-action@v2
         with:
@@ -86,20 +121,24 @@ jobs:
           compression-level: 0
 
       - name: Attach to existing GitHub Release
-        if: github.event_name == 'push' || inputs.release_tag != ''
+        if: steps.target.outputs.tag != ''
         working-directory: client/build/ios/unsigned
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+          RELEASE_TAG: ${{ steps.target.outputs.tag }}
           IPA: ${{ steps.package.outputs.ipa }}
         run: |
           set -euo pipefail
-          [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != -* ]]
-          git check-ref-format "refs/tags/$RELEASE_TAG"
-          # The tag push can reach Actions before the Android publisher creates the Release.
+          # The build commit or tag push can arrive before the Android publisher creates the Release.
           for attempt in {1..12}; do
             if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              # Resolve the fully qualified tag, including annotated tags, to its commit.
+              tag_sha=$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+              if [[ "$tag_sha" != "$GITHUB_SHA" ]]; then
+                echo 'Release tag does not point to the commit built by this workflow.' >&2
+                exit 1
+              fi
               gh release upload "$RELEASE_TAG" "$IPA" "$IPA.sha256" --clobber
               exit 0
             fi

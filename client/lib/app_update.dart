@@ -468,6 +468,9 @@ class AppUpdate {
       !kIsWeb && Platform.isAndroid && !sourcePreviewBuild;
 
   static final metadataSources = List<Uri>.unmodifiable([
+    // Metadata redirects stay on the originating host. APK trust is separate.
+    Uri.parse('https://watch.xin0703.xyz/api/app-update/latest'),
+    Uri.parse('https://watch.xzkb0703.xyz/api/app-update/latest'),
     Uri.parse(
       'https://cdn.jsdelivr.net/gh/$_repository@feature/source-picker/updates/latest.json',
     ),
@@ -541,38 +544,48 @@ class AppUpdate {
       allowPrerelease: true,
     );
     if (installed == null) throw const FormatException('Invalid local version');
-    var hasValidMetadata = false;
-    for (final (index, source) in metadataSources.indexed) {
-      final client = _http();
-      try {
-        final data = await _fetchMetadata(
-          client,
-          source,
-        ).timeout(const Duration(seconds: 8));
-        final release = index == metadataSources.length - 1
-            ? UpdateRelease.fromGitHub(data)
-            : UpdateRelease.fromManifest(data);
-        if (release == null) {
-          _logFailure(revision, '检查来源 ${index + 1}', const FormatException());
-          continue;
-        }
-        hasValidMetadata = true;
-        if (release.version.canUpdate(installed)) {
-          available.value = release;
-          return UpdateCheck(installed, release);
-        }
-      } on Exception catch (error) {
-        _logFailure(revision, '检查来源 ${index + 1}', error);
-        // A bad or inaccessible source must not prevent checking the next one.
-      } finally {
-        client.close();
-      }
-    }
-    if (!hasValidMetadata) {
+    final releases = await Future.wait([
+      for (final (index, source) in metadataSources.indexed)
+        _checkSource(source, index, revision),
+    ]);
+    if (releases.every((release) => release == null)) {
       throw const HttpException('No update source available');
     }
-    available.value = null;
-    return UpdateCheck(installed, null);
+    UpdateRelease? latest;
+    for (final release in releases.whereType<UpdateRelease>()) {
+      if (release.version.canUpdate(installed) &&
+          (latest == null || release.version.build > latest.version.build)) {
+        latest = release;
+      }
+    }
+    available.value = latest;
+    return UpdateCheck(installed, latest);
+  }
+
+  Future<UpdateRelease?> _checkSource(
+    Uri source,
+    int index,
+    int revision,
+  ) async {
+    final client = _http();
+    try {
+      final data = await _fetchMetadata(
+        client,
+        source,
+      ).timeout(const Duration(seconds: 5));
+      final release = source.host == 'api.github.com'
+          ? UpdateRelease.fromGitHub(data)
+          : UpdateRelease.fromManifest(data);
+      if (release == null) {
+        throw const FormatException('Invalid update metadata');
+      }
+      return release;
+    } on Exception catch (error) {
+      _logFailure(revision, '检查来源 ${index + 1}', error);
+      return null;
+    } finally {
+      client.close();
+    }
   }
 
   Future<Map<String, dynamic>> _fetchMetadata(

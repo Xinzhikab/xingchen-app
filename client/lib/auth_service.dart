@@ -154,6 +154,8 @@ class AuthService {
   final BiliAuth biliAuth;
   ({String scope, String descriptor, String quality, int line})? partyChoice;
   final MethodChannel _vault;
+  static const _pendingSessionClearKey = 'syncwatch_pending_session_clear';
+  Future<void>? _clearing;
   int _epoch = 0;
   String? _savedServer;
   bool _showRoom = false;
@@ -177,6 +179,9 @@ class AuthService {
   }
 
   Future<void> _persist() async {
+    final epoch = _epoch;
+    if (_clearing case final clearing?) await clearing;
+    if (epoch != _epoch) return;
     final server = _savedServer;
     final token = sessionToken;
     if (server == null || token == null) return;
@@ -207,13 +212,21 @@ class AuthService {
 
   Future<void> _readSession(int epoch) async {
     try {
+      if (_clearing case final clearing?) await clearing;
+      if (epoch != _epoch) return;
+      final prefs = await SharedPreferences.getInstance();
+      if (epoch != _epoch) return;
+      if (prefs.getBool(_pendingSessionClearKey) == true) {
+        await _clearSession();
+        return;
+      }
       final raw = await _vault.invokeMethod<String>('read');
       if (epoch != _epoch || raw == null) return;
       final record = jsonDecode(raw) as Map;
       final server = _normalizeServerUrl(record['server'] as String);
       final token = record['token'] as String;
       if (server == null || token.isEmpty || !_canPersist(server)) {
-        await _store('clear');
+        await _clearSession();
         return;
       }
       _savedServer = _savedLoginServer(server);
@@ -228,6 +241,46 @@ class AuthService {
         );
       }
     }
+  }
+
+  Future<void> _clearSession({bool signOut = false}) {
+    final previous = _clearing;
+    final epoch = _epoch;
+    late final Future<void> clearing;
+    clearing =
+        (() async {
+          await previous;
+          try {
+            if (signOut) {
+              final prefs = await SharedPreferences.getInstance();
+              if (!await prefs.setBool(_pendingSessionClearKey, true)) {
+                throw StateError('Session clear marker could not be saved');
+              }
+            }
+          } catch (_) {
+            if (epoch == _epoch) _logSessionClearFailure();
+          }
+          try {
+            await _vault.invokeMethod<void>('clear');
+            final prefs = await SharedPreferences.getInstance();
+            if (prefs.getBool(_pendingSessionClearKey) == true &&
+                !await prefs.remove(_pendingSessionClearKey)) {
+              throw StateError('Session clear marker could not be removed');
+            }
+          } catch (_) {
+            if (epoch == _epoch) _logSessionClearFailure();
+          }
+        })().whenComplete(() {
+          if (identical(_clearing, clearing)) _clearing = null;
+        });
+    return _clearing = clearing;
+  }
+
+  void _logSessionClearFailure() {
+    NetworkLogController.instance.add(
+      '未能清理本机登录状态',
+      level: NetworkLogLevel.warning,
+    );
   }
 
   bool _canPersist(String server) {
@@ -800,7 +853,7 @@ class AuthService {
     RemoteDiagnostics.clearSessionLogs();
     final cleared = Future.wait([
       biliCleared,
-      _store('clear'),
+      _clearSession(signOut: signOut),
       _keepAlive.stop(),
     ]);
     recovering.value = false;

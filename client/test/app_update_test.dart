@@ -26,7 +26,7 @@ Map<String, dynamic> _manifest({
   String sha256 = _hash,
   List<String> mirrors = const [],
   List<String> notes = const ['改进播放体验'],
-  String url = _official,
+  String? url,
 }) => {
   'version': version,
   'buildNumber': build,
@@ -34,7 +34,10 @@ Map<String, dynamic> _manifest({
   'apkName': 'xingchen-v$version-arm64-v8a.apk',
   'apkSize': 3,
   'sha256': sha256,
-  'downloadUrl': url,
+  'downloadUrl':
+      url ??
+      'https://github.com/Xinzhikab/xingchen-app/releases/download/'
+          'client-release-20261229-v$version/xingchen-v$version-arm64-v8a.apk',
   'mirrors': mirrors,
   'notes': notes,
 };
@@ -274,21 +277,74 @@ void main() {
     expect(identical(check, update.check()), isTrue);
     expect((await check).release?.tag, _tag);
     expect(network.seen, AppUpdate.metadataSources);
-    expect(network.closes, 3);
+    expect(network.closes, AppUpdate.metadataSources.length);
     expect(update.available.value?.tag, _tag);
   });
 
-  test('CDN 不可访问时优先采用 Fastly，所有来源坏数据会报错', () async {
-    final network = _Transport((url) {
-      if (url.host == 'cdn.jsdelivr.net') {
-        throw const SocketException('offline');
-      }
-      if (url.host == 'fastly.jsdelivr.net') return _metadata(_manifest());
-      fail('The GitHub fallback was called early');
-    });
-    expect((await service(network).check()).release?.tag, _tag);
-    expect(network.seen, AppUpdate.metadataSources.take(2));
+  test('双线自建清单可直接采用，相同构建号优先使用主线', () async {
+    final network = _Transport(
+      (uri) => switch (uri.host) {
+        'watch.xin0703.xyz' => _metadata(
+          _manifest(version: '1.1.34', build: 150, notes: ['主线']),
+        ),
+        'watch.xzkb0703.xyz' => _metadata(
+          _manifest(version: '1.1.34', build: 150, notes: ['备线']),
+        ),
+        _ => throw const SocketException('offline'),
+      },
+    );
+    final result = await service(network).check();
+    expect(network.seen, AppUpdate.metadataSources);
+    expect(network.seen.take(2).map((uri) => uri.toString()), [
+      'https://watch.xin0703.xyz/api/app-update/latest',
+      'https://watch.xzkb0703.xyz/api/app-update/latest',
+    ]);
+    expect(result.release?.version.build, 150);
+    expect(result.release?.notes, ['主线']);
+  });
 
+  test('自建来源不可访问时，对比两个 CDN 和 GitHub 的构建号', () async {
+    final network = _Transport(
+      (uri) => switch (uri.host) {
+        'cdn.jsdelivr.net' => _metadata(
+          _manifest(version: '1.1.32', build: 148),
+        ),
+        'fastly.jsdelivr.net' => _metadata(
+          _manifest(version: '1.1.31', build: 147),
+        ),
+        'api.github.com' => _metadata(_gitHub(body: 'Build-Number: 150')),
+        _ => throw const SocketException('offline'),
+      },
+    );
+    expect((await service(network).check()).release?.version.build, 150);
+    expect(network.seen, AppUpdate.metadataSources);
+  });
+
+  test('并发查询，先返回的较新缓存胜过迟到的旧缓存', () async {
+    final stale = Completer<UpdateHttpResponse>();
+    final queried = Completer<void>();
+    final network = _Transport(
+      (uri) => switch (uri.host) {
+        'cdn.jsdelivr.net' => stale.future,
+        'fastly.jsdelivr.net' => _metadata(
+          _manifest(version: '1.1.32', build: 148),
+        ),
+        'api.github.com' => (() {
+          queried.complete();
+          return _metadata(_gitHub(digest: null));
+        })(),
+        _ => throw const SocketException('offline'),
+      },
+    );
+    final update = service(network);
+    final check = update.check();
+    await queried.future;
+    stale.complete(_metadata(_manifest(version: '1.1.31', build: 147)));
+    expect((await check).release?.version.build, 148);
+    expect(update.available.value?.version.build, 148);
+  });
+
+  test('所有来源的数据无效时检查失败', () async {
     final bad = _Transport((_) => _metadata(_gitHub(digest: null)));
     await expectLater(service(bad).check(), throwsA(isA<HttpException>()));
   });
@@ -488,16 +544,33 @@ void main() {
     ]);
   });
 
-  test('元信息来源不得重定向到其他主机', () async {
+  test('更新清单仅允许同主机跳转，自建主线不能成为 APK 镜像', () async {
+    final source = AppUpdate.metadataSources.first;
     final network = _Transport((uri) {
+      if (uri == source) return _redirect('/manifest.json');
+      if (uri == source.resolve('/manifest.json')) {
+        return _metadata(_manifest());
+      }
       if (uri.host == 'cdn.jsdelivr.net') {
         return _redirect('https://r2.xzkb0703.xyz/manifest.json');
       }
-      if (uri.host == 'fastly.jsdelivr.net') return _metadata(_manifest());
-      fail('Unexpected request: $uri');
+      if (uri.host == 'watch.xzkb0703.xyz') {
+        return _redirect('https://watch.xin0703.xyz/untrusted.json');
+      }
+      throw const SocketException('offline');
     });
     expect((await service(network).check()).release?.tag, _tag);
-    expect(network.seen, AppUpdate.metadataSources.take(2));
+    expect(network.seen, [
+      ...AppUpdate.metadataSources,
+      source.resolve('/manifest.json'),
+    ]);
+    final release = UpdateRelease.fromManifest(
+      _manifest(mirrors: ['https://watch.xin0703.xyz/file.apk']),
+    )!;
+    expect(
+      release.downloadCandidates.map((uri) => uri.host),
+      isNot(contains('watch.xin0703.xyz')),
+    );
   });
 
   test('下载取消立即关闭连接，清理 .part 且不会切换镜像', () async {
