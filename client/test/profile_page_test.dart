@@ -292,6 +292,46 @@ void main() {
     );
   }
 
+  testWidgets('个人卡只显示线路标签，切换主备不暴露服务器地址', (t) async {
+    NetworkLogController.instance.setConnected(true);
+    for (final (host, label) in [
+      ('watch.xin0703.xyz', '主通道'),
+      ('watch.xzkb0703.xyz', '备用通道'),
+    ]) {
+      auth.adminPage = Uri.https(host, '/admin');
+      await t.pumpWidget(app());
+      await t.pumpAndSettle();
+      expect(find.text(label), findsOneWidget);
+      expect(find.textContaining(host), findsNothing);
+      expect(find.bySemanticsLabel(RegExp(RegExp.escape(host))), findsNothing);
+    }
+  });
+
+  testWidgets('设置账号卡立即复用本机昵称和头像，保存后联动，退出不残留', (t) async {
+    final local = LocalProfileRepository(auth: auth);
+    auth.room.value = _room();
+    await local.save(
+      auth.accountScope!,
+      const UserProfile(displayName: '月光', avatarGlyph: 2),
+    );
+    await t.pumpWidget(app());
+    await t.pumpAndSettle();
+    await _tap(t, find.byTooltip('设置'));
+    expect(find.text('月光'), findsOneWidget);
+    expect(find.text('@alice · CINEMA7'), findsOneWidget);
+    expect(t.widget<UserAvatar>(find.byType(UserAvatar)).glyph, 2);
+    await local.save(
+      auth.accountScope!,
+      const UserProfile(displayName: '星光', avatarGlyph: 4),
+    );
+    await t.pump();
+    expect(find.text('星光'), findsOneWidget);
+    expect(t.widget<UserAvatar>(find.byType(UserAvatar)).glyph, 4);
+    auth.signedIn.value = false;
+    await t.pump();
+    expect(find.text('星光'), findsNothing);
+  });
+
   testWidgets('星海主卡、2×2 无边框磁贴和连接恢复入口', (tester) async {
     await tester.pumpWidget(app());
     await tester.pumpAndSettle();
@@ -311,33 +351,23 @@ void main() {
         .map((box) => box.decoration)
         .whereType<BoxDecoration>()
         .toList();
-    final card = decorations.singleWhere(
-      (decoration) => decoration.borderRadius == BorderRadius.circular(24),
-    );
-    expect((card.gradient! as LinearGradient).colors, const [
-      Color(0xFF172D68),
-      Color(0xFF0B1029),
-    ]);
-    expect(card.borderRadius, BorderRadius.circular(24));
-    expect(card.boxShadow!.single.blurRadius, 18);
-    expect(card.boxShadow!.single.color, const Color(0x1A041133));
+    final cover = tester.getRect(find.byKey(const ValueKey('profile.cover')));
+    final avatar = tester.getRect(find.byType(UserAvatar));
+    expect(cover.height, 108);
+    expect(avatar.size, const Size.square(72));
+    expect(avatar.center.dy, cover.bottom);
+    expect(find.textContaining('watch.example.test'), findsNothing);
+    expect(find.text('尚未设置签名'), findsNothing);
+    expect(decorations.any((d) => d.gradient is LinearGradient), isTrue);
     expect(decorations.any((d) => d.gradient is RadialGradient), isTrue);
-    for (final label in [
-      'alice',
-      '@alice',
-      'watch.example.test',
-      '个人账号',
-      '编辑',
-      '尚未设置签名',
-      '随时开播',
-    ]) {
+    for (final label in ['alice', '@alice', '个人账号', '编辑', '随时开播']) {
       expect(
         find.descendant(of: hero, matching: find.text(label)),
         findsOneWidget,
       );
     }
     expect(find.byTooltip('设置'), findsOneWidget);
-    expect(find.text('本机已保存 · 待云端同步'), findsNothing);
+    expect(find.byTooltip('本机已保存 · 待云端同步'), findsNothing);
     expect(find.text('未连接'), findsOneWidget);
 
     final rects = [
@@ -364,13 +394,13 @@ void main() {
 
     NetworkLogController.instance.setConnected(true);
     await tester.pumpAndSettle();
-    expect(find.text('已连接'), findsOneWidget);
+    expect(find.text('自定义通道'), findsOneWidget);
     final dot = find.byKey(const ValueKey('profile.connection.dot'));
     expect(tester.widget<Icon>(dot).color, const Color(0xFF70F6CA));
     auth.recovering.value = true;
     await tester.pumpAndSettle();
     expect(tester.widget<Icon>(dot).color, const Color(0xFFBAC4D8));
-    await _tap(tester, find.text('恢复中'));
+    await _tap(tester, find.byTooltip('立即重连'));
     expect(auth.retries, 1);
 
     await _tap(tester, find.text('观影相册'));
@@ -581,9 +611,10 @@ void main() {
     await _tap(tester, find.text('保存资料'), sheet: true);
 
     expect(_sheet, findsNothing);
-    for (final label in ['月光', '等一场周五电影', '寻片中', '本机已保存 · 待云端同步']) {
+    for (final label in ['月光', '等一场周五电影', '寻片中']) {
       expect(find.text(label), findsOneWidget);
     }
+    expect(find.byTooltip('本机已保存 · 待云端同步'), findsOneWidget);
     final avatar = tester.widget<ProfileAvatar>(find.byType(ProfileAvatar));
     expect((avatar.palette, avatar.glyph), (2, 2));
 
@@ -604,7 +635,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('月光'), findsNothing);
     expect(find.text('bob'), findsOneWidget);
-    expect(find.text('本机已保存 · 待云端同步'), findsNothing);
+    expect(find.byTooltip('本机已保存 · 待云端同步'), findsNothing);
     expect(await repository.load(auth.accountScope!), isNull);
 
     auth.username = 'alice';

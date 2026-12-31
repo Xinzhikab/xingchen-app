@@ -431,7 +431,7 @@ void main() {
     expect(find.text('从相册选择头像'), findsOneWidget);
     await t.enterText(find.byType(TextField).first, '新昵称');
     await _save(t);
-    expect(find.text('本机已保存 · 稍后同步'), findsOneWidget);
+    expect(find.byTooltip('本机已保存 · 稍后同步'), findsOneWidget);
     expect((await repository.load(auth.accountScope))?.pendingFields, {
       'displayName',
     });
@@ -443,7 +443,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('新昵称'), findsOneWidget);
     expect(find.text('新签名'), findsOneWidget);
-    expect(find.text('已云端同步'), findsOneWidget);
+    expect(find.byTooltip('已云端同步'), findsOneWidget);
     expect(cloud.updates.last.bio, '新签名');
     expect((await repository.load(auth.accountScope))?.pendingFields, isEmpty);
   });
@@ -464,13 +464,13 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('本机昵称'), findsOneWidget);
     expect(find.text('新签名'), findsOneWidget);
-    expect(find.text('本机已保存 · 稍后同步'), findsOneWidget);
+    expect(find.byTooltip('本机已保存 · 稍后同步'), findsOneWidget);
     expect((await repository.load(auth.accountScope))?.bio, '新签名');
     cloud.offline = false;
     auth.recovering.value = true;
     auth.recovering.value = false;
     await t.pumpAndSettle();
-    expect(find.text('已云端同步'), findsOneWidget);
+    expect(find.byTooltip('已云端同步'), findsOneWidget);
     expect(cloud.updates.length, 2);
   });
 
@@ -564,8 +564,51 @@ void main() {
     fetch.complete(const UserProfile(displayName: '旧昵称', synced: true));
     await t.pumpAndSettle();
     expect(find.text('新昵称'), findsOneWidget);
-    expect(find.text('已云端同步'), findsOneWidget);
+    expect(find.byTooltip('已云端同步'), findsOneWidget);
     expect((await repository.load(auth.accountScope))?.displayName, '新昵称');
+  });
+
+  testWidgets('设置与个人卡复用同一张缓存头像，替换图片时按新地址刷新', (t) async {
+    final http = _Client();
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _AvatarHttp(http);
+    addTearDown(() => HttpOverrides.global = previous);
+    final next = _path.replaceFirst('01234567-', '11234567-');
+    final cache = PaintingBinding.instance.imageCache;
+    for (final path in [_path, next]) {
+      final key = _server.resolve(path);
+      cache.evict(key);
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder);
+      final image = recorder.endRecording().toImageSync(2, 2);
+      cache.putIfAbsent(
+        key,
+        () =>
+            OneFrameImageStreamCompleter(Future.value(ImageInfo(image: image))),
+      );
+      addTearDown(() => cache.evict(key));
+    }
+    cloud.fetch = () async =>
+        const UserProfile(displayName: '月光', avatarUrl: _path, synced: true);
+    await t.pumpWidget(_page(auth, cloud));
+    await t.pumpAndSettle();
+    expect(find.byKey(ValueKey(_server.resolve(_path))), findsOneWidget);
+    await t.tap(find.byTooltip('设置'));
+    await t.pumpAndSettle();
+    expect(find.byKey(ValueKey(_server.resolve(_path))), findsOneWidget);
+    await repository.save(
+      auth.accountScope,
+      UserProfile(displayName: '星光', avatarUrl: next),
+    );
+    await t.pumpAndSettle();
+    expect(find.byKey(ValueKey(_server.resolve(next))), findsOneWidget);
+    expect(find.text('星光'), findsOneWidget);
+    expect(
+      http.requests.where(
+        (request) => request.uri.path.startsWith('/api/avatars/'),
+      ),
+      isEmpty,
+    );
   });
 
   testWidgets('头像 401 后重进同一 URL 重新请求，换头像使用新 URL', (t) async {

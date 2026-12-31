@@ -14,6 +14,50 @@ Color profileCardColor(ColorScheme colors) => Color.alphaBlend(
       : colors.surface,
 );
 
+class ProfileBadge extends StatelessWidget {
+  const ProfileBadge(this.label, {super.key, this.icon});
+  final String label;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final c = theme.colorScheme;
+    final (background, foreground) = switch (label) {
+      '房主' => (c.tertiaryContainer, c.onTertiaryContainer),
+      '管理员' => (c.primaryContainer, c.onPrimaryContainer),
+      _ => (c.secondaryContainer, c.onSecondaryContainer),
+    };
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        shape: const StadiumBorder(),
+        color: background,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, color: foreground, size: 14),
+              const SizedBox(width: 4),
+            ],
+            Flexible(
+              child: Text(
+                label,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: foreground,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class ProfileCard extends StatelessWidget {
   const ProfileCard({super.key, required this.child});
   final Widget child;

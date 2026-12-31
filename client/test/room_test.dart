@@ -31,6 +31,67 @@ class _SourceClient extends Fake implements HttpClient {
 }
 
 void main() {
+  test('新旧成员的页面动态和离线相对时间', () {
+    expect(MemberActivity.values.map((e) => memberActivityLabel(e.name)), [
+      '在放映厅',
+      '在逛片库',
+      '在挑片源',
+      '在看主页',
+      '在调设置',
+      '正在观影',
+    ]);
+    expect(memberActivityLabel(null), '在线');
+    expect(memberActivityLabel('future'), '在线');
+    final now = DateTime(2026, 12, 31, 12);
+    for (final (age, expected) in [
+      (Duration.zero, '刚刚'),
+      (const Duration(minutes: 3), '3 分钟前'),
+      (const Duration(hours: 5), '5 小时前'),
+      (const Duration(days: 1), '昨天'),
+      (const Duration(days: 3), '3 天前'),
+    ]) {
+      expect(
+        memberLastSeenLabel(
+          now.subtract(age).toUtc().toIso8601String(),
+          now: now,
+        ),
+        '离线 · $expected',
+      );
+    }
+    expect(memberLastSeenLabel(null, now: now), '离线');
+    expect(memberLastSeenLabel('invalid', now: now), '离线');
+    final old = Room.parse({
+      'id': 'A',
+      'generation': 2,
+      'members': [
+        {'username': 'a'},
+      ],
+    })!;
+    expect(old.offlineMembers, isEmpty);
+    final current = old.apply('room-state', {
+      'roomId': 'A',
+      'generation': 2,
+      'payload': {
+        'members': [
+          {'username': 'a', 'activity': 'library'},
+        ],
+        'offlineMembers': [
+          {'username': 'b', 'isHost': true},
+          null,
+          {'username': 'a'},
+        ],
+      },
+    }, envelope: true);
+    expect(current.members.single['activity'], 'library');
+    expect(current.memberRole(current.offlineMembers.single), '房主');
+    expect(
+      current.apply('users-list', {
+        'offlineMembers': [],
+      }, envelope: false).offlineMembers,
+      isEmpty,
+    );
+  });
+
   test('房间快照与推送只接受当前房号和代次', () {
     final room = Room.parse({'roomId': 'A', 'generation': 2})!;
     Room update(String id, int generation) => room.apply('users-list', {
@@ -43,6 +104,14 @@ void main() {
     expect(update('B', 2), same(room));
     expect(update('A', 1), same(room));
     expect(update('A', 2).members.single['username'], 'Alice');
+    expect(
+      room.apply('users', {
+        'roomId': 'A',
+        'generation': 1,
+        'payload': {'members': []},
+      }, envelope: true),
+      same(room),
+    );
     expect(room.apply('room-state', {'id': 'B'}, envelope: false), same(room));
     expect(
       room.apply('playback-state', {'playing': true}, envelope: false).status,
@@ -293,7 +362,7 @@ void main() {
     );
     expect(auth.room.value?.id, 'C');
     expect(auth.ownedRoomId, 'C');
-    final updated = Completer<void>();
+    var updated = Completer<void>();
     void onUpdate() {
       if (!updated.isCompleted) updated.complete();
     }
@@ -304,8 +373,23 @@ void main() {
       '42["users-list",{"roomId":"C","generation":4,"payload":[{"username":"Alex"}]}]',
     );
     await updated.future.timeout(const Duration(seconds: 3));
-    auth.room.removeListener(onUpdate);
     expect(auth.room.value?.members.single['username'], 'Alex');
+    updated = Completer<void>();
+    socket.add(
+      '42["users",{"roomId":"C","generation":4,"payload":{"members":[{"username":"Alex","online":true,"activity":"source"}],"offlineMembers":[{"username":"Bob","role":"admin"}]}}]',
+    );
+    await updated.future.timeout(const Duration(seconds: 3));
+    expect(auth.room.value!.members.single['activity'], 'source');
+    expect(auth.room.value!.offlineMembers.single['username'], 'Bob');
+    updated = Completer<void>();
+    socket.add(
+      '42["users-list",{"roomId":"C","generation":4,"payload":[{"username":"Alex"},{"username":"Charlie"}]}]',
+    );
+    await updated.future.timeout(const Duration(seconds: 3));
+    auth.room.removeListener(onUpdate);
+    expect(auth.room.value!.members.first['activity'], 'source');
+    expect(auth.room.value!.members.last['username'], 'Charlie');
+    expect(auth.room.value!.offlineMembers.single['username'], 'Bob');
     await socket.close();
     await disconnected.future.timeout(const Duration(seconds: 3));
     expect(auth.signedIn.value, isTrue);

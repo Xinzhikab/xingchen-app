@@ -72,6 +72,10 @@ class _Store extends Fake implements LocalMetadata {
 class _Auth extends AuthService {
   _Auth() : super.forTest(const MethodChannel('test/warmup'));
   int driveCalls = 0;
+  final activities = <MemberActivity>[];
+  @override
+  void reportMemberActivity(MemberActivity activity) =>
+      activities.add(activity);
   @override
   String accountScope = 'alice';
   @override
@@ -96,9 +100,14 @@ class _Avatars extends Fake implements AvatarCache {
   Future<void> syncMembers(
     Uri origin,
     Iterable<Map> members, {
+    Iterable<Map> offlineMembers = const [],
     required bool Function() current,
   }) async {
-    if (current()) urls.add(members.single['avatarUrl']);
+    if (current()) {
+      urls.addAll(
+        [...members, ...offlineMembers].map((m) => m['avatarUrl'] as String?),
+      );
+    }
   }
 }
 
@@ -261,6 +270,13 @@ void main() {
     ], envelope: false);
     await t.pump();
     expect(avatars.urls, ['a', 'b']);
+    auth.room.value = auth.room.value!.apply('users', {
+      'offlineMembers': [
+        {'username': 'bob', 'avatarUrl': 'c'},
+      ],
+    }, envelope: false);
+    await t.pump();
+    expect(avatars.urls, ['a', 'b', 'b', 'c']);
     final home = t.widget<RoomHomePage>(find.byType(RoomHomePage));
     expect(home.room!.members.single['avatarUrl'], 'b');
     home.onCardTap();
@@ -273,6 +289,11 @@ void main() {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await t.pump();
     expect(store.reads, ['w1', 'w0']);
+    expect(auth.activities, [
+      MemberActivity.home,
+      MemberActivity.watching,
+      MemberActivity.home,
+    ]);
     expect(auth.driveCalls, 0);
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.byType(LoadingIndicator), findsNothing);

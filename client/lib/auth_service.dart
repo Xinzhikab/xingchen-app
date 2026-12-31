@@ -533,6 +533,7 @@ class AuthService {
           .build(),
     );
     _socket = socket;
+    _sentActivity = null;
     _connectedServer = baseUrl;
     socket.io.on('ping', _onEngineTraffic);
     socket.io.on('packet', _onEngineTraffic);
@@ -562,6 +563,7 @@ class AuthService {
       'room-renamed',
       'auto-next-updated',
       'users-list',
+      'users',
       'playback-state',
       'playback-sync',
       'playback-command',
@@ -840,6 +842,8 @@ class AuthService {
     _retry = null;
     _probe = null;
     _connectedServer = null;
+    _activity = null;
+    _sentActivity = null;
     _attempt = 0;
     _playerOpen = false;
     final socket = _socket;
@@ -891,10 +895,14 @@ class AuthService {
       state['generation'] = response['generation'];
     }
     if (response['roomId'] != null) state['roomId'] = response['roomId'];
+    for (final key in ['members', 'offlineMembers']) {
+      if (response[key] is List) state[key] ??= response[key];
+    }
     final next = Room.parse(state);
     if (requireRoom && next == null) return false;
     if (next?.id != room.value?.id ||
         next?.data['generation'] != room.value?.data['generation']) {
+      _sentActivity = null;
       danmaku.value = const [];
       PartyCovers.shared.clear();
     }
@@ -1319,9 +1327,41 @@ class AuthService {
     );
   }
 
+  String get channelLabel {
+    final host = adminPage?.host ?? Uri.tryParse(_connectedServer ?? '')?.host;
+    if (host == Uri.parse(officialPrimaryServer).host) return '主通道';
+    if (host == Uri.parse(_officialStorageOrigin).host) return '备用通道';
+    return '自定义通道';
+  }
+
+  MemberActivity? _activity;
+  MemberActivity? _sentActivity;
+
+  void reportMemberActivity(MemberActivity activity) {
+    _activity = activity;
+    _sendMemberActivity();
+  }
+
+  void _sendMemberActivity() {
+    final activity = _activity;
+    final socket = _socket;
+    if (activity == null ||
+        activity == _sentActivity ||
+        !signedIn.value ||
+        recovering.value ||
+        room.value == null ||
+        socket == null ||
+        !socket.connected) {
+      return;
+    }
+    _sentActivity = activity;
+    socket.emit('member_activity', {'activity': activity.name});
+  }
+
   void reportPlayer(bool open) {
     _playerOpen = open;
     _reportPresence();
+    _sendMemberActivity();
   }
 
   void _reportPresence() {
