@@ -128,8 +128,9 @@ void listenMpvErrors({
 final class MpvStartupDiagnostics {
   MpvStartupDiagnostics({
     required Stream<PlayerLog> logs,
-    required PlayerState Function() state,
-    required bool Function() isCurrent,
+    required this.state,
+    required this.isCurrent,
+    this.getProperty,
   }) {
     _timer = Timer(const Duration(seconds: 6), () {
       if (!isCurrent()) return;
@@ -175,10 +176,69 @@ final class MpvStartupDiagnostics {
     });
   }
 
+  final PlayerState Function() state;
+  final bool Function() isCurrent;
+  final Future<String> Function(String)? getProperty;
+  Timer? _afterTracks;
+  bool _disposed = false;
+
+  void tracksReady() {
+    if (_disposed || !isCurrent()) return;
+    _afterTracks ??= Timer(const Duration(seconds: 5), _snapshot);
+  }
+
+  Future<void> _snapshot() async {
+    if (_disposed || !isCurrent()) return;
+    Future<String> read(String key) async {
+      try {
+        final getter = getProperty;
+        if (getter == null) return '?';
+        final value = await getter(key)
+            .timeout(const Duration(milliseconds: 500));
+        if (key == 'vo') {
+          return const {
+                'gpu',
+                'gpu-next',
+                'mediacodec_embed',
+                'libmpv',
+                'null',
+                'auto',
+                'no',
+              }.contains(value)
+              ? value
+              : '?';
+        }
+        if (key == 'vid' || key == 'aid') {
+          return RegExp(r'^(auto|no|[0-9]{1,7})$').hasMatch(value)
+              ? value
+              : '?';
+        }
+        return RegExp(r'^[0-9]{1,6}$').hasMatch(value) ? value : '?';
+      } catch (_) {
+        return '?';
+      }
+    }
+
+    final values = await Future.wait(
+      ['vid', 'aid', 'vo', 'video-params/w', 'video-params/h'].map(read),
+    );
+    if (_disposed || !isCurrent()) return;
+    final s = state();
+    VideoLog.instance.add(
+      'MPV 软解轨道后等待首帧 · 5s · vid=${values[0]} · aid=${values[1]} · vo=${values[2]} · '
+      'video-params=${values[3]}×${values[4]} · 播放=${s.playing} · 缓冲=${s.buffering} · '
+      '位置=${s.position.inMilliseconds} ms · 已缓冲至=${s.buffer.inMilliseconds} ms',
+      level: NetworkLogLevel.warning,
+    );
+  }
+
   late final Timer _timer;
   late final StreamSubscription<PlayerLog> _logs;
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _afterTracks?.cancel();
     _timer.cancel();
     unawaited(_logs.cancel());
   }
@@ -190,7 +250,49 @@ final class _OwnedPlayer {
   final Player player;
   MpvAudioFallback? audioFallback;
   MpvStartupDiagnostics? startup;
+  MpvProxyBridge? proxy;
   Future<void>? _disposeFuture;
+
+  Future<Media?> prepareMedia(
+    PlaybackInitParams params, {
+    required int owner,
+    required int generation,
+    required bool isAndroid,
+    required bool Function() isCurrent,
+    required bool Function() suspended,
+  }) async {
+    bool current() => _disposeFuture == null && isCurrent();
+    final handle = await MpvProxyBridge.open(
+      params: params,
+      owner: owner,
+      generation: generation,
+      isAndroid: isAndroid,
+      isCurrent: current,
+    );
+    if (!current()) {
+      await handle?.close();
+      return null;
+    }
+    proxy = handle;
+    if (handle != null) {
+      VideoLog.instance.add('MPV 并发预取代理已启用 · 4×1MB');
+      if (suspended()) await handle.setSuspended(true);
+      if (!current()) {
+        await handle.close();
+        return null;
+      }
+    }
+    return Media(
+      handle?.url ?? params.videoUrl,
+      httpHeaders: handle == null ? params.httpHeaders : const {},
+      start:
+          params.forceSoftwareDecode &&
+              !params.isLive &&
+              (params.startPositionMs ?? 0) > 0
+          ? Duration(milliseconds: params.startPositionMs!)
+          : null,
+    );
+  }
 
   Future<void> dispose() {
     return _disposeFuture ??= _dispose();
@@ -199,17 +301,18 @@ final class _OwnedPlayer {
   Future<void> _dispose() async {
     startup?.dispose();
     audioFallback?.dispose();
+    final release = proxy?.close();
     try {
       await player.dispose();
-    } catch (error, stackTrace) {
+    } catch (_) {
       KazumiLogger().e(
         'PlayerPlaybackController: failed to dispose media player',
-        error: error,
-        stackTrace: stackTrace,
       );
       try {
         await player.stop();
       } catch (_) {}
+    } finally {
+      await release;
     }
   }
 }
@@ -512,14 +615,6 @@ abstract class _PlayerPlaybackController with Store {
     return !usingMedia3 && identical(mediaPlayer, player);
   }
 
-  Future<Player?> _discardIfNotCurrent(_OwnedPlayer candidate) async {
-    if (identical(_ownedPlayer, candidate)) {
-      return candidate.player;
-    }
-    await candidate.dispose();
-    return null;
-  }
-
   Future<void> _cancelDebugInfo() async {
     try {
       await debug.cancel();
@@ -651,10 +746,11 @@ abstract class _PlayerPlaybackController with Store {
   /// while buffered data stays available. Writes are serialized and apply the
   /// latest requested state, so rapid lifecycle flips cannot reorder.
   Future<void> setPrefetchSuspended(bool suspended) async {
-    if (!Platform.isAndroid) {
-      return;
-    }
+    final proxy = _ownedPlayer?.proxy;
+    if (!Platform.isAndroid && proxy == null) return;
     _prefetchSuspendWanted = suspended;
+    // Do not queue a resume behind an MPV command waiting for the loopback reader.
+    final forwarding = proxy?.setSuspended(suspended);
     await _prefetchWrites.run(() async {
       final wanted = _prefetchSuspendWanted;
       final player = mediaPlayer;
@@ -675,6 +771,7 @@ abstract class _PlayerPlaybackController with Store {
         );
       }
     });
+    await forwarding;
   }
 
   Future<void> startIfCurrent(Player player, bool Function() canInstall) async {
@@ -686,16 +783,17 @@ abstract class _PlayerPlaybackController with Store {
     }
   }
 
+  @visibleForTesting
+  _OwnedPlayer installMpvPlayer(Player player) =>
+      _ownedPlayer = _OwnedPlayer(player);
+
   Future<Player?> createVideoController(
-    Map<String, String> httpHeaders,
-    bool adBlockerEnabled, {
+    PlaybackInitParams params, {
     required bool Function() canInstall,
-    int offset = 0,
-    bool forceSoftwareDecode = false,
-    Duration? softwareStart,
-    bool hasExternalAudio = false,
-    VideoSourceFormat videoSourceFormat = VideoSourceFormat.auto,
   }) async {
+    final offset = params.offset;
+    final forceSoftwareDecode = params.forceSoftwareDecode;
+    final videoSourceFormat = params.videoSourceFormat;
     startOffset = offset;
     superResolutionMode = SuperResolutionMode.fromStorageValue(
       GStorage.getSetting(SettingsKeys.defaultSuperResolutionMode),
@@ -712,70 +810,57 @@ abstract class _PlayerPlaybackController with Store {
     if (!canInstall()) {
       return null;
     }
-    final candidate = _OwnedPlayer(
+    final candidate = installMpvPlayer(
       Player(
         configuration: PlayerConfiguration(
           bufferSize: cachePolicy.bufferSize,
           osc: false,
           logLevel: MPVLogLevel.values[debug.playerLogLevel],
-          adBlocker: adBlockerEnabled,
+          adBlocker: params.adBlockerEnabled,
         ),
       ),
     );
     final player = candidate.player;
-    if (!canInstall()) {
-      await candidate.dispose();
-      return null;
-    }
-    _ownedPlayer = candidate;
     bool current() => canInstall() && isCurrentPlayer(player);
-    player.stream.playing.listen((value) {
-      if (current()) playing = value;
-    });
-    player.stream.buffering.listen((value) {
-      if (current()) isBuffering = value;
-    });
-    player.stream.position.listen((position) {
-      if (isCurrentPlayer(player)) {
-        _positions.add(position);
-      }
-    });
-    cachePolicy.startWatching();
-
+    var installed = false;
     try {
+      if (!current()) return null;
+      player.stream.playing.listen((value) {
+        if (current()) playing = value;
+      });
+      player.stream.buffering.listen((value) {
+        if (current()) isBuffering = value;
+      });
+      player.stream.position.listen((position) {
+        if (current()) {
+          _positions.add(position);
+        }
+      });
+      cachePolicy.startWatching();
+
       debug.playerLog.clear();
       await debug.setup(
         player,
         isCurrentPlayer: isCurrentPlayer,
         playerDebugMode: playerDebugMode,
       );
-      if (!isCurrentPlayer(player)) {
-        return await _discardIfNotCurrent(candidate);
-      }
+      if (!current()) return null;
 
       var pp = player.platform as NativePlayer;
       // media-kit 默认启用硬盘作为双重缓存，这可以维持大缓存的前提下减轻内存压力
       // media-kit 内部硬盘缓存目录按照 Linux 配置，这导致该功能在其他平台上被损坏
       // 该设置可以在所有平台上正确启用双重缓存
       await pp.setProperty("demuxer-cache-dir", await getPlayerTempPath());
-      if (!isCurrentPlayer(player)) {
-        return await _discardIfNotCurrent(candidate);
-      }
+      if (!current()) return null;
       await pp.setProperty(
         "gpu-shader-cache-dir",
         await getPlayerShaderCachePath(),
       );
-      if (!isCurrentPlayer(player)) {
-        return await _discardIfNotCurrent(candidate);
-      }
+      if (!current()) return null;
       await cachePolicy.apply();
-      if (!isCurrentPlayer(player)) {
-        return await _discardIfNotCurrent(candidate);
-      }
+      if (!current()) return null;
       await pp.setProperty("af", "scaletempo2=max-speed=8");
-      if (!isCurrentPlayer(player)) {
-        return await _discardIfNotCurrent(candidate);
-      }
+      if (!current()) return null;
       if (Platform.isAndroid) {
         // Keep the byte budget controlled by PlaybackCachePolicy. Rebuffer
         // on underrun, without requiring a full cache before the first frame.
@@ -791,45 +876,49 @@ abstract class _PlayerPlaybackController with Store {
           await pp.setProperty(option.key, option.value);
         }
         await pp.setProperty("volume-max", "100");
-        if (!isCurrentPlayer(player)) {
-          return await _discardIfNotCurrent(candidate);
-        }
+        if (!current()) return null;
         if (androidEnableOpenSLES) {
           await pp.setProperty("ao", "opensles");
         } else {
           await pp.setProperty("ao", "audiotrack");
         }
-        if (!isCurrentPlayer(player)) {
-          return await _discardIfNotCurrent(candidate);
-        }
+        if (!current()) return null;
       }
 
-      final bool proxyEnable = GStorage.getSetting(SettingsKeys.proxyEnable);
-      if (proxyEnable) {
-        final String proxyUrl = GStorage.getSetting(SettingsKeys.proxyUrl);
-        final formattedProxy = ProxyUtils.getFormattedProxyUrl(proxyUrl);
-        if (formattedProxy != null) {
-          await pp.setProperty("http-proxy", formattedProxy);
-          if (!isCurrentPlayer(player)) {
-            return await _discardIfNotCurrent(candidate);
+      final media = await candidate.prepareMedia(
+        params,
+        owner: _ownerId,
+        generation: ++_generation,
+        isAndroid: Platform.isAndroid,
+        isCurrent: current,
+        suspended: () => _prefetchSuspendWanted || backgroundPaused,
+      );
+      if (media == null || !current()) return null;
+      // Never forward a private loopback path through an MPV HTTP proxy.
+      if (candidate.proxy == null) {
+        final bool proxyEnable = GStorage.getSetting(SettingsKeys.proxyEnable);
+        if (proxyEnable) {
+          final String proxyUrl = GStorage.getSetting(SettingsKeys.proxyUrl);
+          final formattedProxy = ProxyUtils.getFormattedProxyUrl(proxyUrl);
+          if (formattedProxy != null) {
+            await pp.setProperty("http-proxy", formattedProxy);
+            if (!current()) return null;
+            KazumiLogger().i('Player: HTTP 代理设置成功');
           }
-          KazumiLogger().i('Player: HTTP 代理设置成功 $formattedProxy');
-        }
-      } else if (SystemProxyService.isActive) {
-        final proxy = SystemProxyService.proxyFor('https');
-        if (proxy != null) {
-          await pp.setProperty("http-proxy", 'http://${proxy.$1}:${proxy.$2}');
-          if (!isCurrentPlayer(player)) {
-            return await _discardIfNotCurrent(candidate);
+        } else if (SystemProxyService.isActive) {
+          final proxy = SystemProxyService.proxyFor('https');
+          if (proxy != null) {
+            await pp.setProperty(
+              "http-proxy",
+              'http://${proxy.$1}:${proxy.$2}',
+            );
+            if (!current()) return null;
+            KazumiLogger().i('Player: 跟随系统代理');
           }
-          KazumiLogger().i('Player: 跟随系统代理 http://${proxy.$1}:${proxy.$2}');
         }
       }
-
       await player.setAudioTrack(AudioTrack.auto());
-      if (!isCurrentPlayer(player)) {
-        return await _discardIfNotCurrent(candidate);
-      }
+      if (!current()) return null;
 
       String? videoRenderer;
       if (Platform.isAndroid) {
@@ -877,14 +966,12 @@ abstract class _PlayerPlaybackController with Store {
         ),
       );
       player.setPlaylistMode(PlaylistMode.none);
-      if (!isCurrentPlayer(player)) {
-        return await _discardIfNotCurrent(candidate);
-      }
+      if (!current()) return null;
 
       final showPlayerError = GStorage.getSetting(SettingsKeys.showPlayerError);
       final opening = Stopwatch();
       var loggedTracks = false;
-      if (Platform.isAndroid && !hasExternalAudio) {
+      if (Platform.isAndroid && params.audioUrl == null) {
         final fallback = candidate.audioFallback = MpvAudioFallback(
           player,
           isCurrent: current,
@@ -895,18 +982,24 @@ abstract class _PlayerPlaybackController with Store {
             KazumiDialog.showToast(message: message, showActionButton: true);
           },
         );
+        player.stream.track.listen((_) => unawaited(fallback.refreshAudio()));
+      }
+      if (Platform.isAndroid) {
         player.stream.tracks.listen((tracks) {
           if (!current()) return;
           if (!loggedTracks &&
-              (tracks.video.length > 2 || tracks.audio.length > 2)) {
+              [
+                ...tracks.video,
+                ...tracks.audio,
+              ].any((t) => t.id != 'auto' && t.id != 'no')) {
             loggedTracks = true;
+            candidate.startup?.tracksReady();
             VideoLog.instance.add(
               'MPV 轨道就绪 · 打开后 ${opening.elapsedMilliseconds} ms',
             );
           }
-          unawaited(fallback.refreshAudio());
+          unawaited(candidate.audioFallback?.refreshAudio());
         });
-        player.stream.track.listen((_) => unawaited(fallback.refreshAudio()));
       }
       listenMpvErrors(
         errors: player.stream.error,
@@ -936,20 +1029,16 @@ abstract class _PlayerPlaybackController with Store {
 
       if (superResolutionMode != SuperResolutionMode.off) {
         await setShader(superResolutionMode, player: player);
-        if (!isCurrentPlayer(player)) {
-          return await _discardIfNotCurrent(candidate);
-        }
+        if (!current()) return null;
       }
 
       if (videoSourceFormat == VideoSourceFormat.hls) {
         await pp.setProperty('demuxer-lavf-format', 'hls');
-        if (!isCurrentPlayer(player)) {
-          return await _discardIfNotCurrent(candidate);
-        }
+        if (!current()) return null;
       }
 
       // A refresh invalidates the session before queued disposal detaches MPV.
-      if (!canInstall()) return null;
+      if (!current()) return null;
       VideoLog.instance.add('MPV 打开媒体 · 渲染器 ${videoRenderer ?? "默认"}');
       opening.start();
       if (Platform.isAndroid && forceSoftwareDecode) {
@@ -957,6 +1046,7 @@ abstract class _PlayerPlaybackController with Store {
           logs: player.stream.log,
           state: () => player.state,
           isCurrent: current,
+          getProperty: pp.getProperty,
         );
       }
       // Software decoding uses MPV's on-load start position. For MediaCodec,
@@ -975,17 +1065,13 @@ abstract class _PlayerPlaybackController with Store {
           : null;
       await openMpvMedia(
         player,
-        Media(
-          videoUrl(),
-          httpHeaders: httpHeaders,
-          start: forceSoftwareDecode ? softwareStart : null,
-        ),
+        media,
         forceSoftwareDecode: forceSoftwareDecode,
-        isCurrent: () => canInstall() && isCurrentPlayer(player),
+        isCurrent: current,
         // An Android open can outlive the room selection, even at offset 0.
         play: !Platform.isAndroid && !backgroundPaused && autoPlay,
       );
-      if (deferStartOffset && canInstall() && isCurrentPlayer(player)) {
+      if (deferStartOffset && current()) {
         final pp = player.platform as NativePlayer;
         await pp.waitForPlayerInitialization.timeout(
           const Duration(seconds: 8),
@@ -995,9 +1081,7 @@ abstract class _PlayerPlaybackController with Store {
           const Duration(seconds: 8),
           onTimeout: () {},
         );
-        if (!isCurrentPlayer(player)) {
-          return await _discardIfNotCurrent(candidate);
-        }
+        if (!current()) return null;
         // The controller future only means that the texture exists. MPV can
         // still be negotiating the actual video output at that point. Wait
         // for non-zero dimensions before seeking so the command is not sent
@@ -1011,7 +1095,7 @@ abstract class _PlayerPlaybackController with Store {
             'PlayerController: video parameters were not ready for resume seek',
           );
         }
-        if (videoParamsReady && canInstall() && isCurrentPlayer(player)) {
+        if (videoParamsReady && current()) {
           try {
             await player.seek(Duration(seconds: offset));
           } catch (error) {
@@ -1025,24 +1109,26 @@ abstract class _PlayerPlaybackController with Store {
       if (Platform.isAndroid) {
         await startIfCurrent(player, canInstall);
       }
-      if (!isCurrentPlayer(player)) {
-        return await _discardIfNotCurrent(candidate);
-      }
+      if (!current()) return null;
 
       syncPlaybackState();
       if (cachePolicy.networkAutomatic) {
         KazumiDialog.showToast(message: '移动数据下已自动开启低内存模式，可在播放设置中改为始终关闭');
       }
 
+      if (!current()) return null;
+      installed = true;
       return player;
-    } catch (error, stackTrace) {
-      if (identical(_ownedPlayer, candidate)) {
-        cachePolicy.stopWatching();
-        _ownedPlayer = null;
-        videoController = null;
+    } finally {
+      // A refresh can invalidate canInstall before the release queue detaches this player.
+      if (!installed) {
+        if (identical(_ownedPlayer, candidate)) {
+          cachePolicy.stopWatching();
+          _ownedPlayer = null;
+          videoController = null;
+        }
+        await candidate.dispose();
       }
-      await candidate.dispose();
-      Error.throwWithStackTrace(error, stackTrace);
     }
   }
 
@@ -1207,6 +1293,7 @@ abstract class _PlayerPlaybackController with Store {
 
   Future<void> stop() async {
     cachePolicy.stopWatching();
+    _prefetchSuspendWanted = backgroundPaused;
     final ownedPlayer = _ownedPlayer;
     _ownedPlayer = null;
     videoController = null;

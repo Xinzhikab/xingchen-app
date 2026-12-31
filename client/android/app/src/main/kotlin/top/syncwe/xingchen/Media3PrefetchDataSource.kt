@@ -218,6 +218,9 @@ internal class PrefetchSession(
     var owner: PrefetchStream? = null
     // Only the initial media resource participates. A Loader retry can create a new DataSource.
     var pinned: PinnedEntity? = null
+    // A loopback server represents one immutable file, even on seeks back to zero.
+    var pinAtZero = false
+    var suspended = false
     var reserved = 0
     var readyWindow: ReadyWindow? = null
 
@@ -293,11 +296,11 @@ internal class PrefetchStream(
         val cached = synchronized(lock) {
             if (cancelled || session.released) throw InterruptedIOException()
             session.streams.add(this)
+            checkActive()
             // Inspect retained chunks and claim ownership without letting the old
             // owner close and retain the entire budget in between.
             stageWindow()?.let { return@synchronized it }
-            checkActive()
-            val previous = if (request != null && start > 0) session.pinned else null
+            val previous = if (request != null && (start > 0 || session.pinAtZero)) session.pinned else null
             if (previous != null && start >= previous.total) {
                 if (session.owner == null) session.clearReadyWindow()
                 if (start > previous.total) throw MediaResponseFailure("RANGE")
@@ -490,6 +493,8 @@ internal class PrefetchStream(
     }
 
     private fun checkActive() {
+        // Only the reader waits. OkHttp callbacks must finish and return their slots.
+        while (session.suspended && !cancelled) await()
         if (cancelled) throw InterruptedIOException()
         failure?.let { throw it }
     }
@@ -514,7 +519,7 @@ internal class PrefetchStream(
     }
 
     private fun schedule() {
-        while (failure == null && retryAt == 0L && calls.size < width && next < limit &&
+        while (!session.suspended && failure == null && retryAt == 0L && calls.size < width && next < limit &&
             session.reserved < WINDOW_PARTS) {
             val chunk = reserve(next, minOf(PART.toLong(), limit - next).toInt())
             next = chunk.end

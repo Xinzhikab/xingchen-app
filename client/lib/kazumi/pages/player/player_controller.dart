@@ -263,19 +263,8 @@ class PlayerController implements Disposable {
         if (!_isInitializationCurrent(initialization)) return false;
       } else {
         player = await playback.createVideoController(
-          params.httpHeaders,
-          params.adBlockerEnabled,
+          params,
           canInstall: () => initialization.isActive,
-          offset: params.offset,
-          forceSoftwareDecode: params.forceSoftwareDecode,
-          softwareStart:
-              params.forceSoftwareDecode &&
-                  !params.isLive &&
-                  (params.startPositionMs ?? 0) > 0
-              ? Duration(milliseconds: params.startPositionMs!)
-              : null,
-          hasExternalAudio: params.audioUrl != null,
-          videoSourceFormat: params.videoSourceFormat,
         );
       }
     } catch (e) {
@@ -285,7 +274,7 @@ class PlayerController implements Disposable {
       playback.loading = false;
       KazumiLogger().e(
         'PlayerController: failed to initialize video',
-        error: useMedia3 ? null : e,
+        error: useMedia3 ? null : e.runtimeType,
       );
       return false;
     }
@@ -303,12 +292,14 @@ class PlayerController implements Disposable {
         playback.volume = muted ? 0 : remembered;
       }
       await setVolume(playback.volume);
-      if (!_isInitializationCurrent(initialization, player: player))
+      if (!_isInitializationCurrent(initialization, player: player)) {
         return false;
+      }
     } else {
       final currentVolume = await FlutterVolumeController.getVolume();
-      if (!_isInitializationCurrent(initialization, player: player))
+      if (!_isInitializationCurrent(initialization, player: player)) {
         return false;
+      }
       playback.volume = (currentVolume ?? 0.0) * 100;
 
       _volumeSession = _volumeOwner = initialization;
@@ -439,8 +430,9 @@ class PlayerController implements Disposable {
   }
 
   Future<void> pause({bool enableSync = true}) async {
-    if (enableSync && roomCommand != null)
+    if (enableSync && roomCommand != null) {
       return roomCommand!('pause', null, null);
+    }
     onHistoryBoundary?.call();
     final native = playback.media3;
     if (native != null) {
@@ -469,8 +461,9 @@ class PlayerController implements Disposable {
 
   Future<void> play({bool enableSync = true}) async {
     if (playback.backgroundPaused) return;
-    if (enableSync && roomCommand != null)
+    if (enableSync && roomCommand != null) {
       return roomCommand!('play', null, null);
+    }
     final native = playback.media3;
     if (native != null) {
       await native.play();

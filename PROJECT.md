@@ -10,7 +10,7 @@
 - **当前版本** `v1.1.37 (+153)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/latest)，[发版记录](docs/releases/v1.1.37-20261231.md)）
 - **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261231-v1.1.37/xingchen-v1.1.37-arm64-v8a.apk)，57,302,702 字节。标签 `client-release-20261231-v1.1.37`，SHA-256 `b72d44f9607fa0e89ec9a01e0640ba2469f39a5e0bbffdaef07af3e389c5db49`。
 - **开发分支** `feature/source-picker`，稳定分支 `main`。
-- **下一步** [v1.1.37 实机验收与官方主题上架](docs/handoff/current.md)
+- **下一步** [Android MPV 并发预取与首帧诊断](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)

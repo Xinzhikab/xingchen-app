@@ -1,10 +1,12 @@
 // ignore_for_file: library_private_types_in_public_api
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:xingchen/kazumi/services/logging/logger.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:mobx/mobx.dart';
+import 'package:xingchen/video_log.dart';
 
 part 'player_debug_controller.g.dart';
 
@@ -55,9 +57,13 @@ abstract class _PlayerDebugController with Store {
     if (!isCurrentPlayer(player)) return;
     playerLogSubscription = player.stream.log.listen((event) {
       if (!isCurrentPlayer(player)) return;
-      playerLog.add(event.toString());
+      // MPV includes URLs, HTTP headers and the private loopback path even at info level.
+      final line = Platform.isAndroid
+          ? VideoLog.issue(event.text)
+          : event.toString();
+      playerLog.add(line);
       if (playerDebugMode) {
-        KazumiLogger().i("MPV: ${event.toString()}", forceLog: true);
+        KazumiLogger().i("MPV: $line", forceLog: true);
       }
     });
     await playerWidthSubscription?.cancel();
@@ -88,7 +94,9 @@ abstract class _PlayerDebugController with Store {
     if (!isCurrentPlayer(player)) return;
     playerPlaylistSubscription = player.stream.playlist.listen((event) {
       if (!isCurrentPlayer(player)) return;
-      playerPlaylist = event.toString();
+      playerPlaylist = Platform.isAndroid
+          ? '媒体数量 ${event.medias.length}'
+          : event.toString();
     });
     await playerTracksSubscription?.cancel();
     if (!isCurrentPlayer(player)) return;

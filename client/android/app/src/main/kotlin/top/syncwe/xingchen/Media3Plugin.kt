@@ -23,6 +23,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.CancellationException
+import java.util.concurrent.Executors
 import java.util.UUID
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
@@ -46,10 +47,15 @@ internal class Media3Plugin : FlutterPlugin, EventChannel.StreamHandler {
     private var sink: EventChannel.EventSink? = null
     private val views = mutableMapOf<Int, Media3PlatformView>()
     private val players = mutableMapOf<Long, Media3Session>()
+    private val proxies = mutableMapOf<Long, MpvPrefetchProxy>()
+    private var nextProxyId = 0L
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var proxyOpener: java.util.concurrent.ExecutorService
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         // Default ExoPlayer error logging includes nested network exceptions and URIs.
         Log.setLogLevel(Log.LOG_LEVEL_OFF)
+        proxyOpener = Executors.newSingleThreadExecutor()
         val context = binding.applicationContext
         album = MediaAlbumBridge(context, binding.binaryMessenger)
         binding.platformViewRegistry.registerViewFactory(
@@ -67,7 +73,9 @@ internal class Media3Plugin : FlutterPlugin, EventChannel.StreamHandler {
         methods = MethodChannel(binding.binaryMessenger, "xingchen/media3/methods")
         methods.setMethodCallHandler { call, result ->
             try {
-                if (call.method == "captureFrame") {
+                if (call.method == "openMpvProxy") {
+                    openProxy(call.arguments as Map<*, *>, result)
+                } else if (call.method == "captureFrame") {
                     val key = PlaybackKey.read(call.arguments as Map<*, *>)
                     val session = players[key.owner]?.takeIf { it.key == key }
                     if (session == null) {
@@ -94,8 +102,50 @@ internal class Media3Plugin : FlutterPlugin, EventChannel.StreamHandler {
         }
     }
 
+    private fun openProxy(args: Map<*, *>, result: MethodChannel.Result) {
+        val owner = (args["owner"] as Number).toLong()
+        val generation = (args["generation"] as Number).toLong()
+        val id = ++nextProxyId
+        val opener = proxyOpener
+        opener.execute {
+            val proxy = runCatching {
+                val media = Media3OpenSource(args)
+                requireNotNull(media.prefetchTarget)
+                val headers = Media3RequestHeaders(media.video, args["trustedOrigin"] as? String,
+                    args["headers"] as? Map<*, *>, args["external"] == true)
+                val factory = Media3DataSource.create(media, headers, Media3DataSource.Metrics { _, _ -> }) { _, _, _ -> }
+                MpvPrefetchProxy(factory) { ms ->
+                    main.post {
+                        if (id in proxies) sink?.success(mapOf("type" to "mpvFirstByte", "ms" to ms,
+                            "id" to id, "ownerId" to owner, "generation" to generation))
+                    }
+                }
+            }.getOrNull()
+            main.post {
+                if (opener.isShutdown) {
+                    proxy?.close()
+                } else if (proxy == null) {
+                    result.success(null)
+                } else {
+                    proxies[id] = proxy
+                    result.success(mapOf("id" to id, "url" to proxy.url))
+                }
+            }
+        }
+    }
+
     private fun handle(context: Context, call: MethodCall): Boolean? {
         val args = call.arguments as Map<*, *>
+        when (call.method) {
+            "closeMpvProxy" -> {
+                proxies.remove((args["id"] as Number).toLong())?.close()
+                return null
+            }
+            "setMpvProxySuspended" -> {
+                proxies[(args["id"] as Number).toLong()]?.setSuspended(args["suspended"] == true)
+                return null
+            }
+        }
         val key = PlaybackKey.read(args)
         val old = players[key.owner]
         fun view() = requireNotNull(views[(args["viewId"] as Number).toInt()]?.takeIf { it.key == key })
@@ -137,6 +187,9 @@ internal class Media3Plugin : FlutterPlugin, EventChannel.StreamHandler {
         methods.setMethodCallHandler(null)
         events.setStreamHandler(null)
         sink = null
+        proxyOpener.shutdownNow()
+        proxies.values.forEach { it.close() }
+        proxies.clear()
         val sessions = players.values.toList()
         players.clear()
         sessions.forEach { runCatching { it.release() } }

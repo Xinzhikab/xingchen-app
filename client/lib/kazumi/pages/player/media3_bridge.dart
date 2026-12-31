@@ -234,21 +234,6 @@ class Media3Bridge {
     return segments.last.toLowerCase().endsWith('.flv');
   }
 
-  String? get _trustedOrigin {
-    if (external) return null;
-    final server = AuthService.instance.adminPage;
-    final page = Uri.tryParse(params.pageUrl);
-    if (server == null ||
-        page == null ||
-        page.scheme != 'https' ||
-        page.host.isEmpty ||
-        page.userInfo.isNotEmpty ||
-        page.origin != server.origin) {
-      return null;
-    }
-    return server.origin;
-  }
-
   void expectSurface() {
     if (!_opened && active && !suspended) {
       _watchdog ??= Timer(const Duration(seconds: 15), () => _fail('画面挂载超时'));
@@ -284,7 +269,7 @@ class Media3Bridge {
       'url': params.videoUrl,
       if (audioUrl != null) 'audioUrl': audioUrl,
       'headers': _headers,
-      'trustedOrigin': _trustedOrigin,
+      'trustedOrigin': _trustedOrigin(params, external),
       if (!_liveOnOpen)
         'startPositionMs': params.startPositionMs ?? params.offset * 1000,
       'isLive': _liveOnOpen,
@@ -706,5 +691,147 @@ class Media3Bridge {
     } finally {
       await cancel;
     }
+  }
+}
+
+String? _trustedOrigin(PlaybackInitParams params, bool external) {
+  if (external) return null;
+  final server = AuthService.instance.adminPage;
+  final page = Uri.tryParse(params.pageUrl);
+  if (server == null ||
+      page == null ||
+      page.scheme != 'https' ||
+      page.host.isEmpty ||
+      page.userInfo.isNotEmpty ||
+      page.origin != server.origin) {
+    return null;
+  }
+  return server.origin;
+}
+
+/// One MPV open owns exactly one native handle. Never expose the path to diagnostics.
+final class MpvProxyBridge {
+  MpvProxyBridge._(this._id, this.url);
+
+  final int _id;
+  final String url;
+  StreamSubscription<dynamic>? _events;
+  bool _closed = false;
+
+  static Future<MpvProxyBridge?> open({
+    required PlaybackInitParams params,
+    required int owner,
+    required int generation,
+    required bool isAndroid,
+    required bool Function() isCurrent,
+  }) async {
+    if (!isAndroid ||
+        params.isLocalPlayback ||
+        params.isLive ||
+        params.videoSourceFormat == VideoSourceFormat.hls ||
+        !isCurrent()) {
+      return null;
+    }
+    final uri = Uri.tryParse(params.videoUrl);
+    if (uri == null ||
+        !const {'http', 'https'}.contains(uri.scheme) ||
+        uri.userInfo.isNotEmpty ||
+        uri.host.isEmpty ||
+        uri.host == 'localhost' ||
+        uri.host == '::1' ||
+        uri.host.startsWith('127.') ||
+        RegExp(
+          r'\.(m3u8?|mpd|flv)$',
+          caseSensitive: false,
+        ).hasMatch(uri.path)) {
+      return null;
+    }
+    int? unclaimed;
+    try {
+      final pending = Media3Bridge.methods.invokeMapMethod<Object?, Object?>(
+        'openMpvProxy',
+        {
+          'owner': owner,
+          'generation': generation,
+          'url': params.videoUrl,
+          'headers': params.httpHeaders,
+          'external': params.external,
+          'trustedOrigin': _trustedOrigin(params, params.external),
+        },
+      );
+      final result = await pending.timeout(
+        const Duration(seconds: 1),
+        onTimeout: () {
+          // A late native reply must still be paired with a close.
+          unawaited(
+            pending.then<void>((lateResult) async {
+              if (lateResult?['id'] case final int id) await _release(id);
+            }, onError: (Object _) {}),
+          );
+          return null;
+        },
+      );
+      final id = result?['id'];
+      if (id is! int) return null;
+      unclaimed = id;
+      final url = result?['url'];
+      if (!isCurrent() ||
+          url is! String ||
+          !RegExp(r'^http://127\.0\.0\.1:[0-9]{1,5}/[a-f0-9]{32}/media$')
+              .hasMatch(url)) {
+        return null;
+      }
+      final proxy = MpvProxyBridge._(id, url);
+      proxy._events = Media3Bridge._stream.listen((event) {
+        if (proxy._closed ||
+            !isCurrent() ||
+            event is! Media3Event ||
+            event['type'] != 'mpvFirstByte' ||
+            event['ownerId'] != owner ||
+            event['generation'] != generation ||
+            event['id'] != id) {
+          return;
+        }
+        if (event['ms'] case final int ms when ms >= 0) {
+          VideoLog.instance.add('MPV 代理首字节 · $ms ms');
+        }
+      }, onError: (Object _) {});
+      unclaimed = null;
+      return proxy;
+    } catch (_) {
+      return null;
+    } finally {
+      if (unclaimed != null) unawaited(_release(unclaimed));
+    }
+  }
+
+  Future<void> setSuspended(bool value) async {
+    if (_closed) return;
+    try {
+      await Media3Bridge.methods.invokeMethod<void>('setMpvProxySuspended', {
+        'id': _id,
+        'suspended': value,
+      });
+    } catch (_) {
+      /* Engine detached. */
+    }
+  }
+
+  static Future<void> _release(int id) async {
+    try {
+      await Media3Bridge.methods.invokeMethod<void>('closeMpvProxy', {
+        'id': id,
+      });
+    } catch (_) {
+      /* Engine detached. */
+    }
+  }
+
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    final release = _release(_id);
+    await _events?.cancel();
+    await release;
   }
 }
