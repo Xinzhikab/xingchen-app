@@ -54,13 +54,13 @@
       "id": "my_melody",
       "name": "美乐蒂 · 草莓奶油",
       "author": "晨鑫",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "mode": "light",
       "description": "甜粉奶油的美乐蒂，草莓蛋糕与蝴蝶结陪你一起看。",
-      "url": "packages/my_melody-a9e65b797109.zip",
-      "size": 884467,
-      "sha256": "a9e65b79710947844e62cc9e461623b74afc4ffc858d4d12fae328cbbb833583",
-      "preview": "packages/my_melody-a9e65b797109-preview-b42a1b74.png"
+      "url": "packages/my_melody-f338de83b80c.zip",
+      "size": 883452,
+      "sha256": "f338de83b80c76d00d14377146344803305abe21d18b45c64b34188ddf62c394",
+      "preview": "packages/my_melody-f338de83b80c-preview-b42a1b74.png"
     },
     {
       "id": "shinchan",
