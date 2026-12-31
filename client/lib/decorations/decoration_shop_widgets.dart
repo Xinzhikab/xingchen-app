@@ -203,7 +203,10 @@ class _CheckInCalendarState extends State<_CheckInCalendar> {
               ? null
               : () async {
                   final reward = await c.checkIn();
-                  if (mounted) setState(() => _awarded = reward);
+                  if (context.mounted &&
+                      ModalRoute.of(context)?.isCurrent == true) {
+                    setState(() => _awarded = reward);
+                  }
                 },
           child: c.checkingIn
               ? const LoadingIndicator(size: 24)
@@ -429,7 +432,8 @@ class _ItemDetails extends StatelessWidget {
                   } else if (!owned) {
                     await c.purchase(item);
                   } else if (await c.equip(item.category, worn ? null : id) &&
-                      context.mounted) {
+                      context.mounted &&
+                      ModalRoute.of(context)?.isCurrent == true) {
                     Navigator.pop(context);
                   }
                 },

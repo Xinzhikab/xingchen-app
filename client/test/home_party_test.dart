@@ -14,6 +14,8 @@ import 'package:xingchen/bilibili/bili_watch_page.dart';
 import 'package:xingchen/live/live_hub_page.dart';
 import 'package:xingchen/main.dart';
 import 'package:xingchen/party_covers.dart';
+import 'package:xingchen/providers.dart' show openPartyPicker;
+import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/sources.dart';
 
@@ -44,6 +46,16 @@ class _Auth extends AuthService {
   bool get canManageDrive => owner;
   @override
   bool get isDriveOwner => owner;
+
+  @override
+  Future<Map<String, dynamic>> playerRequest(
+    Room r,
+    String event,
+    Map<String, dynamic> fields,
+  ) async {
+    if (event == 'play-remote') room.value = _room(fields['quarkPath']);
+    return {};
+  }
 }
 
 Room _room(String path) => Room.parse({
@@ -190,6 +202,47 @@ void main() {
     expect(image.url, url);
     expect(image.headers!.keys, unorderedEquals(['Referer', 'User-Agent']));
   });
+
+  for (final switchAccount in [false, true]) {
+    testWidgets('选片确认在同账号切线后有效，退登再登录后失效 (退登=$switchAccount)', (t) async {
+      final auth = _Auth(true);
+      final messenger = t.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(vault, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(vault, null));
+      await t.pumpWidget(const MaterialApp(home: Scaffold(body: Text('入口'))));
+      var opened = false;
+      final picking = openPartyPicker(
+        t.element(find.text('入口')),
+        auth.room.value!,
+        () => opened = true,
+        live: false,
+        serviceOverride: auth,
+      );
+      await t.pumpAndSettle();
+      RemoteDiagnostics.clearSessionLogs();
+      if (switchAccount) auth.biliAuth.detach();
+      await auth.biliAuth.bind(auth.accountScope);
+      final payload = first.party!.video!;
+      t
+          .widget<BiliWatchPage>(find.byType(BiliWatchPage))
+          .onSelectVideo(
+            BiliSelectionResult(
+              payload: payload,
+              source: BiliPlaySource(
+                bvid: payload.bvid,
+                quality: 80,
+                label: '高清',
+                codec: 'avc',
+                videoUrl: 'https://media.test/video',
+              ),
+            ),
+          );
+      await t.pumpAndSettle();
+      await picking;
+      expect(opened, !switchAccount);
+      expect(auth.partyChoice == null, switchAccount);
+    });
+  }
 
   testWidgets('首页直播直达广场，预览和未加入仍展示原提示', (t) async {
     final auth = _Auth(true);

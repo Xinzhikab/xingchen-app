@@ -154,6 +154,27 @@ void main() {
     expect((await SharedPreferences.getInstance()).getKeys(), isEmpty);
   });
 
+  testWidgets('佩戴成功前手动收起抽屉，迟到回包不会退出装扮中心', (t) async {
+    await t.pumpWidget(app(const Text('入口')));
+    unawaited(
+      Navigator.push<void>(
+        t.element(find.text('入口')),
+        MaterialPageRoute(builder: (_) => const ThemePackPage()),
+      ),
+    );
+    await t.pumpAndSettle();
+    await tap(t, '头像框');
+    await tap(t, '免费');
+    final button = find.widgetWithText(FilledButton, '佩戴');
+    final context = t.element(button);
+    t.widget<FilledButton>(button).onPressed!();
+    Navigator.pop(context);
+    await t.pumpAndSettle();
+    expect(c.equipped.avatarFrame, 'frame:starlight_ring');
+    expect(find.byType(ThemePackPage), findsOneWidget);
+    expect(find.text('佩戴中'), findsOneWidget);
+  });
+
   testWidgets('小屏双列商店从余额不足去签到、购买、佩戴和卸下', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 710);

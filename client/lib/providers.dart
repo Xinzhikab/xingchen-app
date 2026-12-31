@@ -314,11 +314,12 @@ Future<void> openPartyPicker(
 }) async {
   final auth = serviceOverride ?? AuthService.instance;
   final scope = auth.cacheScope(room);
-  final revision = RemoteDiagnostics.sessionRevision;
   final stage = 'openPartyPicker · ${live ? 'live' : 'bili'}';
   final bili = auth.biliAuth;
+  // Official channel switches clear diagnostics without changing the account.
+  var generation = bili.accountGeneration;
   bool current() =>
-      revision == RemoteDiagnostics.sessionRevision &&
+      generation == bili.accountGeneration &&
       scope != null &&
       scope == auth.cacheScope(room);
   final initial = auth.room.value;
@@ -334,9 +335,10 @@ Future<void> openPartyPicker(
   VideoLog.instance.add('$stage · 打开');
   BiliService? service;
   try {
-    await bili.bind(auth.accountScope);
+    final binding = bili.bind(auth.accountScope);
+    generation = bili.accountGeneration;
+    await binding;
     if (!context.mounted || !current()) return;
-    final generation = bili.accountGeneration;
     final client = service = bili.service();
     final selection = await Navigator.push<Object>(
       context,
@@ -354,12 +356,7 @@ Future<void> openPartyPicker(
               ),
       ),
     );
-    if (selection == null ||
-        !context.mounted ||
-        generation != bili.accountGeneration ||
-        !current()) {
-      return;
-    }
+    if (selection == null || !context.mounted || !current()) return;
     final activeRoom = auth.room.value!;
     if (!auth.canControl(activeRoom)) throw const SourceFailure('FORBIDDEN');
     VideoLog.instance.add('$stage · 用户确认');

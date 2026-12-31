@@ -25,6 +25,25 @@ class _Site extends LiveSite {
   bool live = true;
   int queries = 0, running = 0, peak = 0;
   Completer<void>? wait;
+  Completer<void>? qualityWait, lineWait;
+  int qualityQueries = 0, lineQueries = 0;
+  @override
+  Future<List<LivePlayQuality>> getPlayQualities(LiveRoomDetail room) async {
+    qualityQueries++;
+    await qualityWait?.future;
+    return super.getPlayQualities(room);
+  }
+
+  @override
+  Future<LivePlayUrl> getPlayUrls(
+    LiveRoomDetail room,
+    LivePlayQuality quality,
+  ) async {
+    lineQueries++;
+    await lineWait?.future;
+    return super.getPlayUrls(room, quality);
+  }
+
   @override
   Future<LiveRoomPage> getRecommendRooms({
     int page = 1,
@@ -203,6 +222,31 @@ void main() {
     await t.pumpAndSettle();
     expect(store.entries, isEmpty);
   });
+
+  for (final stage in ['详情', '画质', '线路']) {
+    testWidgets('切号后丢弃直播$stage回包，停止后续请求并隐藏旧选项', (t) async {
+      await reset();
+      final site = _Site(LivePlatform.douyin);
+      final pending = Completer<void>();
+      if (stage == '详情') site.wait = pending;
+      if (stage == '画质') site.qualityWait = pending;
+      if (stage == '线路') site.lineWait = pending;
+      await hub(t, [site], []);
+      await t.enterText(find.byType(TextField), '123');
+      await t.testTextInput.receiveAction(TextInputAction.search);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      expect(site.queries, 1);
+      await store.load('B');
+      pending.complete();
+      await t.pumpAndSettle();
+      expect(site.qualityQueries, stage == '详情' ? 0 : 1);
+      expect(site.lineQueries, stage == '线路' ? 1 : 0);
+      expect(find.text('账号已变化，请重新打开直播广场'), findsOneWidget);
+      expect(find.text('新标题123'), findsNothing);
+      expect(find.text('开始播放'), findsNothing);
+    });
+  }
 
   testWidgets('未开播也能在画质抽屉关注与取消', (t) async {
     await reset();

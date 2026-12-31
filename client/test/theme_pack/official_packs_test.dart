@@ -20,11 +20,11 @@ void main() {
 
   tearDown(() => root.delete(recursive: true));
 
-  test('商店仅保留美乐蒂和蜡笔小新，校验元数据、预览、摘要和兼容 22 个既有槽位', () async {
-    final legacySlots = themePackSlots.where(
-      (s) => !s.startsWith('home_tile_'),
+  test('商店仅保留美乐蒂和蜡笔小新，校验元数据、预览、摘要、图片槽位和导航指示色', () async {
+    final imageSlots = themePackSlots.where(
+      (s) => !s.startsWith('home_tile_') && s != ThemeAssetSlot.navIndicator,
     );
-    expect(legacySlots, hasLength(22));
+    expect(imageSlots, hasLength(21));
     expect(themePackSlots, hasLength(31));
     final index = jsonDecode(
       await File('../themes/index.json').readAsString(),
@@ -70,7 +70,16 @@ void main() {
         final resolved = pack.manifest.resolve(brightness, files: pack.files);
         expect(
           resolved.assets.keys,
-          unorderedEquals(legacySlots),
+          unorderedEquals(imageSlots),
+          reason: '$id/$brightness',
+        );
+        expect(
+          resolved.colors['navIndicator'],
+          id == 'my_melody'
+              ? const Color(0x80ffffff)
+              : brightness == Brightness.dark
+              ? const Color(0x33ffffff)
+              : const Color(0x66ffffff),
           reason: '$id/$brightness',
         );
       }

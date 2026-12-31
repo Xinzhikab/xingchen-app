@@ -24,6 +24,10 @@ class _PlaySheetState extends State<_PlaySheet> {
   bool _followFailed = false;
   int _line = 0, _epoch = 0;
 
+  bool get _current =>
+      mounted && widget.session == LiveFollowStore.instance.generation;
+  bool _accept(int epoch) => _current && _epoch == epoch;
+
   @override
   void initState() {
     super.initState();
@@ -31,6 +35,7 @@ class _PlaySheetState extends State<_PlaySheet> {
   }
 
   Future<void> _fetch() async {
+    if (!_current) return;
     final epoch = ++_epoch;
     final session = RemoteDiagnostics.sessionRevision;
     setState(() {
@@ -43,7 +48,7 @@ class _PlaySheetState extends State<_PlaySheet> {
     var stage = '直播详情';
     try {
       final room = await widget.site.getRoomDetail(widget.id);
-      if (!mounted || _epoch != epoch) return;
+      if (!_accept(epoch)) return;
       setState(() => _room = room);
       if (!room.isLive) {
         if (session == RemoteDiagnostics.sessionRevision) {
@@ -55,12 +60,12 @@ class _PlaySheetState extends State<_PlaySheet> {
       }
       stage = '直播清晰度';
       final qualities = await widget.site.getPlayQualities(room);
-      if (!mounted || _epoch != epoch) return;
+      if (!_accept(epoch)) return;
       if (qualities.isEmpty) throw const LiveException(LiveError.unavailable);
       _qualities = qualities;
       await _choose(qualities.first);
     } catch (e) {
-      if (mounted && _epoch == epoch) {
+      if (_accept(epoch)) {
         if (session == RemoteDiagnostics.sessionRevision) {
           VideoLog.instance.addFailure(
             '$stage · ${widget.site.platform.name}',
@@ -73,6 +78,7 @@ class _PlaySheetState extends State<_PlaySheet> {
   }
 
   Future<void> _choose(LivePlayQuality quality) async {
+    if (!_current) return;
     final epoch = ++_epoch;
     final session = RemoteDiagnostics.sessionRevision;
     setState(() {
@@ -83,9 +89,9 @@ class _PlaySheetState extends State<_PlaySheet> {
     });
     try {
       final source = await widget.site.getPlayUrls(_room!, quality);
-      if (mounted && _epoch == epoch) setState(() => _source = source);
+      if (_accept(epoch)) setState(() => _source = source);
     } catch (e) {
-      if (mounted && _epoch == epoch) {
+      if (_accept(epoch)) {
         if (session == RemoteDiagnostics.sessionRevision) {
           VideoLog.instance.addFailure(
             '直播线路 · ${widget.site.platform.name}',
@@ -127,7 +133,40 @@ class _PlaySheetState extends State<_PlaySheet> {
       );
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: LiveFollowStore.instance,
+    builder: (context, _) => _current
+        ? _content(context)
+        : const SafeArea(
+            child: Padding(
+              padding: EdgeInsets.all(24),
+              child: Text('账号已变化，请重新打开直播广场'),
+            ),
+          ),
+  );
+
+  Widget _followButton(LiveRoomDetail room, ThemeData theme) {
+    final store = LiveFollowStore.instance;
+    final active = store.isFollowed(room.platform.name, widget.id);
+    return IconButton(
+      tooltip: active ? '取消关注' : '关注主播',
+      icon: Icon(
+        active ? Icons.favorite_rounded : Icons.favorite_outline_rounded,
+        color: active ? theme.colorScheme.primary : null,
+      ),
+      onPressed: () async {
+        if (!_current) return;
+        final saved = await store.toggle(
+          LiveFollowEntry.fromRoom(room, widget.id, listCover: widget.cover),
+        );
+        if (_current) {
+          setState(() => _followFailed = !saved);
+        }
+      },
+    );
+  }
+
+  Widget _content(BuildContext context) {
     final theme = Theme.of(context);
     final room = _room;
     final source = _source;
@@ -149,43 +188,8 @@ class _PlaySheetState extends State<_PlaySheet> {
                     ),
                   ),
                 ),
-                if (room != null)
-                  ListenableBuilder(
-                    listenable: LiveFollowStore.instance,
-                    builder: (context, _) {
-                      final store = LiveFollowStore.instance;
-                      if (widget.session != store.generation ||
-                          !store.available) {
-                        return const SizedBox.shrink();
-                      }
-                      final active = store.isFollowed(
-                        room.platform.name,
-                        widget.id,
-                      );
-                      return IconButton(
-                        tooltip: active ? '取消关注' : '关注主播',
-                        icon: Icon(
-                          active
-                              ? Icons.favorite_rounded
-                              : Icons.favorite_outline_rounded,
-                          color: active ? theme.colorScheme.primary : null,
-                        ),
-                        onPressed: () async {
-                          if (widget.session != store.generation) return;
-                          final saved = await store.toggle(
-                            LiveFollowEntry.fromRoom(
-                              room,
-                              widget.id,
-                              listCover: widget.cover,
-                            ),
-                          );
-                          if (mounted && store.generation == widget.session) {
-                            setState(() => _followFailed = !saved);
-                          }
-                        },
-                      );
-                    },
-                  ),
+                if (room != null && LiveFollowStore.instance.available)
+                  _followButton(room, theme),
                 IconButton(
                   tooltip: '关闭',
                   onPressed: () => Navigator.pop(context),
@@ -236,11 +240,9 @@ class _PlaySheetState extends State<_PlaySheet> {
                 spacing: 8,
                 children: [
                   for (final (i, url) in source.urls.indexed)
-                    _option(
-                      _label(i, url),
-                      _line == i,
-                      () => setState(() => _line = i),
-                    ),
+                    _option(_label(i, url), _line == i, () {
+                      if (_current) setState(() => _line = i);
+                    }),
                 ],
               ),
               const SizedBox(height: 16),
@@ -252,17 +254,20 @@ class _PlaySheetState extends State<_PlaySheet> {
                       : Colors.white,
                   minimumSize: const Size(0, 48),
                 ),
-                onPressed: () => Navigator.pop(
-                  context,
-                  LivePlaybackRequest(
-                    room: room!,
-                    quality: _selected!,
-                    publicRoomId: widget.id,
-                    listCover: widget.cover,
-                    source: source,
-                    line: _line,
-                  ),
-                ),
+                onPressed: () {
+                  if (!_current) return;
+                  Navigator.pop(
+                    context,
+                    LivePlaybackRequest(
+                      room: room!,
+                      quality: _selected!,
+                      publicRoomId: widget.id,
+                      listCover: widget.cover,
+                      source: source,
+                      line: _line,
+                    ),
+                  );
+                },
                 icon: const Icon(Icons.play_arrow_rounded),
                 label: const Text('开始播放'),
               ),
