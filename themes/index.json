@@ -42,13 +42,13 @@
       "id": "yier_bubu",
       "name": "一二布布 · 情侣日常",
       "author": "晨鑫",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "mode": "adaptive",
       "description": "白熊一二和棕熊布布的日常，陪你一起看。",
-      "url": "packages/yier_bubu-5ae31aef6c62.zip",
-      "size": 1762014,
-      "sha256": "5ae31aef6c62b545b3181c88bb0e456910213edbd4e7e388d675139620efa0bc",
-      "preview": "packages/yier_bubu-5ae31aef6c62-preview-30f31d34.png"
+      "url": "packages/yier_bubu-1c2df04b5950.zip",
+      "size": 1722450,
+      "sha256": "1c2df04b59508ce9fab6267f7fb3bd09bc54bcf5f6ccc7c0181a1b1c4d96ba48",
+      "preview": "packages/yier_bubu-1c2df04b5950-preview-30f31d34.png"
     }
   ]
 }
