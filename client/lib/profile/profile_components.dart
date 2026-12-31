@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:material_ui/material_ui.dart';
 
 import '../profile_store.dart';
-import '../profile_sync_service.dart';
+import 'avatar_cache.dart';
 
 Color profileCardColor(ColorScheme colors) => Color.alphaBlend(
   colors.primary.withValues(alpha: .04),
@@ -234,7 +234,23 @@ class UserAvatar extends StatelessWidget {
         width: size,
         height: size,
         fit: BoxFit.cover,
-        frameBuilder: (_, child, frame, _) => frame == null ? fallback : child,
+        frameBuilder: (context, child, frame, sync) {
+          if (frame == null) return fallback;
+          if (sync || MediaQuery.disableAnimationsOf(context)) return child;
+          return TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: 1),
+            duration: const Duration(milliseconds: 150),
+            child: child,
+            builder: (_, opacity, picture) => opacity == 1
+                ? picture!
+                : Stack(
+                    children: [
+                      fallback,
+                      Opacity(opacity: opacity, child: picture),
+                    ],
+                  ),
+          );
+        },
         errorBuilder: (_, _, _) => fallback,
       ),
     );
@@ -253,8 +269,10 @@ class _AvatarImage extends ImageProvider<Uri> {
   @override
   ImageStreamCompleter loadImage(Uri key, ImageDecoderCallback decode) {
     Future<ui.Codec> load() async {
+      var loaded = false;
       try {
-        final bytes = await downloadAvatar(key, serverOrigin);
+        final bytes = await AvatarCache.shared.load(key, serverOrigin);
+        loaded = true;
         return await decode(
           await ui.ImmutableBuffer.fromUint8List(bytes),
           getTargetSize: (w, h) => w >= h
@@ -262,6 +280,7 @@ class _AvatarImage extends ImageProvider<Uri> {
               : ui.TargetImageSize(height: h.clamp(1, 256)),
         );
       } catch (_) {
+        if (loaded) unawaited(AvatarCache.shared.discard(key));
         // A failed completer otherwise remains pending for this same URI.
         scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
         rethrow;

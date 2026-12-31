@@ -219,6 +219,7 @@ void main() {
     final gate = Completer<void>(), started = Completer<void>();
     bool active = true;
     final store = open((u) async {
+      requests.add(u);
       if (!started.isCompleted) started.complete();
       await gate.future;
       return reply(u);
@@ -228,6 +229,7 @@ void main() {
     active = false;
     gate.complete();
     expect(await f, isNull);
+    expect(requests, hasLength(1));
     expect(await store.cached('a', entry()), isNull);
     await store.seed('a', {
       'w': {

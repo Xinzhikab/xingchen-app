@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart'
@@ -8,6 +9,7 @@ import 'app_update.dart';
 import 'app_update_dialog.dart';
 import 'auth_service.dart';
 import 'drive_cache.dart';
+import 'profile/avatar_cache.dart';
 import 'profile/profile_components.dart';
 import 'profile/profile_overview.dart';
 import 'profile/profile_sheets.dart';
@@ -195,6 +197,18 @@ class _ProfilePageState extends State<ProfilePage> {
     return next;
   }
 
+  void _syncAvatar(UserProfile profile) {
+    final origin = _auth.adminPage;
+    if (origin == null) return;
+    final revision = _profileRevision;
+    final current = _accountGuard();
+    unawaited(
+      AvatarCache.shared.syncMembers(origin, [
+        {'username': _auth.username, 'avatarUrl': profile.avatarUrl},
+      ], current: () => current() && revision == _profileRevision),
+    );
+  }
+
   Future<void> _syncProfile(String scope) async {
     final current = _accountGuard();
     final revision = ++_profileRevision;
@@ -205,6 +219,7 @@ class _ProfilePageState extends State<ProfilePage> {
       if (!current() || revision != _profileRevision) return;
       await _write(() async {
         if (!current() || revision != _profileRevision) return;
+        _syncAvatar(remote);
         final local = _profile;
         // The old client kept edits local. An avatar-only cloud profile must
         // not erase those edits on the next refresh or page entry.
@@ -226,6 +241,7 @@ class _ProfilePageState extends State<ProfilePage> {
         }
         final synced = await _cloud.updateProfile(merged);
         if (!current() || revision != _profileRevision) return;
+        _syncAvatar(synced);
         setState(() => _profile = synced);
         await _repository.save(scope, synced);
       });
@@ -327,6 +343,7 @@ class _ProfilePageState extends State<ProfilePage> {
             : await _cloud.uploadAvatar(bytes, 'image/png');
         checkAccount();
         final updated = (_profile ?? profile).mergeAvatar(result);
+        _syncAvatar(updated);
         url = updated.avatarUrl;
         setState(() => _profile = updated);
         await repository.save(scope, updated);
@@ -353,6 +370,7 @@ class _ProfilePageState extends State<ProfilePage> {
             try {
               final synced = await _cloud.updateProfile(value);
               checkAccount();
+              _syncAvatar(synced);
               setState(() => _profile = synced);
               await repository.save(scope, synced);
             } catch (_) {

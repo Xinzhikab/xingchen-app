@@ -95,7 +95,11 @@ class Douban {
       v is String && v.trim().isNotEmpty && v.length <= 160 ? v.trim() : null;
   static bool validId(Object? id) =>
       RegExp(r'^[1-9][0-9]{0,14}$').hasMatch('$id');
-  Future<List<Map>> search(String title, String kind) async {
+  Future<List<Map>> search(
+    String title,
+    String kind, {
+    bool Function()? current,
+  }) async {
     final query = title.trim();
     if (query.isEmpty ||
         query.length > 120 ||
@@ -132,7 +136,7 @@ class Douban {
     for (final row in (raw['items'] as List).whereType<Map>()) {
       if (row['target'] is Map) append(row['target'], row['target_type']);
     }
-    if (results.isEmpty) {
+    if (results.isEmpty && (current?.call() ?? true)) {
       final more = await get(
         Uri.https('movie.douban.com', '/j/subject_suggest', {'q': query}),
       );
@@ -168,12 +172,14 @@ class Douban {
     String kind, {
     String? id,
     String? originalTitle,
+    bool Function()? current,
   }) async {
     final parsed = TitleCleaner.parse(title, year);
     if (parsed.cleanTitle.isEmpty) return null;
     Map candidate = {'doubanId': id, 'title': parsed.cleanTitle, 'type': kind};
     if (id == null) {
-      final rows = await search(parsed.cleanTitle, kind);
+      final rows = await search(parsed.cleanTitle, kind, current: current);
+      if (current?.call() == false) return null;
       final key = TitleCleaner.normalizeKey(parsed.cleanTitle);
       final eligible = rows.where(
         (row) => parsed.year.isEmpty || parsed.year == row['year'],
@@ -206,6 +212,7 @@ class Douban {
     }
     final path = '/rexxar/api/v2/$kind/$id';
     final data = await get(Uri.https('m.douban.com', path));
+    if (current?.call() == false) return null;
     if (data is! Map || '${data['id']}' != id) throw const FormatException();
     final rating = data['rating'];
     final score = rating is Map ? rating['value'] : null;

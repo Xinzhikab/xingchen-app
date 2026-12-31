@@ -156,6 +156,7 @@ class Artwork extends StatelessWidget {
     ]);
     return _ImageView(
       key: ValueKey(identity),
+      poster: slot == 'poster',
       coverId: playback ? identity : null,
       advertised: entry.meta['artwork'] is List
           ? (entry.meta['artwork'] as List).whereType<String>().toSet()
@@ -172,6 +173,7 @@ class _ImageView extends StatefulWidget {
   const _ImageView({
     super.key,
     required this.requests,
+    required this.poster,
     required this.coverId,
     required this.advertised,
     required this.cache,
@@ -179,6 +181,7 @@ class _ImageView extends StatefulWidget {
     required this.fallback,
   });
   final List<ArtworkRequest> requests;
+  final bool poster;
   final String? coverId;
   final Set<String> advertised;
   final ArtworkCache cache;
@@ -197,6 +200,7 @@ class _ImageViewState extends State<_ImageView> {
   ArtworkRequest? chosen;
   int loadEpoch = 0;
   bool loading = false;
+  bool fade = false;
   bool retryRequested = false;
   bool retried = false;
   Timer? retry;
@@ -319,7 +323,8 @@ class _ImageViewState extends State<_ImageView> {
         if (request == null) return;
         attempted.add(request.key);
         try {
-          final data = await widget.cache.load(request);
+          final memory = widget.cache.peek(request.key);
+          final data = memory ?? await widget.cache.load(request);
           if (!current()) return;
           if (data == null || !request.allowed) {
             if (request.public) retryable.add(request.key);
@@ -329,6 +334,7 @@ class _ImageViewState extends State<_ImageView> {
           final id = widget.coverId;
           if (id != null) widget.cache.rememberCover(id, request.key);
           setState(() {
+            fade = widget.poster && request.public && memory == null;
             image = data;
             chosen = request;
             imageLogGeneration = logGeneration;
@@ -418,6 +424,27 @@ class _ImageViewState extends State<_ImageView> {
       cacheWidth: width,
       color: widget.shade ? const Color(0x80081430) : null,
       colorBlendMode: BlendMode.srcOver,
+      frameBuilder: !fade || MediaQuery.disableAnimationsOf(context)
+          ? null
+          : (_, child, frame, sync) {
+              if (sync) return child;
+              if (frame == null) return widget.fallback;
+              return TweenAnimationBuilder<double>(
+                key: ValueKey(request.key),
+                tween: Tween(begin: 0, end: 1),
+                duration: const Duration(milliseconds: 150),
+                child: child,
+                builder: (_, opacity, picture) => opacity == 1
+                    ? picture!
+                    : Stack(
+                        fit: StackFit.passthrough,
+                        children: [
+                          Positioned.fill(child: widget.fallback),
+                          Opacity(opacity: opacity, child: picture),
+                        ],
+                      ),
+              );
+            },
       errorBuilder: (_, _, _) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _repair(request, data, logGeneration);

@@ -176,7 +176,7 @@ Future<void> showLive(
 }
 
 /// Preserve the last rendered catalog across tabs, scoped to one membership.
-class LibraryMetadataCache {
+class LibraryMetadataCache extends ChangeNotifier {
   LibraryMetadataCache({
     SharedPreferences? preferences,
     WatchHistoryStore? watchHistory,
@@ -212,6 +212,47 @@ class LibraryMetadataCache {
   final corrections = <String, Map>{};
   final resolved = <String>{};
   Set<String>? favorites;
+
+  LocalMetadata get store => _store;
+
+  // Use exactly the grid's grouping and order, without mounting a source tab
+  // or initiating history, migration or drive requests.
+  Iterable<List<Map>> warmupGroups(Room room, String scope) {
+    final previous = _index;
+    final index = _scope == scope && previous != null && previous.matches(room)
+        ? previous
+        : _LibraryIndex(room);
+    bind(scope, index.byWork.keys.toSet());
+    _index = index;
+    return index.groups.reversed.take(24);
+  }
+
+  Map baseMeta(List<Map> files) {
+    final w = files.first['work'];
+    return corrections[w]?.isNotEmpty == true
+        ? corrections[w]!
+        : metadata[w] ?? const {};
+  }
+
+  bool accepts(String scope, LibraryEntry entry) {
+    if (_scope != scope || _index?.byWork.containsKey(entry.work) != true) {
+      return false;
+    }
+    final base = baseMeta(entry.files);
+    return (base.isEmpty && !corrections.containsKey(entry.work)) ||
+        LocalMetadata.lookupIdentity(LibraryEntry(entry.files, base)) ==
+            LocalMetadata.lookupIdentity(entry);
+  }
+
+  void mergeWarmup(String scope, LibraryEntry entry, Map data) {
+    final work = entry.work;
+    if (work == null || !accepts(scope, entry) || local.containsKey(work)) {
+      return;
+    }
+    local[work] = data;
+    _lookedUp[work] = LocalMetadata.lookupIdentity(entry);
+    notifyListeners();
+  }
 
   void clear() {
     _scope = null;
@@ -500,6 +541,7 @@ class _SourceTabState extends State<SourceTab> {
     super.initState();
     favoritesOnly = widget.activity == "我的收藏";
     catalog._watchHistory.addListener(_progressChanged);
+    catalog.addListener(_warmupChanged);
     if (widget.library && widget.room != null) {
       readLibrary();
     }
@@ -763,12 +805,7 @@ class _SourceTabState extends State<SourceTab> {
     }
   }
 
-  Map _baseMeta(List<Map> files) {
-    final w = files.first['work'];
-    return corrections[w]?.isNotEmpty == true
-        ? corrections[w]!
-        : metadata[w] ?? const {};
-  }
+  Map _baseMeta(List<Map> files) => catalog.baseMeta(files);
 
   LibraryEntry baseEntry(List<Map> files) =>
       LibraryEntry(files, _baseMeta(files));
@@ -808,6 +845,11 @@ class _SourceTabState extends State<SourceTab> {
   void _applyLocal(String work, Map data) {
     if (_sameJson(catalog.local[work], data)) return;
     catalog.local[work] = data;
+    _warmupChanged();
+  }
+
+  void _warmupChanged() {
+    if (!widget.library) return;
     _localUpdate ??= Timer(const Duration(milliseconds: 80), () {
       _localUpdate = null;
       if (mounted) setState(() {});
@@ -983,6 +1025,7 @@ class _SourceTabState extends State<SourceTab> {
   @override
   void dispose() {
     catalog._watchHistory.removeListener(_progressChanged);
+    catalog.removeListener(_warmupChanged);
     _localUpdate?.cancel();
     debounce?.cancel();
     request++;
@@ -1418,7 +1461,7 @@ class _SourceTabState extends State<SourceTab> {
     );
     final resultsView = CustomScrollView(
       key: compact ? null : ValueKey(query),
-      scrollCacheExtent: const ScrollCacheExtent.pixels(320),
+      scrollCacheExtent: const ScrollCacheExtent.pixels(640),
       slivers: [
         if (compact) ...[
           SliverToBoxAdapter(child: _tabHeader(compact: true)),

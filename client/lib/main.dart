@@ -8,12 +8,14 @@ import 'local_metadata.dart';
 import 'artwork.dart';
 import 'artwork_cache.dart';
 import 'library_entry.dart';
+import 'library_prewarmer.dart';
 import 'playback.dart';
 import 'watch_history.dart';
 import 'watch_history_page.dart';
 import 'watch_album.dart';
 import 'watch_album_page.dart';
 import 'profile_page.dart';
+import 'profile/avatar_cache.dart';
 import 'profile/profile_components.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'ui/liquid_glass/dock.dart';
@@ -44,6 +46,7 @@ import 'room_dialog.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(AvatarCache.prepare());
   unawaited(RemoteDiagnostics.loadEnvironment());
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(GlassShader.preload());
@@ -182,18 +185,32 @@ class SwApp extends StatelessWidget {
 }
 
 class MainPage extends StatefulWidget {
-  const MainPage({super.key, this.loginAction, this.accountAction, this.auth});
+  const MainPage({
+    super.key,
+    this.loginAction,
+    this.accountAction,
+    this.auth,
+    this.prewarmer,
+    this.avatars,
+  });
 
   final LoginAction? loginAction;
   final AccountAction? accountAction;
   final AuthService? auth;
+  final LibraryPrewarmer? prewarmer;
+  final AvatarCache? avatars;
 
   @override
   State<MainPage> createState() => _MainPageState();
 }
 
 class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
-  final libraryCache = LibraryMetadataCache();
+  late final _prewarmer =
+      widget.prewarmer ?? LibraryPrewarmer(LibraryMetadataCache());
+  LibraryMetadataCache get libraryCache => _prewarmer.catalog;
+  bool _background = false;
+  Object? _membership;
+  Object? _members;
   final preview = sourcePreviewBuild ? PreviewRooms() : null;
   String? activity;
   int index = 0;
@@ -208,12 +225,16 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
         ? RoomNotificationCenter.instance
         : RoomNotificationCenter(auth: auth);
     WidgetsBinding.instance.addObserver(this);
-    LocalMetadata.shared.cleared.addListener(libraryCache.clear);
+    _background =
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
+    _prewarmer.paused = _background;
+    LocalMetadata.shared.cleared.addListener(_clearLibrary);
     auth.room.addListener(_syncRoom);
     auth.signedIn.addListener(_syncLogin);
     if (widget.loginAction == null) {
       _authenticated = auth.signedIn.value;
       _room = auth.room.value;
+      _syncCaches();
       unawaited(auth.restore());
       if (AppUpdate.supported) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -248,6 +269,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _background = state != AppLifecycleState.resumed;
+    _prewarmer.paused = _background || _inRoom;
     notifications.onLifecycle(state);
     if (state == AppLifecycleState.resumed) {
       auth.retryNow();
@@ -255,14 +278,56 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     }
   }
 
+  void _clearLibrary() {
+    _prewarmer.cancel();
+    libraryCache.clear();
+  }
+
+  void _syncCaches() {
+    final room = auth.signedIn.value ? auth.room.value : null;
+    final scope = room == null ? null : auth.cacheScope(room);
+    final origin = auth.adminPage;
+    final membership = room == null
+        ? null
+        : (auth.accountScope, origin, scope, room.id, room.data['generation']);
+    if (_membership != membership) {
+      _clearLibrary();
+      _membership = membership;
+      _members = null;
+    }
+    if (room == null) return;
+    bool current() =>
+        mounted &&
+        _membership == membership &&
+        auth.signedIn.value &&
+        auth.cacheScope(room) == scope &&
+        auth.adminPage == origin;
+    _prewarmer.sync(room, scope, current: current);
+    final members = room.data['users'] ?? room.data['members'];
+    if (origin == null || identical(members, _members)) return;
+    _members = members;
+    unawaited(
+      (widget.avatars ?? AvatarCache.shared).syncMembers(
+        origin,
+        room.members,
+        current: () => current() && identical(_members, members),
+      ),
+    );
+  }
+
   void _syncRoom() {
     final next = auth.room.value;
-    if (_roomSignature(_room) == _roomSignature(next)) return;
+    final previous = _membership;
+    _syncCaches();
+    if (previous == _membership &&
+        identical(_room?.data['files'], next?.data['files']) &&
+        _roomSignature(_room) == _roomSignature(next)) {
+      return;
+    }
     setState(() {
       _room = next;
       if (_room == null) {
         _inRoom = false;
-        libraryCache.clear();
       }
     });
   }
@@ -278,11 +343,14 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       value.playback,
       value.data['activeVote'],
       value.files.map((file) => file['id']).toList(),
-      value.members.map((member) => member['username']).toList(),
+      value.members
+          .map((member) => [member['username'], member['avatarUrl']])
+          .toList(),
     ]);
   }
 
   void _syncLogin() {
+    _syncCaches();
     if (auth.signedIn.value) {
       setState(() {
         _authenticated = true;
@@ -290,7 +358,6 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       });
     } else {
       setState(() {
-        libraryCache.clear();
         _authenticated = false;
         _inRoom = false;
         _room = null;
@@ -303,7 +370,8 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   void dispose() {
     setAppUpdatePlaybackActive(this, false);
     WidgetsBinding.instance.removeObserver(this);
-    LocalMetadata.shared.cleared.removeListener(libraryCache.clear);
+    _prewarmer.cancel();
+    LocalMetadata.shared.cleared.removeListener(_clearLibrary);
     if (widget.auth != null) notifications.dispose();
     auth.room.removeListener(_syncRoom);
     auth.signedIn.removeListener(_syncLogin);
@@ -321,6 +389,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     if (_roomPlayerActive == active) return;
     setAppUpdatePlaybackActive(this, active);
     _roomPlayerActive = active;
+    _prewarmer.paused = active || _background;
   }
 
   static const pages = <({String title, IconData icon})>[

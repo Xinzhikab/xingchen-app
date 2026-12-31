@@ -14,7 +14,15 @@ import 'artwork_log.dart';
 /// Public TMDB and Douban files keep their URL keys. Room artwork is scoped to the
 /// authenticated server, account, room and owner, independently of episode.
 class ArtworkRequest {
-  ArtworkRequest(this.room, this.scope, this.work, this.source, {this.service});
+  ArtworkRequest(
+    this.room,
+    this.scope,
+    this.work,
+    this.source, {
+    this.service,
+    this.warmupCurrent,
+  });
+  final bool Function()? warmupCurrent;
   final AuthService? service;
   final Room room;
   final String? scope, work;
@@ -24,10 +32,11 @@ class ArtworkRequest {
       ? source
       : jsonEncode(['artwork.v2', scope, work, source]);
   bool get allowed =>
-      public ||
-      (work != null &&
-          scope != null &&
-          (service ?? AuthService.instance).cacheScope(room) == scope);
+      (warmupCurrent?.call() ?? true) &&
+      (public ||
+          (work != null &&
+              scope != null &&
+              (service ?? AuthService.instance).cacheScope(room) == scope));
 }
 
 typedef ArtworkData = ({Uint8List bytes, DateTime expires});
@@ -38,9 +47,10 @@ class ArtworkCache {
   ArtworkCache({
     this.maxBytes = 48 * 1024 * 1024,
     this.maxEntries = 256,
-    this.read = _read,
+    Future<ArtworkData?> Function(ArtworkRequest)? read,
+    Future<ArtworkData?> Function(String) readDisk = _readDisk,
     this.remove = _remove,
-  });
+  }) : read = read ?? ((request) => _read(request, readDisk));
   static final shared = ArtworkCache();
   static Future<void> prepare() async {
     final prefs = await SharedPreferences.getInstance();
@@ -136,7 +146,8 @@ class ArtworkCache {
   final _removing = <String, Future<void>>{};
   // An in-flight authenticated request belongs to just one connection.
   // Persisted bytes are reusable across reconnects within the same scope.
-  final _pending = <(String, Object?), Future<ArtworkData?>>{};
+  final _pending =
+      <(String, Object?), (ArtworkRequest, Future<ArtworkData?>)>{};
   int _size = 0;
 
   ArtworkData? peek(String key) {
@@ -164,19 +175,27 @@ class ArtworkCache {
       key,
       request.public ? null : request.room.data['generation'],
     );
-    return _pending.putIfAbsent(
-      pendingKey,
-      () => _fetch(request).whenComplete(() {
+    final previous = _pending[pendingKey];
+    if (previous != null && previous.$1.allowed) return previous.$2;
+    final future = _fetch(request).whenComplete(() {
+      if (identical(_pending[pendingKey]?.$1, request)) {
         _pending.remove(pendingKey);
-      }),
-    );
+      }
+    });
+    _pending[pendingKey] = (request, future);
+    return future;
   }
 
   Future<ArtworkData?> _fetch(ArtworkRequest request) async {
     final log = ArtworkLog.instance;
     final logGeneration = log.generation;
-    void record(String message, {NetworkLogLevel level = NetworkLogLevel.info}) {
-      if (log.generation == logGeneration) log.add(message, level: level);
+    void record(
+      String message, {
+      NetworkLogLevel level = NetworkLogLevel.info,
+    }) {
+      if (request.warmupCurrent == null && log.generation == logGeneration) {
+        log.add(message, level: level);
+      }
     }
 
     final removing = _removing[request.key];
@@ -185,9 +204,7 @@ class ArtworkCache {
     if (!request.allowed) return null;
     try {
       if (request.public) {
-        record(
-          '海报开始请求 · ${ArtworkLog.source(request.source)}',
-        );
+        record('海报开始请求 · ${ArtworkLog.source(request.source)}');
       }
       data = await read(request);
     } catch (error) {
@@ -254,70 +271,63 @@ class ArtworkCache {
     }
   }
 
-  static Future<void> _remove(String key) =>
-      DefaultCacheManager().removeFile(key);
-  static Future<ArtworkData?> _read(ArtworkRequest request) async {
+  static Future<void> _remove(String key) async {
+    await Future.wait([
+      _disk.removeFile(key),
+      DefaultCacheManager().removeFile(key),
+    ]);
+  }
+
+  static Future<ArtworkData?> _readDisk(String key) async {
+    final cached =
+        await _disk.getFileFromCache(key) ??
+        await DefaultCacheManager().getFileFromCache(key);
+    if (cached == null) return null;
+    try {
+      final bytes = await cached.file.readAsBytes();
+      if (bytes.isNotEmpty) return (bytes: bytes, expires: cached.validTill);
+    } catch (_) {
+      // The OS can remove a cache file independently of the index.
+    }
+    await _remove(key);
+    return null;
+  }
+
+  static Future<ArtworkData?> _read(
+    ArtworkRequest request,
+    Future<ArtworkData?> Function(String) readDisk,
+  ) async {
     if (!request.allowed) return null;
-    final manager = _disk;
-    final legacy = DefaultCacheManager();
     final key = request.key;
     final now = DateTime.now();
-    ArtworkData? stale;
     try {
-      final cached =
-          await manager.getFileFromCache(key) ??
-          await legacy.getFileFromCache(key);
+      final cached = await readDisk(key);
       if (cached != null) {
-        try {
-          final bytes = await cached.file.readAsBytes();
-          if (bytes.isNotEmpty) {
-            if (cached.validTill.isAfter(now)) {
-              return (bytes: bytes, expires: cached.validTill);
-            }
-            stale = (
-              bytes: bytes,
-              expires: now.add(const Duration(minutes: 10)),
-            );
-          }
-        } catch (_) {
-          /* Missing cache file. */
+        if (cached.expires.isAfter(now)) return cached;
+        // A stale disk hit is sufficient for a silent warmup. Only a visible
+        // image may initiate an opportunistic refresh.
+        if (request.public && request.warmupCurrent == null) {
+          unawaited(_refreshPublic(request, _disk));
         }
-        if (stale == null) {
-          await manager.removeFile(key);
-          await legacy.removeFile(key);
-        }
+        return (
+          bytes: cached.bytes,
+          expires: now.add(const Duration(minutes: 10)),
+        );
       }
     } catch (_) {
       // A disk read failure must not block a fresh room image request.
     }
-    // Show the last valid disk image immediately after a restart. The old
-    // image is preferable to a placeholder while the public URL is refreshed.
-    // A later metadata refresh will replace it through the normal request-key
-    // update path.
-    if (stale != null) {
-      if (request.public) {
-        unawaited(_refreshPublic(request, manager));
-      }
-      return stale;
-    }
     // Slot keys only read previously cached files from older releases.
-    // New downloads always go directly to the public image host.
-    if (!request.public) return null;
-    final Uint8List bytes;
-    try {
-      bytes = await publicBytes(
-        Uri.parse(request.source),
-        limit: 8 * 1024 * 1024,
-        image: true,
-      );
-    } catch (_) {
-      if (stale != null) return stale;
-      rethrow;
-    }
-    if (bytes.isEmpty) return stale;
+    if (!request.public || !request.allowed) return null;
+    final bytes = await publicBytes(
+      Uri.parse(request.source),
+      limit: 8 * 1024 * 1024,
+      image: true,
+    );
+    if (bytes.isEmpty || !request.allowed) return null;
     const age = Duration(days: 90);
     try {
-      await manager.putFile(key, bytes, fileExtension: 'jpg', maxAge: age);
+      await _disk.putFile(key, bytes, fileExtension: 'jpg', maxAge: age);
     } catch (_) {
       /* A full disk should not prevent displaying the response. */
     }

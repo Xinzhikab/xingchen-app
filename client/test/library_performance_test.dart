@@ -209,7 +209,7 @@ void main() {
       await t.pumpAndSettle();
       final view = t.widget<CustomScrollView>(find.byType(CustomScrollView));
       expect(view.shrinkWrap, isFalse);
-      expect(view.scrollCacheExtent, const ScrollCacheExtent.pixels(320));
+      expect(view.scrollCacheExtent, const ScrollCacheExtent.pixels(640));
       final posters = find.byType(Artwork, skipOffstage: false);
       expect(posters.evaluate().length, inInclusiveRange(1, 40));
       if (height < 420) {

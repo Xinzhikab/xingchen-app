@@ -8,7 +8,7 @@ import 'package:file_picker/file_picker.dart';
 import 'auth_service.dart';
 import 'profile_store.dart';
 
-const _avatarLimit = 256 * 1024;
+const avatarByteLimit = 256 * 1024;
 const _avatarSourceLimit = 32 * 1024 * 1024;
 
 Future<Uint8List> _request(
@@ -57,7 +57,7 @@ Future<Uint8List> downloadAvatar(Uri uri, Uri serverOrigin) {
   if (resolveAvatarUrl(uri.toString(), serverOrigin) != uri) {
     throw const FormatException('Invalid avatar');
   }
-  return _request(uri, limit: _avatarLimit);
+  return _request(uri, limit: avatarByteLimit);
 }
 
 class ProfileSyncService {
@@ -99,7 +99,7 @@ class ProfileSyncService {
           'image/webp',
         }.contains(contentType) ||
         bytes.isEmpty ||
-        bytes.length > _avatarLimit) {
+        bytes.length > avatarByteLimit) {
       throw const FormatException('Invalid avatar upload');
     }
     return _profile(
@@ -244,7 +244,7 @@ Future<Uint8List> prepareAvatar(Uint8List bytes) async {
   }
   try {
     final data = await cropped.toByteData(format: ui.ImageByteFormat.png);
-    if (data == null || data.lengthInBytes > _avatarLimit) {
+    if (data == null || data.lengthInBytes > avatarByteLimit) {
       throw const FormatException('Avatar encoding failed');
     }
     return Uint8List.sublistView(data);
