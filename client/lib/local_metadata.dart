@@ -68,7 +68,7 @@ class LocalMetadata {
   int? _logGeneration;
 
   final _memory = <String, Map>{};
-  final _pending = <String, Future<Map?>>{};
+  final _pending = <String, (bool Function(), Future<Map?>)>{};
   final _waiting = Queue<Completer<void>>();
   int _active = 0;
   DateTime? _pause;
@@ -153,18 +153,15 @@ class LocalMetadata {
     final key = _key(scope, e);
     final generation = _revision;
     final jobKey = jsonEncode([key, generation]);
-    return _pending.putIfAbsent(
-      jobKey,
-      () =>
-          _resolve(
-            scope,
-            e,
-            force,
-            () => generation == _revision && current(),
-          ).whenComplete(() {
-            _pending.remove(jobKey);
-          }),
-    );
+    final pending = _pending[jobKey];
+    if (pending != null && pending.$1()) return pending.$2;
+    bool valid() => generation == _revision && current();
+    late final Future<Map?> result;
+    result = _resolve(scope, e, force, valid).whenComplete(() {
+      if (identical(_pending[jobKey]?.$2, result)) _pending.remove(jobKey);
+    });
+    _pending[jobKey] = (valid, result);
+    return result;
   }
 
   Future<Map?> _resolve(
@@ -214,6 +211,7 @@ class LocalMetadata {
         kind(e),
         id: e.meta['doubanId'] as String?,
         originalTitle: originalTitle(e),
+        current: current,
       );
       if (!current()) return null;
       ArtworkLog.instance.add(
@@ -262,6 +260,7 @@ class LocalMetadata {
       }
       return data;
     } catch (error) {
+      if (!current()) return null;
       if (error is! MetadataFailure || !error.message.startsWith('未找到')) {
         _pause = clock().add(const Duration(minutes: 10));
       }

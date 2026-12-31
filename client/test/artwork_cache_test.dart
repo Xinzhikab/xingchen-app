@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -92,6 +93,74 @@ Widget _gallery(
 }
 
 void main() {
+  test('后台预热命中磁盘，包括过期但可用海报，均不启动网络请求', () async {
+    var network = 0;
+    await HttpOverrides.runZoned(
+      () async {
+        for (final stale in [false, true]) {
+          final data = pixel();
+          final cache = ArtworkCache(
+            readDisk: (_) async => (
+              bytes: data.bytes,
+              expires: stale ? DateTime.utc(2000) : data.expires,
+            ),
+          );
+          final poster = ArtworkRequest(
+            room,
+            'A',
+            'work',
+            'https://image.tmdb.org/t/p/w342/p.jpg',
+            warmupCurrent: () => true,
+          );
+          await cache.load(poster);
+          expect(cache.peek(poster.key)?.bytes, same(data.bytes));
+        }
+      },
+      createHttpClient: (_) {
+        network++;
+        throw StateError('unexpected network request');
+      },
+    );
+    expect(network, 0);
+  });
+
+  testWidgets('异步海报首帧淡入 150ms，内存命中或关闭动画直接显示', (t) async {
+    final cache = ArtworkCache(read: (_) async => pixel());
+    final item = entry('1', poster: '/fade.jpg');
+    await t.pumpWidget(view(cache, item, 'poster'));
+    await t.pump();
+    final finder = find.byType(Image);
+    final builder = t.widget<Image>(finder).frameBuilder!;
+    const picture = SizedBox(width: 40, height: 60);
+    expect(builder(t.element(finder), picture, 0, true), same(picture));
+    expect(builder(t.element(finder), picture, null, false), isA<Text>());
+    final firstFrame = builder(t.element(finder), picture, 0, false);
+    await t.pumpWidget(MaterialApp(home: firstFrame));
+    await t.pump(const Duration(milliseconds: 75));
+    expect(t.widget<Opacity>(find.byType(Opacity)).opacity, closeTo(.5, .01));
+    await t.pump(const Duration(milliseconds: 75));
+    expect(find.text('等待'), findsNothing);
+    expect(find.byType(Opacity), findsNothing);
+    await t.pumpWidget(view(cache, item, 'poster'));
+    expect(t.widget<Image>(finder).frameBuilder, isNull);
+    await t.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: Artwork(
+            room: room,
+            entry: entry('2', poster: '/quiet.jpg'),
+            slot: 'poster',
+            cache: cache,
+            fallback: const Text('等待'),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    expect(t.widget<Image>(finder).frameBuilder, isNull);
+  });
+
   testWidgets('海报映射只合并变化，重复命中不延期也不重写', (t) async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
@@ -170,7 +239,9 @@ void main() {
       },
       remove: (_) async => removes++,
     );
-    await t.pumpWidget(view(cache, entry('1', poster: '/poster.jpg'), 'poster'));
+    await t.pumpWidget(
+      view(cache, entry('1', poster: '/poster.jpg'), 'poster'),
+    );
     await t.pump();
     final finder = find.byType(Image);
     final image = t.widget<Image>(finder);
