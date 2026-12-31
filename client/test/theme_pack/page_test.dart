@@ -192,6 +192,78 @@ void main() {
     await t.pump();
     expect(box().border, isNull);
   });
+  testWidgets('键盘只压缩页面内容，页面与竖屏播放背景保持位置、尺寸和解码参数', (t) async {
+    t.view.devicePixelRatio = 2;
+    t.view.physicalSize = const Size(720, 1600);
+    addTearDown(t.view.reset);
+    const slots = [
+      'home_bg',
+      'other_bg',
+      'library_bg',
+      'source_bg',
+      'mine_bg',
+      'settings_bg',
+      'player_bg',
+    ];
+    store.pack = InstalledThemePack(
+      ThemePackManifest.fromJson({
+        ...fields,
+        'assets': {
+          for (final slot in [...slots, 'home_header_bg']) slot: 'preview.png',
+        },
+      }),
+      Directory('../themes/TEMPLATE'),
+      ['preview.png'],
+      'example',
+    );
+    await c.importLocalZip('example.zip');
+    const content = ValueKey('content');
+    final images = find.byType(Image);
+    for (final resize in [true, false]) {
+      for (final slot in slots) {
+        await t.pumpWidget(
+          ThemePackScope(
+            controller: c,
+            child: MaterialApp(
+              home: Scaffold(
+                resizeToAvoidBottomInset: resize,
+                body: Column(
+                  children: [
+                    const ThemePackBackground(
+                      slot: 'home_header_bg',
+                      child: SizedBox(height: 160, width: double.infinity),
+                    ),
+                    Expanded(
+                      child: ThemePackBackground(
+                        slot: slot,
+                        child: const SizedBox.expand(key: content),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        final before = t.getRect(images.last);
+        expect(before, const Rect.fromLTWH(0, 160, 360, 640));
+        final provider = t.widget<Image>(images.last).image as ResizeImage;
+        expect(provider.height, 1280);
+        for (final inset in [320.0, 600.0, 0.0]) {
+          t.view.viewInsets = FakeViewPadding(bottom: inset);
+          await t.pump();
+          expect(t.getRect(images.last), before, reason: slot);
+          expect(t.widget<Image>(images.last).image, provider);
+          expect(t.getSize(images.first).height, 160);
+          expect(
+            t.getSize(find.byKey(content)).height,
+            640 - (resize ? inset / 2 : 0),
+          );
+        }
+      }
+    }
+  });
+
   testWidgets('槽位图片随选中状态回落并按像素密度限制背景解码', (t) async {
     store.pack = InstalledThemePack(
       ThemePackManifest.fromJson({

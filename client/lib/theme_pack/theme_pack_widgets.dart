@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:material_ui/material_ui.dart';
@@ -90,6 +91,45 @@ class ThemePackBackground extends StatelessWidget {
   });
   final String slot;
   final Widget child;
+
+  Widget _background(Widget layer) {
+    if (!const {
+      ThemeAssetSlot.homeBg,
+      ThemeAssetSlot.otherBg,
+      ThemeAssetSlot.libraryBg,
+      ThemeAssetSlot.sourceBg,
+      ThemeAssetSlot.mineBg,
+      ThemeAssetSlot.settingsBg,
+      ThemeAssetSlot.playerBg,
+    }.contains(slot)) {
+      return layer;
+    }
+    return ClipRect(
+      child: LayoutBuilder(
+        builder: (context, box) {
+          if (!box.hasBoundedHeight) return layer;
+          final dpr = MediaQuery.devicePixelRatioOf(context);
+          final rawInset = View.of(context).viewInsets.bottom / dpr;
+          final mqInset = MediaQuery.viewInsetsOf(context).bottom;
+          final consumedInset = math.max(0.0, rawInset - mqInset);
+          // Keep the image mounted and its decode size stable across keyboard frames.
+          return Stack(
+            clipBehavior: Clip.hardEdge,
+            children: [
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: box.maxHeight + consumedInset,
+                child: layer,
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pack = ThemePackScope.resolve(context);
@@ -105,20 +145,25 @@ class ThemePackBackground extends StatelessWidget {
         if (file != null)
           Positioned.fill(
             child: IgnorePointer(
-              child: DecoratedBox(
-                position: DecorationPosition.foreground,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      scrim.withValues(alpha: alpha),
-                      scrim.withValues(alpha: alpha * .55),
-                      scrim.withValues(alpha: alpha),
-                    ],
+              child: _background(
+                DecoratedBox(
+                  position: DecorationPosition.foreground,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        scrim.withValues(alpha: alpha),
+                        scrim.withValues(alpha: alpha * .55),
+                        scrim.withValues(alpha: alpha),
+                      ],
+                    ),
+                  ),
+                  child: ThemePackImage(
+                    file: file,
+                    fit: pack.data.fitFor(slot),
                   ),
                 ),
-                child: ThemePackImage(file: file, fit: pack.data.fitFor(slot)),
               ),
             ),
           ),
