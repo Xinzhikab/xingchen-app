@@ -2,7 +2,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 
-import 'package:xingchen/kazumi/bean/dialog/adaptive_bottom_sheet.dart';
+import 'package:xingchen/auth_service.dart' show NetworkLogLevel;
+import 'package:xingchen/video_log.dart';
+import 'package:xingchen/ui/liquid_glass/surfaces.dart';
+import 'package:xingchen/kazumi/pages/video/video_side_panel.dart';
 import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
 import 'package:xingchen/kazumi/bean/dialog/material_bottom_sheet.dart';
 import 'package:xingchen/kazumi/bean/widget/connected_tabs.dart';
@@ -15,12 +18,74 @@ void showVideoDetailsSheet(
   BuildContext context, {
   required PlayerController playerController,
 }) {
-  showAdaptiveBottomSheet<void>(
+  showGeneralDialog<void>(
     context: context,
-    maxHeightFactor: 0.86,
-    compactLandscapeMaxHeightFactor: 0.95,
-    builder: (context) =>
-        _VideoDetailsSheet(playerController: playerController),
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    barrierColor: Colors.black38,
+    transitionDuration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 220),
+    transitionBuilder: (context, animation, secondary, child) =>
+        SlideTransition(
+          position:
+              Tween<Offset>(
+                begin:
+                    MediaQuery.orientationOf(context) == Orientation.landscape
+                    ? const Offset(1, 0)
+                    : const Offset(0, 0.12),
+                end: Offset.zero,
+              ).animate(
+                CurvedAnimation(parent: animation, curve: Curves.easeOutCubic),
+              ),
+          child: FadeTransition(opacity: animation, child: child),
+        ),
+    pageBuilder: (context, animation, secondary) => LayoutBuilder(
+      builder: (context, constraints) {
+        final child = Padding(
+          padding: const EdgeInsets.only(top: 16),
+          child: _VideoDetailsSheet(playerController: playerController),
+        );
+        if (constraints.maxWidth > constraints.maxHeight) {
+          return Align(
+            alignment: Alignment.centerRight,
+            child: VideoSidePanelSurface(
+              width: constraints.maxWidth,
+              child: child,
+            ),
+          );
+        }
+        return SafeArea(
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: SizedBox(
+                width: 560,
+                height:
+                    (constraints.maxHeight -
+                        MediaQuery.paddingOf(context).vertical -
+                        24) *
+                    0.86,
+                child: Theme(
+                  data: ThemeData.from(
+                    colorScheme: ColorScheme.fromSeed(
+                      seedColor: Theme.of(context).colorScheme.primary,
+                      brightness: Brightness.dark,
+                    ),
+                  ),
+                  child: GlassSurface(
+                    radius: 28,
+                    useBackdropBlur: false,
+                    child: child,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    ),
   );
 }
 
@@ -93,12 +158,27 @@ class _VideoDetailsSheetState extends State<_VideoDetailsSheet>
 
   String _safeText(String value) {
     if (value.trim().isEmpty || value.trim() == 'null') return '';
-    return value.replaceAllMapped(RegExp(r'https?://[^\s\]\),]+'), (match) {
-      final uri = Uri.tryParse(match.group(0)!);
-      if (uri == null) return match.group(0)!;
-      final port = uri.hasPort ? ':${uri.port}' : '';
-      return '${uri.scheme}://${uri.host}$port${uri.path}';
-    });
+    final urls = value.replaceAllMapped(
+      RegExp(r'''https?://[^\s<>"']+''', caseSensitive: false),
+      (match) {
+        final uri = Uri.tryParse(match.group(0)!);
+        if (uri == null || uri.host.isEmpty) return '[已隐藏地址]';
+        final port = uri.hasPort ? ':${uri.port}' : '';
+        return '${uri.scheme}://${uri.host}$port';
+      },
+    );
+    return urls
+        .replaceAll(
+          RegExp(r'\bBearer\s+[^\s,;)]+', caseSensitive: false),
+          'Bearer [已隐藏]',
+        )
+        .replaceAllMapped(
+          RegExp(
+            r'''\b(token|access_token|refresh_token|authorization|cookie|password|credential|signature|sign|secret|api[_-]?key)\b["']?\s*[:=]\s*[^\r\n]+''',
+            caseSensitive: false,
+          ),
+          (match) => '${match.group(1)}=[已隐藏]',
+        );
   }
 
   @override
@@ -135,6 +215,9 @@ class _VideoDetailsSheetState extends State<_VideoDetailsSheet>
     return Observer(
       builder: (context) {
         final debug = playerController.debug;
+        if (playerController.playback.usingMedia3) {
+          return _buildMedia3Status(context);
+        }
         final theme = Theme.of(context);
         final resolution = debug.playerWidth > 0 && debug.playerHeight > 0
             ? '${debug.playerWidth} × ${debug.playerHeight}'
@@ -143,6 +226,7 @@ class _VideoDetailsSheetState extends State<_VideoDetailsSheet>
           key: const PageStorageKey('video-details-overview'),
           padding: materialBottomSheetContentPadding,
           children: [
+            _statusField(context, '播放内核', 'MPV'),
             ContentSection(
               title: '画面与声音',
               child: Column(
@@ -223,6 +307,127 @@ class _VideoDetailsSheetState extends State<_VideoDetailsSheet>
     );
   }
 
+  Widget _buildMedia3Status(BuildContext context) {
+    final session = playerController.playback.media3!;
+    final data = session.telemetry;
+    String duration(int? ms) {
+      if (ms == null) return '尚未获取';
+      final seconds = ms ~/ 1000;
+      return '${seconds ~/ 3600}:${(seconds ~/ 60 % 60).toString().padLeft(2, '0')}:${(seconds % 60).toString().padLeft(2, '0')}';
+    }
+
+    String size(int? bytes) {
+      if (bytes == null) return '尚未获取';
+      if (bytes >= 1024 * 1024) {
+        return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
+      }
+      return '${(bytes / 1024).toStringAsFixed(2)} KB';
+    }
+
+    String track(String mime, String codecs) =>
+        [mime, codecs].where((v) => v.isNotEmpty).join(' · ');
+    final resolution = (data.width ?? 0) > 0 && (data.height ?? 0) > 0
+        ? '${data.width} × ${data.height}'
+        : '等待画面';
+    return SingleChildScrollView(
+      key: const PageStorageKey('video-details-media3'),
+      padding: materialBottomSheetContentPadding,
+      child: Column(
+        children: [
+          ContentSection.group(
+            title: '画面与声音',
+            children: [
+              _statusField(
+                context,
+                '播放内核',
+                'Media3（${VideoLog.decoderMode(data.decoderMode)}）',
+              ),
+              _statusField(context, '分辨率', resolution),
+              _statusField(
+                context,
+                '视频轨道',
+                track(data.videoMime, data.videoCodecs),
+              ),
+              _statusField(
+                context,
+                '帧率',
+                data.fps == null ? '' : '${data.fps!.toStringAsFixed(2)} fps',
+              ),
+              _statusField(
+                context,
+                '视频解码器',
+                [
+                  data.videoDecoder,
+                  VideoLog.decoderMode(data.decoderMode),
+                ].join(' · '),
+              ),
+              _statusField(
+                context,
+                '音频轨道',
+                track(data.audioMime, data.audioCodecs),
+              ),
+              _statusField(
+                context,
+                '声道',
+                data.channels == null ? '' : '${data.channels} channels',
+              ),
+              _statusField(
+                context,
+                '采样率',
+                data.sampleRate == null ? '' : '${data.sampleRate} Hz',
+              ),
+              _statusField(
+                context,
+                '音频解码器',
+                [
+                  data.audioDecoder,
+                  VideoLog.decoderMode(data.audioDecoderMode),
+                ].join(' · '),
+              ),
+            ],
+          ),
+          const SizedBox(height: 24),
+          ContentSection.group(
+            title: '播放与缓冲',
+            children: [
+              _statusField(
+                context,
+                '播放状态',
+                data.buffering == true
+                    ? '缓冲中'
+                    : data.playing == true
+                    ? '播放中'
+                    : data.playing == false
+                    ? '已暂停'
+                    : '尚未获取',
+              ),
+              _statusField(
+                context,
+                '播放位置 / 总时长',
+                '${duration(data.positionMs)} / ${duration(data.durationMs)}',
+              ),
+              _statusField(context, '已缓冲位置', duration(data.bufferedMs)),
+              _statusField(
+                context,
+                '前方缓冲 ahead',
+                data.aheadMs == null
+                    ? ''
+                    : '${(data.aheadMs! / 1000).toStringAsFixed(2)} s',
+              ),
+              _statusField(context, '累计读取', size(data.bytes)),
+              _statusField(context, '已渲染帧数', data.frames?.toString() ?? ''),
+              _statusField(
+                context,
+                '播放倍速',
+                '${(data.speed ?? session.speed).toStringAsFixed(2)}×',
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _metric(BuildContext context, String label, String value) {
     final theme = Theme.of(context);
     return Column(
@@ -294,55 +499,77 @@ class _VideoDetailsSheetState extends State<_VideoDetailsSheet>
 
   Widget _buildLogTab(BuildContext context) {
     final theme = Theme.of(context);
-    return Observer(
-      builder: (context) {
-        final logs = playerController.debug.playerLog;
-        _scheduleLogAutoScroll(logs.length);
-        return Padding(
-          padding: materialBottomSheetContentPadding,
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  Text(
-                    '${logs.length} 条记录',
-                    style: theme.textTheme.labelMedium,
-                  ),
-                  const Spacer(),
-                  TextButton.icon(
-                    onPressed: logs.isEmpty
-                        ? null
-                        : () => _copyToClipboard(context, logs.join('\n')),
-                    icon: const Icon(Icons.content_copy_rounded, size: 18),
-                    label: const Text('复制全部'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: TonalCard(
-                  child: logs.isEmpty
-                      ? const GeneralEmptyState(
-                          icon: Icons.receipt_long_rounded,
-                          title: '还没有运行日志',
-                          compact: true,
-                        )
-                      : ListView.builder(
-                          key: const PageStorageKey('videoDetailsLogList'),
-                          controller: _logScrollController,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          itemCount: logs.length,
-                          itemBuilder: (context, index) => _buildLogRow(
-                            context,
-                            _LogEntry.parse(logs[index]),
-                          ),
-                        ),
+    return ListenableBuilder(
+      listenable: VideoLog.instance,
+      builder: (context, child) => Observer(
+        builder: (context) {
+          final playerLogs = playerController.debug.playerLog;
+          final logs =
+              playerController.playback.usingMedia3 && playerLogs.isEmpty
+              ? VideoLog.instance.entries.map((entry) {
+                  final level = switch (entry.level) {
+                    NetworkLogLevel.error => 'error',
+                    NetworkLogLevel.warning => 'warn',
+                    NetworkLogLevel.success => 'status',
+                    NetworkLogLevel.info => 'info',
+                  };
+                  final time = entry.time.toIso8601String().substring(11, 23);
+                  return _LogEntry(
+                    raw: '[$time] $level ${entry.message}',
+                    level: level,
+                    prefix: time,
+                    message: entry.message,
+                  );
+                }).toList()
+              : playerLogs.map(_LogEntry.parse).toList();
+          _scheduleLogAutoScroll(logs.length);
+          return Padding(
+            padding: materialBottomSheetContentPadding,
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      '${logs.length} 条记录',
+                      style: theme.textTheme.labelMedium,
+                    ),
+                    const Spacer(),
+                    TextButton.icon(
+                      onPressed: logs.isEmpty
+                          ? null
+                          : () => _copyToClipboard(
+                              context,
+                              logs.map((entry) => entry.raw).join('\n'),
+                            ),
+                      icon: const Icon(Icons.content_copy_rounded, size: 18),
+                      label: const Text('复制全部'),
+                    ),
+                  ],
                 ),
-              ),
-            ],
-          ),
-        );
-      },
+                const SizedBox(height: 8),
+                Expanded(
+                  child: TonalCard(
+                    child: logs.isEmpty
+                        ? const GeneralEmptyState(
+                            icon: Icons.receipt_long_rounded,
+                            title: '还没有运行日志',
+                            compact: true,
+                          )
+                        : ListView.builder(
+                            key: const PageStorageKey('videoDetailsLogList'),
+                            controller: _logScrollController,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            itemCount: logs.length,
+                            itemBuilder: (context, index) =>
+                                _buildLogRow(context, logs[index]),
+                          ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -365,7 +592,7 @@ class _VideoDetailsSheetState extends State<_VideoDetailsSheet>
             children: [
               if (entry.level.isNotEmpty)
                 TextSpan(
-                  text: '${entry.level} ',
+                  text: '${_safeText(entry.level)} ',
                   style: TextStyle(
                     color: levelColor,
                     fontWeight: FontWeight.w700,
@@ -373,14 +600,14 @@ class _VideoDetailsSheetState extends State<_VideoDetailsSheet>
                 ),
               if (entry.prefix.isNotEmpty)
                 TextSpan(
-                  text: '${entry.prefix}  ',
+                  text: '${_safeText(entry.prefix)}  ',
                   style: TextStyle(
                     color: colorScheme.onSurfaceVariant,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
               TextSpan(
-                text: entry.message,
+                text: _safeText(entry.message),
                 style: TextStyle(
                   color: entry.isProblem
                       ? colorScheme.onSurface

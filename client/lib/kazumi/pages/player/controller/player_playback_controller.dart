@@ -81,7 +81,9 @@ abstract class _PlayerPlaybackController with Store {
   VideoController? videoController;
   final _ownerId = Media3Bridge.newOwner();
   int _generation = 0;
-  Media3Bridge? media3;
+  final _media3 = Observable<Media3Bridge?>(null);
+  Media3Bridge? get media3 => _media3.value;
+  set media3(Media3Bridge? value) => runInAction(() => _media3.value = value);
   Object? get playbackIdentity => media3 ?? mediaPlayer;
   bool get usingMedia3 => media3 != null;
   bool get canSeek {
@@ -115,9 +117,12 @@ abstract class _PlayerPlaybackController with Store {
     bool? isLive,
     Map<String, String>? headers,
     bool? external,
-  }) {
+  }) => runInAction(() {
     unawaited(detachMedia3());
+    unawaited(debug.cancel());
     debug.playerWidth = debug.playerHeight = 0;
+    debug.playerLog.clear();
+    duration = buffer = Duration.zero;
     startOffset = params.offset;
     autoPlay = params.autoPlay;
     playerSpeed = params.roomSpeed ?? playerSpeed;
@@ -199,7 +204,7 @@ abstract class _PlayerPlaybackController with Store {
           ? Duration.zero
           : Duration(milliseconds: startMs),
     );
-  }
+  });
 
   Future<bool> seekMedia3(Duration target) async {
     final session = media3;
@@ -220,16 +225,18 @@ abstract class _PlayerPlaybackController with Store {
     return true;
   }
 
-  Future<void> detachMedia3() {
+  Future<void> detachMedia3() => runInAction(() {
     final session = media3;
     final restore = restoreMedia3BaseSpeed();
     media3 = null;
     if (session == null) return restore;
     previewingSeek = false;
+    debug.playerWidth = debug.playerHeight = 0;
+    duration = buffer = Duration.zero;
     _setMedia3Position(Duration.zero);
     // Both channel calls are sent in order. Disposal cannot wait for ACK.
     return Future.wait([restore, session.dispose()]);
-  }
+  });
 
   final _heldSpeed = Observable<({Object token, double speed})?>(null);
   double? get heldPlaybackSpeed => _heldSpeed.value?.speed;
@@ -332,7 +339,7 @@ abstract class _PlayerPlaybackController with Store {
   double playerSpeed = 1.0;
 
   bool isCurrentPlayer(Player player) {
-    return identical(mediaPlayer, player);
+    return !usingMedia3 && identical(mediaPlayer, player);
   }
 
   Future<Player?> _discardIfNotCurrent(_OwnedPlayer candidate) async {

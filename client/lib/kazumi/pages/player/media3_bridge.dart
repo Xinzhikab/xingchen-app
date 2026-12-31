@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:mobx/mobx.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/kazumi/services/video_source/video_source_format.dart';
 import 'package:xingchen/video_log.dart';
@@ -9,6 +10,121 @@ import 'package:xingchen/watch_album.dart';
 import 'controller/player_models.dart';
 
 typedef Media3Event = Map<Object?, Object?>;
+
+/// A bounded technical snapshot. Channel maps and media URLs never enter it.
+class Media3Telemetry {
+  const Media3Telemetry._([this._values = const {}]);
+  final Map<String, Object> _values;
+
+  int? get width => _values['width'] as int?;
+  int? get height => _values['height'] as int?;
+  int? get positionMs => _values['positionMs'] as int?;
+  int? get durationMs => _values['durationMs'] as int?;
+  int? get bufferedMs => _values['bufferedMs'] as int?;
+  int? get aheadMs => _values['totalBuffer'] as int?;
+  int? get bytes => _values['bytes'] as int?;
+  int? get frames => _values['frames'] as int?;
+  int? get channels => _values['channels'] as int?;
+  int? get sampleRate => _values['sampleRate'] as int?;
+  double? get fps => _values['frameRate'] as double?;
+  double? get speed => _values['speed'] as double?;
+  bool? get playing => _values['playing'] as bool?;
+  bool? get buffering => _values['buffering'] as bool?;
+  String get videoMime => _values['videoMime'] as String? ?? '';
+  String get videoCodecs => _values['videoCodecs'] as String? ?? '';
+  String get audioMime => _values['audioMime'] as String? ?? '';
+  String get audioCodecs => _values['audioCodecs'] as String? ?? '';
+  String get videoDecoder => _values['videoDecoder'] as String? ?? '';
+  String get audioDecoder => _values['audioDecoder'] as String? ?? '';
+  String get decoderMode => _values['videoMode'] as String? ?? '';
+  String get audioDecoderMode => _values['audioMode'] as String? ?? '';
+
+  Media3Telemetry _update(Media3Event event) {
+    final values = {..._values};
+    void number(String target, Object? value, {bool decimal = false}) {
+      if (value is! num || !value.isFinite || value < 0) return;
+      values[target] = decimal ? value.toDouble() : value.toInt();
+    }
+
+    // Load events carry per-request bytes, so only accept snapshot counters.
+    if (event['positionMs'] is int) {
+      for (final key in [
+        'positionMs',
+        'durationMs',
+        'bufferedMs',
+        'totalBuffer',
+        'bytes',
+        'frames',
+      ]) {
+        number(key, event[key]);
+      }
+      if (event.containsKey('durationMs') && event['durationMs'] == null) {
+        values.remove('durationMs');
+      }
+    }
+    for (final key in ['width', 'height']) {
+      if (event[key] is int && (event[key] as int) > 0) number(key, event[key]);
+    }
+    number('speed', event['speed'], decimal: true);
+    for (final key in ['playing', 'buffering']) {
+      if (event[key] is bool) values[key] = event[key] as bool;
+    }
+    final kind = event['kind'];
+    final type = event['type'];
+    if ((type == 'trackFormat' || type == 'track') &&
+        event['selected'] == true &&
+        (kind == 'video' || kind == 'audio') &&
+        event['stage'] != 'error') {
+      // Reuse the existing MIME and RFC 6381 allowlists at the input boundary.
+      final diagnostic = VideoLog.media3Diagnostic({
+        ...event,
+        'type': 'trackFormat',
+      })!;
+      final mime = RegExp(r'mime=([^ ]+)').firstMatch(diagnostic)?.group(1);
+      final codecs = RegExp(r'codecs=([^ ]+)').firstMatch(diagnostic)?.group(1);
+      final prefix = kind as String;
+      if (event['decoderMode'] == 'hardware' ||
+          event['decoderMode'] == 'software' ||
+          event['decoderMode'] == 'ffmpeg') {
+        values['${prefix}Mode'] = event['decoderMode'] as String;
+      }
+      values.remove('${prefix}Mime');
+      values.remove('${prefix}Codecs');
+      if (mime != null && mime != '?') values['${prefix}Mime'] = mime;
+      if (codecs != null && codecs != '?') values['${prefix}Codecs'] = codecs;
+      if (kind == 'video') {
+        values.remove('frameRate');
+        number('width', event['trackWidth'] ?? event['width']);
+        number('height', event['trackHeight'] ?? event['height']);
+        final fps = event['frameRate'] ?? event['fps'];
+        if (fps is num && fps > 0 && fps <= 1000) {
+          number('frameRate', fps, decimal: true);
+        }
+      } else {
+        values.remove('channels');
+        values.remove('sampleRate');
+        number('channels', event['channels']);
+        number('sampleRate', event['sampleRate']);
+      }
+    }
+    if (type == 'audioFormat') {
+      number('channels', event['channels']);
+      number('sampleRate', event['sampleRate']);
+      if (event['flac'] == true) values['audioMime'] = 'audio/flac';
+    }
+    if (type == 'decoder' && (kind == 'video' || kind == 'audio')) {
+      final prefix = kind as String;
+      values['${prefix}Decoder'] = VideoLog.decoderName(event['decoder']);
+      values['${prefix}Mode'] = switch (event['decoderMode']) {
+        'hardware' => 'hardware',
+        'software' => 'software',
+        'ffmpeg' => 'ffmpeg',
+        _ => '',
+      };
+    }
+    return Media3Telemetry._(Map.unmodifiable(values));
+  }
+}
 
 /// One immutable open attempt. Flutter owns the session, not the platform view.
 class Media3Bridge {
@@ -53,6 +169,9 @@ class Media3Bridge {
     'ownerId': ownerId,
     'generation': generation,
   };
+
+  final _telemetry = Observable(const Media3Telemetry._());
+  Media3Telemetry get telemetry => _telemetry.value;
 
   int _sequence = 0;
   int? _view;
@@ -295,7 +414,10 @@ class Media3Bridge {
     if (data['buffering'] case final bool value) _initialBuffering = value;
     if (type == 'buffering') _initialBuffering = true;
     _updateStartupSampling();
-    onEvent(data);
+    runInAction(() {
+      _telemetry.value = telemetry._update(data);
+      onEvent(data);
+    });
   }
 
   void surfaceFailed() => _fail('画面挂载失败');
@@ -529,8 +651,13 @@ class Media3Bridge {
     return accepted == true && active && epoch == suspensionEpoch;
   }
 
-  Future<void> setSpeed(double value) =>
-      _invoke('setSpeed', {'speed': speed = value});
+  Future<void> setSpeed(double value) {
+    if (active) {
+      runInAction(() => _telemetry.value = telemetry._update({'speed': value}));
+    }
+    return _invoke('setSpeed', {'speed': speed = value});
+  }
+
   Future<void> setVolume(double gain) =>
       _invoke('setVolume', {'volume': _volume = gain.clamp(0.0, 1.0)});
   Future<void> setFit(String fit) => _invoke('fit', {'fit': fit});
@@ -562,6 +689,7 @@ class Media3Bridge {
   Future<void> _dispose() async {
     _resetSurfaceLog();
     _disposed = true;
+    runInAction(() => _telemetry.value = const Media3Telemetry._());
     _stopStartupSampling();
     _watchdog?.cancel();
     _frameTimer?.cancel();
