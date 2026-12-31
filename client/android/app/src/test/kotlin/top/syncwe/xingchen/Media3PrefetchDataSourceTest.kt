@@ -267,7 +267,7 @@ class Media3PrefetchDataSourceTest {
         assertEquals(0, synchronized(session.lock) { session.reserved })
     }
 
-    @Test fun eachStartupOffsetUsesOneRequestAndParsesTotalFromItsFirstBlock() {
+    @Test fun eachStartupOffsetUsesOneRequestAndSkipsPrefetchNearKnownEnd() {
         total = 15_822_410_001L
         for (start in listOf(0L, 15_822_181_027L, 43_452_992L)) {
             val source = stream(start)
@@ -275,10 +275,65 @@ class Media3PrefetchDataSourceTest {
             val bytes = ByteArray(1)
             assertEquals(1, source.read(bytes, 0, 1))
             assertEquals(value(start), bytes[0])
-            assertEquals(listOf(start to (start + mib - 1)), ranges.filter { it.first == start })
+            val end = if (total - start < 2L * mib) -1L else start + mib - 1
+            assertEquals(listOf(start to end), ranges.filter { it.first == start })
             source.cancel()
         }
-        assertEquals(0, singles.get())
+        assertEquals(1, singles.get())
+    }
+
+    @Test fun pinnedCuesSeekNeverSendsAnEndBeyondEof() {
+        total = 1_398_714_424L
+        val start = 1_398_707_560L
+        serve = { exchange, from, to ->
+            if (to >= total) exchange.sendResponseHeaders(200, -1)
+            else reply(exchange, from, to)
+        }
+        val first = stream()
+        assertEquals(total, first.open())
+        first.cancel()
+        for (length in listOf(C.LENGTH_UNSET.toLong(), 4L * mib, 128L)) {
+            val tail = stream(start, length)
+            val size = if (length == 128L) length else 6_864L
+            assertEquals(size, tail.open())
+            verify(tail, start, start + size)
+            tail.cancel()
+        }
+        assertTrue(ranges.all { it.second < total })
+        assertEquals(listOf(start to -1L, start to (total - 1), start to (start + 127)),
+            ranges.filter { it.first == start })
+    }
+
+    @Test fun ignoredPinnedProbeRetriesOnlyUnboundedReadsAndValidatesTheNewResponse() {
+        val start = total - 2L * mib
+        val first = stream(length = 1)
+        assertEquals(1L, first.open())
+        first.cancel()
+        for (mode in listOf("valid", "ignored", "changed", "wrongRange", "bounded")) {
+            ranges.clear()
+            serve = { exchange, from, to ->
+                when {
+                    to >= 0 || mode == "ignored" -> exchange.sendResponseHeaders(200, -1)
+                    mode == "wrongRange" -> reply(exchange, from, to, first = from + 1)
+                    else -> {
+                        if (mode == "changed") exchange.responseHeaders.set("ETag", changed)
+                        reply(exchange, from, to)
+                    }
+                }
+            }
+            val source = stream(start, if (mode == "bounded") 2L * mib else -1L)
+            if (mode == "valid") {
+                assertEquals(total - start, source.open())
+                verify(source, start)
+            } else {
+                val error = assertThrows(MediaResponseFailure::class.java) { source.open() }
+                assertEquals("RANGE", error.category)
+            }
+            source.cancel()
+            val expected = mutableListOf(start to (start + mib - 1))
+            if (mode != "bounded") expected.add(start to -1L)
+            assertEquals(mode, expected, ranges.toList())
+        }
     }
 
     @Test fun forwardReopenRevalidatesStrongTagWithoutRefetchingBlocksAndClipsBoundedRead() {

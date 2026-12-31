@@ -304,13 +304,16 @@ internal class PrefetchStream(
                 limit = start
                 return 0L
             }
+            // Some CDNs ignore the entire Range if its end crosses EOF.
+            val knownLimit = effectiveLimit(previous?.total ?: Long.MAX_VALUE)
+            val remaining = if (previous != null) knownLimit - start else length
             // An independent loader must never wait behind a paused, full window.
-            if (session.owner == null && request != null && length !in 0L until 2L * PART) {
+            if (session.owner == null && request != null && remaining !in 0L until 2L * PART) {
                 session.owner = this
                 metrics.prefetch = PrefetchMode.FIRST
                 while (session.reserved >= WINDOW_PARTS && !cancelled) await()
                 checkActive()
-                val end = start + minOf(PART - 1L, Long.MAX_VALUE - 1 - start)
+                val end = start + minOf(PART.toLong(), knownLimit - start) - 1
                 if (end < start) throw MediaResponseFailure("RANGE")
                 val first = reserve(start, (end - start + 1).toInt())
                 openingFirst = true
@@ -323,12 +326,11 @@ internal class PrefetchStream(
                 session.clearReadyWindow()
                 metrics.prefetch = PrefetchMode.SINGLE
             }
-            // Short bounded retries bypass the first chunk. Pin the delegate itself in this case,
-            // and when the first request returned a transient HTTP error.
+            // Pin the delegate for short reads and failed probes alike.
             if (previous != null && total == 0L) {
                 total = previous.total
                 version = previous.version
-                limit = effectiveLimit(total)
+                limit = knownLimit
             }
             null
         }
@@ -549,6 +551,11 @@ internal class PrefetchStream(
         call: Call, chunk: PrefetchChunk, response: Response, end: Long, previous: PinnedEntity?
     ): Boolean = synchronized(lock) {
         if (call !in calls) return false
+        if (previous != null && length < 0 && response.code == 200) {
+            // Discard the ignored probe. Only a validated open-ended 206 can resume.
+            metrics.prefetch = PrefetchMode.RANGE
+            return false
+        }
         total = Media3DataSource.rangeTotal(response, start, end, clip = true) ?: 0L
         if (previous != null && response.isSuccessful &&
             (total != previous.total || !previous.version.matches(response))) {
