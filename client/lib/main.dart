@@ -266,6 +266,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
   final preview = sourcePreviewBuild ? PreviewRooms() : null;
   String? activity;
   int index = 0;
+  int _previousIndex = 0;
   bool _authenticated = false;
   late final auth = widget.auth ?? AuthService.instance;
   late final RoomNotificationCenter notifications;
@@ -425,8 +426,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
         _authenticated = false;
         _inRoom = false;
         _room = null;
-        index = 0;
-        _reportTab();
+        _setTab(0);
       });
     }
   }
@@ -474,6 +474,12 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     (title: '我的', icon: Icons.person_outline),
   ];
 
+  void _setTab(int value) {
+    _previousIndex = index;
+    index = value;
+    _reportTab();
+  }
+
   Future<void> _selectTab(int value) async {
     if (_inRoom) auth.reportPlayer(false);
     if (value == 3 && !_authenticated) {
@@ -482,8 +488,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     }
     setState(() {
       activity = null;
-      index = value;
-      _reportTab();
+      _setTab(value);
       _inRoom = false;
     });
   }
@@ -535,8 +540,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       _room = widget.loginAction == null
           ? auth.room.value
           : Room.parse(joinedRoom.room);
-      index = targetIndex;
-      _reportTab();
+      _setTab(targetIndex);
       _inRoom = false;
     });
   }
@@ -573,9 +577,89 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
     );
   }
 
+  Widget _tabPage(BuildContext context) {
+    return index == 0
+        ? RoomHomePage(
+            previewLive: preview?.current.live ?? false,
+            watchAuth: auth,
+            notifications: notifications,
+            room: _room,
+            isAuthenticated: _authenticated,
+            onJoinRoom: _joinRoom,
+            onCardTap: _openRoom,
+            onLogin: () => _openLogin(targetIndex: 0),
+          )
+        : index == 1 || index == 2
+        ? SourceTab(
+            libraryCache: libraryCache,
+            service: auth,
+            activity: activity,
+            library: index == 1,
+            preview: preview,
+            room: _room,
+            openLibrary: () => _selectTab(1),
+            openSources: () => _selectTab(2),
+            openPlayer: _openRoom,
+            openRoom: () => _selectTab(0),
+          )
+        : index == 3 && _authenticated
+        ? _WatchCount(
+            auth: auth,
+            store: WatchHistoryStore.instance,
+            count: (account) async =>
+                (await WatchHistoryStore.instance.entries(account)).length,
+            builder: (_, historyCount) => _WatchCount(
+              auth: auth,
+              store: WatchAlbumStore.instance,
+              count: WatchAlbumStore.instance.count,
+              builder: (_, albumCount) => ProfilePage(
+                auth: auth,
+                room: _room,
+                join: _joinRoom,
+                openRoom: _openRoom,
+                openHistory: () =>
+                    _WatchNavigation(auth).openHistory(context, _openRoom),
+                openAlbum: () => _WatchNavigation(auth).openAlbum(context),
+                historyCount: historyCount,
+                albumCount: albumCount,
+                activity: (filter) => setState(() {
+                  _setTab(1);
+                  activity = filter;
+                }),
+              ),
+            ),
+          )
+        : _PlaceholderPage(page: pages[index]);
+  }
+
+  Widget _tabBody(BuildContext context) {
+    final child = KeyedSubtree(
+      key: ValueKey((index, _authenticated)),
+      child: _tabPage(context),
+    );
+    if (MediaQuery.disableAnimationsOf(context)) return child;
+
+    final direction = (index - _previousIndex).sign.toDouble();
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      transitionBuilder: (page, animation) => _TabTransition(
+        animation: animation,
+        direction: direction,
+        child: page,
+      ),
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.topCenter,
+        fit: StackFit.expand,
+        children: [...previous, ?current],
+      ),
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final page = pages[index];
     return Stack(
       children: [
         Positioned.fill(
@@ -584,64 +668,10 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
             // Dialog routes handle keyboard insets independently of the home grid.
             resizeToAvoidBottomInset: index == 1 || index == 2,
             backgroundColor: Theme.of(context).colorScheme.surface,
-            body: index == 0
-                ? (_inRoom
-                      ? RoomPlayerPage(room: _room!, onBack: _back)
-                      : RoomHomePage(
-                          previewLive: preview?.current.live ?? false,
-                          watchAuth: auth,
-                          notifications: notifications,
-                          room: _room,
-                          isAuthenticated: _authenticated,
-                          onJoinRoom: _joinRoom,
-                          onCardTap: _openRoom,
-                          onLogin: () => _openLogin(targetIndex: 0),
-                        ))
-                : index == 1 || index == 2
-                ? SourceTab(
-                    libraryCache: libraryCache,
-                    service: auth,
-                    activity: activity,
-                    library: index == 1,
-                    preview: preview,
-                    room: _room,
-                    openLibrary: () => _selectTab(1),
-                    openSources: () => _selectTab(2),
-                    openPlayer: _openRoom,
-                    openRoom: () => _selectTab(0),
-                  )
-                : index == 3 && _authenticated
-                ? _WatchCount(
-                    auth: auth,
-                    store: WatchHistoryStore.instance,
-                    count: (account) async =>
-                        (await WatchHistoryStore.instance.entries(account))
-                            .length,
-                    builder: (_, historyCount) => _WatchCount(
-                      auth: auth,
-                      store: WatchAlbumStore.instance,
-                      count: WatchAlbumStore.instance.count,
-                      builder: (_, albumCount) => ProfilePage(
-                        auth: auth,
-                        room: _room,
-                        join: _joinRoom,
-                        openRoom: _openRoom,
-                        openHistory: () =>
-                            _WatchNavigation(auth)
-                                .openHistory(context, _openRoom),
-                        openAlbum: () =>
-                            _WatchNavigation(auth).openAlbum(context),
-                        historyCount: historyCount,
-                        albumCount: albumCount,
-                        activity: (filter) => setState(() {
-                          index = 1;
-                          _reportTab();
-                          activity = filter;
-                        }),
-                      ),
-                    ),
-                  )
-                : _PlaceholderPage(page: page),
+            // Never retain a native video surface in an outgoing tab.
+            body: _inRoom
+                ? RoomPlayerPage(room: _room!, onBack: _back)
+                : _tabBody(context),
             bottomNavigationBar: _inRoom
                 ? null
                 : _FloatingNavigationBar(
@@ -654,6 +684,55 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       ],
     );
   }
+}
+
+class _TabTransition extends StatefulWidget {
+  const _TabTransition({
+    required this.animation,
+    required this.direction,
+    required this.child,
+  });
+
+  final Animation<double> animation;
+  final double direction;
+  final Widget child;
+
+  @override
+  State<_TabTransition> createState() => _TabTransitionState();
+}
+
+class _TabTransitionState extends State<_TabTransition> {
+  late Animation<Offset> _position = Tween(
+    begin: Offset(.035 * widget.direction, 0),
+    end: Offset.zero,
+  ).animate(widget.animation);
+  bool _exiting = false;
+
+  @override
+  void didUpdateWidget(_TabTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final animation = widget.animation;
+    if (_exiting || animation.status != AnimationStatus.reverse) return;
+    _exiting = true;
+    // On rapid taps, start the exit at the current offset and keep its
+    // direction even if another tab is selected before the fade finishes.
+    _position = Tween(
+      begin: Offset(-.02 * widget.direction, 0),
+      end: _position.value,
+    ).animate(animation.drive(CurveTween(curve: Interval(0, animation.value))));
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    ignoring: _exiting,
+    child: ExcludeSemantics(
+      excluding: _exiting,
+      child: FadeTransition(
+        opacity: widget.animation,
+        child: SlideTransition(position: _position, child: widget.child),
+      ),
+    ),
+  );
 }
 
 class _WatchNavigation {
