@@ -15,30 +15,6 @@
   ],
   "themes": [
     {
-      "id": "my_melody",
-      "name": "美乐蒂 · 草莓奶油",
-      "author": "晨鑫",
-      "version": "1.0.0",
-      "mode": "light",
-      "description": "甜粉奶油的美乐蒂，草莓蛋糕与蝴蝶结陪你一起看。",
-      "url": "packages/my_melody-a9e65b797109.zip",
-      "size": 884467,
-      "sha256": "a9e65b79710947844e62cc9e461623b74afc4ffc858d4d12fae328cbbb833583",
-      "preview": "packages/my_melody-a9e65b797109-preview-b42a1b74.png"
-    },
-    {
-      "id": "shinchan",
-      "name": "蜡笔小新 · 春日部夜空",
-      "author": "晨鑫",
-      "version": "1.0.0",
-      "mode": "adaptive",
-      "description": "白天在春日部草地奔跑，夜里抱着小白看星星。",
-      "url": "packages/shinchan-4bfb25b3a085.zip",
-      "size": 3028191,
-      "sha256": "4bfb25b3a0857bdfc7c0633fd4f48adcd217792b91151b8c095c34cce7b05197",
-      "preview": "packages/shinchan-4bfb25b3a085-preview-41a4c918.png"
-    },
-    {
       "id": "sakura-breeze",
       "name": "樱风轻雾",
       "author": "星辰官方",
@@ -73,6 +49,30 @@
       "size": 238487,
       "sha256": "97a802f4e54720f109ae8eb15b30af96081c7dfc5362f9a9b8eae19b336129f9",
       "preview": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/mist-aurora-preview-d87b8068.png"
+    },
+    {
+      "id": "my_melody",
+      "name": "美乐蒂 · 草莓奶油",
+      "author": "晨鑫",
+      "version": "1.0.0",
+      "mode": "light",
+      "description": "甜粉奶油的美乐蒂，草莓蛋糕与蝴蝶结陪你一起看。",
+      "url": "packages/my_melody-a9e65b797109.zip",
+      "size": 884467,
+      "sha256": "a9e65b79710947844e62cc9e461623b74afc4ffc858d4d12fae328cbbb833583",
+      "preview": "packages/my_melody-a9e65b797109-preview-b42a1b74.png"
+    },
+    {
+      "id": "shinchan",
+      "name": "蜡笔小新 · 春日部夜空",
+      "author": "晨鑫",
+      "version": "1.0.0",
+      "mode": "adaptive",
+      "description": "白天在春日部草地奔跑，夜里抱着小白看星星。",
+      "url": "packages/shinchan-4bfb25b3a085.zip",
+      "size": 3028191,
+      "sha256": "4bfb25b3a0857bdfc7c0633fd4f48adcd217792b91151b8c095c34cce7b05197",
+      "preview": "packages/shinchan-4bfb25b3a085-preview-41a4c918.png"
     }
   ]
 }

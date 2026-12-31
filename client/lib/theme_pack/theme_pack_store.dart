@@ -261,7 +261,16 @@ class ThemePackStore {
   Future<List<ThemeStoreItem>> fetchIndex() async {
     for (final url in [indexUrl, ?fallbackUrl]) {
       try {
-        final bytes = await _read(url, _mib);
+        // GitHub's raw CDN may keep the catalogue for several minutes. Keep
+        // the URL used for resolving relative package links clean while the
+        // actual request carries a short-lived cache buster.
+        final requestUrl = url.replace(
+          queryParameters: {
+            ...url.queryParameters,
+            '_ts': DateTime.now().millisecondsSinceEpoch.toString(),
+          },
+        );
+        final bytes = await _read(requestUrl, _mib, noCache: true);
         final json = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
         if (json['schemaVersion'] != 1) throw const FormatException('不支持的商店版本');
         final items = [
@@ -302,21 +311,24 @@ class ThemePackStore {
     int limit, {
     ValueChanged<double>? onProgress,
     ThemeDownload? download,
+    bool noCache = false,
   }) async {
     const timeout = Duration(seconds: 25);
     final token = download ?? ThemeDownload();
     token._check();
     final client = _client ?? http.Client();
     try {
-      final response = await client
-          .send(
-            http.AbortableRequest(
-              'GET',
-              uri,
-              abortTrigger: token._abort.future,
-            ),
-          )
-          .timeout(timeout);
+      final request = http.AbortableRequest(
+        'GET',
+        uri,
+        abortTrigger: token._abort.future,
+      );
+      if (noCache) {
+        request.headers
+          ..['Cache-Control'] = 'no-cache'
+          ..['Pragma'] = 'no-cache';
+      }
+      final response = await client.send(request).timeout(timeout);
       if (response.statusCode != 200 || (response.contentLength ?? 0) > limit) {
         await response.stream.listen(null).cancel();
         throw const HttpException('商店请求失败或文件过大');

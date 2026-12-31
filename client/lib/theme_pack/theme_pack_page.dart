@@ -190,87 +190,86 @@ class _ThemePackPageState extends State<ThemePackPage> {
             child: Align(
               alignment: Alignment.topCenter,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 680),
+                constraints: const BoxConstraints(maxWidth: 720),
                 child: !c.ready
                     ? const Center(child: LoadingIndicator())
-                    : ListView.builder(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-                        itemCount: count + 1,
-                        itemBuilder: (context, index) {
-                          if (index == 0) {
-                            return Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                _current(c),
-                                const SizedBox(height: 20),
-                                SegmentedButton<bool>(
-                                  showSelectedIcon: false,
-                                  segments: const [
-                                    ButtonSegment(
-                                      value: false,
-                                      label: Text('已安装'),
-                                    ),
-                                    ButtonSegment(
-                                      value: true,
-                                      label: Text('主题商店'),
-                                    ),
-                                  ],
-                                  selected: {_shop},
-                                  onSelectionChanged: (value) {
-                                    setState(() => _shop = value.single);
-                                    if (_shop && c.storeItems == null) {
-                                      unawaited(c.refreshStore());
-                                    }
-                                  },
-                                ),
-                                const SizedBox(height: 12),
-                                if (_shop && c.refreshing)
-                                  const Padding(
-                                    padding: EdgeInsets.all(24),
-                                    child: Center(
-                                      child: LoadingIndicator(
-                                        semanticsLabel: '正在加载商店',
-                                      ),
-                                    ),
-                                  )
-                                else if (_shop && c.storeError != null)
-                                  _empty(
-                                    Icons.cloud_off_rounded,
-                                    c.storeError!,
-                                    TextButton(
-                                      onPressed: c.refreshStore,
-                                      child: const Text('重试'),
-                                    ),
-                                  )
-                                else if (count == 0)
-                                  _shop
-                                      ? _empty(
-                                          Icons.auto_awesome_rounded,
-                                          '官方主题即将上架，也支持直接导入本地 .zip 主题包',
-                                          null,
-                                        )
-                                      : _empty(
-                                          Icons.palette_outlined,
-                                          '还没有安装主题',
-                                          TextButton(
-                                            onPressed: () {
-                                              setState(() => _shop = true);
-                                              if (c.storeItems == null) {
-                                                unawaited(c.refreshStore());
-                                              }
-                                            },
-                                            child: const Text('逛逛主题商店'),
-                                          ),
+                    : CustomScrollView(
+                        slivers: [
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                            sliver: SliverToBoxAdapter(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  _current(c),
+                                  const SizedBox(height: 14),
+                                  _switcher(c),
+                                  if (_shop && c.refreshing)
+                                    const Padding(
+                                      padding: EdgeInsets.all(24),
+                                      child: Center(
+                                        child: LoadingIndicator(
+                                          semanticsLabel: '正在加载商店',
                                         ),
-                              ],
-                            );
-                          }
-                          final item = _shop ? items[index - 1] : null;
-                          final pack = item == null
-                              ? installed[index - 1]
-                              : c.findPack(item.id);
-                          return _tile(c, pack, item);
-                        },
+                                      ),
+                                    )
+                                  else if (_shop && c.storeError != null)
+                                    _empty(
+                                      Icons.cloud_off_rounded,
+                                      c.storeError!,
+                                      TextButton(
+                                        onPressed: c.refreshStore,
+                                        child: const Text('重试'),
+                                      ),
+                                    )
+                                  else if (count == 0)
+                                    _shop
+                                        ? _empty(
+                                            Icons.auto_awesome_rounded,
+                                            '官方主题即将上架，也支持直接导入本地 .zip 主题包',
+                                            null,
+                                          )
+                                        : _empty(
+                                            Icons.palette_outlined,
+                                            '还没有安装主题',
+                                            TextButton(
+                                              onPressed: () {
+                                                setState(() => _shop = true);
+                                                if (c.storeItems == null) {
+                                                  unawaited(c.refreshStore());
+                                                }
+                                              },
+                                              child: const Text('逛逛主题商店'),
+                                            ),
+                                          ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (count > 0)
+                            SliverPadding(
+                              padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
+                              sliver: SliverGrid(
+                                delegate: SliverChildBuilderDelegate((
+                                  context,
+                                  index,
+                                ) {
+                                  final item = _shop ? items[index] : null;
+                                  final pack = item == null
+                                      ? installed[index]
+                                      : c.findPack(item.id);
+                                  return _tile(c, pack, item);
+                                }, childCount: count),
+                                gridDelegate:
+                                    const SliverGridDelegateWithFixedCrossAxisCount(
+                                      crossAxisCount: 2,
+                                      crossAxisSpacing: 12,
+                                      mainAxisSpacing: 12,
+                                      childAspectRatio: .46,
+                                    ),
+                              ),
+                            ),
+                        ],
                       ),
               ),
             ),
@@ -319,7 +318,7 @@ class _ThemePackPageState extends State<ThemePackPage> {
         borderRadius: BorderRadius.circular(28),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -338,7 +337,7 @@ class _ThemePackPageState extends State<ThemePackPage> {
                       const SizedBox(height: 4),
                       Text(
                         pack?.manifest.name ?? '星辰默认',
-                        maxLines: 2,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.headlineSmall?.copyWith(
                           fontWeight: FontWeight.w600,
@@ -353,7 +352,7 @@ class _ThemePackPageState extends State<ThemePackPage> {
                 _cover(pack, null, 100),
               ],
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 10),
             Wrap(
               spacing: 8,
               runSpacing: 4,
@@ -374,6 +373,71 @@ class _ThemePackPageState extends State<ThemePackPage> {
                   const LoadingIndicator(size: 24),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _switcher(ThemePackController c) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    Widget tab(String title, int count, bool selected, VoidCallback onTap) {
+      return Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 12),
+            decoration: BoxDecoration(
+              color: selected ? colors.primaryContainer : Colors.transparent,
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    color: selected
+                        ? colors.onPrimaryContainer
+                        : colors.onSurfaceVariant,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
+                Text(
+                  ' · $count',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: selected
+                        ? colors.onPrimaryContainer
+                        : colors.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerHighest.withValues(alpha: .72),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: Row(
+          children: [
+            tab('已安装', c.installed.length, !_shop, () {
+              if (mounted) setState(() => _shop = false);
+            }),
+            tab('主题商店', c.storeItems?.length ?? 0, _shop, () {
+              if (!mounted) return;
+              setState(() => _shop = true);
+              if (c.storeItems == null) unawaited(c.refreshStore());
+            }),
           ],
         ),
       ),
@@ -452,113 +516,223 @@ class _ThemePackPageState extends State<ThemePackPage> {
     final downloading = item != null && item.id == c.downloadingId;
     final update = item != null && m != null && m.version != item.version;
     final active = m != null && c.activeId == m.id;
-    final description = item?.description ?? m!.description;
     final size = item == null
         ? ''
         : item.size >= 1048576
         ? ' · ${(item.size / 1048576).toStringAsFixed(1)} MiB'
         : ' · ${(item.size / 1024).ceil()} KiB';
     return Card.filled(
-      margin: const EdgeInsets.only(bottom: 12),
+      clipBehavior: Clip.antiAlias,
+      margin: EdgeInsets.zero,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: InkWell(
+        onTap: () => _details(c, pack, item),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Stack(
+                children: [
+                  AspectRatio(aspectRatio: .82, child: _cover(pack, item, 180)),
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surface.withValues(alpha: .78),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          (item?.mode ?? m!.mode).label,
+                          style: theme.textTheme.labelSmall,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(
+                item?.name ?? m!.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '${item?.author ?? m!.author} · v${item?.version ?? m!.version}$size',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              if (downloading)
+                Column(
+                  children: [
+                    LinearProgressIndicator(
+                      value: c.progress,
+                      semanticsLabel: '下载进度',
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text('${(c.progress * 100).round()}%'),
+                        TextButton(
+                          onPressed: c.cancelDownload,
+                          child: const Text('取消'),
+                        ),
+                      ],
+                    ),
+                  ],
+                )
+              else ...[
+                if (item == null && pack != null)
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextButton(
+                          onPressed: () => _coverage(pack),
+                          child: const Text('槽位覆盖'),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '删除主题',
+                        onPressed: c.busy ? null : () => _delete(c, pack),
+                        icon: const Icon(Icons.delete_outline_rounded),
+                      ),
+                    ],
+                  ),
+                if (item != null && (pack == null || update))
+                  FilledButton.icon(
+                    onPressed: c.busy
+                        ? null
+                        : () => _run(() => c.downloadAndInstall(item)),
+                    icon: const Icon(Icons.download_rounded),
+                    label: Text(update ? '更新' : '下载'),
+                  )
+                else if (active)
+                  const SizedBox(
+                    width: double.infinity,
+                    child: Center(child: Text('使用中')),
+                  )
+                else
+                  FilledButton.tonal(
+                    onPressed: c.busy
+                        ? null
+                        : () => _run(() => c.applyPack(pack!.id)),
+                    child: const Text('使用'),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _details(
+    ThemePackController c,
+    InstalledThemePack? pack,
+    ThemeStoreItem? item,
+  ) {
+    final title = item?.name ?? pack?.manifest.name ?? '主题';
+    final description = item?.description ?? pack?.manifest.description ?? '';
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (context) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+        child: ListView(
+          shrinkWrap: true,
           children: [
             Row(
               children: [
-                _cover(pack, item, 80),
-                const SizedBox(width: 16),
+                _cover(pack, item, 92),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        item?.name ?? m!.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium,
+                        title,
+                        style: Theme.of(context).textTheme.titleLarge,
                       ),
+                      const SizedBox(height: 6),
+                      _mode(
+                        item?.mode ??
+                            pack?.manifest.mode ??
+                            ThemePackMode.adaptive,
+                      ),
+                      const SizedBox(height: 6),
                       Text(
-                        '${item?.author ?? m!.author} · v${item?.version ?? m!.version}$size',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+                        '${item?.author ?? pack?.manifest.author ?? ''} · v${item?.version ?? pack?.manifest.version ?? ''}',
+                        style: Theme.of(context).textTheme.bodySmall,
                       ),
-                      const SizedBox(height: 8),
-                      _mode(item?.mode ?? m!.mode),
                     ],
                   ),
                 ),
               ],
             ),
-            if (description.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Text(
-                  description,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            const SizedBox(height: 12),
-            if (downloading)
-              Row(
-                children: [
-                  Expanded(
-                    child: LinearProgressIndicator(
-                      value: c.progress,
-                      semanticsLabel: '下载进度',
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Text('${(c.progress * 100).round()}%'),
-                  TextButton(
-                    onPressed: c.cancelDownload,
-                    child: const Text('取消'),
-                  ),
-                ],
+            if (description.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text(description),
+            ],
+            const SizedBox(height: 16),
+            if (item != null &&
+                (pack == null || pack.manifest.version != item.version))
+              FilledButton.icon(
+                onPressed: c.busy
+                    ? null
+                    : () {
+                        Navigator.pop(context);
+                        unawaited(_run(() => c.downloadAndInstall(item)));
+                      },
+                icon: const Icon(Icons.download_rounded),
+                label: Text(pack == null ? '下载' : '更新'),
               )
-            else
-              Wrap(
-                alignment: WrapAlignment.end,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 8,
-                children: [
-                  if (item == null && pack != null) ...[
-                    IconButton(
-                      tooltip: '删除主题',
-                      onPressed: c.busy ? null : () => _delete(c, pack),
-                      icon: const Icon(Icons.delete_outline_rounded),
-                    ),
-                    TextButton(
-                      onPressed: () => _coverage(pack),
-                      child: const Text('槽位覆盖'),
-                    ),
-                  ],
-                  if (item != null && (pack == null || update))
-                    FilledButton.icon(
-                      onPressed: c.busy
-                          ? null
-                          : () => _run(() => c.downloadAndInstall(item)),
-                      icon: const Icon(Icons.download_rounded),
-                      label: Text(update ? '更新' : '下载'),
-                    )
-                  else if (active)
-                    const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: Text('使用中'),
-                    )
-                  else
-                    FilledButton.tonal(
-                      onPressed: c.busy
-                          ? null
-                          : () => _run(() => c.applyPack(pack!.id)),
-                      child: const Text('使用'),
-                    ),
-                ],
+            else if (pack != null && c.activeId != pack.id)
+              FilledButton.tonal(
+                onPressed: c.busy
+                    ? null
+                    : () {
+                        Navigator.pop(context);
+                        unawaited(_run(() => c.applyPack(pack.id)));
+                      },
+                child: const Text('使用'),
+              )
+            else if (pack != null)
+              const Center(child: Text('使用中')),
+            if (pack != null) ...[
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(context);
+                  _coverage(pack);
+                },
+                child: const Text('查看槽位覆盖'),
               ),
+              TextButton.icon(
+                onPressed: c.busy
+                    ? null
+                    : () {
+                        Navigator.pop(context);
+                        unawaited(_delete(c, pack));
+                      },
+                icon: const Icon(Icons.delete_outline_rounded),
+                label: const Text('删除主题'),
+              ),
+            ],
           ],
         ),
       ),

@@ -307,6 +307,13 @@ void main() {
     await t.tap(find.text('主题装扮'));
     await t.pumpAndSettle();
     expect(find.byType(ThemePackPage), findsOneWidget);
+    expect(find.text('已安装'), findsOneWidget);
+    expect(find.text('主题商店'), findsOneWidget);
+    await t.tap(find.text('海潮').last);
+    await t.pumpAndSettle();
+    expect(find.text('潮起潮落'), findsOneWidget);
+    Navigator.pop(t.element(find.text('潮起潮落')));
+    await t.pumpAndSettle();
     await t.tap(find.text('恢复默认'));
     // The real store was initialized outside the fake clock in setUp.
     await t.runAsync(controller.initialize);

@@ -253,10 +253,13 @@ void main() {
   });
   test('商店备用清单、相对 URL 与流式进度', () async {
     final zip = makeZip();
-    final requests = <Uri>[];
+    final requests = <http.BaseRequest>[];
     final client = MockClient((request) async {
-      requests.add(request.url);
-      if (request.url == indexUrl) return http.Response('', 503);
+      requests.add(request);
+      if (request.url.path == indexUrl.path &&
+          request.url.queryParameters.containsKey('_ts')) {
+        return http.Response('', 503);
+      }
       if (request.url.path.endsWith('zip')) {
         return http.Response.bytes(zip, 200);
       }
@@ -282,6 +285,15 @@ void main() {
     await s.downloadAndInstall(theme, onProgress: progress.add);
     expect(progress.last, 1);
     expect(requests.length, 3);
+    final indexRequests = requests
+        .where((request) => request.url.path.endsWith('index.json'))
+        .toList();
+    expect(indexRequests, hasLength(2));
+    for (final request in indexRequests) {
+      expect(request.url.queryParameters['_ts'], isNotNull);
+      expect(request.headers['cache-control'], 'no-cache');
+      expect(request.headers['pragma'], 'no-cache');
+    }
     expect((await s.installed()).single.id, 'tide');
   });
   test('SHA 不符、条目冒用和取消均不改动旧包', () async {
