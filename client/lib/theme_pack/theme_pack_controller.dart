@@ -58,6 +58,7 @@ class ThemePackController extends ChangeNotifier {
     } catch (_) {
       debugPrint('无法恢复主题，已使用默认主题');
       _activeId = null;
+      _resolved.clear();
       try {
         await store.setActive(null);
       } catch (_) {

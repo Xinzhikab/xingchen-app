@@ -810,6 +810,7 @@ abstract class _PlayerPlaybackController with Store {
         final fallback = candidate.audioFallback = MpvAudioFallback(
           player,
           isCurrent: current,
+          getProperty: pp.getProperty,
           onUnavailable: () {
             const message = 'MPV 音轨不支持，未能切换至可解码音轨';
             VideoLog.instance.add(message, level: NetworkLogLevel.warning);
@@ -825,10 +826,10 @@ abstract class _PlayerPlaybackController with Store {
               'MPV 轨道就绪 · 打开后 ${opening.elapsedMilliseconds} ms',
             );
           }
-          unawaited(fallback.refreshAudio(pp.getProperty));
+          unawaited(fallback.refreshAudio());
         });
         player.stream.track.listen(
-          (_) => unawaited(fallback.refreshAudio(pp.getProperty)),
+          (_) => unawaited(fallback.refreshAudio()),
         );
       }
       listenMpvErrors(

@@ -8,6 +8,8 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
+from PIL import Image
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -30,6 +32,49 @@ class ThemePackagingTest(unittest.TestCase):
         self.assertNotEqual(process.returncode, 0)
         self.assertIn('打包失败', process.stderr)
         self.assertFalse((self.root / 'packages').exists())
+        return process.stderr
+
+    def test_bitmap_limits(self):
+        for ext in ('png', 'jpg', 'webp'):
+            path = self.src / f'wide.{ext}'
+            with self.subTest(ext=ext):
+                Image.new('RGB', (4097, 2)).save(path)
+                self.assertIn('位图尺寸超限', self.pack(valid=False))
+                path.unlink()
+        for ext in ('png', 'webp'):
+            path = self.src / f'animated.{ext}'
+            with self.subTest(ext=ext):
+                Image.new('RGB', (2, 2)).save(path, save_all=True,
+                    append_images=[Image.new('RGB', (2, 2), 'white')])
+                self.assertIn('只允许静态位图', self.pack(valid=False))
+                path.unlink()
+
+    def test_preflight_all_outputs(self):
+        archive = self.root / 'design.zip'
+        drawing = self.root / 'design.png'
+        drawing.write_bytes(b'original')
+        preview = (self.src / 'preview.png').read_bytes()
+        short = hashlib.sha256(preview).hexdigest()[:8]
+        cover = self.root / f'design-preview-{short}.png'
+        index = self.index.read_bytes()
+        flags = ('-o', archive, '--update-index')
+        cover.write_bytes(b'art')
+        self.assertIn('--force', self.pack(*flags, valid=False))
+        self.assertFalse(archive.exists())
+        self.assertEqual(cover.read_bytes(), b'art')
+        archive.write_bytes(b'saved')
+        cover.unlink()
+        self.assertIn('--force', self.pack(*flags, valid=False))
+        self.assertEqual(archive.read_bytes(), b'saved')
+        self.assertFalse(cover.exists())
+        self.assertEqual(self.index.read_bytes(), index)
+        cover.write_bytes(b'art')
+        item = self.pack(*flags, '--force')
+        self.assertEqual(item['preview'], cover.name)
+        self.assertEqual(cover.read_bytes(), preview)
+        self.assertEqual(archive.stat().st_size, item['size'])
+        self.assertEqual(self.pack(*flags), item)
+        self.assertEqual(drawing.read_bytes(), b'original')
 
     def test_package(self):
         item = self.pack()

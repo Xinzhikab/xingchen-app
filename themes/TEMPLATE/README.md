@@ -47,7 +47,7 @@ cp -R themes/TEMPLATE themes/moon_bay
 
 全部 21 个槽位均可省略。未配置单页背景时，片库、片源、我的和设置会共用 `other_bg`。还想保留系统默认样式时，删除相应键和不需要的共用图。文件名可以自定，槽位键名需保持一致。
 
-只使用相对路径和正斜杠，每段用英文字母、数字、下划线、连字符和扩展名，区分大小写。禁止绝对路径、`..`、符号链接、特殊文件和大小写冲突。支持 PNG、JPEG、WebP、SVG 与 JSON。SVG 使用自包含矢量路径，避免脚本、外链和嵌入位图。单图最多 12 MiB，单个 JSON 最多 1 MiB，解压共计最多 60 MiB、200 个文件。根目录的 README.md 自动排除。请把源设计文件放在主题目录外。
+只使用相对路径和正斜杠，每段用英文字母、数字、下划线、连字符和扩展名，区分大小写。禁止绝对路径、`..`、符号链接、特殊文件和大小写冲突。支持 PNG、JPEG、WebP、SVG 与 JSON。位图（含封面）仅支持静态图片，拒绝 APNG 和动态 WebP。每张图片的宽、高各不超过 4096 像素，总像素不超过 16,777,216。SVG 使用自包含矢量路径，避免脚本、外链和嵌入位图。单图最多 12 MiB，单个 JSON 最多 1 MiB，解压共计最多 60 MiB、200 个文件。根目录的 README.md 自动排除。请把源设计文件放在主题目录外。
 
 ## 3　浅深模式与颜色
 
@@ -104,6 +104,8 @@ python3 -B scripts/pack_theme.py themes/moon_bay -o /tmp/moon_bay.zip
 python3 -B scripts/pack_theme.py themes/moon_bay --update-index
 ```
 
-脚本生成 `themes/packages/<id>-<摘要前12位>.zip` 和同名独立封面，向标准输出打印条目。`--update-index` 按 ID 写入或覆盖 `themes/index.json` 的 `themes` 数组，省略该参数只生成产物和片段。`--index 路径` 可以指定测试清单。`url`、`preview` 相对于清单，`size` 是压缩包字节数，`sha256` 必须匹配最终 ZIP。不要再手工重压。
+脚本生成 `themes/packages/<id>-<摘要前12位>.zip`，有封面时另存为 `<ZIP 主文件名>-preview-<封面 SHA-256 前 8 位>.<扩展名>`，向标准输出打印条目。写入前会统一检查所有输出路径。ZIP 或封面内容相同可重复执行，内容不同会中止且不改动已有文件。确认可以覆盖时加 `--force`。
+
+`--update-index` 按 ID 写入或覆盖 `themes/index.json` 的 `themes` 数组，省略该参数只生成产物和片段。`--index 路径` 可以指定测试清单。`url`、`preview` 相对于清单，`size` 是压缩包字节数，`sha256` 必须匹配最终 ZIP。不要再手工重压。
 
 发布时将清单、对应 ZIP 和独立封面一同放入 GitHub 的 `feature/source-picker` 分支，正式合并时同步到 `main`。商店优先读取开发分支，访问失败时再读 `main`。脚本只生成本地文件，不上传。不要直接上架 TEMPLATE 占位图。

@@ -41,6 +41,33 @@ def check_path(name):
                 for part in name.split('/')), f'路径不安全 {name}')
 
 
+def check_static(name, data, fmt):
+    # Walk chunk boundaries, including single-frame animation containers.
+    if fmt not in ('PNG', 'WEBP'):
+        return
+    png = fmt == 'PNG'
+    pos = 8 if png else 12
+    if not png:
+        require(int.from_bytes(data[4:8], 'little') + 8 == len(data), f'WebP 长度错误 {name}')
+    while pos + 8 <= len(data):
+        if png:
+            size = int.from_bytes(data[pos:pos+4], 'big')
+            tag = data[pos+4:pos+8]
+            pos += 12 + size
+            animated = tag == b'acTL'
+        else:
+            tag = data[pos:pos+4]
+            size = int.from_bytes(data[pos+4:pos+8], 'little')
+            pos += 8
+            animated = tag in (b'ANIM', b'ANMF')
+            if tag == b'VP8X':
+                require(size == 10 and pos == 20 and pos + size <= len(data), f'WebP 头错误 {name}')
+                animated = data[pos] & 2
+            pos += size + (size & 1)
+        require(not animated, f'只允许静态位图 {name}')
+    require(pos == len(data), f'图片块长度错误 {name}')
+
+
 def check_image(name, data):
     fmt = FORMATS.get(Path(name).suffix.lower())
     require(fmt, f'不支持的图片格式 {name}')
@@ -55,8 +82,13 @@ def check_image(name, data):
                 if key.split('}')[-1] == 'href':
                     require(value.startswith('#'), f'SVG 不允许外链 {name}')
         return
+    check_static(name, data, fmt)
     with Image.open(io.BytesIO(data)) as image:
         require(image.format == fmt, f'后缀与实际图片格式不符 {name}')
+        width, height = image.size
+        require(0 < width <= 4096 and 0 < height <= 4096 and width * height <= 16_777_216,
+                f'位图尺寸超限，宽高各不超过 4096，总像素不超过 16,777,216 {name}')
+        require(getattr(image, 'n_frames', 1) == 1, f'只允许静态位图 {name}')
         image.verify()
     with Image.open(io.BytesIO(data)) as image:
         image.load()
@@ -130,14 +162,17 @@ def collect(source):
     return manifest, files
 
 
-def replace(path, data):
+def write_output(path, data, overwrite):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         tmp = Path(f.name)
         try:
             f.write(data)
             f.close()
-            tmp.replace(path)
+            if overwrite:
+                tmp.replace(path)
+            else:
+                os.link(tmp, path)  # Never overwrite a file created after preflight.
         finally:
             tmp.unlink(missing_ok=True)
 
@@ -155,7 +190,6 @@ def package(args):
     index = args.index.absolute()
     path = (args.output or index.parent/'packages'/f"{manifest['id']}-{digest[:12]}.zip").absolute()
     require(path.suffix.lower() == '.zip' and path != index, '输出路径应为独立的 .zip 文件')
-    require(not path.resolve().is_relative_to(args.source.resolve()), '请将产物放在主题源目录之外')
 
     def url(file):
         return quote(Path(os.path.relpath(file, index.parent)).as_posix())
@@ -163,9 +197,14 @@ def package(args):
     entry = {k: manifest[k] for k in ('id', 'name', 'author', 'version', 'mode')}
     entry.update(description=manifest.get('description', ''), url=url(path), size=len(data), sha256=digest)
     preview = manifest.get('preview')
+    outputs = [(path, data, args.force)]
     if preview:
-        cover = path.with_suffix(Path(preview).suffix.lower())
+        suffix = Path(preview).suffix.lower()
+        short = hashlib.sha256(files[preview]).hexdigest()[:8]
+        cover = path.with_name(f'{path.stem}-preview-{short}{suffix}')
         entry['preview'] = url(cover)
+        outputs.append((cover, files[preview], args.force))
+    require(all(file.resolve() != index.resolve() for file, _, _ in outputs), '清单与产物路径冲突')
     if args.update_index:
         doc = json.loads(index.read_text(encoding='utf-8')) if index.exists() else {'schemaVersion': 1, 'themes': []}
         require(isinstance(doc, dict) and doc.get('schemaVersion') == 1 and
@@ -174,11 +213,19 @@ def package(args):
         rows = {i['id']: i for i in doc['themes']}
         rows[entry['id']] = entry
         doc['themes'] = list(rows.values())
-    replace(path, data)
-    if preview:
-        replace(cover, files[preview])
-    if args.update_index:
-        replace(index, (json.dumps(doc, ensure_ascii=False, indent=2)+'\n').encode())
+        outputs.append((index, (json.dumps(doc, ensure_ascii=False, indent=2)+'\n').encode(), True))
+    pending = []
+    for file, content, overwrite in outputs:
+        require(not file.resolve().is_relative_to(args.source.resolve()), '请将产物放在主题源目录之外')
+        require(not file.is_symlink() and (not file.exists() or file.is_file()), f'输出路径无效 {file}')
+        require(all(not parent.exists() or parent.is_dir() for parent in file.parents), f'输出目录无效 {file}')
+        if file.exists():
+            if file.stat().st_size == len(content) and file.read_bytes() == content:
+                continue
+            require(overwrite, f'文件已存在且内容不同，确认覆盖请使用 --force {file}')
+        pending.append((file, content, overwrite))
+    for output in pending:
+        write_output(*output)
     return entry
 
 
@@ -188,6 +235,7 @@ def main():
     parser.add_argument('-o', '--output', type=Path, help='输出 ZIP 文件，默认在清单同级 packages/ 下')
     parser.add_argument('--index', type=Path, default=THEMES/'index.json', help='商店清单路径')
     parser.add_argument('--update-index', action='store_true', help='按主题 id 更新商店清单')
+    parser.add_argument('--force', action='store_true', help='允许覆盖内容不同的 ZIP 和导出封面')
     try:
         print(json.dumps(package(parser.parse_args()), indent=2, ensure_ascii=False))
     except (OSError, ValueError, TypeError, SyntaxError, OverflowError, Image.DecompressionBombError) as error:

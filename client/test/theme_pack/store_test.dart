@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -47,6 +48,93 @@ void main() {
       expect(resolved.asset('home_bg')!.parent.path, endsWith(b.name));
       expect(resolved.applyToThemeData(ThemeData(brightness: b)).brightness, b);
     }
+  });
+  test('静态 PNG、JPEG、VP8、VP8L、VP8X 可用，超限及动画包不覆盖生效主题', () async {
+    final png = File('../themes/TEMPLATE/preview.png').readAsBytesSync();
+    final jpeg = base64Decode(
+      '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AB//Z',
+    );
+    final vp8 = base64Decode(
+      'UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v02aAA=',
+    );
+    final vp8l = base64Decode(
+      'UklGRhoAAABXRUJQVlA4TA4AAAAvAAAAAAcQEf0PRET/Aw==',
+    );
+    final vp8x = base64Decode(
+      'UklGRkIAAABXRUJQVlA4WAoAAAAgAAAAAAAAAAAASUNDUAQAAAB0ZXN0VlA4IBgAAAAwAQCdASoBAAEAAUAmJaQAA3AA/v02aAA=',
+    );
+    final apng = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAAABAAAAAQAAAAAAAAAAAAAD6AAA38yyQAAAAAxJREFUeJxjYGBgAAAABAAB9hc4VQAAABpmY1RMAAAAAQAAAAEAAAABAAAAAAAAAAAAAAPoAABEv1iUAAAAEGZkQVQAAAACeJxj+P//PwAF/gL+bdlpoAAAAABJRU5ErkJggg==',
+    );
+    final anim = base64Decode(
+      'UklGRpQAAABXRUJQVlA4WAoAAAACAAAAAAAAAAAAQU5JTQYAAAAAAAAAAABBTk1GMAAAAAAAAAAAAAAAAAAAAAAAAAJWUDggGAAAADABAJ0BKgEAAQABQCYlpAADcAD+/TZoAEFOTUYwAAAAAAAAAAAAAAAAAAAAAAAAAFZQOCAYAAAANAEAnQEqAQABAAAAJiWkAANwAP789AAA',
+    );
+    final pack = await store.importFromZipBytes(
+      makeZip(
+        extra: [
+          ArchiveFile.bytes('preview.png', png),
+          ArchiveFile.bytes('a.jpeg', jpeg),
+          ArchiveFile.bytes('b.webp', vp8),
+          ArchiveFile.bytes('c.webp', vp8l),
+          ArchiveFile.bytes('d.webp', vp8x),
+        ],
+      ),
+    );
+    await store.setActive(pack.id);
+    final c = ThemePackController(store: store);
+    addTearDown(c.dispose);
+    await c.initialize();
+    final path = File('${temp.path}/bad.zip');
+    for (final entry in {
+      'wide.png': png..[18] = 0x11,
+      'wide.jpg': jpeg..[165] = 0x11,
+      'wide.webp': vp8..[27] = 0x11,
+      'lossless.webp': vp8l..[22] = 0x10,
+      'canvas.webp': vp8x..[25] = 0x10,
+      'animation.png': apng,
+      'animation.webp': anim,
+      'chunk.webp': Uint8List.fromList(anim)..[20] = 0,
+      'short.jpg': Uint8List(1),
+    }.entries) {
+      path.writeAsBytesSync(
+        makeZip(extra: [ArchiveFile.bytes(entry.key, entry.value)]),
+      );
+      await expectLater(
+        c.importLocalZip(path.path),
+        throwsFormatException,
+        reason: entry.key,
+      );
+      expect(c.activePack!.fingerprint, pack.fingerprint);
+      expect(await store.activeId, pack.id);
+      expect((await store.installed()).single.fingerprint, pack.fingerprint);
+    }
+  });
+
+  test('旧版本保存的大图即使摘要匹配，重启也会清除激活记录', () async {
+    final pack = await store.importFromZipBytes(makeZip());
+    await store.setActive(pack.id);
+    final large = File('../themes/TEMPLATE/preview.png').readAsBytesSync()
+      ..[18] = 0x11;
+    File('${root.path}/tide/bg.png').writeAsBytesSync(large);
+    final hashes = {
+      'bg.png': sha256.convert(large).toString(),
+      'theme.json': sha256
+          .convert(pack.files['theme.json']!.readAsBytesSync())
+          .toString(),
+    };
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      ThemePackStore.indexKey,
+      jsonEncode({
+        'tide': sha256.convert(utf8.encode(jsonEncode(hashes))).toString(),
+      }),
+    );
+    final restored = ThemePackController(store: store);
+    addTearDown(restored.dispose);
+    await restored.initialize();
+    expect(restored.activePack, isNull);
+    expect(restored.installed, isEmpty);
+    expect(await store.activeId, isNull);
   });
   test('非法路径、链接、非白名单、重复大小写全部拦截并清理', () async {
     for (final file in [

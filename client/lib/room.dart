@@ -98,7 +98,19 @@ class Room {
       for (final m in incoming.whereType<Map>())
         if (previous[m['username']] case final old?)
           {
-            for (final key in ['activity', 'role', 'isHost'])
+            for (final key in [
+              'activity',
+              'role',
+              'isHost',
+              'isAdmin',
+              'isRoomAdmin',
+              'isOwner',
+              'name',
+              'nickname',
+              'avatarUrl',
+              'avatarPalette',
+              'avatarGlyph',
+            ])
               if (old.containsKey(key)) key: old[key],
             ...m,
           }

@@ -134,7 +134,9 @@ void main() {
     await t.pump(const Duration(milliseconds: 7900));
     player.tracks([hd, ac3]);
     player.pending = Completer<void>();
-    await fallback.refreshAudio((key) async => key == 'aid' ? 'no' : '');
+    await fallback.refreshAudio(
+      (key) async => player.pending!.isCompleted ? ac3.id : 'no',
+    );
     await t.pump(const Duration(seconds: 6));
     player.pending!.complete();
     await t.pump();
@@ -164,7 +166,8 @@ void main() {
   });
 
   test('自动选轨后 aid=no 仅对含不支持音轨的媒体恢复声音', () async {
-    Future<String> dropped(String key) async => key == 'aid' ? 'no' : '';
+    Future<String> dropped(String key) async =>
+        player.selections.isEmpty ? 'no' : ac3.id;
     player.tracks([aac, ac3]);
     await fallback.refreshAudio(dropped);
     expect(player.selections, isEmpty);
@@ -239,6 +242,60 @@ void main() {
     );
     expect(fallback.handleError('audio decoder failed for ac3'), isFalse);
   });
+
+  MpvAudioFallback withAid(Future<String> Function(String) read) {
+    final instance = MpvAudioFallback(
+      player,
+      isCurrent: () => current,
+      onUnavailable: () => errors++,
+      getProperty: read,
+    );
+    addTearDown(instance.dispose);
+    return instance;
+  }
+
+  testWidgets('同 ID 的 AC3 编码静默补齐，超时复核读取实际 aid 并切轨', (t) async {
+    final reads = <String>[];
+    final audio = withAid((key) async {
+      reads.add(key);
+      return player.selections.isEmpty ? 'no' : '2';
+    });
+    player.tracks([hd, const AudioTrack('2', null, null)]);
+    audio.handleError(failure);
+    await t.pump(const Duration(milliseconds: 1999));
+    expect(player.selections, isEmpty);
+    player.tracks([hd, ac3]);
+    await t.pump(const Duration(milliseconds: 1));
+    expect(reads, ['aid', 'aid']);
+    expect(player.selections.single.codec, 'ac3');
+    expect(errors, 0);
+    expect(VideoLog.instance.entries.single.message, contains('ac3'));
+  });
+
+  testWidgets('复核时自动音轨已恢复或用户已静音，均不切轨不报错', (t) async {
+    for (final manual in [false, true]) {
+      final audio = withAid((_) async => '2');
+      player.tracks([hd, const AudioTrack('2', null, null)]);
+      audio.handleError(failure);
+      player.tracks([hd, ac3], selected: manual ? AudioTrack.no() : null);
+      await t.pump(const Duration(seconds: 2));
+      expect(player.selections, isEmpty);
+      expect(errors, 0);
+    }
+  });
+
+  for (final id in ['no', '1']) {
+    testWidgets('切换后实际 aid=$id，不能记录成功且只提示一次', (t) async {
+      final audio = withAid((_) async => id);
+      player.tracks([hd, ac3]);
+      audio.handleError(failure);
+      await t.pump();
+      audio.handleError(failure);
+      expect(errors, 1);
+      expect(player.selections, [ac3]);
+      expect(VideoLog.instance.entries, isEmpty);
+    });
+  }
 
   testWidgets('仅 TrueHD 无可用备轨，重复事件仍只提示一次', (tester) async {
     player.tracks([hd, mlp, const AudioTrack('6', null, null)]);

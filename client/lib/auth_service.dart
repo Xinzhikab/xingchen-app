@@ -411,6 +411,8 @@ class AuthService {
         if (!_active) return;
         NetworkLogController.instance.add(foreground ? '应用返回前台' : '应用进入后台');
         if (foreground) {
+          _sentActivity = null;
+          _sendMemberActivity();
           if (signedIn.value) unawaited(_startKeepAlive());
           unawaited(_checkConnection());
         } else {

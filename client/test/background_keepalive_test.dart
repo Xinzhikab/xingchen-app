@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/background_keepalive.dart';
+import 'package:xingchen/room.dart';
 
 const _channel = MethodChannel('xingchen/background_keepalive');
 const _vault = MethodChannel('test/keepalive_vault');
@@ -22,6 +23,7 @@ class _Socket extends io.Socket {
   Function? pendingProbe;
   int probes = 0;
   final presence = <bool>[];
+  final activities = <String>[];
 
   @override
   io.Socket connect() {
@@ -62,6 +64,8 @@ class _Socket extends io.Socket {
         expect(data['op'], 'list');
         probes++;
         pendingProbe = ack;
+      case 'member_activity':
+        activities.add(data['activity'] as String);
       case 'client-foreground':
         presence.add(data['foreground'] as bool);
       case 'user-logout':
@@ -182,6 +186,17 @@ void main() {
     expect(nativeCalls, loginCalls);
     await _network(true);
   }
+
+  testWidgets('连接保持时每次回前台只补发最新页面动态一次', (tester) async {
+    await login(tester);
+    auth.reportMemberActivity(MemberActivity.mine);
+    auth.reportMemberActivity(MemberActivity.settings);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    auth.reportMemberActivity(MemberActivity.settings);
+    expect(sockets.single.activities, ['mine', 'settings', 'settings']);
+  });
 
   testWidgets('前台与网络并发唤醒仅恢复一次，取消既有退避', (tester) async {
     await login(tester);

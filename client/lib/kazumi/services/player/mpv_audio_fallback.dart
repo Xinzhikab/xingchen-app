@@ -11,9 +11,11 @@ class MpvAudioFallback {
     this.player, {
     required this.isCurrent,
     required this.onUnavailable,
-  });
+    Future<String> Function(String)? getProperty,
+  }) : _getProperty = getProperty;
 
   final Player player;
+  Future<String> Function(String)? _getProperty;
   final bool Function() isCurrent;
   final void Function() onUnavailable;
   static final _unsupported = RegExp(
@@ -73,13 +75,16 @@ class MpvAudioFallback {
     _generation = [];
   }
 
-  Future<void> refreshAudio(Future<String> Function(String) getProperty) async {
+  Future<void> refreshAudio([Future<String> Function(String)? probe]) async {
     if (!isCurrent()) return;
+    if (probe != null) _getProperty = probe;
+    final read = _getProperty;
+    final deadline = _pending?.isActive == false ? _pending : null;
     final revision = ++_audioRevision;
     AudioTrack? active;
-    if (player.state.track.audio.id == 'auto') {
+    if (player.state.track.audio.id == 'auto' && read != null) {
       try {
-        final id = await getProperty('aid');
+        final id = await read('aid').timeout(const Duration(seconds: 2));
         if (!isCurrent() || revision != _audioRevision) return;
         if (id == 'no') {
           active = AudioTrack.no();
@@ -88,7 +93,8 @@ class MpvAudioFallback {
               .where((t) => t.id == id && id != 'auto')
               .firstOrNull;
           if (active?.codec?.isNotEmpty != true) {
-            final codec = await getProperty('current-tracks/audio/codec');
+            final codec = await read('current-tracks/audio/codec')
+                .timeout(const Duration(seconds: 2));
             if (codec.isNotEmpty) {
               active = AudioTrack(id, null, null, codec: codec);
             }
@@ -98,9 +104,9 @@ class MpvAudioFallback {
         // No active track may be available while probing.
       }
     }
-    if (revision == _audioRevision && isCurrent()) {
-      update(activeTrack: active);
-    }
+    if (revision != _audioRevision || !isCurrent()) return;
+    if (deadline != null && deadline != _pending) return;
+    _update(activeTrack: active, finalCheck: deadline != null);
   }
 
   // Generic codec errors have identical text for audio and video.
@@ -156,7 +162,14 @@ class MpvAudioFallback {
     return true;
   }
 
-  void update({String? errorCodec, AudioTrack? activeTrack}) {
+  void update({String? errorCodec, AudioTrack? activeTrack}) =>
+      _update(errorCodec: errorCodec, activeTrack: activeTrack);
+
+  void _update({
+    String? errorCodec,
+    AudioTrack? activeTrack,
+    bool finalCheck = false,
+  }) {
     if (!isCurrent()) return;
     final state = player.state;
     final selected = state.track.audio;
@@ -165,8 +178,10 @@ class MpvAudioFallback {
         .toList();
     final signature = [for (final t in tracks) (t.id, _codec(t.codec))];
     if (!listEquals(signature, _generation)) {
-      // Carry an early error into the first real list, never into a new file.
-      if (_generation.isNotEmpty) _errorCodec = null;
+      // One instance per open. Preserve the failure while track metadata arrives.
+      if (_generation.isNotEmpty && (_pending == null || tracks.isEmpty)) {
+        _errorCodec = null;
+      }
       _generation = signature;
       _activeAuto = null;
       _attempted = false;
@@ -200,6 +215,7 @@ class MpvAudioFallback {
       if (!isCurrent() || !identical(generation, _generation) || _reported) {
         return;
       }
+      if (player.state.track.audio.id == 'no') return;
       _reported = true;
       onUnavailable();
     }
@@ -215,22 +231,41 @@ class MpvAudioFallback {
     }
     if (fallback == null) {
       if (tracks.isEmpty) return; // Still probing a network source.
-      // Allow a split track-list update before reporting a missing backup.
-      _pending ??= Timer(const Duration(seconds: 2), report);
+      if (finalCheck) {
+        _pending = null;
+        report();
+        return;
+      }
+      _errorCodec = source;
+      _pending ??= Timer(const Duration(seconds: 2), () {
+        if (!isCurrent() || !identical(generation, _generation)) return;
+        unawaited(refreshAudio());
+      });
       return;
     }
     _pending?.cancel();
+    _pending = null;
     _attempted = true;
     final target = fallback;
     unawaited(() async {
       try {
         // The native command can queue behind an Android network read.
         await player.setAudioTrack(target).timeout(const Duration(seconds: 30));
+        if (!isCurrent() || !identical(generation, _generation)) return;
+        final read = _getProperty;
+        if (read != null) {
+          final actual = await read('aid').timeout(const Duration(seconds: 2));
+          if (actual != target.id) {
+            report();
+            return;
+          }
+        }
       } catch (_) {
         report();
         return;
       }
       if (!isCurrent() || !identical(generation, _generation)) return;
+      if (player.state.track.audio.id == 'no') return;
       final name = _codec(target.codec);
       VideoLog.instance.add(
         'MPV 音轨不支持 $source · 自动切换至 ${name.startsWith("pcm") ? "pcm" : name}',

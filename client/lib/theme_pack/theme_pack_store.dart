@@ -433,7 +433,11 @@ InstalledThemePack _inspect(String path) {
     final size = file.lengthSync();
     total += size;
     _checkLimits(name, size, total, hashes.length + 1);
-    hashes[name] = _digest(file.readAsBytesSync());
+    final bytes = file.readAsBytesSync();
+    // Both staging and cold-start recovery pass here before any image decode.
+    final ext = p.extension(name).toLowerCase();
+    if (ext != '.svg' && ext != '.json') _checkBitmap(ext, bytes);
+    hashes[name] = _digest(bytes);
   }
   final json = jsonDecode(File(p.join(path, 'theme.json')).readAsStringSync());
   if (json is! Map<String, dynamic>) {
@@ -445,4 +449,112 @@ InstalledThemePack _inspect(String path) {
     hashes.keys,
     _digest(utf8.encode(jsonEncode(hashes))),
   );
+}
+
+void _checkBitmap(String ext, Uint8List bytes) {
+  final data = ByteData.sublistView(bytes);
+  final end = bytes.length;
+  const invalid = FormatException('主题位图格式无效');
+  const animated = FormatException('主题只支持静态位图');
+  void dimensions(int width, int height) {
+    if (width < 1 ||
+        height < 1 ||
+        width > 4096 ||
+        height > 4096 ||
+        width * height > 16777216) {
+      throw const FormatException('主题位图尺寸超限');
+    }
+  }
+
+  if (ext == '.png') {
+    if (end < 33 ||
+        data.getUint32(0) != 0x89504e47 ||
+        data.getUint32(4) != 0x0d0a1a0a ||
+        data.getUint32(8) != 13 ||
+        data.getUint32(12) != 0x49484452) {
+      throw invalid; // IHDR
+    }
+    dimensions(data.getUint32(16), data.getUint32(20));
+    var image = false;
+    for (var pos = 33; pos + 12 <= end;) {
+      final length = data.getUint32(pos);
+      final tag = data.getUint32(pos + 4);
+      pos += length + 12;
+      if (pos > end || tag == 0x49484452) throw invalid;
+      if (tag == 0x6163544c) throw animated; // acTL
+      if (tag == 0x49444154) image = true; // IDAT
+      if (tag == 0x49454e44 && length == 0 && image && pos == end) {
+        return; // IEND
+      }
+    }
+    throw invalid;
+  }
+  if (ext == '.jpg' || ext == '.jpeg') {
+    if (end < 4 || data.getUint16(0) != 0xffd8) throw invalid;
+    var pos = 2;
+    while (pos < end && bytes[pos] == 0xff) {
+      while (pos < end && bytes[pos] == 0xff) {
+        pos++;
+      }
+      if (pos + 3 > end) throw invalid;
+      final marker = bytes[pos++];
+      if (marker == 0xda || marker == 0xd9) throw invalid;
+      final length = data.getUint16(pos);
+      if (length < 2 || pos + length > end) throw invalid;
+      // SOF markers exclude DHT, JPG and DAC.
+      if (marker >= 0xc0 &&
+          marker <= 0xcf &&
+          !const {0xc4, 0xc8, 0xcc}.contains(marker)) {
+        if (length < 8) throw invalid;
+        dimensions(data.getUint16(pos + 5), data.getUint16(pos + 3));
+        return;
+      }
+      pos += length;
+    }
+    throw invalid;
+  }
+  if (ext != '.webp' ||
+      end < 20 ||
+      data.getUint32(0) != 0x52494646 ||
+      data.getUint32(4, Endian.little) + 8 != end ||
+      data.getUint32(8) != 0x57454250) {
+    throw invalid;
+  }
+  int le24(int pos) =>
+      data.getUint16(pos, Endian.little) | (bytes[pos + 2] << 16);
+  var pos = 12;
+  (int, int)? canvas, image;
+  while (pos + 8 <= end) {
+    final tag = data.getUint32(pos);
+    final length = data.getUint32(pos + 4, Endian.little);
+    final start = pos + 8;
+    pos = start + length + (length & 1);
+    if (pos > end) throw invalid;
+    switch (tag) {
+      case 0x414e494d: // ANIM
+      case 0x414e4d46: // ANMF
+        throw animated;
+      case 0x56503858: // VP8X
+        if (length != 10 || start != 20) throw invalid;
+        if (bytes[start] & 2 != 0) throw animated;
+        canvas = (le24(start + 4) + 1, le24(start + 7) + 1);
+        dimensions(canvas.$1, canvas.$2);
+      case 0x56503820: // VP8
+        if (image != null || length < 10 || le24(start + 3) != 0x2a019d) {
+          throw invalid;
+        }
+        image = (
+          data.getUint16(start + 6, Endian.little) & 0x3fff,
+          data.getUint16(start + 8, Endian.little) & 0x3fff,
+        );
+      case 0x5650384c: // VP8L
+        if (image != null || length < 5 || bytes[start] != 0x2f) throw invalid;
+        final bits = data.getUint32(start + 1, Endian.little);
+        image = ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1);
+    }
+  }
+  if (pos != end || image == null || (canvas != null && image != canvas)) {
+    throw invalid;
+  }
+  dimensions(image.$1, image.$2);
 }

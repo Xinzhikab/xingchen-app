@@ -92,6 +92,39 @@ void main() {
     );
   });
 
+  test('延迟的 users-list 保留同名在线成员资料，显式清空和降权仍生效', () {
+    final profile = {
+      'username': 'a',
+      'nickname': '海',
+      'avatarUrl': '/a',
+      'avatarPalette': 3,
+      'avatarGlyph': 2,
+      'isAdmin': true,
+      'activity': 'home',
+    };
+    final full = Room.parse({'roomId': 'A'})!.apply('users', [
+      profile,
+      {'username': 'b'},
+    ], envelope: false);
+    final legacy = full.apply('users-list', [
+      {'username': 'a'},
+      {'username': 'c'},
+    ], envelope: false);
+    expect(legacy.members, [
+      profile,
+      {'username': 'c'},
+    ]);
+    final changed = legacy.apply('users-list', [
+      {'username': 'a', 'nickname': '', 'avatarUrl': null, 'isAdmin': false},
+    ], envelope: false);
+    expect(changed.members.single, {
+      ...profile,
+      'nickname': '',
+      'avatarUrl': null,
+      'isAdmin': false,
+    });
+  });
+
   test('房间快照与推送只接受当前房号和代次', () {
     final room = Room.parse({'roomId': 'A', 'generation': 2})!;
     Room update(String id, int generation) => room.apply('users-list', {
