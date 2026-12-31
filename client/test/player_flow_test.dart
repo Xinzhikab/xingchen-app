@@ -2227,6 +2227,100 @@ void main() {
       expect(calls, ['seek 39000']);
     });
 
+    void setMembers(int count, {String key = 'users'}) {
+      auth.room.value = Room.parse({
+        ...link.current().data,
+        key: List.generate(count, (i) => {'username': 'u$i'}),
+      });
+    }
+
+    test('单人弱网卡顿后保留 23106 ms 和原速，暂停、播放、调速不追房间时钟', () async {
+      setMembers(1);
+      update({'currentTime': 23.106});
+      expect(timeline.media3StartPosition(link.current()), 23106);
+      await emit('ready', 23106);
+      await emit('firstFrame', 23106);
+      await emit('buffering', 23106);
+      clock.elapsedMilliseconds = 15210;
+      await emit('ready', 23106);
+      clock.elapsedMilliseconds += 9000;
+      await emit('position', 32106);
+      await timeline.syncMedia3Player(player);
+      expect(calls, isEmpty);
+      expect(native.speed, 1);
+      update({'revision': 1, 'action': 'pause', 'isPlaying': false});
+      await timeline.syncMedia3Player(player);
+      await emit('state', 32106, playWhenReady: false);
+      update({'revision': 2, 'action': 'rate', 'playbackRate': 1.5});
+      await timeline.syncMedia3Player(player);
+      update({'revision': 3, 'action': 'play', 'isPlaying': true});
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['pause', 'setSpeed', 'play']);
+      expect(native.speed, 1.5);
+    });
+
+    test('单人房仍响应缓冲期间的显式跳转和片尾重播', () async {
+      setMembers(1, key: 'members');
+      await emit('ready', 12000);
+      await emit('firstFrame', 12000);
+      await emit('buffering', 12000);
+      update({'revision': 1, 'action': 'seek', 'currentTime': 11});
+      await timeline.syncMedia3Player(player);
+      await emit('ready', 11000);
+      await emit('completed', 90000);
+      update({'revision': 2, 'action': 'play', 'currentTime': 0});
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 11000', 'seek 0', 'play']);
+    });
+
+    test('成员离开停止软纠偏，成员加入恢复同步，空名单仍按多人处理', () async {
+      setMembers(2);
+      await emit('ready', 8500);
+      await emit('firstFrame', 8500);
+      await timeline.syncMedia3Player(player);
+      expect(native.speed, greaterThan(1));
+      setMembers(1);
+      await timeline.syncMedia3Player(player);
+      expect(native.speed, 1);
+      await emit('position', 0);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['setSpeed', 'setSpeed']);
+      setMembers(2);
+      await timeline.syncMedia3Player(player);
+      expect(calls.last, 'seek 12750');
+      timeline.invalidate();
+      calls.clear();
+      setMembers(0);
+      await emit('position', 0);
+      await timeline.syncMedia3Player(player);
+      expect(calls, ['seek 12750']);
+    });
+
+    for (final explicit in [false, true]) {
+      test('多人卡顿期间无房间消息，恢复后保护缓冲，显式跳转=$explicit', () async {
+        setMembers(2);
+        await emit('ready', 12000);
+        await emit('firstFrame', 12000);
+        await emit('buffering', 12000);
+        clock.elapsedMilliseconds = 15000;
+        await emit('ready', 12000);
+        expect(calls, ['setSpeed']);
+        expect(native.speed, greaterThan(1));
+        if (explicit) {
+          update({'revision': 1, 'action': 'seek', 'currentTime': 10});
+          await timeline.syncMedia3Player(player);
+          expect(calls.last, 'seek 10000');
+        } else {
+          clock.elapsedMilliseconds += 7999;
+          await emit('snapshot', 20000);
+          expect(calls.where((m) => m.startsWith('seek')), isEmpty);
+          clock.elapsedMilliseconds++;
+          await timeline.syncMedia3Player(player);
+          expect(calls.last, 'seek 35750');
+        }
+      });
+    }
+
     test('重现 1080p 与 4K 的起播落后，软同步全程不跳转', () async {
       for (final lag in [2410, 5220, 3091]) {
         timeline.invalidate();

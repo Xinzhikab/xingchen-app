@@ -162,6 +162,7 @@ extension RoomPlayerSync on RoomTimeline {
       position: state.playerPosition,
       wantsPlay: native.wantsPlay,
       buffering: state.isBuffering,
+      rebufferCount: native.rebufferCount,
       starting: !native.startupComplete,
       seekable: earlySeek || state.canSeek,
       completed: completed,

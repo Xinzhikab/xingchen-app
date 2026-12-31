@@ -116,6 +116,9 @@ class RoomTimeline {
     _pendingSeek = false;
     _revisionJumpMs = null;
     _hardSeekAt = _lastHardSeekReadyAt = null;
+    _rebufferCount = 0;
+    _rebuffering = false;
+    _recoveredAt = null;
     _seekEstimateMs = 750;
     _manualRateCommands = 0;
     _manualRateScope = null;
@@ -176,6 +179,9 @@ class RoomTimeline {
   _PlaybackStamp? _appliedPlayback;
   int _softDirection = 0;
   int? _hardSeekAt, _lastHardSeekReadyAt;
+  int _rebufferCount = 0;
+  bool _rebuffering = false;
+  int? _recoveredAt;
   double _seekEstimateMs = 750;
 
   // The channel acknowledges seekTo before ExoPlayer finishes buffering.
@@ -245,6 +251,7 @@ class RoomTimeline {
     required bool wantsPlay,
     required bool buffering,
     required bool seekable,
+    int rebufferCount = 0,
     bool starting = false,
     bool completed = false,
     bool speedHeld = false,
@@ -261,6 +268,14 @@ class RoomTimeline {
   }) async {
     if (link.service.recovering.value) return;
     final room = link.current(), playback = room.playback;
+    // Start the grace period on recovery, even if no room update arrived
+    // while the player was buffering. Repeated READY samples don't renew it.
+    if (!starting && buffering) _rebuffering = true;
+    if (!buffering && (_rebuffering || rebufferCount != _rebufferCount)) {
+      _recoveredAt = _clock.elapsedMilliseconds;
+      _rebufferCount = rebufferCount;
+      _rebuffering = false;
+    }
     // A manual rate change invalidates play/pause intent, not a pending seek.
     final pending = _inFlightSeek;
     if (pending != null && pending.revision == playback['revision']) return;
@@ -300,12 +315,18 @@ class RoomTimeline {
       final changedIntent = _lastCommand != command;
       final baseSpeed = command.$3;
       final changed = hasNewMedia3Target(room);
+      // Missing and empty member lists are inconclusive. Recheck on every
+      // sample so joins restore sync and departures restore the base speed.
+      final solo = room.members.length == 1;
       // Older snapshots can lack the action. Only infer a discontinuity from
       // a large clock jump across revisions, never from startup lag alone.
+      final inferSeek = !solo || playback['action'] == null;
       final newTarget =
           changed &&
           (_pendingSeek ||
-              (_revisionJumpMs?.abs() ?? 0) > _hardThresholdMs * baseSpeed);
+              (inferSeek &&
+                  (_revisionJumpMs?.abs() ?? 0) >
+                      _hardThresholdMs * baseSpeed));
       if (newTarget) {
         _pendingSeek = true;
       } else if (changed && starting && !completed) {
@@ -332,7 +353,10 @@ class RoomTimeline {
           _hardSeekAt != null && now - _hardSeekAt! < _seekReadyTimeoutMs;
       final sinceSeek = _lastHardSeekReadyAt ?? _hardSeekAt;
       final cooling = sinceSeek != null && now - sinceSeek < _hardCooldownMs;
+      final justRecovered =
+          _recoveredAt != null && now - _recoveredAt! < _hardCooldownMs;
       final canCorrect =
+          !solo &&
           !protectLocalIntent &&
           allowRateWrite &&
           seekable &&
@@ -343,6 +367,7 @@ class RoomTimeline {
       // No latch survives the cooldown or requires an aligned sample to rearm.
       final autoSeek =
           canCorrect &&
+          !justRecovered &&
           !speedHeld &&
           !awaiting &&
           !cooling &&

@@ -187,6 +187,8 @@ class Media3Bridge {
   bool get frameReady => firstFrame || _audioOnly;
   // Rebinding the view does not turn later rebuffering into first startup.
   bool startupComplete = false;
+  // Room sync can miss the entire stall between two READY callbacks.
+  int rebufferCount = 0;
   Duration position = Duration.zero;
   int seekSerial = 0;
   // seekBaseline advances seekSerial before a position snapshot arrives.
@@ -365,6 +367,7 @@ class Media3Bridge {
       if (data['viewId'] != _view || !_surfaceValid) return;
       firstFrame = true;
     }
+    if (startupComplete && ready && data['buffering'] == true) rebufferCount++;
     if (data['ready'] is bool) {
       ready = data['ready'] == true;
     } else if (type == 'ready') {
