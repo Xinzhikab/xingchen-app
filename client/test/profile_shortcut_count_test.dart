@@ -46,8 +46,19 @@ void main() {
     await t.tap(find.text('我的'));
     await settle(t);
     void check() {
-      for (final label in ['1 条记录', '1 张照片', '2 部收藏']) {
-        expect(find.text(label), findsOneWidget);
+      // The outgoing room card also shows the album count on the first frame.
+      for (final (id, label) in const [
+        ('history', '1 条记录'),
+        ('album', '1 张照片'),
+        ('favorites', '2 部收藏'),
+      ]) {
+        expect(
+          find.descendant(
+            of: find.byKey(ValueKey('profile.shortcut.$id')),
+            matching: find.text(label),
+          ),
+          findsOneWidget,
+        );
       }
       for (final label in ['查看记录', '查看照片', '本机收藏']) {
         expect(find.text(label), findsNothing);
