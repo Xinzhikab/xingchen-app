@@ -1,17 +1,14 @@
 {
-  "version": "1.1.31",
-  "buildNumber": 147,
-  "tag": "client-release-20261230-v1.1.31",
-  "apkName": "xingchen-v1.1.31-arm64-v8a.apk",
-  "apkSize": 56515358,
-  "sha256": "743356c58056e768db14742c8b2b6ba90a70aaa6275a52995d9725f47c40b419",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261230-v1.1.31/xingchen-v1.1.31-arm64-v8a.apk",
+  "version": "1.1.32",
+  "buildNumber": 148,
+  "tag": "client-release-20261231-v1.1.32",
+  "apkName": "xingchen-v1.1.32-arm64-v8a.apk",
+  "apkSize": 56515362,
+  "sha256": "c9eadd73e659842957b9baa89b439db968f71225ff53d29e901149f7ea0e551f",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20261231-v1.1.32/xingchen-v1.1.32-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "片库复用分组和本地资料，合并海报缓存写入，横屏按需加载海报。",
-    "新增房间通知中心、Android 后台提醒和房主邀请口令。切换服务器时清空旧提醒与未读数。",
-    "登录和注册弹窗完整显示 8 位验证码，常见错误改用中文提示，统一玻璃悬浮提示。",
-    "管理员可从设置进入管理后台。退到后台时清除管理数据，返回时重新核验。Android 13 及以上复制邀请信息时隐藏系统预览明文。",
-    "修复浅色主题下横屏全屏聊天室背景变白的问题。"
+    "修复部分夸克网盘视频读取 MKV 尾部索引或 MP4 尾部信息时，播放器提示「片源不支持此范围请求」的问题。",
+    "部分节点忽略预读范围时，播放器会重试一次开放式请求，并核对文件版本与返回范围。"
   ]
 }
