@@ -66,6 +66,10 @@ void main() {
         reason: id,
       );
       expect(pack.manifest.mode.name, row['mode'], reason: id);
+      final source = ThemePackManifest.fromJson(
+        jsonDecode(await File('../themes/$id/theme.json').readAsString()),
+      );
+      expect(source.version, item.version);
       for (final brightness in Brightness.values) {
         final resolved = pack.manifest.resolve(brightness, files: pack.files);
         expect(
@@ -73,13 +77,11 @@ void main() {
           unorderedEquals(imageSlots),
           reason: '$id/$brightness',
         );
+        final indicator = source.dataFor(brightness).colors['navIndicator'];
+        expect(indicator, isNotNull);
         expect(
           resolved.colors['navIndicator'],
-          id == 'my_melody'
-              ? const Color(0x80ffffff)
-              : brightness == Brightness.dark
-              ? const Color(0x33ffffff)
-              : const Color(0x66ffffff),
+          indicator,
           reason: '$id/$brightness',
         );
       }
