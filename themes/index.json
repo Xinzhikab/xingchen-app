@@ -66,13 +66,13 @@
       "id": "shinchan",
       "name": "蜡笔小新 · 春日部夜空",
       "author": "晨鑫",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "mode": "adaptive",
       "description": "白天在春日部草地奔跑，夜里抱着小白看星星。",
-      "url": "packages/shinchan-f1f390182ac3.zip",
-      "size": 3007257,
-      "sha256": "f1f390182ac3ea6820d04b385917225e52999e156f6a2f26703e514ebed5f9eb",
-      "preview": "packages/shinchan-f1f390182ac3-preview-41a4c918.png"
+      "url": "packages/shinchan-cf8a7f307e84.zip",
+      "size": 3006137,
+      "sha256": "cf8a7f307e84f880970f76f6e2a869804903fb13a709b718006991d32631b909",
+      "preview": "packages/shinchan-cf8a7f307e84-preview-41a4c918.png"
     }
   ]
 }
