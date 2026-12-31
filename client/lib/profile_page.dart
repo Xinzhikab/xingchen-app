@@ -302,11 +302,13 @@ class _ProfilePageState extends State<ProfilePage> {
   Future<void> _showPrivateSheet(
     WidgetBuilder builder, {
     bool roomBound = false,
+    bool editor = false,
   }) async {
     final current = _accountGuard();
     final roomRequest = _roomRevision;
     ModalRoute<void>? route;
-    await showProfileSheet(
+    final present = editor ? showProfileEditorSheet : showProfileSheet;
+    await present(
       context: context,
       builder: (context) {
         final sheet = route ??= ModalRoute.of(context);
@@ -400,6 +402,7 @@ class _ProfilePageState extends State<ProfilePage> {
           });
         },
       ),
+      editor: true,
     );
   }
 

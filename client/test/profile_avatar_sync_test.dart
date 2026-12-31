@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart'
+    as expressive;
 import 'package:xingchen/kazumi/pages/player/room_chat_panel.dart';
 import 'package:xingchen/profile/profile_components.dart';
 import 'package:xingchen/profile/profile_sheets.dart';
@@ -203,6 +205,7 @@ Future<void> _edit(WidgetTester tester) async {
 
 Future<void> _save(WidgetTester tester) async {
   final save = find.text('保存资料');
+await tester.pumpAndSettle();
   await tester.ensureVisible(save);
   await tester.pumpAndSettle();
   await tester.tap(save);
@@ -652,16 +655,29 @@ void main() {
     expect(find.text('青'), findsOneWidget);
     expect(t.takeException(), isNull);
     await _edit(t);
+    final presets = find.text('预设头像样式');
+    expect(find.text('头像配色'), findsNothing);
+    await t.ensureVisible(presets);
+    await t.pumpAndSettle();
+    await t.tap(presets);
+    await t.pumpAndSettle();
+    expect(find.byTooltip('月亮头像'), findsOneWidget);
+    await t.tap(presets);
+    await t.pumpAndSettle();
+    expect(find.byTooltip('月亮头像'), findsNothing);
     await t.enterText(find.byType(TextField).first, '春水');
-    final reset = find.text('恢复预设图标');
+    final reset = find.text('恢复预设');
     await t.ensureVisible(reset);
     await t.pumpAndSettle();
     await t.tap(reset);
     await t.pump();
     expect(find.text('正在恢复…'), findsOneWidget);
+    expect(find.byType(expressive.LoadingIndicator), findsOneWidget);
     cloud.clearing.complete(const UserProfile(displayName: '青山', synced: true));
     await t.pumpAndSettle();
     expect(reset, findsNothing);
+    expect(presets, findsNothing);
+    expect(find.text('头像配色'), findsOneWidget);
     expect(
       t.widget<ProfileEditor>(find.byType(ProfileEditor)).username,
       'alice',

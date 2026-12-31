@@ -213,6 +213,7 @@ void main() {
 
   Widget app({
     ProfileRepository? repository,
+    Color? sheetBg,
     Brightness brightness = Brightness.light,
     bool dock = false,
     bool routeToRoom = true,
@@ -224,6 +225,7 @@ void main() {
     AppUpdate? appUpdate,
   }) => MaterialApp(
     theme: ThemeData(
+      bottomSheetTheme: BottomSheetThemeData(modalBackgroundColor: sheetBg),
       colorScheme: ColorScheme.fromSeed(
         seedColor: const Color(0xFF356AE6),
         brightness: brightness,
@@ -588,6 +590,58 @@ void main() {
       tester.widget<TextField>(find.byType(TextField).first).controller!.text,
       isEmpty,
     );
+  });
+
+  testWidgets('编辑资料贴底并沿用主题实底，头像、外置标签和双列状态适配窄屏', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 780);
+    addTearDown(t.view.reset);
+    const sheetBg = Color(0xff202128);
+    await t.pumpWidget(app(brightness: Brightness.dark, sheetBg: sheetBg));
+    await t.pumpAndSettle();
+    await _tap(t, find.byTooltip('编辑资料'));
+    final surface = find.ancestor(
+      of: _sheet,
+      matching: find.byWidgetPredicate(
+        (w) => w is Material && w.color == sheetBg,
+      ),
+    );
+    expect(t.getBottomLeft(surface).dy, closeTo(780, .01));
+    expect(
+      find.ancestor(of: _sheet, matching: find.byType(GlassSurface)),
+      findsNothing,
+    );
+    Finder inside(Finder target) =>
+        find.descendant(of: _sheet, matching: target);
+    final avatar = inside(find.byType(UserAvatar));
+    expect(t.getSize(avatar), const Size.square(88));
+    expect(t.getCenter(avatar).dx, 180);
+    expect(inside(find.byIcon(Icons.camera_alt_rounded)), findsOneWidget);
+    expect(find.text('图片头像会立即同步到云端'), findsNothing);
+    expect(find.text('头像配色'), findsOneWidget);
+    expect(find.text('预设图标'), findsOneWidget);
+    final fields = inside(find.byType(TextField));
+    for (final (i, label) in ['昵称', '个人签名'].indexed) {
+      expect(
+        t.getBottomLeft(inside(find.text(label))).dy,
+        lessThan(t.getTopLeft(fields.at(i)).dy),
+      );
+    }
+    await t.enterText(fields.first, '小🌙');
+    await t.pumpAndSettle();
+    expect(find.text('2/20'), findsOneWidget);
+    final positions = [
+      for (final status in ProfileStatus.values)
+        t.getCenter(inside(find.text(status.label))),
+    ];
+    expect(positions[0].dy, positions[1].dy);
+    expect(positions[2].dy, positions[3].dy);
+    expect(positions[0].dx, positions[2].dx);
+    expect(positions[1].dx, positions[3].dx);
+    expect(positions[0].dy, lessThan(positions[2].dy));
+    await _tap(t, find.byTooltip('关闭'), sheet: true);
+    expect(find.text('小🌙'), findsNothing);
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('编辑资料即时呈现，重新读取仍保留且账号和服务器各自隔离', (tester) async {
