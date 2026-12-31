@@ -15,16 +15,28 @@
   ],
   "themes": [
     {
-      "id": "starlight-cinema",
-      "name": "星幕影院",
-      "author": "星辰官方",
+      "id": "my_melody",
+      "name": "美乐蒂 · 草莓奶油",
+      "author": "晨鑫",
       "version": "1.0.0",
-      "mode": "dark",
-      "description": "深海墨蓝与克制星辉，构成沉静的观影界面。",
-      "url": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/starlight-cinema.zip",
-      "size": 212607,
-      "sha256": "70beeed5182c87b8439f3617f2b4a07daf513220e69fcec093b6b382859f9f36",
-      "preview": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/starlight-cinema-preview-704a78f3.png"
+      "mode": "light",
+      "description": "甜粉奶油的美乐蒂，草莓蛋糕与蝴蝶结陪你一起看。",
+      "url": "packages/my_melody-a9e65b797109.zip",
+      "size": 884467,
+      "sha256": "a9e65b79710947844e62cc9e461623b74afc4ffc858d4d12fae328cbbb833583",
+      "preview": "packages/my_melody-a9e65b797109-preview-b42a1b74.png"
+    },
+    {
+      "id": "shinchan",
+      "name": "蜡笔小新 · 春日部夜空",
+      "author": "晨鑫",
+      "version": "1.0.0",
+      "mode": "adaptive",
+      "description": "白天在春日部草地奔跑，夜里抱着小白看星星。",
+      "url": "packages/shinchan-4bfb25b3a085.zip",
+      "size": 3028191,
+      "sha256": "4bfb25b3a0857bdfc7c0633fd4f48adcd217792b91151b8c095c34cce7b05197",
+      "preview": "packages/shinchan-4bfb25b3a085-preview-41a4c918.png"
     },
     {
       "id": "sakura-breeze",
@@ -37,6 +49,18 @@
       "size": 214484,
       "sha256": "fecd1de33c4d808681d8f16e7e15873afb2e5c93868c0af83c485a473a4a377c",
       "preview": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/sakura-breeze-preview-67d02b22.png"
+    },
+    {
+      "id": "starlight-cinema",
+      "name": "星幕影院",
+      "author": "星辰官方",
+      "version": "1.0.0",
+      "mode": "dark",
+      "description": "深海墨蓝与克制星辉，构成沉静的观影界面。",
+      "url": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/starlight-cinema.zip",
+      "size": 212607,
+      "sha256": "70beeed5182c87b8439f3617f2b4a07daf513220e69fcec093b6b382859f9f36",
+      "preview": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/starlight-cinema-preview-704a78f3.png"
     },
     {
       "id": "mist-aurora",
