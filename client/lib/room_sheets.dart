@@ -354,48 +354,35 @@ class _RoomMembersSheetState extends State<RoomMembersSheet> {
       final online = room?.members ?? const <Map>[];
       final offline = room?.offlineMembers ?? const <Map>[];
       final now = DateTime.now();
-      Widget group(String label) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 8, 4, 10),
-        child: Text(label, style: Theme.of(context).textTheme.titleSmall),
-      );
-      Widget tile(Map member, bool active) => _MemberTile(
-        room: room!,
-        member: member,
-        origin: widget.auth.adminPage,
-        online: active,
-        now: now,
-      );
+      final total = online.length + offline.length;
       return Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _Header('房间成员', '${online.length} 人在线', online: true),
+          _Header(
+            '房间成员',
+            offline.isEmpty
+                ? '${online.length} 人在线'
+                : '${online.length}/$total 在线',
+            online: true,
+          ),
           Flexible(
-            child: CustomScrollView(
+            child: ListView.builder(
               shrinkWrap: true,
-              slivers: [
-                SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  sliver: SliverMainAxisGroup(
-                    slivers: [
-                      SliverToBoxAdapter(child: group('在线成员')),
-                      SliverList.builder(
-                        itemCount: online.length,
-                        itemBuilder: (_, i) => tile(online[i], true),
-                      ),
-                      if (offline.isNotEmpty) ...[
-                        SliverToBoxAdapter(
-                          child: group('离线成员 · ${offline.length} 人'),
-                        ),
-                        SliverList.builder(
-                          itemCount: offline.length,
-                          itemBuilder: (_, i) => tile(offline[i], false),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: total,
+              itemBuilder: (_, index) {
+                final active = index < online.length;
+                return _MemberTile(
+                  room: room!,
+                  member: active
+                      ? online[index]
+                      : offline[index - online.length],
+                  origin: widget.auth.adminPage,
+                  online: active,
+                  now: now,
+                );
+              },
             ),
           ),
           Padding(
@@ -457,6 +444,14 @@ class _MemberTile extends StatelessWidget {
             'watching' => Icons.play_circle_outline_rounded,
             _ => Icons.wifi_rounded,
           };
+    final avatar = UserAvatar(
+      displayName: name,
+      serverOrigin: origin,
+      avatarUrl: field('avatarUrl'),
+      palette: option('avatarPalette'),
+      glyph: option('avatarGlyph'),
+      size: 44,
+    );
     final dot = online ? _green : c.outline;
     final background = online
         ? c.surfaceContainer
@@ -478,14 +473,20 @@ class _MemberTile extends StatelessWidget {
                   shape: BoxShape.circle,
                   border: Border.all(color: dot.withValues(alpha: .55)),
                 ),
-                child: UserAvatar(
-                  displayName: name,
-                  serverOrigin: origin,
-                  avatarUrl: field('avatarUrl'),
-                  palette: option('avatarPalette'),
-                  glyph: option('avatarGlyph'),
-                  size: 44,
-                ),
+                child: online
+                    ? avatar
+                    : Opacity(
+                        opacity: .6,
+                        child: ColorFiltered(
+                          colorFilter: const ColorFilter.matrix([
+                            .2126, .7152, .0722, 0, 0, // red
+                            .2126, .7152, .0722, 0, 0, // green
+                            .2126, .7152, .0722, 0, 0, // blue
+                            0, 0, 0, 1, 0, // alpha
+                          ]),
+                          child: avatar,
+                        ),
+                      ),
               ),
               Positioned(
                 bottom: 0,
@@ -515,6 +516,7 @@ class _MemberTile extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.titleMedium?.copyWith(
+                          color: online ? c.onSurface : c.onSurfaceVariant,
                           fontWeight: FontWeight.w600,
                         ),
                       ),

@@ -192,6 +192,11 @@ void main() {
     expect(find.text('1 人在线'), findsOneWidget);
     await t.tap(find.text('房间成员'));
     await t.pumpAndSettle();
+    final sheet = find.byType(BottomSheet);
+    Finder inSheet(Finder target) =>
+        find.descendant(of: sheet, matching: target);
+    expect(inSheet(find.text('1 人在线')), findsOneWidget);
+    expect(inSheet(find.text('在线成员')), findsNothing);
     expect(find.text('Alex'), findsOneWidget);
     expect(find.text('房主'), findsOneWidget);
     final profile = room.apply('users-list', {
@@ -234,20 +239,36 @@ void main() {
       ],
     }, envelope: false);
     await t.pumpAndSettle();
-    for (final label in [
-      '在线成员',
-      '在挑片源',
-      '离线成员 · 1 人',
-      '星光',
-      '管理员',
-      '离线 · 7 分钟前',
-    ]) {
-      expect(find.text(label), findsOneWidget);
+    for (final label in ['1/2 在线', '在挑片源', '星光', '管理员', '离线 · 7 分钟前']) {
+      expect(inSheet(find.text(label)), findsOneWidget);
     }
-    expect(
-      t.getTopLeft(find.text('在线成员')).dy,
-      lessThan(t.getTopLeft(find.text('离线成员 · 1 人')).dy),
+    expect(inSheet(find.textContaining('在线成员')), findsNothing);
+    expect(inSheet(find.textContaining('离线成员')), findsNothing);
+    final list = inSheet(find.byType(ListView));
+    expect(list, findsOneWidget);
+    final avatars = find.descendant(
+      of: list,
+      matching: find.byType(UserAvatar),
     );
+    expect(avatars, findsNWidgets(2));
+    expect(t.widget<UserAvatar>(avatars.last).displayName, '星光');
+    expect(
+      t.getTopLeft(avatars.first).dy,
+      lessThan(t.getTopLeft(avatars.last).dy),
+    );
+    final filter = find.descendant(
+      of: list,
+      matching: find.byType(ColorFiltered),
+    );
+    expect(filter, findsOneWidget);
+    expect(
+      t.widget<ColorFiltered>(filter).child,
+      same(t.widget<UserAvatar>(avatars.last)),
+    );
+    final fade = find
+        .ancestor(of: filter, matching: find.byType(Opacity))
+        .first;
+    expect(t.widget<Opacity>(fade).opacity, inInclusiveRange(.55, .65));
     copied = null;
     await t.tap(find.text('复制房间码邀请好友'));
     await t.pumpAndSettle();
