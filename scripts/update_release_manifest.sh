@@ -76,7 +76,7 @@ def extract_notes(markdown):
         section = heading.match(line)
         if section:
             title = re.sub(r"^[^\w]+", "", section[1]).rstrip(" #*：:")
-            in_changes = title in {"新功能", "问题修复", "修复", "优化与改进", "优化", "改进", "更新内容", "更新日志"}
+            in_changes = title in {"新功能", "问题修复", "修复", "优化与改进", "体验优化", "优化", "改进", "更新内容", "更新日志"}
             continue
         if not in_changes or not line or line.startswith(">") or "|" in line:
             continue

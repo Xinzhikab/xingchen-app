@@ -101,6 +101,9 @@ Build-Number: 137
 -->
 """, ["房间支持邀请好友", "修复 Media3 播放问题", "优化海报缓存", "改进登录提示"])
 
+    def test_experience_section_in_release_notes(self):
+        self.assert_notes("## 📝 更新内容\n### ✨ 体验优化\n- 统一成员列表\n## 安装包\n- 附件", ["统一成员列表"])
+
     def test_legacy_text_and_plain_heading(self):
         self.assert_notes("星辰客户端 1.1.21+137\n修复闪退\n- 优化播放\nBuild-Number: 137\n"
                           "SHA-256 abcdef\nFull Changelog: https://example.org\nhttps://example.org",
