@@ -159,9 +159,7 @@ void main() {
       socketFactory: (_, options) =>
           io.io('http://127.0.0.1:${server.port}', options),
     );
-    Future<Map<String, dynamic>> httpRequest(
-      Future<Map<String, dynamic>> Function() request,
-    ) {
+    Future<T> httpRequest<T>(Future<T> Function() request) {
       final client = HttpClient();
       return HttpOverrides.runZoned(
         request,
@@ -207,7 +205,37 @@ void main() {
       await auth.logout();
       await server.close(force: true);
     });
+    const driveFile = {
+      'id': 'cloud-file',
+      'provider': 'openlist',
+      'work': 'work',
+      'delayMs': 170,
+    };
+    final streamCalls = <(String, Object?, Object?)>[];
+    final warmStarted = Completer<void>();
+    final releaseWarm = Completer<void>();
     server.listen((req) async {
+      if (req.uri.path == '/api/source-v2/resolve' ||
+          req.uri.path == '/api/source-v2/resolve-version') {
+        final data = jsonDecode(await utf8.decoder.bind(req).join()) as Map;
+        streamCalls.add((req.uri.path, data['resourceId'], data['roomId']));
+        final ordinal = streamCalls.length;
+        if (ordinal == 1) {
+          warmStarted.complete();
+          await releaseWarm.future;
+        }
+        req.response.write(
+          jsonEncode({
+            'success': true,
+            'mode': 'provider-direct',
+            'url': 'https://media.invalid/file-$ordinal',
+            if (req.uri.path.endsWith('/resolve-version'))
+              'resourceId': data['resourceId'],
+          }),
+        );
+        await req.response.close();
+        return;
+      }
       if (req.uri.path.startsWith('/api/source-v2/')) {
         await req.drain<void>();
         req.response.statusCode = req.uri.path.endsWith('/room-drive')
@@ -296,7 +324,13 @@ void main() {
               'roomState': {
                 'id': 'A',
                 'ownerUsername': 'test',
-                'capabilities': {'sourceV2': true, 'drivePairing': true},
+                'capabilities': {
+                  'sourceV2': true,
+                  'drivePairing': true,
+                  'libraryVersions': true,
+                },
+                'files': [driveFile],
+                'playback': {'fileId': 'previous', 'selectionVersion': 1},
               },
             },
           'room-switch'
@@ -304,7 +338,11 @@ void main() {
             {
               'success': true,
               'generation': 3,
-              'room': {'id': 'B'},
+              'room': {
+                'id': 'B',
+                'files': [driveFile],
+                'playback': {'fileId': 'cloud-file', 'selectionVersion': 1},
+              },
             },
           'room-create'
               when body['roomName'] == '新房间' &&
@@ -328,6 +366,55 @@ void main() {
     expect(auth.room.value, isNull);
     expect(await auth.changeRoom('a', 'sample'), isNull);
     final activeRoom = auth.room.value!;
+    final warming = httpRequest(
+      () => auth.prewarmRoomStream(activeRoom, driveFile),
+    );
+    await warmStarted.future.timeout(const Duration(seconds: 3));
+    final selected = Completer<Room>();
+    void observeFile() {
+      final room = auth.room.value!;
+      if (room.playback['fileId'] == 'cloud-file' && !selected.isCompleted) {
+        selected.complete(room);
+      }
+    }
+
+    auth.room.addListener(observeFile);
+    final initialPeer = await peer.future;
+    initialPeer.add(
+      '42["playback-state",${jsonEncode({
+        'roomId': 'A',
+        'generation': 2,
+        'payload': {'fileId': 'cloud-file', 'selectionVersion': 2, 'revision': 1},
+      })}]',
+    );
+    final selectedRoom = await selected.future.timeout(
+      const Duration(seconds: 3),
+    );
+    auth.room.removeListener(observeFile);
+
+    final opening = httpRequest(() => auth.streamFor(selectedRoom));
+    releaseWarm.complete();
+    await warming;
+    final opened = await opening;
+    expect(opened['url'], 'https://media.invalid/file-1');
+    expect(opened['delayMs'], 170);
+    expect(streamCalls, [('/api/source-v2/resolve', 'cloud-file', 'A')]);
+    expect(
+      (await httpRequest(() => auth.streamFor(selectedRoom)))['url'],
+      opened['url'],
+    );
+
+    auth.invalidateRoomStream(selectedRoom);
+    expect(
+      (await httpRequest(() => auth.streamFor(selectedRoom)))['url'],
+      'https://media.invalid/file-2',
+    );
+    expect(streamCalls.last, (
+      '/api/source-v2/resolve-version',
+      'cloud-file',
+      'A',
+    ));
+
     await expectLater(
       auth.playerRequest(activeRoom, 'play-remote', {}),
       throwsA(isA<SourceFailure>().having((e) => e.code, 'code', 'FORBIDDEN')),
@@ -370,6 +457,11 @@ void main() {
     expect(auth.room.value?.id, 'A');
     expect(await auth.changeRoom('invite', '', invite: true), isNull);
     expect(auth.room.value?.id, 'B');
+    expect(
+      (await httpRequest(() => auth.streamFor(auth.room.value!)))['url'],
+      'https://media.invalid/file-3',
+    );
+    expect(streamCalls.last, ('/api/source-v2/resolve', 'cloud-file', 'B'));
     expect(await auth.changeRoom('新房间', '', create: true), contains('建房码'));
     expect(
       await auth.changeRoom(

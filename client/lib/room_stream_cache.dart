@@ -1,0 +1,152 @@
+import 'dart:async';
+import 'dart:io';
+
+/// Holds server-validated direct links for a short time in memory only.
+class RoomStreamCache {
+  RoomStreamCache(this._now);
+
+  static const _capacity = 16;
+  static const _ttl = Duration(seconds: 90);
+  final DateTime Function() _now;
+  final _ready = <Object, ({Map<String, dynamic> stream, DateTime expires})>{};
+  final _pending = <Object, Future<Map<String, dynamic>?>>{};
+
+  void clear() {
+    _ready.clear();
+    _pending.clear();
+  }
+
+  void invalidate(Object key) {
+    _ready.remove(key);
+    _pending.remove(key);
+  }
+
+  Future<Map<String, dynamic>> resolve(
+    Object key, {
+    required Uri origin,
+    required String fileId,
+    required Future<Map<String, dynamic>> Function() load,
+  }) async {
+    while (true) {
+      if (_read(key) case final saved?) return saved;
+      final pending = _pending[key];
+      if (pending == null) break;
+      if (await pending case final stream?) return stream;
+      // A failed or non-cacheable prewarm lets the normal endpoint take over.
+    }
+    return (await _start(key, origin, fileId, load, speculative: false))!;
+  }
+
+  Future<void> prewarm(
+    Object key, {
+    required Uri origin,
+    required String fileId,
+    required Future<Map<String, dynamic>> Function() load,
+  }) async {
+    if (_read(key) != null) return;
+    try {
+      if (_pending[key] case final existing?) {
+        await existing;
+      } else if (_pending.length < _capacity) {
+        await _start(key, origin, fileId, load, speculative: true);
+      }
+    } catch (_) {
+      // The drawer has no loading or error state for speculative requests.
+    }
+  }
+
+  Map<String, dynamic>? _read(Object key) {
+    final now = _now();
+    _ready.removeWhere((_, value) => !now.isBefore(value.expires));
+    final saved = _ready.remove(key);
+    if (saved == null) return null;
+    _ready[key] = saved;
+    return saved.stream;
+  }
+
+  Future<Map<String, dynamic>?> _start(
+    Object key,
+    Uri origin,
+    String fileId,
+    Future<Map<String, dynamic>> Function() load, {
+    required bool speculative,
+  }) {
+    late final Future<Map<String, dynamic>?> pending;
+    pending = Future<void>.value().then((_) async {
+      try {
+        final response = await load();
+        if (!identical(_pending[key], pending)) {
+          if (speculative) return null;
+          return response;
+        }
+        final saved = _validate(response, origin, fileId);
+        if (saved == null) return speculative ? null : response;
+        _ready[key] = saved;
+        if (_ready.length > _capacity) _ready.remove(_ready.keys.first);
+        return speculative ? saved.stream : response;
+      } catch (_) {
+        if (!speculative) rethrow;
+        return null;
+      } finally {
+        if (identical(_pending[key], pending)) _pending.remove(key);
+      }
+    });
+    return _pending[key] = pending;
+  }
+
+  ({Map<String, dynamic> stream, DateTime expires})? _validate(
+    Map<String, dynamic> response,
+    Uri origin,
+    String fileId,
+  ) {
+    final mode = response['mode'];
+    final path = response['url'];
+    if ((mode != 'provider-direct' && mode != 'authorized-direct') ||
+        (mode == 'authorized-direct' && response['expiresAt'] is! int) ||
+        (response['resourceId'] != null && response['resourceId'] != fileId) ||
+        path is! String) {
+      return null;
+    }
+    final uri = Uri.tryParse(path);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.origin == origin.origin) {
+      return null;
+    }
+    final now = _now();
+    var expires = now.add(_ttl);
+    for (final key in ['expiresAt', 'refreshAt']) {
+      final max = response[key];
+      if (max == null) continue;
+      if (max is! int || max <= now.millisecondsSinceEpoch) return null;
+      if (max < expires.millisecondsSinceEpoch) {
+        expires = DateTime.fromMillisecondsSinceEpoch(max);
+      }
+    }
+    return (
+      stream: Map<String, dynamic>.unmodifiable({
+        'url': uri.toString(),
+        'mode': mode,
+        'resourceId': fileId,
+      }),
+      expires: expires,
+    );
+  }
+}
+
+// Accept player diagnostics as well as Dart transport exceptions. Raw messages
+// are only inspected here and never emitted to the logs.
+bool roomStreamNeedsRefresh(Object error) =>
+    error is TimeoutException ||
+    error is SocketException ||
+    error is HandshakeException ||
+    error is HttpException ||
+    (error is String && _staleStreamIssue.hasMatch(error));
+
+final _staleStreamIssue = RegExp(
+  r'\b(?:403|410)\b|\bHTTP\s+5\d\d\b|\bMedia3 2\d{3}\b|timed?\s*out|timeout|network|socket|'
+  r'connection (?:reset|refused|closed)|failed to open|网络|超时|续传',
+  caseSensitive: false,
+);

@@ -358,6 +358,7 @@ class _PlaybackSheetState extends State<PlaybackSheet> {
         if (data['room'] is Map) shared = data['room'];
         if (!touched) _locate();
       });
+      _prewarmSelected();
       await _readNotice();
     } catch (_) {
       /* The room snapshot still supports playback. */
@@ -392,7 +393,27 @@ class _PlaybackSheetState extends State<PlaybackSheet> {
         invalidated |= !inScope;
         if (allowed && !touched) _locate();
       });
+      _prewarmSelected();
     }
+  }
+
+  String? _lastPrewarmed;
+  void _prewarmSelected() {
+    if (scope == null || !allowed || auth.recovering.value || updating) return;
+    final file = selected;
+    final id = file?['id'];
+    if (file == null ||
+        id is! String ||
+        id.isEmpty ||
+        id == _lastPrewarmed ||
+        file['provider'] != 'openlist' ||
+        file['directory'] == true ||
+        file['isLive'] == true ||
+        file['syncOnly'] == true) {
+      return;
+    }
+    _lastPrewarmed = id;
+    unawaited(auth.prewarmRoomStream(room, file).catchError((Object _) {}));
   }
 
   @override
@@ -404,6 +425,7 @@ class _PlaybackSheetState extends State<PlaybackSheet> {
     if (episodes.length > 48) episodeList = true;
     auth.room.addListener(_changed);
     auth.recovering.addListener(_changed);
+    _prewarmSelected();
     _state();
     _modes();
     if (canEnrich) _updateLocal(false);
@@ -688,6 +710,7 @@ class _PlaybackSheetState extends State<PlaybackSheet> {
       choices[key] = result.row;
       feedback = '';
     });
+    _prewarmSelected();
   }
 
   bool get movie =>
@@ -1043,11 +1066,14 @@ class _PlaybackSheetState extends State<PlaybackSheet> {
     VoidCallback? selectEpisode(_EpisodeKey key) => !groups.containsKey(key)
         ? () => _showNotice('第 ${key.number} 集暂无可用片源')
         : canSelect
-        ? () => setState(() {
-            touched = true;
-            preview = key == initial ? null : key;
-            feedback = '';
-          })
+        ? () {
+            setState(() {
+              touched = true;
+              preview = key == initial ? null : key;
+              feedback = '';
+            });
+            _prewarmSelected();
+          }
         : null;
     Widget episodeTile(_EpisodeKey key) {
       final versions = groups[key]?.where(valid).toList() ?? [];

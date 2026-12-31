@@ -14,6 +14,7 @@ import 'background_keepalive.dart';
 import 'diagnostic_error.dart';
 import 'remote_diagnostics.dart';
 import 'room.dart';
+import 'room_stream_cache.dart';
 import 'party_covers.dart';
 import 'official_storage_migration.dart';
 
@@ -152,6 +153,7 @@ class AuthService {
   final io.Socket Function(String, Map<String, dynamic>) _socketFactory;
   final BackgroundKeepAlive _keepAlive;
   final DateTime Function() _now;
+  late final _roomStreams = RoomStreamCache(_now);
 
   final BiliAuth biliAuth;
   ({String scope, String descriptor, String quality, int line})? partyChoice;
@@ -663,6 +665,7 @@ class AuthService {
   }) {
     if (_socket != socket || !_active) return;
     _socket = null;
+    _roomStreams.clear();
     _probe = null;
     _stopTracking(socket);
     _disposeSocket(socket);
@@ -840,6 +843,7 @@ class AuthService {
   }
 
   Future<void> _endSession({bool signOut = false}) {
+    _roomStreams.clear();
     partyChoice = null;
     PartyCovers.shared.clear();
     _bindCollections(null);
@@ -890,6 +894,7 @@ class AuthService {
     final username = user['username'] ?? response['username'];
     if (username is String && username != _sourceUser) {
       final previous = _sourceUser;
+      _roomStreams.clear();
       _sourceUser = username;
       if (_adminPage != null) unawaited(_syncBiliAccount(accountScope));
       if (previous != null) RemoteDiagnostics.clearSessionLogs();
@@ -914,6 +919,7 @@ class AuthService {
     if (requireRoom && next == null) return false;
     if (next?.id != room.value?.id ||
         next?.data['generation'] != room.value?.data['generation']) {
+      _roomStreams.clear();
       _sentActivity = null;
       danmaku.value = const [];
       PartyCovers.shared.clear();
@@ -1013,6 +1019,7 @@ class AuthService {
     Map<String, dynamic> fields,
     bool Function() allowed, {
     String Function()? deniedCode,
+    bool silent = false,
   }) async {
     final origin = _adminPage,
         token = sessionToken,
@@ -1070,7 +1077,7 @@ class AuthService {
 
       return await send().timeout(const Duration(seconds: 22));
     } catch (error) {
-      _logRequestFailure(revision, label, error);
+      if (!silent) _logRequestFailure(revision, label, error);
       rethrow;
     } finally {
       http?.close(force: true);
@@ -1317,26 +1324,104 @@ class AuthService {
     }
   }
 
-  Future<Map<String, dynamic>> streamFor(Room r) {
+  Object? _roomStreamKey(Room room, String fileId) {
+    final scope = cacheScope(room), origin = adminPage, socket = _socket;
+    if (scope == null ||
+        origin == null ||
+        socket?.connected != true ||
+        _changing ||
+        recovering.value ||
+        !signedIn.value ||
+        room.data['generation'] != _generation) {
+      return null;
+    }
+    return (scope, origin.origin, _epoch, socket, _generation, room.id, fileId);
+  }
+
+  Future<void> prewarmRoomStream(Room r, Map file) async {
+    final id = file['id'];
+    if (id is! String || id.isEmpty) return;
+    final key = _roomStreamKey(r, id);
+    if (key == null) return;
+    Map? target() =>
+        room.value?.files.where((row) => row['id'] == id).firstOrNull;
+    bool allowed() {
+      final row = target();
+      return _roomStreamKey(r, id) == key &&
+          row != null &&
+          row['provider'] == 'openlist' &&
+          row['directory'] != true &&
+          row['isLive'] != true &&
+          row['syncOnly'] != true &&
+          row['unavailable'] != true;
+    }
+
+    if (!allowed()) return;
+    // resolve-version can only resolve an already-selected version. resolve
+    // checks the same room membership and resolves the requested resource.
+    await _roomStreams.prewarm(
+      key,
+      origin: adminPage!,
+      fileId: id,
+      load: () =>
+          _sourceRequest('resolve', {'resourceId': id}, allowed, silent: true),
+    );
+  }
+
+  void invalidateRoomStream(Room r) {
+    final id = r.playback['fileId'];
+    if (id is! String) return;
+    if (_roomStreamKey(r, id) case final key?) _roomStreams.invalidate(key);
+  }
+
+  Future<Map<String, dynamic>> streamFor(Room r) async {
     final id = r.playback['fileId'];
     final version =
         r.currentFile?['work'] != null &&
         r.data['capabilities']?['libraryVersions'] == true;
-    return _sourceRequest(
-      version ? 'resolve-version' : 'resolve',
-      {
-        'resourceId': id,
-        if (version) ...{
-          'fileId': id,
-          'selectionVersion': r.selection,
-          'fallback': true,
-        },
+    bool current() =>
+        cacheScope(r) != null &&
+        room.value?.selection == r.selection &&
+        room.value?.playback['fileId'] == id;
+    Future<Map<String, dynamic>> load() =>
+        _sourceRequest(version ? 'resolve-version' : 'resolve', {
+          'resourceId': id,
+          if (version) ...{
+            'fileId': id,
+            'selectionVersion': r.selection,
+            'fallback': true,
+          },
+        }, current);
+    if (id is! String) return load();
+    final key = _roomStreamKey(r, id);
+    if (key == null ||
+        r.currentFile?['provider'] != 'openlist' ||
+        r.currentFile?['isLive'] == true ||
+        r.playback['isLive'] == true) {
+      return load();
+    }
+    if (!current()) throw const SourceFailure('STALE_REQUEST');
+    final response = await _roomStreams.resolve(
+      key,
+      origin: adminPage!,
+      fileId: id,
+      load: () {
+        if (_roomStreamKey(r, id) != key || !current()) {
+          throw const SourceFailure('STALE_REQUEST');
+        }
+        return load();
       },
-      () =>
-          cacheScope(r) != null &&
-          room.value?.selection == r.selection &&
-          room.value?.playback['fileId'] == id,
     );
+    if (_roomStreamKey(r, id) != key || !current()) {
+      throw const SourceFailure('STALE_REQUEST');
+    }
+    // The selected version's offset can change while its URL is cached.
+    return {
+      ...response,
+      if (room.value?.currentFile?['delayMs'] case final num delay
+          when !response.containsKey('delayMs'))
+        'delayMs': delay,
+    };
   }
 
   String get channelLabel {
@@ -1412,6 +1497,7 @@ class AuthService {
     }
     if (_changing) return '正在连接房间';
     _changing = true;
+    _roomStreams.clear();
     final logs = NetworkLogController.instance;
     logs.add(create ? '正在创建房间' : '正在加入房间');
     try {

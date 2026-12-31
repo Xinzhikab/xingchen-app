@@ -328,6 +328,7 @@ class RoomInterface extends ChangeNotifier {
   Future<PlaybackInitParams> resolve({
     required int bangumiId,
     int Function(Room)? startPosition,
+    void Function(Object?)? onResolvedFile,
   }) async {
     final party = current().party;
     final response = party == null
@@ -349,6 +350,7 @@ class RoomInterface extends ChangeNotifier {
     if (local && (token == null || token.isEmpty)) {
       throw StateError('登录状态已失效');
     }
+    onResolvedFile?.call(response['resourceId'] ?? r.playback['fileId']);
     final (road: road, episode: episode) = currentEpisode;
     if (episode == 0) throw StateError('当前影片不在播放列表');
     delayMs = (response['delayMs'] as num?)?.round() ?? 0;

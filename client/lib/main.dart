@@ -10,6 +10,7 @@ import 'artwork_cache.dart';
 import 'library_entry.dart';
 import 'library_prewarmer.dart';
 import 'playback.dart';
+import 'playback_codec_hints.dart';
 import 'watch_history.dart';
 import 'watch_history_page.dart';
 import 'watch_album.dart';
@@ -65,6 +66,7 @@ Future<void> main() async {
   await ArtworkCache.prepare();
   await LocalMetadata.loadPreference();
   await AuthService.instance.restoreDanmakuSettings();
+  await PlaybackCodecHints.shared.prepare();
   await AuthService.instance.restoreThemeMode();
   runApp(const SwApp());
 }
