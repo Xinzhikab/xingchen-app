@@ -3,6 +3,10 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:xingchen/ui/liquid_glass/player_glass.dart';
+import 'package:xingchen/ui/liquid_glass/surfaces.dart';
+import 'package:xingchen/kazumi/room_interface.dart';
+import 'package:xingchen/kazumi/bean/widget/side_panel_transition.dart';
+import 'package:xingchen/kazumi/pages/video/video_side_panel.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -116,11 +120,16 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   static const double _loadingIndicatorStrokeWidth = 2.0;
 
   KazumiDialogHandle<void>? _danmakuSettingsPanel;
+  KazumiDialogHandle<void>? _autoNextPanel;
   bool _showingDanmakuSettings = false;
 
   @override
   void didUpdateWidget(covariant PlayerItemPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if ((widget.onToggleSidePanel == null) !=
+        (oldWidget.onToggleSidePanel == null)) {
+      _autoNextPanel?.dismiss();
+    }
     final panel = _danmakuSettingsPanel;
     if (panel != null && widget.onToggleSidePanel == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => panel.dismiss());
@@ -129,6 +138,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
 
   @override
   void dispose() {
+    _autoNextPanel?.dismiss();
     final panel = _danmakuSettingsPanel;
     if (panel != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => panel.dismiss());
@@ -587,6 +597,22 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     );
   }
 
+  Future<void> _showAutoNext(RoomInterface link) async {
+    if (_autoNextPanel != null) return;
+    final handle = _autoNextPanel = KazumiDialogHandle<void>();
+    try {
+      await showRoomAutoNext(
+        context,
+        link,
+        sidePanel: widget.onToggleSidePanel != null,
+        disableAnimations: widget.disableAnimations,
+        handle: handle,
+      );
+    } finally {
+      _autoNextPanel = null;
+    }
+  }
+
   Future<void> _showDanmakuSettings() async {
     if (_showingDanmakuSettings) return;
     _showingDanmakuSettings = true;
@@ -817,7 +843,9 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
         ?.identifier
         .elementAtOrNull(episode.episode - 1)
         ?.trim();
-    if (identifier == null || identifier.isEmpty || title.contains(identifier)) {
+    if (identifier == null ||
+        identifier.isEmpty ||
+        title.contains(identifier)) {
       return title;
     }
     return title.isEmpty ? identifier : '$title [$identifier]';
@@ -921,6 +949,19 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   icon: const Icon(Icons.more_vert),
                 ),
                 menuChildren: [
+                  if (videoPageController.roomLink case final link?
+                      when !link.isLive)
+                    ListenableBuilder(
+                      listenable: Listenable.merge([link, link.service.room]),
+                      builder: (context, _) => MenuItemButton(
+                        onPressed: () => _showAutoNext(link),
+                        trailingIcon: Text(
+                          _leadLabel(link.autoNext?.leadSeconds ?? 0),
+                          style: Theme.of(context).textTheme.labelMedium,
+                        ),
+                        child: const Text('片尾自动下一集'),
+                      ),
+                    ),
                   if (compact && playerController.playback.usingMedia3)
                     KazumiMenuItem(
                       onPressed: widget.handleScreenShot,
@@ -1035,6 +1076,271 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
             const Spacer(),
           ],
         ),
+      ),
+    );
+  }
+}
+
+String _leadLabel(int seconds) => seconds == 0
+    ? '关闭'
+    : '提前 ${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+
+Future<void> showRoomAutoNext(
+  BuildContext context,
+  RoomInterface link, {
+  required bool sidePanel,
+  bool disableAnimations = false,
+  KazumiDialogHandle<void>? handle,
+}) async {
+  final reduced = disableAnimations || MediaQuery.disableAnimationsOf(context);
+  await KazumiDialog.show<void>(
+    context: context,
+    handle: handle,
+    useSafeArea: !sidePanel,
+    clickMaskDismiss: !sidePanel,
+    transitionDuration: reduced
+        ? Duration.zero
+        : sidePanel
+        ? SidePanelTransition.duration
+        : null,
+    transitionBuilder: !sidePanel
+        ? null
+        : (context, animation, _, child) => Stack(
+            fit: StackFit.expand,
+            children: [
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: Navigator.of(context).pop,
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: SidePanelTransition(animation: animation, child: child),
+              ),
+            ],
+          ),
+    builder: (context) {
+      final content = _AutoNextEditor(link: link);
+      final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+      if (sidePanel) {
+        return LayoutBuilder(
+          builder: (context, constraints) => VideoSidePanelSurface(
+            width: constraints.maxWidth,
+            child: Padding(
+              padding: EdgeInsets.only(bottom: keyboard),
+              child: content,
+            ),
+          ),
+        );
+      }
+      return Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + keyboard),
+        child: Center(
+          child: SizedBox(width: 384, child: GlassPopup(child: content)),
+        ),
+      );
+    },
+  );
+}
+
+class _AutoNextEditor extends StatefulWidget {
+  const _AutoNextEditor({required this.link});
+  final RoomInterface link;
+
+  @override
+  State<_AutoNextEditor> createState() => _AutoNextEditorState();
+}
+
+class _AutoNextEditorState extends State<_AutoNextEditor> {
+  static const _presets = {
+    0: '关闭',
+    30: '提前 30秒',
+    60: '1分钟',
+    90: '1分30秒',
+    120: '2分钟',
+    150: '2分30秒',
+  };
+  final _minutes = TextEditingController();
+  final _seconds = TextEditingController();
+  bool _saving = false, _edited = false;
+  String? _error;
+  RoomInterface get link => widget.link;
+  late final _changes = Listenable.merge([link, link.service.room]);
+
+  @override
+  void initState() {
+    super.initState();
+    _fill(link.autoNext?.leadSeconds ?? 0);
+    _changes.addListener(_updated);
+  }
+
+  void _updated() {
+    setState(() {
+      if (!_edited && !_saving) {
+        final value = link.autoNext?.leadSeconds ?? 0;
+        if (value != _total) _fill(value);
+      }
+    });
+  }
+
+  void _fill(int value) {
+    _minutes.text = '${value ~/ 60}';
+    _seconds.text = (value % 60).toString().padLeft(2, '0');
+  }
+
+  @override
+  void dispose() {
+    _changes.removeListener(_updated);
+    _minutes.dispose();
+    _seconds.dispose();
+    super.dispose();
+  }
+
+  int? get _total {
+    final m = int.tryParse(_minutes.text), s = int.tryParse(_seconds.text);
+    if (m == null || s == null || s > 59 || m * 60 + s > 600) return null;
+    return m * 60 + s;
+  }
+
+  Future<void> _apply() async {
+    final value = _total;
+    if (_saving || value == null || link.seriesKey == null) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await link.setAutoNext(value);
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop();
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = '同步失败，请检查房间连接后重试';
+        });
+      }
+    }
+  }
+
+  Widget _field(TextEditingController controller, String label) => Expanded(
+    child: TextField(
+      controller: controller,
+      enabled: !_saving,
+      keyboardType: TextInputType.number,
+      textInputAction: controller == _minutes
+          ? TextInputAction.next
+          : TextInputAction.done,
+      textAlign: TextAlign.center,
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        LengthLimitingTextInputFormatter(2),
+      ],
+      decoration: InputDecoration(
+        labelText: label,
+        border: const OutlineInputBorder(),
+      ),
+      onTap: () => controller.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: controller.text.length,
+      ),
+      onChanged: (_) => setState(() {
+        _edited = true;
+        _error = null;
+      }),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final secondary = theme.textTheme.bodySmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
+    final setting = link.autoNext;
+    final total = _total;
+    final error = total == null ? '请输入 0:00 至 10:00，秒数须小于 60' : _error;
+    return SingleChildScrollView(
+      primary: false,
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text('片尾自动下一集', style: theme.textTheme.titleMedium),
+              ),
+              IconButton(
+                tooltip: '关闭面板',
+                onPressed: Navigator.of(context).pop,
+                icon: const Icon(Icons.close_rounded),
+              ),
+            ],
+          ),
+          Text('仅对当前剧集生效 · 一人设置全房同步', style: secondary),
+          if (setting != null && setting.updatedBy.isNotEmpty)
+            Text(
+              '当前由 ${setting.updatedBy} 设置 · ${_leadLabel(setting.leadSeconds)}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: secondary,
+            ),
+          const SizedBox(height: 16),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              for (final preset in _presets.entries)
+                ChoiceChip(
+                  shape: const StadiumBorder(),
+                  showCheckmark: false,
+                  label: Text(preset.value),
+                  selected: total == preset.key,
+                  onSelected: _saving
+                      ? null
+                      : (_) {
+                          FocusScope.of(context).unfocus();
+                          setState(() {
+                            _edited = true;
+                            _error = null;
+                            _fill(preset.key);
+                          });
+                        },
+                ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              _field(_minutes, '分钟'),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 12),
+                child: Text(':'),
+              ),
+              _field(_seconds, '秒'),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (link.seriesKey == null)
+            Text('暂未获取到当前剧集信息', style: secondary)
+          else if (error != null)
+            Text(
+              error,
+              style: secondary?.copyWith(color: theme.colorScheme.error),
+            )
+          else
+            Text('最多提前 10 分钟，0:00 关闭', style: secondary),
+          const SizedBox(height: 16),
+          FilledButton(
+            style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+            onPressed: _saving || total == null || link.seriesKey == null
+                ? null
+                : _apply,
+            child: Text(_saving ? '同步中…' : '确认应用'),
+          ),
+        ],
       ),
     );
   }

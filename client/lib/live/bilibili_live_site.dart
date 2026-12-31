@@ -147,13 +147,23 @@ class BilibiliLiveSite extends LiveSite {
     return play;
   }
 
-  Iterable<Json> _codecs(Json play) sync* {
+  Iterable<({String protocol, String format, Json codec})> _tracks(
+    Json play,
+  ) sync* {
     for (final stream in array(play['stream']).whereType<Json>()) {
       for (final format in array(stream['format']).whereType<Json>()) {
-        yield* array(format['codec']).whereType<Json>();
+        for (final codec in array(format['codec']).whereType<Json>()) {
+          yield (
+            protocol: str(stream['protocol_name']).toLowerCase(),
+            format: str(format['format_name']).toLowerCase(),
+            codec: codec,
+          );
+        }
       }
     }
   }
+
+  Iterable<Json> _codecs(Json play) => _tracks(play).map((t) => t.codec);
 
   @override
   Future<List<LivePlayQuality>> getPlayQualities(LiveRoomDetail room) async {
@@ -193,24 +203,41 @@ class BilibiliLiveSite extends LiveSite {
     LivePlayQuality quality,
   ) async {
     final play = await _play(room, quality.id);
-    final lines = <String>[];
+    // Stable buckets preserve the CDN order within a format.
+    final lines = List.generate(4, (_) => <String>[]);
     // Keep CDN query strings byte-for-byte. A codec may silently fall back
     // to a different qn. Do not label that stream as the requested quality.
-    for (final c in _codecs(play)) {
+    for (final track in _tracks(play)) {
+      final c = track.codec;
       if (c['current_qn'] != null && str(c['current_qn']) != quality.id) {
         continue;
       }
       final path = str(c['base_url']);
       if (!path.startsWith('/')) continue;
+      final extension = path.split('?').first.toLowerCase();
+      final flv = track.format == 'flv' || extension.endsWith('.flv');
+      // Unlabelled legacy streams keep their advertised order. An extension
+      // alone doesn't establish the transport or the codec.
+      final hls =
+          track.protocol == 'http_hls' ||
+          (track.protocol.isEmpty &&
+              (track.format == 'ts' || track.format == 'fmp4') &&
+              extension.endsWith('.m3u8'));
+      final priority = switch (str(c['codec_name']).toLowerCase()) {
+        'hevc' when flv => 3,
+        _ when hls => 0,
+        'avc' when track.protocol == 'http_stream' && flv => 1,
+        _ => 2,
+      };
       for (final cdn in array(c['url_info']).whereType<Json>()) {
         final host = absolute(cdn['host']);
         if (!isLiveHttpUrl(host)) continue;
-        lines.add(
+        lines[priority].add(
           '${host.endsWith('/') ? host.substring(0, host.length - 1) : host}$path${str(cdn['extra'])}',
         );
       }
     }
-    return LivePlayUrl(lines, _http.headers);
+    return LivePlayUrl(lines.expand((group) => group), _http.headers);
   }
 
   @override

@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import '../auth_service.dart';
 import '../room.dart';
 import '../live/live_site.dart';
@@ -12,7 +14,7 @@ import 'modules/roads/road_module.dart';
 typedef RoomEpisodePosition = ({int road, int episode});
 
 /// A selection-scoped link. Never reuse a resolved URL across room changes.
-class RoomInterface {
+class RoomInterface extends ChangeNotifier {
   static bool shouldUseMedia3(Uri uri, {required bool isAndroid}) =>
       isAndroid &&
       uri.scheme == 'https' &&
@@ -36,6 +38,37 @@ class RoomInterface {
   BiliService? _video;
   List<BiliEpisodeSection> _videoSections = const [];
   RoomEpisodePosition? _videoPosition;
+
+  late final bool isLive =
+      snapshot.playback['isLive'] == true ||
+      snapshot.currentFile?['isLive'] == true;
+  static String? workId(Map? file) {
+    final id = (file?['work'] ?? file?['workId'])?.toString().trim();
+    return id == null || id.isEmpty ? null : id;
+  }
+
+  late final _workId = workId(snapshot.currentFile);
+  String? _videoSeries;
+  String? get seriesKey {
+    if (isLive) return null;
+    if (snapshot.party?.video != null) return _videoSeries;
+    return _workId == null ? null : 'work:$_workId';
+  }
+
+  RoomAutoNext? get autoNext {
+    final setting = service.room.value?.autoNext;
+    return setting?.seriesKey == seriesKey ? setting : null;
+  }
+
+  Future<void> setAutoNext(int seconds) {
+    final key = seriesKey;
+    if (key == null) throw StateError('当前片源缺少剧集信息');
+    return service.setRoomAutoNext(
+      current(),
+      seriesKey: key,
+      leadSeconds: seconds,
+    );
+  }
 
   late final _fileGroups = _groupFiles();
   late final fileRoads = List<Road>.unmodifiable([
@@ -61,9 +94,12 @@ class RoomInterface {
 
   RoomEpisodePosition get currentEpisode => _videoPosition ?? filePosition;
   bool _switchingVideo = false;
+  @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     _video?.close();
+    super.dispose();
   }
 
   Room current({bool control = false}) {
@@ -102,6 +138,13 @@ class RoomInterface {
     if (position == null) return null;
     _videoSections = sections;
     _videoPosition = position;
+    // The public detail model has no season ID. Use the collection's first
+    // original episode, independent of any locally inserted missing parts.
+    final anchor = detail.usesSeason
+        ? detail.seasonEpisodes.firstOrNull?.bvid
+        : null;
+    _videoSeries = 'bili:${anchor ?? video.bvid}';
+    notifyListeners();
     return (
       roads: [
         for (final section in sections)

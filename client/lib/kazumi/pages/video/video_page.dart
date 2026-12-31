@@ -245,7 +245,7 @@ class _VideoPageState extends State<VideoPage>
         ScreenBrightnessPlatform.instance.resetApplicationScreenBrightness();
       } catch (_) {}
     }
-    unawaited(videoPageController.fullscreen.close());
+    videoPageController.closeOwnedFullscreen();
     keyboardFocus.dispose();
     tabController.dispose();
     TimedShutdownService().cancel();

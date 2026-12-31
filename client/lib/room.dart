@@ -1,5 +1,7 @@
 import 'party_source.dart';
 
+typedef RoomAutoNext = ({String seriesKey, int leadSeconds, String updatedBy});
+
 class Room {
   Room._(this.id, this.data);
   final String id;
@@ -94,6 +96,26 @@ class Room {
 
   bool get isPlaying => (playback['isPlaying'] ?? playback['playing']) == true;
 
+  RoomAutoNext? get autoNext {
+    final setting = data['autoNext'];
+    if (setting is! Map) return null;
+    final key = setting['seriesKey'];
+    final seconds = setting['leadSeconds'];
+    if (key is! String ||
+        key.trim().isEmpty ||
+        seconds is! int ||
+        seconds < 0 ||
+        seconds > 600) {
+      return null;
+    }
+    final by = setting['updatedBy'];
+    return (
+      seriesKey: key,
+      leadSeconds: seconds,
+      updatedBy: by is String ? by.trim() : '',
+    );
+  }
+
   String get status => isPlaying
       ? '房间正在播放'
       : playback['fileId'] != null || playback['remote'] != null
@@ -128,6 +150,18 @@ class Room {
         if (value['player'] is Map && value['playback'] == null)
           'playback': value['player'],
       });
+    }
+    if (event == 'room-renamed') {
+      final name = value is Map ? value['name'] : value;
+      if (name is String) return Room._(id, {...data, 'name': name});
+    }
+    if (event == 'auto-next-updated') {
+      final setting = value is Map && value.containsKey('autoNext')
+          ? value['autoNext']
+          : value;
+      if (setting == null || setting is Map) {
+        return Room._(id, {...data, 'autoNext': setting});
+      }
     }
     if (event == 'users-list') {
       final users = value is Map ? value['users'] : value;

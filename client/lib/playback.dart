@@ -32,10 +32,13 @@ import 'kazumi/pages/player/player_controller.dart';
 
 import 'kazumi/pages/my/my_controller.dart';
 import 'kazumi/pages/video/video_controller.dart';
+import 'kazumi/pages/video/video_fullscreen_controller.dart';
+import 'kazumi/services/platform/display_mode_service.dart';
 import 'kazumi/pages/video/video_page.dart';
 import 'kazumi/pages/video/video_playback_args.dart';
 import 'kazumi/modules/bangumi/bangumi_item.dart';
 import 'kazumi/room_interface.dart';
+import 'kazumi/utils/constants.dart' show nearEndWatchedThreshold;
 import 'live/live_site.dart';
 import 'bilibili/bili_service.dart';
 import 'video_danmaku.dart';
@@ -46,7 +49,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
 import 'dart:io';
 
-import 'package:media_kit/media_kit.dart' show MediaKit;
+import 'package:media_kit/media_kit.dart'
+    show MediaKit, NativePlayer, AudioTrack;
 
 String positionKey(String scope, Map f) => watchPositionKey(scope, f);
 
@@ -334,6 +338,17 @@ class RoomVideo extends StatefulWidget {
 }
 
 class _RoomVideoState extends State<RoomVideo> {
+  // The route and its back-stack entry outlive selection-scoped players.
+  final _fullscreen = VideoFullscreenController(
+    applyFullscreen: DisplayModeService.applyVideoFullscreen,
+  );
+
+  @override
+  void dispose() {
+    unawaited(_fullscreen.close());
+    super.dispose();
+  }
+
   static Future<ShaderAssetService>? boot;
   static Future<ShaderAssetService> setup() async {
     if (!Platform.isAndroid) MediaKit.ensureInitialized();
@@ -412,9 +427,35 @@ class _RoomVideoState extends State<RoomVideo> {
           widget,
           s.requireData,
           _back,
+          _fullscreen,
         );
       },
     );
+  }
+}
+
+/// Scoped to the room selection, including refreshes and stall retries.
+class RoomSoftwareFallback {
+  bool _used = false;
+  bool get used => _used;
+
+  static final _transport = RegExp(
+    r'HTTP|RANGE|NETWORK|TIMEOUT|DNS|SOCKET|TLS|Media3 2\d{3}|网络|超时|范围|续传|非媒体|不安全|内容保护',
+    caseSensitive: false,
+  );
+  static final _unsupported = RegExp(
+    r'Media3 (400[45]|3003)\b|\bPARSE\b|设备没有支持该(视频|音频)格式的解码器|格式超出解码能力',
+    caseSensitive: false,
+  );
+
+  bool claim(String reason) {
+    if (_used ||
+        _transport.hasMatch(reason) ||
+        !_unsupported.hasMatch(reason)) {
+      return false;
+    }
+    _used = true;
+    return true;
   }
 }
 
@@ -456,6 +497,37 @@ class RoomPlaybackAttempt {
 
   int? _playingSeekSerial;
   bool _requestedNext = false;
+  bool _suppressLead = false;
+
+  // Dragging or reconnecting into the credits must not immediately skip them.
+  // A subsequent normal approach to the boundary arms it again.
+  void interruptProgress() {
+    _playingSeekSerial = null;
+    _suppressLead = true;
+  }
+
+  Future<void>? _checkLead(
+    RoomInterface link,
+    Duration position,
+    Duration duration,
+  ) {
+    final seconds = link.autoNext?.leadSeconds ?? 0;
+    if (seconds <= 0 || duration <= Duration.zero) return null;
+    final boundary = duration - Duration(seconds: seconds);
+    final start = Duration(seconds: player.playback.startOffset);
+    if (position < boundary) {
+      _suppressLead = false;
+      return null;
+    }
+    if (_suppressLead ||
+        position <= Duration.zero ||
+        (start > Duration.zero &&
+            (start >= boundary ||
+                start >= duration - nearEndWatchedThreshold))) {
+      return null;
+    }
+    return _requestNext(link);
+  }
 
   // Media3 reports STATE_ENDED on multiple snapshots. Only a playing sample
   // from the same seek can arm EOF. A rejected EOF stays inert until playback
@@ -467,21 +539,30 @@ class RoomPlaybackAttempt {
     if (_requestedNext || !active) return null;
     final state = player.playback;
     final native = state.media3;
+    if (player.seeking.hasActiveInteractiveSeek ||
+        link.service.recovering.value) {
+      interruptProgress();
+      return null;
+    }
     if (native == null ||
         native.blocked ||
         native.isLive ||
         !native.wantsPlay ||
         !native.frameReady ||
         !native.startupComplete ||
-        state.loading ||
-        player.seeking.hasActiveInteractiveSeek ||
-        link.service.recovering.value) {
+        state.loading) {
       _playingSeekSerial = null;
       return null;
     }
     if (!state.completed) {
-      if (native.ready && state.playing) _playingSeekSerial = native.seekSerial;
-      return null;
+      if (!native.ready ||
+          !state.playing ||
+          native.positionSeekSerial != native.seekSerial) {
+        return null;
+      }
+      if ((_playingSeekSerial ?? 0) != native.seekSerial) interruptProgress();
+      _playingSeekSerial = native.seekSerial;
+      return _checkLead(link, native.position, state.duration);
     }
     final playingSerial = _playingSeekSerial;
     _playingSeekSerial = null;
@@ -493,6 +574,48 @@ class RoomPlaybackAttempt {
       return null;
     }
 
+    return _requestNext(link);
+  }
+
+  Future<void>? handleMpvProgress(
+    RoomInterface link, {
+    required Duration position,
+    required Duration duration,
+    required bool playing,
+    required bool completed,
+    required bool Function() autoPlayNext,
+  }) {
+    if (!active ||
+        _requestedNext ||
+        link.isLive ||
+        player.playback.loading ||
+        (requireFirstFrame && !mpvFrameReady)) {
+      return null;
+    }
+    if (player.seeking.hasActiveInteractiveSeek ||
+        link.service.recovering.value) {
+      interruptProgress();
+      return null;
+    }
+    if (!completed) {
+      if (!playing) return null;
+      _playingSeekSerial = 0;
+      return _checkLead(link, position, duration);
+    }
+    final armed = _playingSeekSerial != null;
+    _playingSeekSerial = null;
+    if (!armed ||
+        !autoPlayNext() ||
+        duration <= Duration.zero ||
+        position <= Duration.zero ||
+        duration - position > const Duration(seconds: 1) ||
+        player.playback.resumedNearEnd) {
+      return null;
+    }
+    return _requestNext(link);
+  }
+
+  Future<void>? _requestNext(RoomInterface link) {
     final Room room;
     try {
       // Revalidate the account, selection generation and control permission.
@@ -520,19 +643,40 @@ class RoomPlaybackAttempt {
     );
   }
 
-  void watchMpvProgress(void Function({bool paused, bool completed}) sample) {
+  void watchMpvProgress(
+    RoomInterface link,
+    void Function({bool paused, bool completed}) sample,
+  ) {
     final mpv = player.playback.mediaPlayer;
     if (mpv == null) return;
     bool current() => active && player.playback.isCurrentPlayer(mpv);
+    void check({bool completed = false}) {
+      final state = mpv.state;
+      unawaited(
+        handleMpvProgress(
+          link,
+          position: state.position,
+          duration: state.duration,
+          playing: state.playing && !state.buffering,
+          completed: completed || state.completed,
+          autoPlayNext: () => GStorage.getSetting(SettingsKeys.autoPlayNext),
+        ),
+      );
+    }
+
     _historySubscriptions.addAll([
       mpv.stream.position.listen((_) {
-        if (current()) sample();
+        if (!current()) return;
+        sample();
+        check();
       }),
       mpv.stream.playing.listen((playing) {
         if (current() && !playing) sample(paused: !mpv.state.buffering);
       }),
       mpv.stream.completed.listen((completed) {
-        if (current() && completed) sample(completed: true);
+        if (!current() || !completed) return;
+        sample(completed: true);
+        check(completed: true);
       }),
     ]);
   }
@@ -569,7 +713,16 @@ class RoomPlaybackAttempt {
     });
   }
 
-  Future<void> initialize(PlaybackInitParams params) async {
+  Future<void> initialize(
+    PlaybackInitParams params, {
+    bool software = false,
+  }) async {
+    if (software) {
+      _timer?.cancel();
+      progress.resetSamples();
+      if (Platform.isAndroid) MediaKit.ensureInitialized();
+      params = params.copyWith(useMedia3: false);
+    }
     _ownsResources = true;
     final ready = await player
         .init(params)
@@ -579,6 +732,18 @@ class RoomPlaybackAttempt {
     if (player.playback.usingMedia3) return;
     final output = player.playback.videoController;
     if (output == null) throw StateError('无画面输出');
+    if (software) {
+      final mpv = player.playback.mediaPlayer!;
+      // Override just this output after media_kit has installed its defaults.
+      await (mpv.platform as NativePlayer).setProperty('hwdec', 'no');
+      if (!active) return;
+      if (params.audioUrl case final audio?) {
+        await _waitForMpvDuration();
+        if (!active) return;
+        await mpv.setAudioTrack(AudioTrack.uri(audio));
+        if (!active) return;
+      }
+    }
 
     // Mounting the room surface depends on roomOpen returning. Observe the
     // frame asynchronously, independently of the audio/progress clock.
@@ -612,13 +777,35 @@ class RoomPlaybackAttempt {
     );
   }
 
-  void _failMpv({required bool firstFrame, required bool timedOut}) {
+  Future<void> _waitForMpvDuration() async {
+    final mpv = player.playback.mediaPlayer!;
+    if (mpv.state.duration <= Duration.zero) {
+      await mpv.stream.duration
+          .firstWhere((d) => d > Duration.zero)
+          .timeout(const Duration(seconds: 12));
+    }
+  }
+
+  void _failMpv({
+    required bool firstFrame,
+    required bool timedOut,
+    bool stalled = false,
+  }) {
     if (!active) return;
     cancel();
     player.playback.loading = true;
     stopPlayer();
-    page.failRoomMpv(sessionId, firstFrame: firstFrame, timedOut: timedOut);
-    final stage = firstFrame ? '首帧' : '初始化';
+    page.failRoomMpv(
+      sessionId,
+      firstFrame: firstFrame,
+      timedOut: timedOut,
+      stalled: stalled,
+    );
+    final stage = stalled
+        ? '播放'
+        : firstFrame
+        ? '首帧'
+        : '初始化';
     VideoLog.instance.add(
       'MPV $stage${timedOut ? '超时' : '失败'}',
       level: NetworkLogLevel.error,
@@ -654,7 +841,8 @@ class RoomPlaybackAttempt {
 
 class _Session extends StatefulWidget {
   final VoidCallback onBack;
-  const _Session(Key key, this.host, this.shaders, this.onBack)
+  final VideoFullscreenController fullscreen;
+  const _Session(Key key, this.host, this.shaders, this.onBack, this.fullscreen)
     : super(key: key);
   final RoomVideo host;
   final ShaderAssetService shaders;
@@ -663,6 +851,7 @@ class _Session extends StatefulWidget {
 }
 
 class _SessionState extends State<_Session> {
+  final _softwareFallback = RoomSoftwareFallback();
   late final repo = HistoryRepository();
   late final history = HistoryController(repo);
   late final downloads = DownloadRepository();
@@ -672,7 +861,12 @@ class _SessionState extends State<_Session> {
     manager,
     PluginsController(),
   );
-  late final page = VideoPageController(history, downloads, manager);
+  late final page = VideoPageController(
+    history,
+    downloads,
+    manager,
+    fullscreen: widget.fullscreen,
+  );
   late final player = PlayerController(
     widget.shaders,
     download,
@@ -684,6 +878,7 @@ class _SessionState extends State<_Session> {
   void initState() {
     super.initState();
     final r = widget.host.room, file = r.currentFile!;
+    final workId = RoomInterface.workId(file);
     final items = r.files
         .where(
           (f) =>
@@ -694,7 +889,7 @@ class _SessionState extends State<_Session> {
                   f['unavailable'] != true &&
                   (file['isLive'] == true
                       ? f['isLive'] == true
-                      : file['work'] != null && file['work'] == f['work'])),
+                      : workId != null && workId == RoomInterface.workId(f))),
         )
         .toList();
     link = RoomInterface(widget.host.service ?? AuthService.instance, r, items);
@@ -730,6 +925,7 @@ class _SessionState extends State<_Session> {
       roads: link.fileRoads,
     );
     page.roomHistory = history;
+    page.roomLink = link;
     page.roomProfile = MyController(repo, downloads, DanmakuShieldRepository());
     _bindVideoComments(r);
     page.roomBack = () {
@@ -826,6 +1022,10 @@ class _SessionState extends State<_Session> {
               VideoLog.instance.add('Media3 停滞自动重开 · 已使用唯一重试');
             }
           }
+          if (_softwareFallback.used && (stalled || progress.exhausted)) {
+            attempt?._failMpv(firstFrame: false, timedOut: true, stalled: true);
+            return;
+          }
           if (stalled) {
             timer.cancel();
             unawaited(
@@ -862,13 +1062,19 @@ class _SessionState extends State<_Session> {
             )
             .timeout(const Duration(seconds: 25));
         if (!active()) return;
-        final native = params.useMedia3 && Platform.isAndroid;
+        final native =
+            params.useMedia3 && Platform.isAndroid && !_softwareFallback.used;
         _startHistory(attempt, params.isLive);
         stage = native ? 'Media3 初始化' : 'MPV 初始化';
         log.add('解析成功 · ${elapsed.elapsedMilliseconds} ms · $stage');
         if (native) {
           player.onMedia3Failure = (reason) {
             if (!active()) return;
+            if (_isCurrentSelection() && _softwareFallback.claim(reason)) {
+              log.add('Media3 不支持当前编码/容器，自动切换软解播放');
+              unawaited(_switchToSoftware(attempt, params));
+              return;
+            }
             _finishHistory();
             timeline.invalidate();
             _videoReady = false;
@@ -893,22 +1099,14 @@ class _SessionState extends State<_Session> {
           };
         }
         final requestPlay =
-            (initialOpen || !native) &&
+            (initialOpen || !Platform.isAndroid) &&
             !params.autoPlay &&
             link.service.canControl(link.current());
         await attempt.initialize(
           requestPlay ? params.copyWith(autoPlay: true) : params,
+          software: _softwareFallback.used,
         );
         if (!active()) return;
-        if (!native) {
-          attempt.watchMpvProgress(({
-            bool paused = false,
-            bool completed = false,
-          }) {
-            _sampleHistory(attempt, paused: paused, completed: completed);
-          });
-          _sampleHistory(attempt);
-        }
         _videoReady = true;
         _videoEnabled();
         if (requestPlay && !link.current().isPlaying) {
@@ -936,15 +1134,7 @@ class _SessionState extends State<_Session> {
         attempt.stopPlayer();
         rethrow;
       }
-      await buffering?.cancel();
-      if (!active()) return;
-      buffering = player.playback.mediaPlayer?.stream.buffering
-          .distinct()
-          .listen((value) {
-            if (!value && attempt.active) reconnect();
-          });
-      await sync();
-      attempt.startMonitoring();
+      await _monitorMpv(attempt);
     };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -976,6 +1166,7 @@ class _SessionState extends State<_Session> {
     });
     player.roomCommand = (action, seconds, rate) async {
       if (!mounted) return;
+      if (action == 'seek') currentAttempt?.interruptProgress();
       try {
         await timeline.handlePlayerCommand(
           player,
@@ -996,6 +1187,85 @@ class _SessionState extends State<_Session> {
     link.service.danmaku.addListener(receive);
     link.service.recovering.addListener(reconnect);
     player.roomSend = link.send;
+  }
+
+  Future<void> _switchToSoftware(
+    RoomPlaybackAttempt attempt,
+    PlaybackInitParams params,
+  ) async {
+    final state = player.playback;
+    final native = state.media3!;
+    final before = link.current().playback;
+    final position = native.startupComplete || native.position > Duration.zero
+        ? native.position
+        : Duration(
+            milliseconds: params.startPositionMs ?? params.offset * 1000,
+          );
+    player.onMedia3Failure = null;
+    player.onMedia3Sync = null;
+    player.onMedia3Progress = null;
+    timeline.invalidate();
+    _intentTimer?.cancel();
+    _playbackIntentAt = null;
+    state.loading = true;
+    try {
+      await attempt.initialize(params, software: true);
+      if (!attempt.active) return;
+      final media = state.mediaPlayer!;
+      final room = link.current();
+      // A newer server command wins over the position at decoder failure.
+      if (!native.isLive && identical(before, room.playback)) {
+        if (position > Duration.zero) {
+          await attempt._waitForMpvDuration();
+          if (!attempt.active) return;
+          if (identical(before, link.current().playback)) {
+            await media.seek(position);
+          }
+          if (!attempt.active) return;
+        }
+        await player.setPlaybackSpeed(
+          (room.playback['playbackRate'] as num?)?.toDouble() ?? 1,
+        );
+        if (!attempt.active) return;
+        final playing = link.current().isPlaying;
+        if (playing != media.state.playing) {
+          await (playing ? media.play() : media.pause());
+        }
+      }
+      if (!attempt.active) return;
+      await _monitorMpv(
+        attempt,
+        syncNow: native.isLive || !identical(before, link.current().playback),
+      );
+    } catch (error) {
+      if (!attempt.active) return;
+      _finishHistory();
+      _videoReady = false;
+      _videoComments.stop();
+      attempt._failMpv(firstFrame: false, timedOut: error is TimeoutException);
+    }
+  }
+
+  Future<void> _monitorMpv(
+    RoomPlaybackAttempt attempt, {
+    bool syncNow = true,
+  }) async {
+    await buffering?.cancel();
+    if (!attempt.active) return;
+    attempt.watchMpvProgress(link, ({
+      bool paused = false,
+      bool completed = false,
+    }) {
+      _sampleHistory(attempt, paused: paused, completed: completed);
+    });
+    _sampleHistory(attempt);
+    buffering = player.playback.mediaPlayer?.stream.buffering.distinct().listen(
+      (value) {
+        if (!value && attempt.active) reconnect();
+      },
+    );
+    if (syncNow) await sync();
+    attempt.startMonitoring();
   }
 
   Future<WatchAlbumPhoto?> _recordFrame(String account) async {
@@ -1277,6 +1547,7 @@ class _SessionState extends State<_Session> {
 
   void reconnect() {
     if (link.service.recovering.value) {
+      currentAttempt?.interruptProgress();
       unawaited(player.playback.restoreMedia3BaseSpeed());
       return;
     }
@@ -1322,7 +1593,11 @@ class _SessionState extends State<_Session> {
         return;
       }
     }
-    if (_protectsLocalPlaybackIntent()) return;
+    if (!mounted ||
+        !player.playback.isCurrentPlayer(media) ||
+        _protectsLocalPlaybackIntent()) {
+      return;
+    }
     await timeline.apply(media, player.setPlaybackSpeed);
   }
 
@@ -1330,8 +1605,14 @@ class _SessionState extends State<_Session> {
   void didUpdateWidget(_Session old) {
     super.didUpdateWidget(old);
     if (widget.host.room != old.host.room) {
-      if (Platform.isAndroid)
+      if (Platform.isAndroid) {
         timeline.observePlayback(widget.host.room.playback);
+      }
+      // Settings and membership events do not carry a new MPV clock.
+      if (!player.playback.usingMedia3 &&
+          identical(widget.host.room.playback, old.host.room.playback)) {
+        return;
+      }
       reconnect();
     }
   }

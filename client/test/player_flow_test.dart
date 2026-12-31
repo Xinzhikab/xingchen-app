@@ -11,6 +11,7 @@ import 'package:xingchen/kazumi/pages/player/player_item.dart';
 import 'package:xingchen/kazumi/services/player/audio_controller.dart';
 import 'package:xingchen/kazumi/services/shaders/shader_asset_service.dart';
 import 'package:xingchen/kazumi/pages/video/video_controller.dart';
+import 'package:xingchen/kazumi/pages/video/video_fullscreen_controller.dart';
 import 'package:xingchen/kazumi/pages/history/history_controller.dart';
 import 'package:xingchen/kazumi/services/download/download_manager.dart';
 import 'package:xingchen/kazumi/repositories/download_repository.dart';
@@ -53,6 +54,15 @@ class _PlaybackPlayer extends PlayerController {
 
   @override
   void updateDanmakuSpeed() => danmakuSpeeds.add(playback.playerSpeed);
+}
+
+class _RejectedOpen extends _PlaybackPlayer {
+  final opens = <PlaybackInitParams>[];
+  @override
+  Future<bool> init(PlaybackInitParams params) async {
+    opens.add(params);
+    return false;
+  }
 }
 
 class _Clock extends Fake implements Stopwatch {
@@ -411,6 +421,9 @@ void main() {
     bool live = false,
     int endMs = 90000,
     int endSeek = 0,
+    List<int> progressMs = const [],
+    int progressSeek = 0,
+    VoidCallback? beforeCompletion,
     void Function(PlayerController, RoomPlaybackAttempt)? beforeEnd,
     bool repeat = false,
   }) async {
@@ -449,23 +462,31 @@ void main() {
     final native = player.playback.media3!;
     await native.attach(1, 'contain');
     var sequence = 0;
-    Future<void> emit({required bool end}) async {
+    Future<void> emit({required bool end, int? progress}) async {
       await messenger.handlePlatformMessage(
         Media3Bridge.events.name,
         const StandardMethodCodec().encodeSuccessEnvelope({
           ...native.identity,
           'viewId': 1,
           'seq': ++sequence,
-          'type': end ? 'completed' : 'firstFrame',
+          'type': end
+              ? 'completed'
+              : progress == null
+              ? 'firstFrame'
+              : 'snapshot',
           'ready': !end,
           'playing': !end,
           'playWhenReady': true,
           'completed': end,
-          'positionMs': end ? endMs : 12000,
+          'positionMs': end ? endMs : progress ?? 12000,
           'durationMs': 90000,
           'isLive': live,
           'seekable': !live,
-          'seekSerial': end ? endSeek : 0,
+          'seekSerial': end
+              ? endSeek
+              : progress == null
+              ? 0
+              : progressSeek,
         }),
         null,
       );
@@ -475,6 +496,10 @@ void main() {
 
     if (started) await emit(end: false);
     beforeEnd?.call(player, attempt);
+    for (final ms in progressMs) {
+      await emit(end: false, progress: ms);
+    }
+    beforeCompletion?.call();
     await emit(end: true);
     expect(player.playback.completed, isTrue);
     expect(PlayerItem.shouldHandleLocalCompletion(player), isFalse);
@@ -508,6 +533,209 @@ void main() {
         link.select(episode, road, (r, f) => playFile(r, f, service: auth));
     return page;
   }
+
+  test('软解重开复用授权头、毫秒起点和当前集，初始化失败不再重开', () async {
+    auth.mode = 'same-origin';
+    update({'currentTime': 12.345});
+    final original = (await link.resolve(bangumiId: 1))
+        .copyWith(useMedia3: true);
+    final player = _RejectedOpen();
+    addTearDown(player.dispose);
+    final attempt = RoomPlaybackAttempt(
+      page: filePage(),
+      player: player,
+      progress: RoomProgress(),
+      isMounted: () => true,
+      onTick: (_) {},
+    );
+    addTearDown(attempt.cancel);
+    await expectLater(
+      attempt.initialize(original, software: true),
+      throwsStateError,
+    );
+    final retry = player.opens.single;
+    expect(retry.useMedia3, isFalse);
+    expect(retry.videoUrl, original.videoUrl);
+    expect(retry.httpHeaders, same(original.httpHeaders));
+    expect(retry.httpHeaders, isNotEmpty);
+    expect(retry.startPositionMs, 12345);
+    expect(retry.episode, original.episode);
+    expect(retry.danmakuEpisodeNumber, original.danmakuEpisodeNumber);
+    expect(auth.resolveCount, 1);
+  });
+
+  void lead({String key = 'work:w', int seconds = 30}) {
+    auth.room.value = auth.room.value!.apply('auto-next-updated', {
+      'seriesKey': key,
+      'leadSeconds': seconds,
+      'updatedBy': '成员',
+    }, envelope: false);
+  }
+
+  testWidgets('选集、下一集、片尾自动切集重建控制器时共享全屏与同一条返回记录', (t) async {
+    await t.pumpWidget(const MaterialApp(home: Scaffold()));
+    final route = ModalRoute.of(t.element(find.byType(Scaffold)))!;
+    final requests = <bool>[];
+    final fullscreen = VideoFullscreenController(
+      applyFullscreen: (value) async {
+        requests.add(value);
+      },
+    );
+    final player = _PlaybackPlayer();
+    addTearDown(player.dispose);
+    final selected = <int>[];
+    VideoPageController open() {
+      final page = VideoPageController(
+        _History(),
+        _Repo(),
+        _DownloadManager(),
+        fullscreen: fullscreen,
+      );
+      page.fullscreen.attach(route);
+      page.roadList.addAll(link.fileRoads);
+      page.roomOpen = (episode, road) async => selected.add(episode);
+      return page;
+    }
+
+    var page = open();
+    await page.fullscreen.toggle();
+    for (final change in ['手动选集', '下一集', '自动切集']) {
+      if (change == '自动切集') {
+        lead();
+        player.playback.loading = false;
+        final attempt = RoomPlaybackAttempt(
+          page: page,
+          player: player,
+          progress: RoomProgress(),
+          isMounted: () => true,
+          onTick: (_) {},
+          requireFirstFrame: false,
+        );
+        await attempt.handleMpvProgress(
+          link,
+          position: const Duration(seconds: 60),
+          duration: const Duration(seconds: 90),
+          playing: true,
+          completed: false,
+          autoPlayNext: () => false,
+        );
+        attempt.cancel();
+      } else {
+        final target = change == '手动选集'
+            ? 2
+            : page
+                  .adjacentEpisode(page.selectedEpisode, forward: true)!
+                  .episode;
+        await page.changeEpisode(target, playerController: player);
+      }
+      final old = page;
+      page = open();
+      old.closeOwnedFullscreen();
+      old.dispose();
+      await t.pump();
+      expect(page.isFullscreen, isTrue, reason: change);
+      expect(requests, [true], reason: change);
+    }
+    expect(selected, [2, 2, 2]);
+    page.dispose();
+    await fullscreen.close();
+    await t.pump();
+    expect(route.willHandlePopInternally, isFalse);
+    expect(requests, [true, false]);
+  });
+
+  for (final reason in [
+    '正常',
+    '其他剧集',
+    '关闭',
+    '非房主',
+    '拖动',
+    '跳转',
+    '重连',
+    '片尾续播',
+    '直播',
+    '暂停',
+    '代次过期',
+  ]) {
+    test('Media3 片尾到达提前量时检查权限、同步状态和单次请求 · $reason', () async {
+      final page = filePage();
+      var count = 0;
+      page.roomOpen = (episode, road) async {
+        expect((episode, road), (2, 0));
+        count++;
+      };
+      await playToEnd(
+        page,
+        enabled: false,
+        live: reason == '直播',
+        progressMs: [if (reason != '跳转') 59999, 60000, 61000],
+        progressSeek: reason == '跳转' ? 1 : 0,
+        beforeEnd: (player, attempt) {
+          lead(
+            key: reason == '其他剧集' ? 'work:other' : 'work:w',
+            seconds: reason == '关闭' ? 0 : 30,
+          );
+          if (reason == '非房主') auth.owner = false;
+          if (reason == '拖动') player.seeking.beginInteractiveSeek();
+          if (reason == '重连') auth.recovering.value = true;
+          if (reason == '片尾续播') player.playback.startOffset = 70;
+          if (reason == '暂停') update({'isPlaying': false});
+          if (reason == '代次过期') update({'selectionVersion': 99});
+        },
+        beforeCompletion: () => expect(count, reason == '正常' ? 1 : 0),
+      );
+      expect(count, reason == '正常' ? 1 : 0);
+    });
+  }
+
+  test('MPV 播放进度同步应用新设置，拖入片尾与重连不跳集，提前量和完播共用去重', () async {
+    final page = filePage();
+    final player = _PlaybackPlayer();
+    addTearDown(player.dispose);
+    player.playback.loading = false;
+    final attempt = RoomPlaybackAttempt(
+      page: page,
+      player: player,
+      progress: RoomProgress(),
+      isMounted: () => true,
+      onTick: (_) {},
+      requireFirstFrame: false,
+    );
+    addTearDown(attempt.cancel);
+    var count = 0;
+    page.roomOpen = (_, _) async {
+      count++;
+    };
+    Future<void>? tick(int ms, {bool completed = false}) =>
+        attempt.handleMpvProgress(
+          link,
+          position: Duration(milliseconds: ms),
+          duration: const Duration(seconds: 90),
+          playing: !completed,
+          completed: completed,
+          autoPlayNext: () => true,
+        );
+    lead(key: 'work:other');
+    await tick(61000);
+    lead();
+    auth.owner = false;
+    await tick(61000);
+    auth.owner = true;
+    auth.recovering.value = true;
+    await tick(61000);
+    auth.recovering.value = false;
+    await tick(62000);
+    await tick(58000);
+    attempt.interruptProgress();
+    await tick(65000);
+    await tick(59999);
+    expect(count, 0);
+    await tick(60000);
+    expect(count, 1);
+    await tick(61000);
+    await tick(90000, completed: true);
+    expect(count, 1);
+  });
 
   for (final crossSeason in [false, true]) {
     test('房主 Media3 完播自动选中片库下一集并全房起播，跨季=$crossSeason', () async {
@@ -691,6 +919,11 @@ void main() {
         ),
       );
       final list = (await pending)!;
+      expect(link.seriesKey, 'bili:${collection ? second : first}');
+      lead(key: link.seriesKey!);
+      expect(link.autoNext?.leadSeconds, 30);
+      lead(key: 'work:w');
+      expect(link.autoNext, isNull);
       const desktop = MethodChannel('window_manager');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

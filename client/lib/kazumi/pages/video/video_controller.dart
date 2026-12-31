@@ -4,6 +4,7 @@ import 'dart:async';
 
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:xingchen/auth_service.dart' show SourceFailure;
+import 'package:xingchen/kazumi/room_interface.dart';
 import 'package:xingchen/bilibili/bili_models.dart' show BiliException;
 import 'package:xingchen/kazumi/modules/roads/road_module.dart';
 import 'package:xingchen/kazumi/pages/video/video_playback_args.dart';
@@ -61,10 +62,17 @@ abstract class _VideoPageController with Store implements Disposable {
   _VideoPageController(
     this.historyController,
     this.downloadRepository,
-    this.downloadManager,
-  );
+    this.downloadManager, {
+    VideoFullscreenController? fullscreen,
+  }) : _ownsFullscreen = fullscreen == null,
+       fullscreen =
+           fullscreen ??
+           VideoFullscreenController(
+             applyFullscreen: DisplayModeService.applyVideoFullscreen,
+           );
 
   HistoryController? roomHistory;
+  RoomInterface? roomLink;
   MyController? roomProfile;
   void Function()? roomBack;
   Future<void> Function(int, int)? roomOpen;
@@ -150,9 +158,12 @@ abstract class _VideoPageController with Store implements Disposable {
     return null;
   }
 
-  final fullscreen = VideoFullscreenController(
-    applyFullscreen: DisplayModeService.applyVideoFullscreen,
-  );
+  final VideoFullscreenController fullscreen;
+  final bool _ownsFullscreen;
+
+  void closeOwnedFullscreen() {
+    if (_ownsFullscreen) unawaited(fullscreen.close());
+  }
 
   bool get isFullscreen => fullscreen.isFullscreen;
 
@@ -484,9 +495,14 @@ abstract class _VideoPageController with Store implements Disposable {
     int sessionId, {
     required bool firstFrame,
     required bool timedOut,
+    bool stalled = false,
   }) {
     if (!isPlaybackSessionActive(sessionId)) return;
-    final stage = firstFrame ? '首帧' : '初始化';
+    final stage = stalled
+        ? '播放'
+        : firstFrame
+        ? '首帧'
+        : '初始化';
     _failLoading('MPV $stage${timedOut ? '超时' : '失败'}，请点击刷新重试');
   }
 
@@ -900,7 +916,7 @@ abstract class _VideoPageController with Store implements Disposable {
   /// Called by Modular when the '/video' route scope is disposed.
   @override
   void dispose() {
-    unawaited(fullscreen.close());
+    closeOwnedFullscreen();
     _playbackSessions.close();
     _danmakuSessions.cancel();
     _commentSessions.cancel();

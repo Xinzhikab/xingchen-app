@@ -506,6 +506,8 @@ class AuthService {
     });
     for (final event in [
       'room-state',
+      'room-renamed',
+      'auto-next-updated',
       'users-list',
       'playback-state',
       'playback-sync',
@@ -1079,6 +1081,18 @@ class AuthService {
       throw const SourceFailure('INVALID_RESPONSE');
     }
     return code;
+  }
+
+  Future<void> setRoomAutoNext(
+    Room room, {
+    required String seriesKey,
+    required int leadSeconds,
+  }) async {
+    RangeError.checkValueInInterval(leadSeconds, 0, 600, 'leadSeconds');
+    await playerRequest(room, 'series-auto-next', {
+      'seriesKey': seriesKey,
+      'leadSeconds': leadSeconds,
+    });
   }
 
   Future<Map<String, dynamic>> playerRequest(
