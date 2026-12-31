@@ -22,7 +22,7 @@ internal class MpvPrefetchProxy(
     private val factory: Media3PrefetchDataSource.Factory,
     private val firstByte: (Long) -> Unit
 ) : Closeable {
-    private val session = factory.session.apply { pinAtZero = true }
+    private val session = factory.session
     private val lock = session.lock
     private val request = Request.Builder().url(requireNotNull(factory.initial))
         .header("User-Agent", MEDIA3_USER_AGENT).header("Accept-Encoding", "identity").build()
@@ -41,6 +41,7 @@ internal class MpvPrefetchProxy(
 
     init {
         try {
+            session.warmMpv(request)
             acceptor.start()
         } catch (error: Throwable) {
             close()
@@ -147,15 +148,17 @@ internal class MpvPrefetchProxy(
             val started = System.nanoTime()
             val from = range?.groupValues?.get(1)
             val to = range?.groupValues?.get(2)
+            if (from == "" && to.isNullOrEmpty()) return reply("416 Range Not Satisfiable")
             var total = synchronized(lock) {
-                if (!head) {
-                    // Workers may parse out of order. An old request must never evict a newer seek.
-                    if (order <= latestGet || this !in clients) return
-                    latestGet = order
-                    active?.cancel()
-                    active = this
-                }
                 awaitResume()
+                // Reuse the warmup's metadata for HEAD and ranges that need
+                // the total length before opening a reader.
+                while (size == null && session.pinned == null &&
+                    session.mpvRanges?.openingHead == true &&
+                    (head || range != null && (from != "0" || to != ""))) {
+                    lock.wait()
+                    awaitResume()
+                }
                 size ?: session.pinned?.total
             }
             // The usual bytes=0- obtains its length from the first live MiB without a probe.
@@ -175,6 +178,15 @@ internal class MpvPrefetchProxy(
             if (head) return headers(range != null, start, length, total!!)
             val source = synchronized(lock) {
                 awaitResume()
+                val requestedBytes = if (length >= 0) length else total?.minus(start)
+                if (requestedBytes == null || requestedBytes !in 1L..PART.toLong()) {
+                    // Workers can parse out of order. Only streaming GETs
+                    // supersede an earlier playback request.
+                    if (order <= latestGet) return
+                    latestGet = order
+                    active?.cancel()
+                    active = this
+                }
                 PrefetchStream(session, request, start, length, { IOException() }) { owner, offset ->
                     val builder = request.newBuilder()
                     if (length >= 0) builder.header("Range", "bytes=$offset-${start + length - 1}")

@@ -64,8 +64,8 @@ internal enum class PrefetchMode(val label: String) {
     UNKNOWN("single-unknown"), LIMITED("single-limit"), VERSION("single-version")
 }
 
-private const val PART = 1024 * 1024
-private const val WINDOW_PARTS = 7
+internal const val PART = 1024 * 1024
+internal const val WINDOW_PARTS = 7
 
 internal class PrefetchChunk(val start: Long, var size: Int) {
     val data = ByteArray(size)
@@ -223,6 +223,16 @@ internal class PrefetchSession(
     var suspended = false
     var reserved = 0
     var readyWindow: ReadyWindow? = null
+    var mpvRanges: MpvRetainedRanges? = null
+        private set
+
+    fun warmMpv(request: Request) = synchronized(lock) {
+        check(!released && mpvRanges == null)
+        pinAtZero = true
+        val ranges = MpvRetainedRanges(this, request)
+        mpvRanges = ranges
+        ranges.warm()
+    }
 
     fun clearReadyWindow() {
         val cached = readyWindow ?: return
@@ -237,6 +247,9 @@ internal class PrefetchSession(
         pinned = null
         clearReadyWindow()
         streams.toList().forEach { it.cancel() }
+        mpvRanges?.close()
+        mpvRanges = null
+        lock.notifyAll()
     }
 }
 
@@ -267,6 +280,8 @@ internal class PrefetchStream(
     private var limit = 0L
     private val transfer = SingleTransfer()
     private var single: SingleReader? = null
+    private var retained: MpvRetainedRanges.Block? = null
+    private var tailRead = false
     @Volatile var resolved: Response? = null
         private set
 
@@ -297,6 +312,55 @@ internal class PrefetchStream(
             if (cancelled || session.released) throw InterruptedIOException()
             session.streams.add(this)
             checkActive()
+            val ranges = session.mpvRanges?.takeIf { it.matches(request) && length != 0L }
+            ranges?.acquireHead(start)?.let { block ->
+                retained = block
+                while (block.entity == null && block.error == null) {
+                    await()
+                    checkActive()
+                }
+                if (block.error == null) {
+                    useEntity(requireNotNull(block.entity))
+                    resolved = block.response
+                    val end = block.bytes.end
+                    if (end < limit && length !in 0L..PART.toLong() && session.owner == null) {
+                        session.clearReadyWindow()
+                        session.owner = this
+                        next = end
+                        metrics.prefetch = PrefetchMode.FOUR
+                        schedule()
+                    } else {
+                        width = 0
+                    }
+                    return limit - start
+                }
+                releaseRetained()
+            }
+            val entity = session.pinned
+            if (ranges != null && entity != null && start < entity.total && entity.total - start <= 2L * PART) {
+                width = 0
+                useEntity(entity)
+                retained = ranges.acquireTail(start, limit, entity)
+                retained?.let { block ->
+                    while (!block.accepted && block.error == null) {
+                        await()
+                        checkActive()
+                    }
+                    val error = block.error
+                    if (error == null) {
+                        tailRead = true
+                        return limit - start
+                    }
+                    releaseRetained()
+                    if (error !is MpvRetainedRanges.IgnoredRange || length >= 0) throw error
+                }
+                return@synchronized null
+            }
+            if (ranges != null && length in 1L..PART.toLong() &&
+                (entity == null || start < entity.total)) {
+                entity?.let(::useEntity)
+                return@synchronized null
+            }
             // Inspect retained chunks and claim ownership without letting the old
             // owner close and retain the entire budget in between.
             stageWindow()?.let { return@synchronized it }
@@ -340,6 +404,52 @@ internal class PrefetchStream(
         if (cached != null) return revalidateWindow(cached)
         val reader = openSingle()
         return if (limit > 0) limit - start else reader.size
+    }
+
+    private fun useEntity(entity: PinnedEntity) {
+        total = entity.total
+        version = entity.version
+        limit = effectiveLimit(total)
+    }
+
+    private fun releaseRetained() {
+        retained?.let { session.mpvRanges?.release(it) }
+        retained = null
+    }
+
+    // Called under the session lock. Only acquire the next tail block when the
+    // reader reaches it, so an abandoned probe doesn't download the rest of EOF.
+    private fun readRetained(buffer: ByteArray, offset: Int, length: Int): Int? {
+        val ranges = session.mpvRanges ?: return null
+        if (retained == null && tailRead && cursor < limit) {
+            retained = ranges.acquireTail(cursor, limit, requireNotNull(session.pinned))
+            if (retained == null) tailRead = false
+        }
+        val block = retained ?: return null
+        val chunk = block.bytes
+        while (true) {
+            checkActive()
+            val error = block.error
+            if (error != null) {
+                releaseRetained()
+                tailRead = false
+                if (block.tail && (error !is MpvRetainedRanges.IgnoredRange || length >= 0)) throw error
+                // Resume via the existing entity-validated path at the exact
+                // byte consumed. An origin may reject bounded ranges.
+                discard()
+                width = 0
+                return null
+            }
+            val used = (cursor - chunk.start).toInt()
+            if (chunk.filled > used) {
+                val n = minOf(length.toLong(), (chunk.filled - used).toLong(), limit - cursor).toInt()
+                chunk.data.copyInto(buffer, offset, used, used + n)
+                cursor += n
+                if (cursor == limit || cursor == chunk.end) releaseRetained()
+                return n
+            }
+            await()
+        }
     }
 
     // Reserve the matching bytes before leaving the lock. open() cannot publish
@@ -417,7 +527,8 @@ internal class PrefetchStream(
             // The server may have legitimately clipped that range to the actual file end.
             val size = transfer.size ?: reader.size
             if (limit == 0L && size > 0 && size <= Long.MAX_VALUE - cursor) limit = cursor + size
-            if (request != null && session.owner == null && transfer.entity != null) {
+            if (request != null && session.owner == null && transfer.entity != null &&
+                (!session.pinAtZero || session.pinned == null)) {
                 session.pinned = transfer.entity
             }
             single = reader
@@ -435,6 +546,7 @@ internal class PrefetchStream(
             }
             while (single == null) {
                 if (cursor >= limit) return C.RESULT_END_OF_INPUT
+                readRetained(buffer, offset, length)?.let { return it }
                 if (retryAt != 0L) {
                     val remaining = retryAt - System.nanoTime()
                     if (remaining > 0) {
@@ -519,8 +631,10 @@ internal class PrefetchStream(
     }
 
     private fun schedule() {
-        while (!session.suspended && failure == null && retryAt == 0L && calls.size < width && next < limit &&
-            session.reserved < WINDOW_PARTS) {
+        val budget = WINDOW_PARTS - (session.mpvRanges?.let { 2 - it.tailSlots } ?: 0)
+        val parallelism = width - if (retained?.call != null) 1 else 0
+        while (!session.suspended && failure == null && retryAt == 0L && calls.size < parallelism && next < limit &&
+            session.reserved < budget) {
             val chunk = reserve(next, minOf(PART.toLong(), limit - next).toInt())
             next = chunk.end
             enqueue(range(chunk.start, next - 1).build(), chunk)
@@ -556,14 +670,15 @@ internal class PrefetchStream(
         call: Call, chunk: PrefetchChunk, response: Response, end: Long, previous: PinnedEntity?
     ): Boolean = synchronized(lock) {
         if (call !in calls) return false
-        if (previous != null && length < 0 && response.code == 200) {
+        val pinned = previous ?: session.pinned.takeIf { session.pinAtZero }
+        if (pinned != null && length < 0 && response.code == 200) {
             // Discard the ignored probe. Only a validated open-ended 206 can resume.
             metrics.prefetch = PrefetchMode.RANGE
             return false
         }
         total = Media3DataSource.rangeTotal(response, start, end, clip = true) ?: 0L
-        if (previous != null && response.isSuccessful &&
-            (total != previous.total || !previous.version.matches(response))) {
+        if (pinned != null && response.isSuccessful &&
+            (total != pinned.total || !pinned.version.matches(response))) {
             throw MediaResponseFailure("RANGE")
         }
         if (response.code == 206 && total == 0L &&
@@ -572,9 +687,9 @@ internal class PrefetchStream(
             response.newBuilder().body(null).build()
         } else null
         if (total > 0) {
-            version = previous?.version ?: EntityVersion.from(response)
+            version = pinned?.version ?: EntityVersion.from(response)
             limit = effectiveLimit(total)
-            session.pinned = previous ?: version?.let { PinnedEntity(total, it) }
+            session.pinned = pinned ?: version?.let { PinnedEntity(total, it) }
             chunk.size = minOf(chunk.size.toLong(), total - start).toInt()
             next = chunk.end
         }
@@ -670,11 +785,12 @@ internal class PrefetchStream(
         calls.clear()
         session.reserved -= window.count { it.finished }
         window.clear()
-        next = cursor
+        next = maxOf(cursor, retained?.bytes?.end ?: cursor)
     }
 
     fun cancel() = synchronized(lock) {
         cancelled = true
+        releaseRetained()
         val entity = session.pinned
         val source = request
         if (!session.released && session.owner === this && width == 4 &&
