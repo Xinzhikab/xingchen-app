@@ -1,3 +1,44 @@
+import 'package:material_ui/material_ui.dart';
+
+import 'ui/liquid_glass/controls.dart';
+
+Future<String?> showWorkMatchSearch(BuildContext context) {
+  var query = '';
+  return showGlassDialog<String>(
+    context: context,
+    builder: (dialog) {
+      void search() {
+        if (query.trim().isNotEmpty &&
+            ModalRoute.of(dialog)?.isCurrent == true) {
+          Navigator.pop(dialog, query.trim());
+        }
+      }
+
+      return AlertDialog(
+        title: const Text('纠正本机匹配'),
+        content: TextField(
+          maxLength: 120,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: '输入片名并搜索',
+            prefixIcon: Icon(Icons.search_rounded),
+          ),
+          textInputAction: TextInputAction.search,
+          onChanged: (value) => query = value,
+          onSubmitted: (_) => search(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          FilledButton(onPressed: search, child: const Text('搜索')),
+        ],
+      );
+    },
+  );
+}
+
 String filmRuntime(int minutes) {
   if (minutes <= 0) return '';
   return [

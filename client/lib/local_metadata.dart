@@ -93,6 +93,16 @@ class LocalMetadata {
     return title.trim();
   }
 
+  // The stored correction may itself be called “第一季”. Keep the original
+  // work title separate from the search term and the cache identity.
+  static String originalTitle(LibraryEntry entry) {
+    final title = entry.files.firstOrNull?['workTitle'];
+    return title is String && title.trim().isNotEmpty ? title : entry.title;
+  }
+
+  static String displayTitle(LibraryEntry entry, String title) =>
+      Douban.displayTitle(title, originalTitle(entry), kind(entry));
+
   static String lookupIdentity(LibraryEntry e) => jsonEncode([
     kind(e),
     TitleCleaner.normalizeKey(titleOf(e) ?? ''),
@@ -122,10 +132,17 @@ class LocalMetadata {
     return row;
   }
 
-  Map? _data(Map? row) =>
-      row?['payload'] == null ? null : jsonDecode(row!['payload']) as Map;
+  Map? _data(Map? row, LibraryEntry entry) {
+    if (row?['payload'] == null) return null;
+    final data = jsonDecode(row!['payload']) as Map;
+    if (data['title'] case final String title) {
+      data['title'] = displayTitle(entry, title);
+    }
+    return data;
+  }
+
   Future<Map?> cached(String scope, LibraryEntry e) async =>
-      _data(await _read(scope, e));
+      _data(await _read(scope, e), e);
   Future<Map?> resolve(
     String scope,
     LibraryEntry e, {
@@ -158,7 +175,7 @@ class LocalMetadata {
   ) async {
     final old = await _read(scope, e);
     if (!current()) return null;
-    final fallback = _data(old);
+    final fallback = _data(old, e);
     final log = ArtworkLog.instance;
     if (_logGeneration != log.generation) {
       _logGeneration = log.generation;
@@ -196,6 +213,7 @@ class LocalMetadata {
         e.year.toString(),
         kind(e),
         id: e.meta['doubanId'] as String?,
+        originalTitle: originalTitle(e),
       );
       if (!current()) return null;
       ArtworkLog.instance.add(
@@ -282,7 +300,7 @@ class LocalMetadata {
     for (final row in rows) {
       final work = row['work'] as String, e = byWork[work];
       if (e == null || lookupIdentity(e) != row['identity']) continue;
-      result[work] = _data(row)!;
+      result[work] = _data(row, e)!;
     }
     return result;
   }

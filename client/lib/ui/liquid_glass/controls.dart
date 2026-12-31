@@ -3,6 +3,212 @@
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'surfaces.dart';
+
+const _glassShape = RoundedRectangleBorder(
+  borderRadius: BorderRadius.all(Radius.circular(24)),
+);
+
+/// A thin inner highlight and a second coat keep text legible over bright
+/// artwork without changing the player's lower-opacity glass.
+class GlassPanelTint extends StatelessWidget {
+  const GlassPanelTint({super.key, required this.child, this.radius = 24});
+  final Widget child;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: dark ? const Color(0x52121B2D) : const Color(0x52F6FAFF),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: dark ? .09 : .24),
+        ),
+        borderRadius: BorderRadius.circular(radius),
+      ),
+      child: Material(type: MaterialType.transparency, child: child),
+    );
+  }
+}
+
+/// Keep the native sheet's drag, dismissal and keyboard semantics. The handle
+/// belongs inside the clipped surface, not on the transparent route.
+Future<T?> showGlassSheet<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+}) => showModalBottomSheet<T>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  backgroundColor: Colors.transparent,
+  elevation: 0,
+  showDragHandle: false,
+  clipBehavior: Clip.none,
+  shape: const RoundedRectangleBorder(),
+  builder: (context) => SafeArea(
+    top: false,
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(
+        12,
+        0,
+        12,
+        12 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: GlassSurface(
+        child: GlassPanelTint(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  margin: const EdgeInsets.symmetric(vertical: 12),
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context).colorScheme.onSurface
+                        .withValues(alpha: .28),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              Flexible(child: Builder(builder: builder)),
+            ],
+          ),
+        ),
+      ),
+    ),
+  ),
+);
+
+Future<T?> showGlassDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = true,
+  bool hasGlassSurface = false,
+}) => showDialog<T>(
+  context: context,
+  barrierDismissible: barrierDismissible,
+  barrierColor: const Color(0x66071328),
+  builder: hasGlassSurface
+      ? builder
+      : (context) => GlassDialogFrame(child: Builder(builder: builder)),
+);
+
+/// Also usable inside a managed DialogRoute (e.g. the admin session).
+/// An embedded AlertDialog provides content and actions only.
+class GlassDialogFrame extends StatelessWidget {
+  const GlassDialogFrame({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide(color: colors.outline.withValues(alpha: .36)),
+    );
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+      constraints: const BoxConstraints(maxWidth: 420),
+      shape: _glassShape,
+      backgroundColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      child: GlassSurface(
+        child: GlassPanelTint(
+          child: Theme(
+            data: theme.copyWith(
+              dialogTheme: theme.dialogTheme.copyWith(
+                elevation: 0,
+                insetPadding: EdgeInsets.zero,
+                backgroundColor: Colors.transparent,
+                surfaceTintColor: Colors.transparent,
+                shape: _glassShape,
+                titleTextStyle: theme.textTheme.titleLarge?.copyWith(
+                  color: colors.onSurface,
+                  fontWeight: FontWeight.w700,
+                ),
+                contentTextStyle: theme.textTheme.bodyMedium?.copyWith(
+                  color: colors.onSurface,
+                  height: 1.5,
+                ),
+              ),
+              inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+                filled: true,
+                fillColor: colors.surface.withValues(alpha: .56),
+                enabledBorder: border,
+                focusedBorder: border.copyWith(
+                  borderSide: BorderSide(color: colors.primary, width: 1.5),
+                ),
+              ),
+            ),
+            child: SingleChildScrollView(child: child),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// An anchored, scrollable menu that stays within the safe area even on
+/// short screens. Anchor coordinates are relative to the root overlay.
+Future<T?> showGlassPopupMenu<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  double width = 330,
+}) {
+  final anchor = context.findRenderObject()! as RenderBox;
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final themes = InheritedTheme.capture(from: context, to: navigator.context);
+  final overlay = navigator.overlay!.context.findRenderObject()! as RenderBox;
+  final corner = anchor.localToGlobal(
+    anchor.size.bottomRight(Offset.zero),
+    ancestor: overlay,
+  );
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(context).menuDismissLabel,
+    barrierColor: Colors.black26,
+    transitionDuration: MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 140),
+    pageBuilder: (context, _, _) {
+      final size = MediaQuery.sizeOf(context);
+      final safe = MediaQuery.paddingOf(context);
+      return themes.wrap(
+        SafeArea(
+          child: Align(
+            alignment: Alignment.topRight,
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(
+                12,
+                (corner.dy - safe.top + 4).clamp(0, size.height * .30),
+                (size.width - corner.dx - safe.right).clamp(12, 32),
+                12,
+              ),
+              child: SizedBox(
+                width: width,
+                child: GlassPopup(
+                  child: GlassPanelTint(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Builder(builder: builder),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
 class LiquidSwitchTile extends StatelessWidget {
   const LiquidSwitchTile({
     super.key,

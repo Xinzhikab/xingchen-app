@@ -7,6 +7,7 @@ import '../../artwork.dart';
 import '../../library_entry.dart';
 import '../../library_work_info.dart';
 import '../../room.dart';
+import '../../ui/liquid_glass/controls.dart';
 import '../bean/card/bangumi_info_card.dart';
 import 'info_tabview.dart';
 
@@ -91,14 +92,52 @@ class _InfoPageState extends State<InfoPage>
     }
   }
 
+  Future<void> _showActions(BuildContext anchor) async {
+    final action = await showGlassPopupMenu<String>(
+      context: anchor,
+      width: 228,
+      builder: (menu) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ListTile(
+            enabled: !loading,
+            leading: const Icon(Icons.refresh_rounded),
+            title: const Text('刷新本机资料'),
+            onTap: loading ? null : () => Navigator.pop(menu, 'refresh'),
+          ),
+          if (widget.correct != null)
+            ListTile(
+              leading: const Icon(Icons.manage_search_rounded),
+              title: const Text('纠正本机匹配'),
+              onTap: () => Navigator.pop(menu, 'correct'),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    if (action == 'refresh') {
+      await _load(true);
+    } else if (action == 'correct') {
+      Navigator.pop(context);
+      widget.correct?.call();
+    }
+  }
+
   void _startWatching() {
-    showModalBottomSheet<void>(
+    showGlassSheet<void>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      builder: (_) => FractionallySizedBox(
+      builder: (sheet) => FractionallySizedBox(
         heightFactor: .88,
-        child: widget.playback(context, item),
+        child: Theme(
+          data: Theme.of(sheet).copyWith(
+            scaffoldBackgroundColor: Colors.transparent,
+            appBarTheme: const AppBarThemeData(
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+            ),
+          ),
+          child: widget.playback(context, item),
+        ),
       ),
     );
   }
@@ -151,28 +190,12 @@ class _InfoPageState extends State<InfoPage>
                     actions: [
                       if (collapsed) ?collect,
                       if (widget.lookup != null)
-                        PopupMenuButton<String>(
-                          tooltip: '资料操作',
-                          onSelected: (v) {
-                            if (v == 'refresh') {
-                              _load(true);
-                            } else {
-                              Navigator.pop(context);
-                              widget.correct?.call();
-                            }
-                          },
-                          itemBuilder: (_) => [
-                            PopupMenuItem(
-                              value: 'refresh',
-                              enabled: !loading,
-                              child: const Text('刷新本机资料'),
-                            ),
-                            if (widget.correct != null)
-                              const PopupMenuItem(
-                                value: 'correct',
-                                child: Text('纠正本机匹配'),
-                              ),
-                          ],
+                        Builder(
+                          builder: (anchor) => IconButton(
+                            tooltip: '资料操作',
+                            icon: const Icon(Icons.more_vert_rounded),
+                            onPressed: () => _showActions(anchor),
+                          ),
                         ),
                     ],
                     stretch: true,

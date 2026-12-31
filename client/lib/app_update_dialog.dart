@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_update.dart';
+import 'ui/liquid_glass/controls.dart';
 import 'ui/liquid_glass/surfaces.dart';
 
 final _playbackOwners = <Object>{};
@@ -417,7 +418,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog>
     final progress = _progress;
     final downloading = _download != null;
     final installed = _result?.installed;
-    final ratio = progress == null ? 0.0 : progress.received / progress.total;
+    final ratio = progress == null || progress.total <= 0
+        ? 0.0
+        : (progress.received / progress.total).clamp(0.0, 1.0);
     final status = _status;
     final ready = _verified != null;
     return Dialog(
@@ -425,9 +428,10 @@ class _AppUpdateDialogState extends State<AppUpdateDialog>
       surfaceTintColor: Colors.transparent,
       elevation: 0,
       insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: GlassSurface(
+      constraints: const BoxConstraints(maxWidth: 520),
+      child: GlassSurface(
+        radius: 28,
+        child: GlassPanelTint(
           radius: 28,
           child: SingleChildScrollView(
             key: const ValueKey('app-update-scroll'),
@@ -436,35 +440,86 @@ class _AppUpdateDialogState extends State<AppUpdateDialog>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Semantics(
-                  header: true,
-                  child: Text(
-                    release == null ? '检查更新' : '发现新版本',
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      color: colors.onSurface,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                if (release != null) ...[
-                  Text(
-                    '${installed!.label} → ${release.version.label}',
-                    style: theme.textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 4),
-                  Text('${_mb(release.apkSize)} MB · Android ARM64'),
-                  if (release.notes.isNotEmpty) ...[
-                    const SizedBox(height: 18),
-                    Semantics(
-                      header: true,
-                      child: Text('更新内容', style: theme.textTheme.titleSmall),
-                    ),
-                    for (final note in release.notes)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 5),
-                        child: Text('• $note'),
+                Row(
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFF5DABFF),
+                            Color(0xFF345DEF),
+                            Color(0xFF6951CF),
+                          ],
+                        ),
+                        borderRadius: BorderRadius.circular(16),
+                        boxShadow: [
+                          BoxShadow(
+                            color: colors.primary.withValues(alpha: .18),
+                            blurRadius: 16,
+                            offset: const Offset(0, 5),
+                          ),
+                        ],
                       ),
+                      child: const Icon(
+                        Icons.auto_awesome_rounded,
+                        color: Colors.white,
+                        size: 27,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: Text(
+                          release == null ? '检查更新' : '发现新版本',
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            color: colors.onSurface,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                if (release != null) ...[
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 10,
+                    runSpacing: 8,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.primary.withValues(alpha: .10),
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: Text(
+                          '${installed!.label} → ${release.version.label}',
+                          style: theme.textTheme.labelLarge?.copyWith(
+                            color: colors.primary,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${_mb(release.apkSize)} MB · Android ARM64',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (release.notes.isNotEmpty) ...[
+                    const SizedBox(height: 16),
+                    _ReleaseNotes(release.notes),
                   ],
                 ] else if (_checking)
                   const Text('正在检查可用版本…')
@@ -472,10 +527,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog>
                   Text('未发现可用更新。当前版本 ${installed.label}。'),
                 if (downloading || _checking) ...[
                   const SizedBox(height: 16),
-                  LinearProgressIndicator(
-                    value: progress == null ? null : ratio,
-                    semanticsLabel: downloading ? '下载进度' : '检查更新',
-                  ),
+                  if (progress == null)
+                    LinearProgressIndicator(
+                      borderRadius: BorderRadius.circular(5),
+                      semanticsLabel: downloading ? '下载进度' : '检查更新',
+                    )
+                  else
+                    _DownloadBar(ratio),
                   if (downloading) ...[
                     const SizedBox(height: 8),
                     Text(
@@ -502,6 +560,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog>
                   )
                 else if (release != null) ...[
                   FilledButton(
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      shape: const StadiumBorder(),
+                      textStyle: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                     onPressed: _busy || _installationRequested
                         ? null
                         : !ready
@@ -527,13 +592,21 @@ class _AppUpdateDialogState extends State<AppUpdateDialog>
                       onPressed: _busy ? null : _startDownload,
                       child: const Text('重新下载'),
                     ),
-                  if (!ready)
-                    TextButton(
+                  if (!ready) ...[
+                    const SizedBox(height: 6),
+                    OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        shape: const StadiumBorder(),
+                        side: BorderSide(
+                          color: colors.primary.withValues(alpha: .25),
+                        ),
+                      ),
                       onPressed: _busy ? null : _browser,
                       child: const Text('在浏览器中下载'),
                     ),
+                  ],
                   Wrap(
-                    alignment: WrapAlignment.end,
+                    alignment: WrapAlignment.spaceBetween,
                     children: [
                       TextButton(
                         onPressed: _busy ? null : _skip,
@@ -558,6 +631,104 @@ class _AppUpdateDialogState extends State<AppUpdateDialog>
                     ],
                   ),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ReleaseNotes extends StatelessWidget {
+  const _ReleaseNotes(this.notes);
+  final List<String> notes;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colors.surface.withValues(alpha: .48),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colors.outline.withValues(alpha: .16)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            header: true,
+            child: Text(
+              '更新内容',
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          for (final note in notes)
+            if (note.trim() != '更新内容')
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8, right: 10),
+                      child: Icon(Icons.circle, size: 6, color: colors.primary),
+                    ),
+                    Expanded(
+                      child: Text(
+                        note,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: colors.onSurface,
+                          height: 1.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DownloadBar extends StatelessWidget {
+  const _DownloadBar(this.ratio);
+  final double ratio;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Semantics(
+      label: '下载进度',
+      value: '${(ratio * 100).round()}%',
+      child: Container(
+        height: 8,
+        alignment: Alignment.centerLeft,
+        decoration: BoxDecoration(
+          color: colors.primary.withValues(alpha: .14),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: TweenAnimationBuilder<double>(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          tween: Tween(begin: 0, end: ratio),
+          builder: (_, value, child) => FractionallySizedBox(
+            widthFactor: value,
+            heightFactor: 1,
+            child: child,
+          ),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(4),
+              gradient: LinearGradient(
+                colors: [colors.primary, colors.tertiary],
+              ),
             ),
           ),
         ),

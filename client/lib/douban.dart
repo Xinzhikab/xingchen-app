@@ -144,25 +144,59 @@ class Douban {
     return results;
   }
 
+  static final _firstSeason = RegExp(
+    r'(?:[\s·:：—-]*)(?:第一季|第1季|Season\s*1)\s*$',
+    caseSensitive: false,
+  );
+
+  // Only the display name changes. The selected subject and its metadata
+  // remain intact, including when the user explicitly picked a subject.
+  static String displayTitle(String title, String original, String kind) {
+    if (kind != 'tv' ||
+        original.trim().isEmpty ||
+        !_firstSeason.hasMatch(title) ||
+        TitleCleaner.parse(original).season.isNotEmpty) {
+      return title;
+    }
+    final base = title.replaceFirst(_firstSeason, '').trim();
+    return base.isEmpty ? title : base;
+  }
+
   Future<Map?> lookup(
     String title,
     String year,
     String kind, {
     String? id,
+    String? originalTitle,
   }) async {
     final parsed = TitleCleaner.parse(title, year);
     if (parsed.cleanTitle.isEmpty) return null;
     Map candidate = {'doubanId': id, 'title': parsed.cleanTitle, 'type': kind};
     if (id == null) {
       final rows = await search(parsed.cleanTitle, kind);
-      final matches = rows
-          .where(
-            (row) =>
-                TitleCleaner.normalizeKey(row['title']) ==
-                    TitleCleaner.normalizeKey(parsed.cleanTitle) &&
-                (parsed.year.isEmpty || parsed.year == row['year']),
-          )
+      final key = TitleCleaner.normalizeKey(parsed.cleanTitle);
+      final eligible = rows.where(
+        (row) => parsed.year.isEmpty || parsed.year == row['year'],
+      );
+      final matches = eligible
+          .where((row) => TitleCleaner.normalizeKey(row['title']) == key)
           .toList();
+      if (matches.isEmpty &&
+          key.isNotEmpty &&
+          kind == 'tv' &&
+          parsed.season.isEmpty) {
+        final firstSeasonKeys = {
+          for (final suffix in ['第一季', '第1季', 'Season 1'])
+            TitleCleaner.normalizeKey('${parsed.cleanTitle} $suffix'),
+        };
+        matches.addAll(
+          eligible.where(
+            (row) => firstSeasonKeys.contains(
+              TitleCleaner.normalizeKey(row['title']),
+            ),
+          ),
+        );
+      }
       if (matches.length != 1) return null;
       candidate = matches.single;
       id = candidate['doubanId'];
@@ -209,7 +243,11 @@ class Douban {
         : null;
     return {
       ...candidate,
-      'title': _name(data['title']) ?? candidate['title'],
+      'title': displayTitle(
+        _name(data['title']) ?? candidate['title'],
+        originalTitle ?? title,
+        kind,
+      ),
       if (yearText.isNotEmpty) 'year': yearText,
       'poster': ?_poster(data),
       'backdrop': ?wide,

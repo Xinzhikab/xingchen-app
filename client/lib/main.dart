@@ -14,6 +14,7 @@ import 'watch_history_page.dart';
 import 'watch_album.dart';
 import 'watch_album_page.dart';
 import 'profile_page.dart';
+import 'ui/liquid_glass/controls.dart';
 import 'ui/liquid_glass/dock.dart';
 import 'ui/liquid_glass/shaders.dart';
 import 'ui/liquid_glass/surfaces.dart';
@@ -111,7 +112,7 @@ class SwApp extends StatelessWidget {
     const primary = Color(0xFF356AE6);
     return ValueListenableBuilder<ThemeMode>(
       valueListenable: AuthService.instance.themeMode,
-      builder: (_, mode, __) => MaterialApp(
+      builder: (_, mode, _) => MaterialApp(
         scaffoldMessengerKey: kazumi.rootScaffoldMessengerKey,
         navigatorKey: kazumi.rootNavigatorKey,
         navigatorObservers: [kazumi.rootRouteObserver],
@@ -350,7 +351,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       }
     }
     if (widget.loginAction == null && auth.recovering.value) {
-      final cancel = await showDialog<bool>(
+      final cancel = await showGlassDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('正在恢复登录'),
@@ -371,10 +372,10 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       await auth.logout();
       if (!mounted) return;
     }
-    final joinedRoom = await showDialog<LoginResult>(
+    final joinedRoom = await showGlassDialog<LoginResult>(
       context: context,
       barrierDismissible: true,
-      barrierColor: Colors.black54,
+      hasGlassSurface: true,
       builder: (_) => LoginDialog(
         loginAction: widget.loginAction,
         accountAction: widget.accountAction,
@@ -416,7 +417,7 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
       await _openLogin(targetIndex: 0);
       return;
     }
-    await showDialog<void>(
+    await showGlassDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => const RoomDialog(),
@@ -774,16 +775,96 @@ class RoomHomePage extends StatelessWidget {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Future<void> _renameRoom(
+    BuildContext context,
+    Room target,
+    String? scope,
+  ) async {
+    final auth = _watchAuth;
+    bool current() {
+      final room = auth.room.value;
+      return room != null &&
+          room.id != 'LOBBY' &&
+          room.id == target.id &&
+          room.data['generation'] == target.data['generation'] &&
+          scope != null &&
+          auth.accountScope == scope &&
+          auth.signedIn.value &&
+          auth.canControl(room);
+    }
+
+    if (!current()) return;
+    final form = GlobalKey<FormState>();
+    var name = (target.data['name'] ?? target.data['roomName'] ?? '')
+        .toString();
+    final trimmed = await showGlassDialog<String>(
+      context: context,
+      builder: (dialog) {
+        void save() {
+          if (form.currentState!.validate() &&
+              ModalRoute.of(dialog)?.isCurrent == true) {
+            Navigator.pop(dialog, name.trim());
+          }
+        }
+
+        return AlertDialog(
+          title: const Text('修改房间名称'),
+          content: Form(
+            key: form,
+            child: TextFormField(
+              initialValue: name,
+              autofocus: true,
+              maxLength: 40,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(
+                labelText: '房间名称',
+                hintText: '输入 1–40 字的新房名',
+              ),
+              onChanged: (value) => name = value,
+              validator: (value) {
+                final length = (value ?? '').trim().characters.length;
+                return length == 0 || length > 40 ? '请输入 1–40 字的房间名称' : null;
+              },
+              onFieldSubmitted: (_) => save(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(onPressed: save, child: const Text('保存')),
+          ],
+        );
+      },
+    );
+    if (!context.mounted || trimmed == null || !current()) return;
+    var message = '房间名称已更新';
+    try {
+      await auth.playerRequest(target, 'room-rename', {'name': trimmed});
+    } on SourceFailure catch (error) {
+      message = switch (error.code) {
+        'NOT_OWNER' || 'FORBIDDEN' => '仅房主可修改房间名称',
+        'NOT_CONNECTED' || 'STALE_REQUEST' => '房间连接已变化，请重新连接',
+        _ => '修改房间名称失败，请稍后重试',
+      };
+    } catch (_) {
+      message = '修改房间名称失败，请稍后重试';
+    }
+    if (!context.mounted || !current()) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   void _showRoomPicker(BuildContext context) {
     final parent = context;
     final messenger = ScaffoldMessenger.of(context);
     final target = room!;
     final id = target.id;
     final scope = _watchAuth.accountScope;
-    showModalBottomSheet<void>(
+    showGlassSheet<void>(
       context: context,
-      showDragHandle: true,
-      backgroundColor: Theme.of(context).colorScheme.surface,
       builder: (context) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
@@ -813,6 +894,15 @@ class RoomHomePage extends StatelessWidget {
                   }
                 },
               ),
+              if (id != 'LOBBY' && _watchAuth.canControl(target))
+                ListTile(
+                  leading: const Icon(Icons.edit_outlined),
+                  title: const Text('修改房间名称'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    unawaited(_renameRoom(parent, target, scope));
+                  },
+                ),
               if (_watchAuth.canControl(target))
                 ListTile(
                   leading: const Icon(Icons.key_rounded),
@@ -831,13 +921,13 @@ class RoomHomePage extends StatelessWidget {
                   onJoinRoom();
                 },
               ),
-              if (!AuthService.instance.ownsRoom)
+              if (!_watchAuth.ownsRoom)
                 ListTile(
                   leading: const Icon(Icons.add_home_outlined),
                   title: const Text('创建房间'),
                   onTap: () {
                     Navigator.pop(context);
-                    showDialog<void>(
+                    showGlassDialog<void>(
                       context: parent,
                       barrierDismissible: false,
                       builder: (_) => const RoomDialog(startCreating: true),
@@ -845,6 +935,8 @@ class RoomHomePage extends StatelessWidget {
                   },
                 ),
               ListTile(
+                textColor: Theme.of(context).colorScheme.error,
+                iconColor: Theme.of(context).colorScheme.error,
                 leading: const Icon(Icons.delete_outline),
                 title: const Text('删除房间'),
                 subtitle: const Text('需管理员在管理页确认'),
@@ -886,11 +978,8 @@ class RoomHomePage extends StatelessWidget {
     final center = _notifications;
     center.markAllRead();
     unawaited(center.refreshPermission());
-    final selected = await showModalBottomSheet<RoomNotification>(
+    final selected = await showGlassSheet<RoomNotification>(
       context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      useSafeArea: true,
       builder: (_) => _RoomNotificationsSheet(center),
     );
     if (context.mounted &&
@@ -1390,9 +1479,8 @@ class _QuickActionGrid extends StatelessWidget {
       onJoin();
       return;
     }
-    showModalBottomSheet<void>(
+    showGlassSheet<void>(
       context: context,
-      showDragHandle: true,
       builder: (_) => ValueListenableBuilder<Room?>(
         valueListenable: AuthService.instance.room,
         builder: (context, current, _) {

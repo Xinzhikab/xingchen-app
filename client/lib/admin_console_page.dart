@@ -243,8 +243,9 @@ class _AdminConsolePageState extends State<AdminConsolePage>
       context: context,
       builder: (context) => ListenableBuilder(
         listenable: _monitor,
-        builder: (context, _) =>
-            _current && _session != null ? builder(context) : const SizedBox(),
+        builder: (context, _) => _current && _session != null
+            ? GlassDialogFrame(child: Builder(builder: builder))
+            : const SizedBox(),
       ),
     );
     _dialogRoute = route;
@@ -546,74 +547,127 @@ class _AdminConsolePageState extends State<AdminConsolePage>
         },
       );
 
-  Widget _accountCards(AdminSession session, List<AdminUser> users) =>
-      users.isEmpty
-      ? const _AdminCard(child: Text('暂无账号'))
-      : Column(
+  Color get _green => Theme.of(context).brightness == Brightness.dark
+      ? const Color(0xFF73E7BA)
+      : const Color(0xFF006346);
+  Color get _amber => Theme.of(context).brightness == Brightness.dark
+      ? const Color(0xFFFFCE81)
+      : const Color(0xFF854200);
+  Color get _blue => Theme.of(context).brightness == Brightness.dark
+      ? const Color(0xFFA7CAFF)
+      : const Color(0xFF214FAB);
+
+  Widget _accountCards(AdminSession session, List<AdminUser> users) {
+    final pending = users.where((u) => u.status == 'pending').length;
+    final active = users.where((u) => u.status == 'active').length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
           children: [
-            for (final user in users)
-              _AdminCard(
-                key: ValueKey(user.username),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+            _badge('总账号 ${users.length}', _blue),
+            _badge('待审批 $pending', _amber),
+            _badge('正常 $active', _green),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (users.isEmpty) const _AdminCard(child: Text('暂无账号')),
+        for (final user in users) _accountCard(session, user),
+      ],
+    );
+  }
+
+  Widget _accountCard(AdminSession session, AdminUser user) {
+    final colors = Theme.of(context).colorScheme;
+    final self = user.username == session.username;
+    final (label, tone) = switch (user.status) {
+      'pending' => ('待审批', _amber),
+      'active' => ('正常', _green),
+      'banned' => ('已封禁', colors.error),
+      _ => ('状态未知', colors.onSurfaceVariant),
+    };
+    final accent = self ? _blue : tone;
+    return _AdminCard(
+      key: ValueKey(user.username),
+      child: Row(
+        children: [
+          ExcludeSemantics(
+            child: CircleAvatar(
+              radius: 20,
+              backgroundColor: accent.withValues(alpha: .13),
+              foregroundColor: accent,
+              child: Text(
+                user.username.characters.first.toUpperCase(),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _rowTitle(user.username),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
                   children: [
-                    _rowTitle(user.username),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _badge(
-                          switch (user.status) {
-                            'pending' => '待审批',
-                            'active' => '正常',
-                            'banned' => '已封禁',
-                            _ => '状态未知',
-                          },
-                          error: user.status == 'banned',
-                          accent: user.status == 'pending',
-                        ),
-                        if (user.username == session.username) _badge('当前管理员'),
-                      ],
-                    ),
-                    if (user.status == 'pending' ||
-                        (user.status == 'active' &&
-                            user.username != session.username))
-                      Padding(
-                        padding: const EdgeInsets.only(top: 8),
-                        child: Wrap(
-                          spacing: 8,
-                          children: [
-                            if (user.status == 'pending')
-                              FilledButton.tonal(
-                                onPressed: _working
-                                    ? null
-                                    : () => _run(
-                                        session,
-                                        () => session.approve(user.username),
-                                        '账号已通过',
-                                        reload: () => _accounts = _read(
-                                          session,
-                                          session.accounts,
-                                        ),
-                                      ),
-                                child: const Text('通过'),
-                              ),
-                            if (user.username != session.username)
-                              TextButton(
-                                onPressed: _working
-                                    ? null
-                                    : () => _ban(session, user),
-                                child: const Text('封禁'),
-                              ),
-                          ],
-                        ),
-                      ),
+                    _badge(label, tone),
+                    if (self) _badge('当前管理员', _blue),
                   ],
                 ),
+              ],
+            ),
+          ),
+          if (user.status == 'pending' || (user.status == 'active' && !self))
+            Expanded(
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 6,
+                children: [
+                  if (user.status == 'pending')
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(52, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      onPressed: _working
+                          ? null
+                          : () => _run(
+                              session,
+                              () => session.approve(user.username),
+                              '账号已通过',
+                              reload: () =>
+                                  _accounts = _read(session, session.accounts),
+                            ),
+                      child: const Text('通过'),
+                    ),
+                  if (!self) _danger('封禁', () => _ban(session, user)),
+                ],
               ),
-          ],
-        );
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _danger(String label, VoidCallback onPressed) {
+    final error = Theme.of(context).colorScheme.error;
+    return OutlinedButton(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: error,
+        backgroundColor: error.withValues(alpha: .07),
+        side: BorderSide(color: error.withValues(alpha: .28)),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        minimumSize: const Size(52, 36),
+      ),
+      onPressed: _working ? null : onPressed,
+      child: Text(label),
+    );
+  }
 
   Widget _roomCards(AdminSession session, List<AdminRoom> rooms) =>
       rooms.isEmpty
@@ -624,31 +678,49 @@ class _AdminConsolePageState extends State<AdminConsolePage>
               _AdminCard(
                 key: ValueKey(room.id),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _rowTitle(room.name ?? room.id),
+                    Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _rowTitle(room.name ?? (room.isLobby ? '大厅' : '未命名房间')),
+                        _badge('房号 ${room.id}', _blue, monospace: true),
+                      ],
+                    ),
                     const SizedBox(height: 8),
-                    Text('房号 ${room.id} · 房主 ${room.owner ?? '未知'}'),
-                    Text(
-                      '在线 ${room.memberCount ?? '—'} / ${room.maxUsers ?? '—'}',
+                    DefaultTextStyle(
+                      style: Theme.of(context).textTheme.bodyMedium!.copyWith(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                      child: Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          if (room.isLobby)
+                            const Text('系统保留大厅')
+                          else if (room.owner != null)
+                            Text('房主 ${room.owner}'),
+                          if (room.occupancy case final text?) Text(text),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 8),
                     Wrap(
+                      alignment: WrapAlignment.end,
                       spacing: 8,
                       children: [
-                        FilledButton.tonal(
+                        if (!room.isLobby)
+                          _danger('删除房间', () => _delete(session, room)),
+                        FilledButton(
                           onPressed: _working
                               ? null
                               : () => _changeLimit(session, room),
                           child: const Text('修改上限'),
                         ),
-                        if (!room.isLobby)
-                          TextButton(
-                            onPressed: _working
-                                ? null
-                                : () => _delete(session, room),
-                            child: const Text('删除房间'),
-                          ),
                       ],
                     ),
                   ],
@@ -710,7 +782,15 @@ class _AdminConsolePageState extends State<AdminConsolePage>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _rowTitle('用户反馈'),
+            Row(
+              children: [
+                Icon(Icons.forum_outlined, size: 20, color: _blue),
+                const SizedBox(width: 8),
+                Expanded(child: _rowTitle('用户反馈')),
+                _badge('${items.length}', _blue),
+              ],
+            ),
+            const SizedBox(height: 8),
             if (items.isEmpty) const Text('暂无反馈'),
             for (final item in items)
               ListTile(
@@ -729,33 +809,22 @@ class _AdminConsolePageState extends State<AdminConsolePage>
   Widget _rowTitle(String label) =>
       Text(label, style: Theme.of(context).textTheme.titleMedium);
 
-  Widget _badge(String label, {bool error = false, bool accent = false}) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: error
-            ? colors.errorContainer
-            : accent
-            ? colors.primaryContainer
-            : colors.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+  Widget _badge(String label, Color tone, {bool monospace = false}) =>
+      Container(
+        decoration: BoxDecoration(
+          color: tone.withValues(alpha: .10),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         child: Text(
           label,
-          style: theme.textTheme.labelMedium?.copyWith(
-            color: error
-                ? colors.onErrorContainer
-                : accent
-                ? colors.onPrimaryContainer
-                : colors.onSurfaceVariant,
+          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+            color: tone,
+            fontWeight: FontWeight.w600,
+            fontFamily: monospace ? 'monospace' : null,
           ),
         ),
-      ),
-    );
-  }
+      );
 
   String _formatExpiry(BuildContext context, DateTime expiry) {
     final local = expiry.toLocal();
@@ -778,7 +847,10 @@ class _AdminCard extends StatelessWidget {
         width: double.infinity,
         child: Material(
           type: MaterialType.transparency,
-          child: Padding(padding: const EdgeInsets.all(16), child: child),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: child,
+          ),
         ),
       ),
     ),
@@ -856,36 +928,56 @@ class _SiteEditorState extends State<_SiteEditor> {
   }
 
   @override
-  Widget build(BuildContext context) => _AdminCard(
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          controller: _notice,
-          enabled: widget.enabled,
-          minLines: 3,
-          maxLines: 6,
-          decoration: const InputDecoration(
-            labelText: '全站公告',
-            border: OutlineInputBorder(),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide(color: colors.outline.withValues(alpha: .28)),
+    );
+    return _AdminCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('全站公告', style: theme.textTheme.titleMedium),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _notice,
+            enabled: widget.enabled,
+            minLines: 3,
+            maxLines: 6,
+            maxLength: TextField.noMaxLength,
+            decoration: InputDecoration(
+              hintText: '输入要向全站用户展示的公告…',
+              filled: true,
+              fillColor: colors.primary.withValues(alpha: .045),
+              contentPadding: const EdgeInsets.all(16),
+              border: border,
+              enabledBorder: border,
+              disabledBorder: border,
+              focusedBorder: border.copyWith(
+                borderSide: BorderSide(color: colors.primary, width: 1.5),
+              ),
+            ),
           ),
-        ),
-        const SizedBox(height: 8),
-        LiquidSwitchTile(
-          title: const Text('维护模式'),
-          value: _maintenance,
-          onChanged: widget.enabled
-              ? (value) => setState(() => _maintenance = value)
-              : null,
-        ),
-        const SizedBox(height: 8),
-        FilledButton(
-          onPressed: widget.enabled
-              ? () => widget.onSave(_notice.text, _maintenance)
-              : null,
-          child: const Text('保存站点设置'),
-        ),
-      ],
-    ),
-  );
+          const Divider(height: 24, thickness: .6),
+          LiquidSwitchTile(
+            title: const Text('维护模式'),
+            subtitle: const Text('维护期间可能影响用户访问，建议提前发布公告。'),
+            value: _maintenance,
+            onChanged: widget.enabled
+                ? (value) => setState(() => _maintenance = value)
+                : null,
+          ),
+          const SizedBox(height: 8),
+          FilledButton(
+            onPressed: widget.enabled
+                ? () => widget.onSave(_notice.text, _maintenance)
+                : null,
+            child: const Text('保存站点设置'),
+          ),
+        ],
+      ),
+    );
+  }
 }

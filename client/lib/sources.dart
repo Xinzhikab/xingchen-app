@@ -18,6 +18,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'room_drive.dart';
 import 'source_list.dart';
+import 'ui/liquid_glass/controls.dart';
+import 'library_work_info.dart';
 import 'media_preview.dart';
 import 'watch_history.dart';
 export 'media_preview.dart';
@@ -115,10 +117,8 @@ class _LibraryIndex {
 String _name(Map file) =>
     (file['title'] ?? file['originalName'] ?? file['name'] ?? '未命名').toString();
 Future<void> _sheet(BuildContext context, String title, List<Widget> rows) =>
-    showModalBottomSheet<void>(
+    showGlassSheet<void>(
       context: context,
-      showDragHandle: true,
-      useSafeArea: true,
       builder: (context) => SafeArea(
         child: ListView(
           shrinkWrap: true,
@@ -783,6 +783,14 @@ class _SourceTabState extends State<SourceTab> {
       return cached.$3;
     }
     final merged = {...base, ...?local};
+    // Older manual corrections can be displayed before local details arrive.
+    if (local == null && base['doubanId'] != null && base['title'] is String) {
+      final original = LibraryEntry(
+        files,
+        metadata[files.first['work']] ?? base,
+      );
+      merged['title'] = LocalMetadata.displayTitle(original, base['title']);
+    }
     for (final slot in ['poster', 'backdrop']) {
       final original = base[slot];
       if (original != null && original.toString().isNotEmpty) {
@@ -849,26 +857,14 @@ class _SourceTabState extends State<SourceTab> {
     final r = widget.room!, scope = auth.cacheScope(r);
     if (scope == null) return;
     try {
-      final query = await showDialog<String>(
-        context: context,
-        builder: (c) => AlertDialog(
-          title: const Text('纠正本机匹配'),
-          content: TextField(
-            maxLength: 120,
-            autofocus: true,
-            decoration: const InputDecoration(hintText: '输入片名并搜索'),
-            textInputAction: TextInputAction.search,
-            onSubmitted: (v) => Navigator.pop(c, v),
-          ),
-        ),
-      );
+      final query = await showWorkMatchSearch(context);
       if (query == null || !mounted || query.trim().isEmpty) return;
       final results = await LocalMetadata.shared.provider.search(
         query,
         LocalMetadata.kind(item),
       );
       if (!mounted || auth.cacheScope(r) != scope) return;
-      final chosen = await showModalBottomSheet<Map>(
+      final selection = await showGlassSheet<Map>(
         context: context,
         builder: (c) => SafeArea(
           child: ListView(
@@ -892,7 +888,12 @@ class _SourceTabState extends State<SourceTab> {
           ),
         ),
       );
-      if (!mounted || chosen == null || auth.cacheScope(r) != scope) return;
+      if (!mounted || selection == null || auth.cacheScope(r) != scope) return;
+      final chosen = {
+        ...selection,
+        if (selection['title'] case final String title)
+          'title': LocalMetadata.displayTitle(item, title),
+      };
       final store = await SharedPreferences.getInstance();
       final key = 'match.$scope.${item.key}';
       if (chosen.isEmpty) {
@@ -1095,13 +1096,14 @@ class _SourceTabState extends State<SourceTab> {
   Widget action(String t, VoidCallback? onTap) => FilledButton(
     style: FilledButton.styleFrom(
       backgroundColor: blue,
+      foregroundColor: Colors.white,
       minimumSize: const Size(0, 48),
     ),
     onPressed: onTap,
     child: Text(t),
   );
   Future<void> bind(String name) async {
-    final yes = await showDialog<bool>(
+    final yes = await showGlassDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: Text('体验绑定$name'),

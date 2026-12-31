@@ -313,6 +313,14 @@ class AdminRoom {
   final int? memberCount, maxUsers;
 
   bool get isLobby => id.toUpperCase() == 'LOBBY';
+
+  String? get occupancy {
+    final count = memberCount, limit = maxUsers;
+    if (count != null && count >= 0) {
+      return limit != null && limit > 0 ? '在线 $count / $limit' : '在线 $count 人';
+    }
+    return limit != null && limit > 0 ? '人数上限 $limit 人' : null;
+  }
 }
 
 class AdminInvite {

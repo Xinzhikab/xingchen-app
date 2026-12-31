@@ -10,6 +10,7 @@ import 'package:xingchen/admin_console_page.dart';
 import 'package:xingchen/admin_console_service.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/settings_page.dart';
+import 'package:xingchen/ui/liquid_glass/controls.dart';
 
 const _accountToken = 'test-account-session';
 const _adminToken = 'test-short-admin-session';
@@ -89,7 +90,7 @@ class _Server {
         'ban' => ok(),
         'rooms' => ok({
           'rooms': [
-            {'id': 'LOBBY', 'name': '大厅'},
+            {'id': 'LOBBY', 'name': '大厅', 'maxUsers': 9},
             if (!deleted)
               {
                 'id': 'FILM',
@@ -335,13 +336,18 @@ void main() {
       tester.getTopLeft(find.text('z-pending')).dy,
       lessThan(tester.getTopLeft(find.text('root')).dy),
     );
+    expect(find.text('总账号 2'), findsOneWidget);
+    expect(find.text('待审批 1'), findsOneWidget);
+    expect(find.text('正常 1'), findsOneWidget);
     expect(find.text('待审批'), findsOneWidget);
     expect(inCard('root', '当前管理员'), findsOneWidget);
     expect(inCard('root', '封禁'), findsNothing);
     await tap(tester, inCard('z-pending', '通过'));
     expect(server.requests('approve').single.body, {'username': 'z-pending'});
     expect(find.text('待审批'), findsNothing);
+    expect(find.text('正常 2'), findsOneWidget);
     await tap(tester, inCard('z-pending', '封禁'));
+    expect(find.byType(GlassDialogFrame), findsOneWidget);
     expect(find.text('确认封禁'), findsOneWidget);
     expect(server.requests('ban'), isEmpty);
     await tap(tester, find.text('取消'));
@@ -358,10 +364,15 @@ void main() {
     await openConsole(tester, dark: true);
     await tap(tester, find.text('房间'));
     expect(find.text('在线 2 / 8'), findsOneWidget);
-    expect(find.text('房号 FILM · 房主 owner'), findsOneWidget);
-    expect(find.text('房号 LOBBY · 房主 未知'), findsOneWidget);
+    expect(inCard('FILM', '房号 FILM'), findsOneWidget);
+    expect(inCard('FILM', '房主 owner'), findsOneWidget);
+    expect(inCard('LOBBY', '系统保留大厅'), findsOneWidget);
+    expect(inCard('LOBBY', '人数上限 9 人'), findsOneWidget);
+    expect(find.textContaining('房主 未知'), findsNothing);
+    expect(find.textContaining('在线 —'), findsNothing);
     expect(inCard('LOBBY', '删除房间'), findsNothing);
     await tap(tester, inCard('FILM', '修改上限'));
+    expect(find.byType(GlassDialogFrame), findsOneWidget);
     await tester.enterText(find.byType(TextField), '0');
     await tap(tester, find.text('保存上限'));
     expect(find.text('请输入大于 0 的整数'), findsOneWidget);
@@ -379,6 +390,15 @@ void main() {
     expect(server.requests('delete-room').single.body, {'roomId': 'FILM'});
     expect(find.text('周末影院'), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('站点公告显示字数和反馈数量', (tester) async {
+    await openConsole(tester, dark: true);
+    await tap(tester, find.text('站点'));
+    expect(find.text('4'), findsOneWidget);
+    expect(find.text('用户反馈'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.byIcon(Icons.forum_outlined), findsOneWidget);
   });
 
   testWidgets('反馈读取失败不影响站点公告与维护模式的读写', (tester) async {

@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'ui/liquid_glass/surfaces.dart';
+import 'ui/liquid_glass/controls.dart';
 
 const _blue = Color(0xff3163ce);
 Widget box(List<Widget> rows) => Material(
@@ -124,20 +124,11 @@ Future<String?> showSourceMenu(
   bool drive = true,
   Map<String, List<String>>? preview,
 }) {
-  final box = anchor.findRenderObject()! as RenderBox;
-  final origin = box.localToGlobal(Offset.zero);
-  final right = MediaQuery.sizeOf(anchor).width - origin.dx - box.size.width;
-  return showGeneralDialog<String>(
+  return showGlassPopupMenu<String>(
     context: anchor,
-    barrierDismissible: true,
-    barrierLabel: MaterialLocalizations.of(anchor).modalBarrierDismissLabel,
-    barrierColor: Colors.black26,
-    transitionDuration: MediaQuery.disableAnimationsOf(anchor)
-        ? Duration.zero
-        : const Duration(milliseconds: 140),
-    pageBuilder: (context, _, _) {
-      final size = MediaQuery.sizeOf(context);
-      final padding = MediaQuery.paddingOf(context);
+    builder: (context) {
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
       Widget item(
         String value,
         String title,
@@ -146,78 +137,71 @@ Future<String?> showSourceMenu(
         bool enabled,
       ) => ListTile(
         leading: icon,
-        title: Text(title),
-        subtitle: Text(preview?[title]?.join('、') ?? subtitle),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+        subtitle: Text(
+          preview?[title]?.join('、') ?? subtitle,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: colors.onSurfaceVariant,
+          ),
+        ),
         enabled: enabled,
-        trailing: enabled ? const Icon(Icons.chevron_right) : null,
+        trailing: enabled
+            ? Icon(
+                Icons.chevron_right_rounded,
+                color: colors.onSurfaceVariant,
+                size: 20,
+              )
+            : null,
         onTap: enabled ? () => Navigator.pop(context, value) : null,
       );
-      return SafeArea(
-        child: Align(
-          alignment: Alignment.topRight,
-          child: Padding(
-            padding: EdgeInsets.only(
-              top: (origin.dy - padding.top).clamp(0, size.height * .2),
-              right: (right - padding.right).clamp(8, 32),
-              left: 8,
-              bottom: 8,
-            ),
-            child: SizedBox(
-              width: 330,
-              child: GlassPopup(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 6, 18, 6),
-                        child: Text(
-                          '添加片源',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                      ),
-                      item(
-                        'drive',
-                        '网盘',
-                        sourceIcon('网盘'),
-                        'OpenList · 夸克网盘',
-                        drive,
-                      ),
-                      item(
-                        'network',
-                        '网络',
-                        sourceIcon('Kazumi'),
-                        network ? '前往片库搜索' : '当前房间未开放网络片源',
-                        network,
-                      ),
-                      item(
-                        'live',
-                        '直播',
-                        sourceIcon('直播'),
-                        party
-                            ? 'SimpleLive · IPTV'
-                            : live
-                            ? '查看房间频道'
-                            : '当前房间暂无直播频道',
-                        live || party,
-                      ),
-                      if (party)
-                        item(
-                          'bili',
-                          'B站视频一起看',
-                          sourceIcon('哔哩哔哩'),
-                          '搜索视频 · 扫码登录解锁原画',
-                          true,
-                        ),
-                    ],
-                  ),
-                ),
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 6, 18, 6),
+            child: Text(
+              '添加片源',
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: colors.onSurface,
+                fontWeight: FontWeight.w700,
               ),
             ),
           ),
-        ),
+          Divider(
+            indent: 18,
+            endIndent: 18,
+            color: colors.outline.withValues(alpha: .20),
+            thickness: .6,
+          ),
+          item('drive', '网盘', sourceIcon('网盘'), 'OpenList · 夸克网盘', drive),
+          item(
+            'network',
+            '网络',
+            sourceIcon('Kazumi'),
+            network ? '前往片库搜索' : '当前房间未开放网络片源',
+            network,
+          ),
+          item(
+            'live',
+            '直播',
+            sourceIcon('直播'),
+            party
+                ? 'SimpleLive · IPTV'
+                : live
+                ? '查看房间频道'
+                : '当前房间暂无直播频道',
+            live || party,
+          ),
+          if (party)
+            item(
+              'bili',
+              'B站视频一起看',
+              sourceIcon('哔哩哔哩'),
+              '搜索视频 · 扫码登录解锁原画',
+              true,
+            ),
+        ],
       );
     },
   );
