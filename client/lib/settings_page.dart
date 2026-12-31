@@ -14,6 +14,9 @@ import 'background_keepalive.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'drive_cache.dart';
 import 'room.dart';
+import 'theme_pack/theme_pack_manifest.dart';
+import 'theme_pack/theme_pack_scope.dart';
+import 'theme_pack/theme_pack_widgets.dart';
 import 'profile/profile_components.dart';
 import 'profile_store.dart';
 import 'local_metadata.dart';
@@ -668,7 +671,14 @@ class _SettingsPageState extends State<SettingsPage> {
       title: const Text('设置'),
       backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
     ),
-    body: ListView(
+    body: ThemePackBackground(
+      slot: ThemeAssetSlot.settingsBg,
+      child: _settings(),
+    ),
+  );
+
+  Widget _settings() {
+    return ListView(
       padding: EdgeInsets.fromLTRB(
         16,
         16,
@@ -1130,8 +1140,8 @@ class _SettingsPageState extends State<SettingsPage> {
           ],
         ),
       ],
-    ),
-  );
+    );
+  }
 }
 
 class _SettingsGroup extends StatelessWidget {
@@ -1183,11 +1193,12 @@ class _SettingsCard extends StatelessWidget {
     final line = colors.outlineVariant.withValues(
       alpha: highContrast ? 1 : .65,
     );
+    final data = ThemePackScope.resolve(context).data;
     return Material(
-      color: dark ? colors.surfaceContainer : colors.surface,
+      color: data.cardFill(dark ? colors.surfaceContainer : colors.surface),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(20),
-        side: BorderSide(color: line, width: .5),
+        borderRadius: data.radiusForCard(20),
+        side: data.cardSide(BorderSide(color: line, width: .5)),
       ),
       clipBehavior: Clip.antiAlias,
       child: ListTileTheme(

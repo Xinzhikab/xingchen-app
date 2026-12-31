@@ -700,13 +700,16 @@ void main() {
         ),
       ),
     );
-    final start = tester
-        .widget<FilledButton>(find.widgetWithText(FilledButton, '下载更新'))
-        .onPressed!;
+    final start =
+        tester
+                .widget<FilledButton>(find.widgetWithText(FilledButton, '下载更新'))
+                .onPressed!
+            as Future<void> Function();
+    late Future<void> firstDownload;
     await tester.runAsync(() async {
       chunks = StreamController<List<int>>(onListen: () => listening = true);
-      start();
-      start();
+      firstDownload = start();
+      await start();
       await _until(() => listening);
     });
     await tester.pump();
@@ -717,8 +720,9 @@ void main() {
     await tester.runAsync(() async {
       cancel();
       cancel();
-      start();
-      await _until(() => dir.listSync().isEmpty);
+      await start();
+      await firstDownload;
+      expect(dir.listSync(), isEmpty);
       unawaited(chunks.close());
     });
     await tester.pumpAndSettle();
@@ -727,9 +731,12 @@ void main() {
     expect(find.text('下载已取消。'), findsOneWidget);
 
     await tester.runAsync(() async {
-      start();
-      start();
-      await _until(() => network.closes == 4);
+      // Closing the final HTTP client precedes asynchronous .part cleanup.
+      // Wait for the dialog to finish the operation before checking its UI.
+      final failedDownload = start();
+      await start();
+      await failedDownload;
+      expect(network.closes, 4);
     });
     await tester.pumpAndSettle();
     expect(find.text('重试下载'), findsOneWidget);

@@ -18,6 +18,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'room_drive.dart';
 import 'source_list.dart';
+import 'theme_pack/theme_pack_manifest.dart';
+import 'theme_pack/theme_pack_scope.dart';
+import 'theme_pack/theme_pack_widgets.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'library_work_info.dart';
 import 'media_preview.dart';
@@ -1444,12 +1447,15 @@ class _SourceTabState extends State<SourceTab> {
         ? (playback?['duration'])
         : last?['duration'];
     if (byYear) films.sort((a, b) => b.year.compareTo(a.year));
+    final searchBg = ThemePackScope.resolve(context).colors['searchBg'];
     final searchField = TextField(
       controller: searchText,
       onChanged: search,
       maxLength: 64,
       textInputAction: TextInputAction.search,
       decoration: InputDecoration(
+        filled: searchBg == null ? null : true,
+        fillColor: searchBg,
         counterText: '',
         prefixIcon: const Icon(Icons.search),
         hintText: favoritesOnly
@@ -1651,38 +1657,44 @@ class _SourceTabState extends State<SourceTab> {
     },
   );
 
-  Widget filters() => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 12),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        for (final (i, t) in categories.indexed)
-          Expanded(
-            child: Padding(
-              padding: EdgeInsets.only(
-                right: i == categories.length - 1 ? 0 : 5,
-              ),
-              child: Material(
-                color: i == category
-                    ? blue
-                    : Theme.of(context).colorScheme.surfaceContainer,
-                borderRadius: BorderRadius.circular(14),
-                child: InkWell(
+  Widget filters() {
+    final colors = Theme.of(context).colorScheme;
+    final tokens = ThemePackScope.resolve(context).colors;
+    final selected =
+        tokens.containsKey('primary') || tokens.containsKey('seed');
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          for (final (i, t) in categories.indexed)
+            Expanded(
+              child: Padding(
+                padding: EdgeInsets.only(
+                  right: i == categories.length - 1 ? 0 : 5,
+                ),
+                child: Material(
+                  color: i == category
+                      ? (selected ? colors.primary : blue)
+                      : tokens['chipBg'] ?? colors.surfaceContainer,
                   borderRadius: BorderRadius.circular(14),
-                  onTap: () => setState(() => category = i),
-                  child: Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 9),
-                      child: Text(
-                        t,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: i == category
-                              ? Colors.white
-                              : Theme.of(context).colorScheme.onSurfaceVariant,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(14),
+                    onTap: () => setState(() => category = i),
+                    child: Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 9),
+                        child: Text(
+                          t,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: i == category
+                                ? (selected ? colors.onPrimary : Colors.white)
+                                : tokens['chipText'] ?? colors.onSurfaceVariant,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ),
@@ -1690,10 +1702,11 @@ class _SourceTabState extends State<SourceTab> {
                 ),
               ),
             ),
-          ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
+
   Widget art(
     LibraryEntry f,
     Widget child, {
@@ -2397,7 +2410,12 @@ class _SourceTabState extends State<SourceTab> {
   );
 
   @override
-  Widget build(BuildContext context) => PopScope(
+  Widget build(BuildContext context) => ThemePackBackground(
+    slot: widget.library ? ThemeAssetSlot.libraryBg : ThemeAssetSlot.sourceBg,
+    child: _content(),
+  );
+
+  Widget _content() => PopScope(
     canPop: !browsing,
     onPopInvokedWithResult: (popped, result) {
       if (!popped && browsing) back();

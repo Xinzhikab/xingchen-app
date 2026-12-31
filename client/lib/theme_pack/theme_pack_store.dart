@@ -148,8 +148,9 @@ class ThemePackStore {
   }
 
   Future<List<InstalledThemePack>> installed() => _lock.synchronized(() async {
-    final root = await _directory;
     final index = await _index();
+    if (index.isEmpty) return <InstalledThemePack>[];
+    final root = await _directory;
     final result = <InstalledThemePack>[];
     for (final e in index.entries) {
       try {

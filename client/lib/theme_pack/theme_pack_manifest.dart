@@ -2,30 +2,59 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+abstract final class ThemeAssetSlot {
+  static const navBg = 'nav_bg';
+  static const navIndicator = 'nav_indicator';
+  static const navRoomOn = 'nav_room_on';
+  static const navRoomOff = 'nav_room_off';
+  static const navLibraryOn = 'nav_library_on';
+  static const navLibraryOff = 'nav_library_off';
+  static const navSourceOn = 'nav_source_on';
+  static const navSourceOff = 'nav_source_off';
+  static const navMineOn = 'nav_mine_on';
+  static const navMineOff = 'nav_mine_off';
+  static const homeBg = 'home_bg';
+  static const homeHeaderBg = 'home_header_bg';
+  static const homeTabBg = 'home_tab_bg';
+  static const roomCardBg = 'room_card_bg';
+  static const profileCardBg = 'profile_card_bg';
+  static const avatarFrame = 'avatar_frame';
+  static const otherBg = 'other_bg';
+  static const libraryBg = 'library_bg';
+  static const sourceBg = 'source_bg';
+  static const mineBg = 'mine_bg';
+  static const settingsBg = 'settings_bg';
+}
+
 const themePackSlots = {
-  'nav_bg',
-  'nav_indicator',
-  'nav_room_on',
-  'nav_room_off',
-  'nav_library_on',
-  'nav_library_off',
-  'nav_source_on',
-  'nav_source_off',
-  'nav_mine_on',
-  'nav_mine_off',
-  'home_bg',
-  'home_header_bg',
-  'home_tab_bg',
-  'room_card_bg',
-  'profile_card_bg',
-  'avatar_frame',
-  'other_bg',
-  'library_bg',
-  'source_bg',
-  'mine_bg',
-  'settings_bg',
+  ThemeAssetSlot.navBg,
+  ThemeAssetSlot.navIndicator,
+  ThemeAssetSlot.navRoomOn,
+  ThemeAssetSlot.navRoomOff,
+  ThemeAssetSlot.navLibraryOn,
+  ThemeAssetSlot.navLibraryOff,
+  ThemeAssetSlot.navSourceOn,
+  ThemeAssetSlot.navSourceOff,
+  ThemeAssetSlot.navMineOn,
+  ThemeAssetSlot.navMineOff,
+  ThemeAssetSlot.homeBg,
+  ThemeAssetSlot.homeHeaderBg,
+  ThemeAssetSlot.homeTabBg,
+  ThemeAssetSlot.roomCardBg,
+  ThemeAssetSlot.profileCardBg,
+  ThemeAssetSlot.avatarFrame,
+  ThemeAssetSlot.otherBg,
+  ThemeAssetSlot.libraryBg,
+  ThemeAssetSlot.sourceBg,
+  ThemeAssetSlot.mineBg,
+  ThemeAssetSlot.settingsBg,
 };
-const _otherPages = {'library_bg', 'source_bg', 'mine_bg', 'settings_bg'};
+const _otherPages = {
+  ThemeAssetSlot.libraryBg,
+  ThemeAssetSlot.sourceBg,
+  ThemeAssetSlot.mineBg,
+  ThemeAssetSlot.settingsBg,
+};
 const _colorNames = {
   'seed',
   'primary',
@@ -234,7 +263,7 @@ class ThemePackManifest {
         }
       }
     }
-    final other = result['other_bg'];
+    final other = result[ThemeAssetSlot.otherBg];
     if (other != null) {
       for (final key in _otherPages) {
         result[key] ??= other;
@@ -306,7 +335,7 @@ class ThemePackData {
               outlineVariant: colors['divider'],
             );
     final card = colors['card'] ?? base.cardTheme.color ?? base.cardColor;
-    final tint = card.withValues(alpha: card.a * cardOpacity);
+    final tint = cardFill(card);
     final nav = base.navigationBarTheme;
     final label = nav.labelTextStyle;
     final sheet = colors['sheetBg'];
@@ -371,6 +400,22 @@ class ThemePackData {
         modalBackgroundColor: sheet,
       ),
     );
+  }
+
+  Color cardFill(Color fallback) {
+    final color = colors['card'] ?? fallback;
+    return cardOpacity == 1
+        ? color
+        : color.withValues(alpha: color.a * cardOpacity);
+  }
+
+  BorderRadius radiusForCard(double fallback) =>
+      BorderRadius.circular(surfaces['cardRadius'] as double? ?? fallback);
+
+  BorderSide cardSide(BorderSide fallback) {
+    if (surfaces['cardBorderWidth'] == 0) return BorderSide.none;
+    return cardBorder ??
+        fallback.copyWith(width: surfaces['cardBorderWidth'] as double?);
   }
 
   BorderSide? get cardBorder {

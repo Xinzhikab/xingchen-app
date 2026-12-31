@@ -18,6 +18,10 @@ import 'profile_sync_service.dart';
 import 'remote_diagnostics.dart';
 import 'room.dart';
 import 'settings_page.dart';
+import 'theme_pack/theme_pack_manifest.dart';
+import 'theme_pack/theme_pack_page.dart';
+import 'theme_pack/theme_pack_scope.dart';
+import 'theme_pack/theme_pack_widgets.dart';
 import 'ui/liquid_glass/surfaces.dart';
 
 class ProfilePage extends StatefulWidget {
@@ -605,8 +609,9 @@ class _ProfilePageState extends State<ProfilePage> {
     final isCurrent = _accountGuard();
     final roomRequest = _roomRevision;
 
-    return ColoredBox(
-      color: colors.surface,
+    final themeName = ThemePackScope.resolve(context).manifest?.name ?? '默认主题';
+    final content = ThemePackBackground(
+      slot: ThemeAssetSlot.mineBg,
       child: SafeArea(
         bottom: false,
         child: LayoutBuilder(
@@ -658,6 +663,17 @@ class _ProfilePageState extends State<ProfilePage> {
                 ProfileSection(
                   title: '常用服务',
                   rows: [
+                    ProfileLink(
+                      icon: Icons.palette_outlined,
+                      title: '主题装扮',
+                      detail: themeName,
+                      onTap: () => Navigator.push<void>(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const ThemePackPage(),
+                        ),
+                      ),
+                    ),
                     ProfileLink(
                       icon: Icons.settings_outlined,
                       title: '完整设置',
@@ -735,5 +751,6 @@ class _ProfilePageState extends State<ProfilePage> {
         ),
       ),
     );
+    return ColoredBox(color: colors.surface, child: content);
   }
 }

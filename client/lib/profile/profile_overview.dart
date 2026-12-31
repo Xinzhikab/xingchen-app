@@ -5,6 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../auth_service.dart';
 import '../profile_store.dart';
 import '../room.dart';
+import '../theme_pack/theme_pack_manifest.dart';
+import '../theme_pack/theme_pack_scope.dart';
+import '../theme_pack/theme_pack_widgets.dart';
 import 'profile_components.dart';
 
 const _tabularFigures = [FontFeature.tabularFigures()];
@@ -83,10 +86,24 @@ class ProfileHero extends StatelessWidget {
     final colors = theme.colorScheme;
     final username = auth.username;
     final name = profile.nameFor(username);
-    final surface = profileCardColor(colors);
+    final pack = ThemePackScope.resolve(context);
+    final cover = pack.asset(ThemeAssetSlot.profileCardBg);
+    final border = pack.surfaces['profileCardBorderColor'] as Color?;
+    final text = pack.colors['profileCardText'];
+    final muted = pack.colors['profileCardMuted'] ?? colors.onSurfaceVariant;
+    final surface = pack.data.cardFill(profileCardColor(colors));
+    final radius = BorderRadius.circular(
+      pack.surfaces['profileCardRadius'] as double? ?? 24,
+    );
     return Material(
       color: surface,
-      borderRadius: BorderRadius.circular(24),
+      borderRadius: border == null ? radius : null,
+      shape: border == null
+          ? null
+          : RoundedRectangleBorder(
+              borderRadius: radius,
+              side: BorderSide(color: border),
+            ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
         children: [
@@ -106,6 +123,7 @@ class ProfileHero extends StatelessWidget {
                         fit: BoxFit.cover,
                         excludeFromSemantics: true,
                       ),
+                    if (cover != null) ThemePackImage(file: cover),
                     Positioned(
                       top: 8,
                       left: 14,
@@ -153,6 +171,7 @@ class ProfileHero extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.headlineSmall?.copyWith(
+                              color: text,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -171,7 +190,7 @@ class ProfileHero extends StatelessWidget {
                           Text(
                             '@$username',
                             style: theme.textTheme.bodyMedium?.copyWith(
-                              color: colors.onSurfaceVariant,
+                              color: muted,
                             ),
                           ),
                         ProfileBadge(
@@ -185,6 +204,7 @@ class ProfileHero extends StatelessWidget {
                       Text(
                         profile.bio.trim(),
                         style: theme.textTheme.bodyMedium?.copyWith(
+                          color: text,
                           height: 1.4,
                         ),
                       ),
@@ -220,17 +240,21 @@ class ProfileHero extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.all(3),
                         child: ExcludeSemantics(
-                          child: UserAvatar(
-                            displayName: name,
-                            serverOrigin: auth.adminPage,
-                            avatarUrl: profile.avatarUrl,
-                            palette: profile.avatarPalette,
-                            glyph: profile.avatarGlyph,
+                          child: ThemePackAvatarFrame(
                             size: 72,
+                            child: UserAvatar(
+                              displayName: name,
+                              serverOrigin: auth.adminPage,
+                              avatarUrl: profile.avatarUrl,
+                              palette: profile.avatarPalette,
+                              glyph: profile.avatarGlyph,
+                              size: 72,
+                            ),
                           ),
                         ),
                       ),
-                      if (avatarFrame != null)
+                      if (avatarFrame != null &&
+                          pack.asset(ThemeAssetSlot.avatarFrame) == null)
                         Positioned.fill(
                           child: Image(
                             image: avatarFrame!,
@@ -258,7 +282,7 @@ class ProfileHero extends StatelessWidget {
                       ? Icons.cloud_done_outlined
                       : Icons.cloud_upload_outlined,
                   size: 18,
-                  color: colors.onSurfaceVariant,
+                  color: muted,
                 ),
               ),
             ),
@@ -553,11 +577,16 @@ class _Shortcut extends StatelessWidget {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final dark = colors.brightness == Brightness.dark;
-    final radius = BorderRadius.circular(20);
+    final data = ThemePackScope.resolve(context).data;
+    final border = data.cardBorder;
+    final radius = data.radiusForCard(20);
     return Material(
       key: ValueKey('profile.shortcut.$id'),
-      color: profileCardColor(colors),
-      borderRadius: radius,
+      color: data.cardFill(profileCardColor(colors)),
+      borderRadius: border == null ? radius : null,
+      shape: border == null
+          ? null
+          : RoundedRectangleBorder(borderRadius: radius, side: border),
       clipBehavior: Clip.antiAlias,
       child: Stack(
         fit: StackFit.passthrough,

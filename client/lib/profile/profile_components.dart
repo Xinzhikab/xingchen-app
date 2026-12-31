@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:material_ui/material_ui.dart';
 
 import '../profile_store.dart';
+import '../theme_pack/theme_pack_scope.dart';
 import 'avatar_cache.dart';
 
 Color profileCardColor(ColorScheme colors) => Color.alphaBlend(
@@ -63,12 +64,20 @@ class ProfileCard extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => Material(
-    color: profileCardColor(Theme.of(context).colorScheme),
-    borderRadius: BorderRadius.circular(20),
-    clipBehavior: Clip.antiAlias,
-    child: child,
-  );
+  Widget build(BuildContext context) {
+    final data = ThemePackScope.resolve(context).data;
+    final border = data.cardBorder;
+    final radius = data.radiusForCard(20);
+    return Material(
+      color: data.cardFill(profileCardColor(Theme.of(context).colorScheme)),
+      borderRadius: border == null ? radius : null,
+      shape: border == null
+          ? null
+          : RoundedRectangleBorder(borderRadius: radius, side: border),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    );
+  }
 }
 
 class ProfileSection extends StatelessWidget {

@@ -4,6 +4,9 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../theme_pack/theme_pack_manifest.dart';
+import '../../theme_pack/theme_pack_scope.dart';
+import '../../theme_pack/theme_pack_widgets.dart';
 import 'shaders.dart';
 import 'surfaces.dart';
 
@@ -25,6 +28,13 @@ class OriginLiquidDock extends StatefulWidget {
 }
 
 class _OriginLiquidDockState extends State<OriginLiquidDock> {
+  static const _icons = [
+    (ThemeAssetSlot.navRoomOn, ThemeAssetSlot.navRoomOff),
+    (ThemeAssetSlot.navLibraryOn, ThemeAssetSlot.navLibraryOff),
+    (ThemeAssetSlot.navSourceOn, ThemeAssetSlot.navSourceOff),
+    (ThemeAssetSlot.navMineOn, ThemeAssetSlot.navMineOff),
+  ];
+
   double? _touch;
   bool _dragging = false;
 
@@ -41,11 +51,21 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
     final count = widget.pages.length;
     final highContrast = MediaQuery.highContrastOf(context);
     final dark = colors.brightness == Brightness.dark;
-    final inactiveColor = highContrast
-        ? colors.onSurface
-        : colors.onSurfaceVariant.withValues(alpha: .72);
+    final pack = ThemePackScope.resolve(context);
+    final background = pack.asset(ThemeAssetSlot.navBg);
+    final indicator = pack.asset(ThemeAssetSlot.navIndicator);
+    final indicatorColor = pack.colors['navIndicator'];
+    final activeColor = pack.colors['navTextActive'] ?? colors.primary;
+    final inactiveColor =
+        pack.colors['navTextInactive'] ??
+        (highContrast
+            ? colors.onSurface
+            : colors.onSurfaceVariant.withValues(alpha: .72));
     return GlassSurface(
-      radius: 32,
+      radius: pack.surfaces['navRadius'] as double? ?? 32,
+      borderColor: pack.surfaces['navBorderColor'] as Color?,
+      backgroundOpacity: pack.surfaces['navBgOpacity'] as double?,
+      background: background == null ? null : ThemePackImage(file: background),
       blurSigma: 26,
       child: Material(
         type: MaterialType.transparency,
@@ -105,41 +125,61 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
                                     DecoratedBox(
                                       decoration: BoxDecoration(
                                         borderRadius: BorderRadius.circular(28),
-                                        gradient: LinearGradient(
-                                          begin: Alignment.topLeft,
-                                          end: Alignment.bottomRight,
-                                          colors: highContrast
-                                              ? [colors.surface, colors.surface]
-                                              : dark
-                                              ? [
-                                                  Colors.white.withValues(
-                                                    alpha: .17 + .04 * press,
-                                                  ),
-                                                  Colors.white.withValues(
-                                                    alpha: .11 + .03 * press,
-                                                  ),
-                                                ]
-                                              : [
-                                                  Colors.white.withValues(
-                                                    alpha: .76 + .1 * press,
-                                                  ),
-                                                  Color.lerp(
-                                                    Colors.white,
-                                                    colors.primary,
-                                                    .09,
-                                                  )!.withValues(alpha: .53),
-                                                ],
-                                        ),
-                                        border: Border.all(
-                                          color: highContrast
-                                              ? colors.primary
-                                              : Colors.white.withValues(
-                                                  alpha: dark ? .20 : .78,
-                                                ),
-                                          width: highContrast ? 1 : .75,
-                                        ),
+                                        color: indicatorColor,
+                                        gradient: indicatorColor != null
+                                            ? null
+                                            : LinearGradient(
+                                                begin: Alignment.topLeft,
+                                                end: Alignment.bottomRight,
+                                                colors: highContrast
+                                                    ? [
+                                                        colors.surface,
+                                                        colors.surface,
+                                                      ]
+                                                    : dark
+                                                    ? [
+                                                        Colors.white.withValues(
+                                                          alpha:
+                                                              .17 + .04 * press,
+                                                        ),
+                                                        Colors.white.withValues(
+                                                          alpha:
+                                                              .11 + .03 * press,
+                                                        ),
+                                                      ]
+                                                    : [
+                                                        Colors.white.withValues(
+                                                          alpha:
+                                                              .76 + .1 * press,
+                                                        ),
+                                                        Color.lerp(
+                                                          Colors.white,
+                                                          colors.primary,
+                                                          .09,
+                                                        )!.withValues(
+                                                          alpha: .53,
+                                                        ),
+                                                      ],
+                                              ),
+                                        border:
+                                            indicatorColor != null ||
+                                                indicator != null
+                                            ? null
+                                            : Border.all(
+                                                color: highContrast
+                                                    ? colors.primary
+                                                    : Colors.white.withValues(
+                                                        alpha: dark ? .20 : .78,
+                                                      ),
+                                                width: highContrast ? 1 : .75,
+                                              ),
                                       ),
                                     ),
+                                    if (indicator != null)
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(28),
+                                        child: ThemePackImage(file: indicator),
+                                      ),
                                   ],
                                 ),
                               ),
@@ -165,11 +205,16 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
                                             ? 1.06
                                             : 1,
                                         duration: duration,
-                                        child: Icon(
-                                          page.icon,
-                                          color: widget.selected == i
-                                              ? colors.primary
-                                              : inactiveColor,
+                                        child: ThemePackNavIcon(
+                                          slotOn: _icons[i].$1,
+                                          slotOff: _icons[i].$2,
+                                          selected: widget.selected == i,
+                                          fallback: Icon(
+                                            page.icon,
+                                            color: widget.selected == i
+                                                ? activeColor
+                                                : inactiveColor,
+                                          ),
                                         ),
                                       ),
                                       const SizedBox(height: 4),
@@ -184,7 +229,7 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
                                                   ? FontWeight.w600
                                                   : FontWeight.w500,
                                               color: widget.selected == i
-                                                  ? colors.primary
+                                                  ? activeColor
                                                   : inactiveColor,
                                             ),
                                           ),

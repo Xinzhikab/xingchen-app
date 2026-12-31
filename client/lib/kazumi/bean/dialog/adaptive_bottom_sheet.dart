@@ -177,7 +177,9 @@ class _MaterialSheetSurfaceState extends State<_MaterialSheetSurface>
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
 
-    final background = colors.surface;
+    // The route is transparent. This surface paints the handle, content and safe area.
+    final background =
+        theme.bottomSheetTheme.modalBackgroundColor ?? colors.surface;
     final surface = Material(
       color: background,
       elevation: 0,

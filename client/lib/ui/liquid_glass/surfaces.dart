@@ -14,6 +14,9 @@ class GlassSurface extends StatelessWidget {
     this.radius = 24,
     this.useBackdropBlur = true,
     this.blurSigma = 24,
+    this.background,
+    this.backgroundOpacity,
+    this.borderColor,
   });
 
   final Widget child;
@@ -22,6 +25,9 @@ class GlassSurface extends StatelessWidget {
   /// Disable on surfaces shown over video. See flutter/flutter#185506.
   final bool useBackdropBlur;
   final double blurSigma;
+  final Widget? background;
+  final double? backgroundOpacity;
+  final Color? borderColor;
 
   @override
   Widget build(BuildContext context) {
@@ -35,45 +41,68 @@ class GlassSurface extends StatelessWidget {
         : dark
         ? const Color(0xA8131926)
         : const Color(0xB8F8FAFF);
-    final body = DecoratedBox(
-      decoration: BoxDecoration(
-        color: highContrast
-            ? (video ? tint.withValues(alpha: 1) : colors.surface)
-            : (video ? null : tint),
-        gradient: video && !highContrast
-            ? const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Color(0xA81A202B), Color(0xA80E1420)],
-              )
-            : null,
-      ),
-      child: CustomPaint(
-        foregroundPainter: _GlassRim(
-          radius: radius,
-          width: video ? .6 : .75,
-          top: highContrast
-              ? (video ? Colors.white70 : colors.outline)
-              : Colors.white.withValues(
-                  alpha: video
-                      ? .16
-                      : dark
-                      ? .22
-                      : .78,
-                ),
-          bottom: highContrast
-              ? (video ? Colors.white70 : colors.outline)
-              : Colors.white.withValues(
-                  alpha: video
-                      ? .04
-                      : dark
-                      ? .06
-                      : .24,
-                ),
-        ),
-        child: child,
-      ),
+    final decoration = BoxDecoration(
+      color: highContrast
+          ? (video ? tint.withValues(alpha: 1) : colors.surface)
+          : (video ? null : tint),
+      gradient: video && !highContrast
+          ? const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color(0xA81A202B), Color(0xA80E1420)],
+            )
+          : null,
     );
+    final foreground = CustomPaint(
+      foregroundPainter: _GlassRim(
+        radius: radius,
+        width: video ? .6 : .75,
+        top:
+            borderColor ??
+            (highContrast
+                ? (video ? Colors.white70 : colors.outline)
+                : Colors.white.withValues(
+                    alpha: video
+                        ? .16
+                        : dark
+                        ? .22
+                        : .78,
+                  )),
+        bottom:
+            borderColor ??
+            (highContrast
+                ? (video ? Colors.white70 : colors.outline)
+                : Colors.white.withValues(
+                    alpha: video
+                        ? .04
+                        : dark
+                        ? .06
+                        : .24,
+                  )),
+      ),
+      child: child,
+    );
+    final body = background == null && backgroundOpacity == null
+        ? DecoratedBox(decoration: decoration, child: foreground)
+        : Stack(
+            fit: StackFit.passthrough,
+            children: [
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Opacity(
+                    opacity: backgroundOpacity ?? 1,
+                    child: DecoratedBox(
+                      decoration: backgroundOpacity == null
+                          ? decoration
+                          : BoxDecoration(color: colors.surface),
+                      child: background,
+                    ),
+                  ),
+                ),
+              ),
+              foreground,
+            ],
+          );
 
     return CustomPaint(
       painter: _GlassShadow(

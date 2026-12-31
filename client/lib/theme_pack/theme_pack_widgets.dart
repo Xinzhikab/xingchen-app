@@ -6,9 +6,6 @@ import 'package:material_ui/material_ui.dart';
 import 'theme_pack_manifest.dart';
 import 'theme_pack_scope.dart';
 
-ResolvedThemePack _pack(BuildContext context) =>
-    ThemePackScope.resolve(context, Theme.of(context).brightness);
-
 // On replacement the path stays the same but the validated File instance
 // changes. Keep cache entries scoped to that installation, including resizes.
 class _PackImage extends FileImage {
@@ -95,9 +92,8 @@ class ThemePackBackground extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) {
-    final pack = _pack(context);
+    final pack = ThemePackScope.resolve(context);
     final file = pack.asset(slot);
-    if (file == null) return child;
     final scrim =
         pack.surfaces['scrimColor'] as Color? ??
         Theme.of(context).colorScheme.surface;
@@ -105,25 +101,27 @@ class ThemePackBackground extends StatelessWidget {
     return Stack(
       fit: StackFit.passthrough,
       children: [
-        Positioned.fill(
-          child: IgnorePointer(
-            child: DecoratedBox(
-              position: DecorationPosition.foreground,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    scrim.withValues(alpha: alpha),
-                    scrim.withValues(alpha: alpha * .55),
-                    scrim.withValues(alpha: alpha),
-                  ],
+        // Keep the content mounted when a pack adds or removes this layer.
+        if (file != null)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: DecoratedBox(
+                position: DecorationPosition.foreground,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      scrim.withValues(alpha: alpha),
+                      scrim.withValues(alpha: alpha * .55),
+                      scrim.withValues(alpha: alpha),
+                    ],
+                  ),
                 ),
+                child: ThemePackImage(file: file, fit: pack.data.fitFor(slot)),
               ),
-              child: ThemePackImage(file: file, fit: pack.data.fitFor(slot)),
             ),
           ),
-        ),
         child,
       ],
     );
@@ -145,7 +143,8 @@ class ThemePackNavIcon extends StatelessWidget {
   final double size;
   @override
   Widget build(BuildContext context) {
-    final file = _pack(context).asset(selected ? slotOn : slotOff);
+    final file = ThemePackScope.resolve(context)
+        .asset(selected ? slotOn : slotOff);
     return file == null
         ? fallback
         : SizedBox.square(
@@ -169,7 +168,8 @@ class ThemePackAvatarFrame extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) {
-    final file = _pack(context).asset('avatar_frame');
+    final file = ThemePackScope.resolve(context)
+        .asset(ThemeAssetSlot.avatarFrame);
     if (file == null) return child;
     return SizedBox.square(
       dimension: size,
@@ -200,7 +200,7 @@ abstract final class ThemePackSurfaceDecoration {
     double radius = 16,
   }) {
     final theme = Theme.of(context);
-    final data = _pack(context).data;
+    final data = ThemePackScope.resolve(context).data;
     final border = data.cardBorder;
     final base = data.colors['card'] ?? color;
     final inherited = theme.cardTheme.color ?? theme.cardColor;
@@ -210,9 +210,7 @@ abstract final class ThemePackSurfaceDecoration {
           (data.surfaces.containsKey('cardOpacity')
               ? inherited.withValues(alpha: data.cardOpacity)
               : inherited),
-      borderRadius: BorderRadius.circular(
-        data.surfaces['cardRadius'] as double? ?? radius,
-      ),
+      borderRadius: data.radiusForCard(radius),
       border: border == null ? null : Border.fromBorderSide(border),
     );
   }

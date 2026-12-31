@@ -18,6 +18,10 @@ import 'profile_page.dart';
 import 'profile/avatar_cache.dart';
 import 'kazumi/bean/dialog/adaptive_bottom_sheet.dart';
 import 'room_sheets.dart';
+import 'theme_pack/theme_pack_controller.dart';
+import 'theme_pack/theme_pack_manifest.dart';
+import 'theme_pack/theme_pack_scope.dart';
+import 'theme_pack/theme_pack_widgets.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'ui/liquid_glass/dock.dart';
 import 'ui/liquid_glass/shaders.dart';
@@ -107,83 +111,129 @@ const _sheetTheme = BottomSheetThemeData(
   clipBehavior: Clip.antiAlias,
 );
 
-class SwApp extends StatelessWidget {
-  const SwApp({super.key, this.loginAction, this.accountAction});
+class SwApp extends StatefulWidget {
+  const SwApp({
+    super.key,
+    this.loginAction,
+    this.accountAction,
+    this.themePackController,
+  });
 
   final LoginAction? loginAction;
   final AccountAction? accountAction;
+  final ThemePackController? themePackController;
 
   @override
-  Widget build(BuildContext context) {
-    const primary = Color(0xFF356AE6);
-    return ValueListenableBuilder<ThemeMode>(
-      valueListenable: AuthService.instance.themeMode,
-      builder: (_, mode, _) => MaterialApp(
-        scaffoldMessengerKey: kazumi.rootScaffoldMessengerKey,
-        navigatorKey: kazumi.rootNavigatorKey,
-        navigatorObservers: [kazumi.rootRouteObserver],
-        title: '星辰',
-        debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          snackBarTheme: _snackBarTheme(const Color(0xEB1C2742)),
-          dialogTheme: _dialogTheme,
-          bottomSheetTheme: _sheetTheme,
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(seedColor: primary),
-          scaffoldBackgroundColor: const Color(0xFFF7F8FC),
-          inputDecorationTheme: InputDecorationTheme(
-            filled: true,
-            fillColor: Colors.white,
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 16,
-            ),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide.none,
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Color(0xFFE6E8EF)),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: primary, width: 1.5),
-            ),
-            errorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Color(0xFFBA1A1A)),
-            ),
-            focusedErrorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(
-                color: Color(0xFFBA1A1A),
-                width: 1.5,
-              ),
-            ),
-          ),
-          navigationBarTheme: const NavigationBarThemeData(
-            height: 68,
-            labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
-          ),
-        ),
-        darkTheme: ThemeData(
-          snackBarTheme: _snackBarTheme(const Color(0xEB182238)),
-          dialogTheme: _dialogTheme,
-          bottomSheetTheme: _sheetTheme,
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(
-            seedColor: primary,
-            brightness: Brightness.dark,
-          ),
-          inputDecorationTheme: const InputDecorationTheme(filled: true),
-          navigationBarTheme: const NavigationBarThemeData(height: 68),
-        ),
-        themeMode: mode,
-        home: MainPage(loginAction: loginAction, accountAction: accountAction),
-      ),
-    );
+  State<SwApp> createState() => _SwAppState();
+}
+
+class _SwAppState extends State<SwApp> {
+  late ThemePackController _controller;
+
+  void _initialize() {
+    _controller = widget.themePackController ?? ThemePackController();
+    unawaited(_controller.initialize());
   }
+
+  @override
+  void initState() {
+    super.initState();
+    _initialize();
+  }
+
+  @override
+  void didUpdateWidget(SwApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.themePackController != oldWidget.themePackController) {
+      if (oldWidget.themePackController == null) _controller.dispose();
+      _initialize();
+    }
+  }
+
+  @override
+  void dispose() {
+    if (widget.themePackController == null) _controller.dispose();
+    super.dispose();
+  }
+
+  static const primary = Color(0xFF356AE6);
+  static final _light = ThemeData(
+    snackBarTheme: _snackBarTheme(const Color(0xEB1C2742)),
+    dialogTheme: _dialogTheme,
+    bottomSheetTheme: _sheetTheme,
+    useMaterial3: true,
+    colorScheme: ColorScheme.fromSeed(seedColor: primary),
+    scaffoldBackgroundColor: const Color(0xFFF7F8FC),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: Colors.white,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide.none,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFFE6E8EF)),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: primary, width: 1.5),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFFBA1A1A)),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: Color(0xFFBA1A1A), width: 1.5),
+      ),
+    ),
+    navigationBarTheme: const NavigationBarThemeData(
+      height: 68,
+      labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
+    ),
+  );
+  static final _dark = ThemeData(
+    snackBarTheme: _snackBarTheme(const Color(0xEB182238)),
+    dialogTheme: _dialogTheme,
+    bottomSheetTheme: _sheetTheme,
+    useMaterial3: true,
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: primary,
+      brightness: Brightness.dark,
+    ),
+    inputDecorationTheme: const InputDecorationTheme(filled: true),
+    navigationBarTheme: const NavigationBarThemeData(height: 68),
+  );
+
+  @override
+  Widget build(BuildContext context) => ThemePackScope(
+    controller: _controller,
+    child: ValueListenableBuilder<ThemeMode>(
+      valueListenable: AuthService.instance.themeMode,
+      child: MainPage(
+        loginAction: widget.loginAction,
+        accountAction: widget.accountAction,
+      ),
+      builder: (context, mode, home) {
+        final controller = ThemePackScope.maybeOf(context)!;
+        return MaterialApp(
+          scaffoldMessengerKey: kazumi.rootScaffoldMessengerKey,
+          navigatorKey: kazumi.rootNavigatorKey,
+          navigatorObservers: [kazumi.rootRouteObserver],
+          title: '星辰',
+          debugShowCheckedModeBanner: false,
+          theme: controller.resolve(Brightness.light).applyToThemeData(_light),
+          darkTheme: controller
+              .resolve(Brightness.dark)
+              .applyToThemeData(_dark),
+          themeMode: controller.themeModeOverride ?? mode,
+          home: home,
+        );
+      },
+    ),
+  );
 }
 
 class MainPage extends StatefulWidget {
@@ -742,6 +792,13 @@ class RoomHomePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ThemePackBackground(
+      slot: ThemeAssetSlot.homeBg,
+      child: _content(context),
+    );
+  }
+
+  Widget _content(BuildContext context) {
     return SafeArea(
       bottom: false,
       child: Column(
@@ -1109,57 +1166,91 @@ class _RoomToolbar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-      child: Row(
-        children: [
-          Expanded(
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: onRoomTap,
-                style: TextButton.styleFrom(
-                  foregroundColor: Theme.of(context).colorScheme.onSurface,
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  textStyle: const TextStyle(
-                    fontSize: 21,
-                    fontWeight: FontWeight.w700,
+    final colors = ThemePackScope.resolve(context).colors;
+    final indicator = colors['homeTabIndicator'];
+    final inactive = colors['homeTabInactive'];
+    // The room selector is the active destination on the single-row header.
+    final actions = Row(
+      children: [
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Stack(
+              alignment: Alignment.bottomCenter,
+              children: [
+                TextButton.icon(
+                  onPressed: onRoomTap,
+                  style: TextButton.styleFrom(
+                    foregroundColor:
+                        colors['homeTabActive'] ??
+                        Theme.of(context).colorScheme.onSurface,
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    textStyle: const TextStyle(
+                      fontSize: 21,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  icon: Icon(
+                    hasRoom ? Icons.keyboard_arrow_down : Icons.add,
+                    size: 22,
+                  ),
+                  label: Text(
+                    hasRoom ? room!.name ?? '房间 ${room!.id}' : '加入房间',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                icon: Icon(
-                  hasRoom ? Icons.keyboard_arrow_down : Icons.add,
-                  size: 22,
-                ),
-                label: Text(
-                  hasRoom ? room!.name ?? '房间 ${room!.id}' : '加入房间',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
+                if (indicator != null)
+                  Positioned(
+                    bottom: 0,
+                    child: IgnorePointer(
+                      child: Container(
+                        width: 24,
+                        height: 3,
+                        decoration: BoxDecoration(
+                          color: indicator,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
-          IconButton(
-            tooltip: '观影历史',
-            onPressed: onHistoryTap,
-            icon: const Icon(Icons.history_rounded, size: 26),
+        ),
+        IconButton(
+          color: inactive,
+          tooltip: '观影历史',
+          onPressed: onHistoryTap,
+          icon: const Icon(Icons.history_rounded, size: 26),
+        ),
+        IconButton(
+          color: inactive,
+          tooltip: isAuthenticated ? '通知' : '登录查看通知',
+          onPressed: onBellTap,
+          icon: ListenableBuilder(
+            listenable: notifications,
+            child: const Icon(Icons.notifications_none_rounded, size: 26),
+            builder: (_, bell) =>
+                isAuthenticated && notifications.unreadCount > 0
+                ? Badge.count(
+                    count: notifications.unreadCount,
+                    backgroundColor: const Color(0xFFFF4245),
+                    child: bell,
+                  )
+                : bell!,
           ),
-          IconButton(
-            tooltip: isAuthenticated ? '通知' : '登录查看通知',
-            onPressed: onBellTap,
-            icon: ListenableBuilder(
-              listenable: notifications,
-              child: const Icon(Icons.notifications_none_rounded, size: 26),
-              builder: (_, bell) =>
-                  isAuthenticated && notifications.unreadCount > 0
-                  ? Badge.count(
-                      count: notifications.unreadCount,
-                      backgroundColor: const Color(0xFFFF4245),
-                      child: bell,
-                    )
-                  : bell!,
-            ),
-          ),
-        ],
+        ),
+      ],
+    );
+    return ThemePackBackground(
+      slot: ThemeAssetSlot.homeHeaderBg,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+        child: ThemePackBackground(
+          slot: ThemeAssetSlot.homeTabBg,
+          child: actions,
+        ),
       ),
     );
   }
@@ -1263,174 +1354,190 @@ class _NowPlayingCard extends StatelessWidget {
         : remote is Map
         ? remote
         : room?.currentFile;
+    final pack = ThemePackScope.resolve(context);
+    final image = pack.asset(ThemeAssetSlot.roomCardBg);
+    final border = pack.data.cardBorder;
+    final radius = pack.data.radiusForCard(24);
+    final backdrop = Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        borderRadius: radius,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: hasRoom
+              ? const [Color(0xFF172D68), Color(0xFF0B1029)]
+              : const [Color(0xFF27334E), Color(0xFF121A2B)],
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x1A041133),
+            blurRadius: 18,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Stack(
+        children: [
+          Positioned(
+            top: -50,
+            right: -20,
+            child: Container(
+              width: 240,
+              height: 240,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: RadialGradient(
+                  colors: [Color(0xFF6B8BDB), Color(0x006B8BDB)],
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: -30,
+            bottom: 65,
+            child: Container(
+              width: 220,
+              height: 130,
+              decoration: const BoxDecoration(
+                borderRadius: BorderRadius.all(Radius.circular(120)),
+                gradient: LinearGradient(
+                  colors: [Color(0xFF314E96), Color(0x00172D68)],
+                ),
+              ),
+            ),
+          ),
+          if (party != null)
+            Positioned.fill(
+              child: _HomePartyArtwork(
+                key: ValueKey((
+                  auth,
+                  room!.id,
+                  room!.data['generation'],
+                  party.descriptor,
+                )),
+                source: party,
+                auth: auth.biliAuth,
+              ),
+            )
+          else if (file != null)
+            Positioned.fill(
+              child: _HomeArtwork(
+                key: ValueKey((
+                  AuthService.instance.cacheScope(room!),
+                  file['work'],
+                  file['id'],
+                  room!.data['generation'],
+                )),
+                room: room!,
+                file: file,
+              ),
+            ),
+          if (image != null)
+            Positioned.fill(child: ThemePackImage(file: image)),
+          if (file != null || party != null || image != null)
+            const Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color(0x80081430),
+                      Color(0x52081430),
+                      Color(0xb0081430),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
     return Material(
       color: Colors.transparent,
-      borderRadius: BorderRadius.circular(24),
+      borderRadius: border == null ? radius : null,
+      shape: border == null
+          ? null
+          : RoundedRectangleBorder(borderRadius: radius, side: border),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(24),
-        child: Container(
-          clipBehavior: Clip.antiAlias,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: hasRoom
-                  ? const [Color(0xFF172D68), Color(0xFF0B1029)]
-                  : const [Color(0xFF27334E), Color(0xFF121A2B)],
+        borderRadius: radius,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Opacity(opacity: pack.cardOpacity, child: backdrop),
             ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x1A041133),
-                blurRadius: 18,
-                offset: Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Stack(
-            children: [
-              Positioned(
-                top: -50,
-                right: -20,
-                child: Container(
-                  width: 240,
-                  height: 240,
-                  decoration: const BoxDecoration(
-                    shape: BoxShape.circle,
-                    gradient: RadialGradient(
-                      colors: [Color(0xFF6B8BDB), Color(0x006B8BDB)],
-                    ),
-                  ),
-                ),
-              ),
-              Positioned(
-                left: -30,
-                bottom: 65,
-                child: Container(
-                  width: 220,
-                  height: 130,
-                  decoration: const BoxDecoration(
-                    borderRadius: BorderRadius.all(Radius.circular(120)),
-                    gradient: LinearGradient(
-                      colors: [Color(0xFF314E96), Color(0x00172D68)],
-                    ),
-                  ),
-                ),
-              ),
-              if (party != null)
-                Positioned.fill(
-                  child: _HomePartyArtwork(
-                    key: ValueKey((
-                      auth,
-                      room!.id,
-                      room!.data['generation'],
-                      party.descriptor,
-                    )),
-                    source: party,
-                    auth: auth.biliAuth,
-                  ),
-                )
-              else if (file != null)
-                Positioned.fill(
-                  child: _HomeArtwork(
-                    key: ValueKey((
-                      AuthService.instance.cacheScope(room!),
-                      file['work'],
-                      file['id'],
-                      room!.data['generation'],
-                    )),
-                    room: room!,
-                    file: file,
-                  ),
-                ),
-              if (file != null || party != null)
-                const Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          Color(0x80081430),
-                          Color(0x52081430),
-                          Color(0xb0081430),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    ValueListenableBuilder<bool>(
-                      valueListenable: AuthService.instance.recovering,
-                      builder: (context, offline, _) => Row(
-                        children: [
-                          Container(
-                            width: 9,
-                            height: 9,
-                            decoration: BoxDecoration(
-                              color: offline
-                                  ? const Color(0xFF9CA3AF)
-                                  : hasRoom
-                                  ? const Color(0xFF70F6CA)
-                                  : isAuthenticated
-                                  ? const Color(0xFFFF5252)
-                                  : const Color(0xFFFFC857),
-                              shape: BoxShape.circle,
-                            ),
+            Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ValueListenableBuilder<bool>(
+                    valueListenable: AuthService.instance.recovering,
+                    builder: (context, offline, _) => Row(
+                      children: [
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: offline
+                                ? const Color(0xFF9CA3AF)
+                                : hasRoom
+                                ? const Color(0xFF70F6CA)
+                                : isAuthenticated
+                                ? const Color(0xFFFF5252)
+                                : const Color(0xFFFFC857),
+                            shape: BoxShape.circle,
                           ),
-                          const SizedBox(width: 8),
-                          Text(
-                            offline ? '正在重连…' : room?.status ?? '未加入房间',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                            ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          offline ? '正在重连…' : room?.status ?? '未加入房间',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 13,
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
-                    const Spacer(),
+                  ),
+                  const Spacer(),
+                  Text(
+                    room?.title ?? '准备开始观影',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 26,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (hasRoom) ...[
+                    const SizedBox(height: 6),
                     Text(
-                      room?.title ?? '准备开始观影',
+                      room?.name != null && room!.title != room!.name
+                          ? room!.name!
+                          : '点击查看房间',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Color(0xFFC9D3EA)),
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      isAuthenticated ? '点击左上角加入房间' : '点击卡片登录',
                       style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 26,
-                        fontWeight: FontWeight.w700,
+                        color: Color(0xFFC9D3EA),
+                        fontSize: 14,
                       ),
                     ),
-                    if (hasRoom) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        room?.name != null && room!.title != room!.name
-                            ? room!.name!
-                            : '点击查看房间',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Color(0xFFC9D3EA)),
-                      ),
-                    ] else ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        isAuthenticated ? '点击左上角加入房间' : '点击卡片登录',
-                        style: const TextStyle(
-                          color: Color(0xFFC9D3EA),
-                          fontSize: 14,
-                        ),
-                      ),
-                    ],
                   ],
-                ),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1690,16 +1797,19 @@ class _QuickActionCard extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final dark = colors.brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
-    final radius = BorderRadius.circular(20);
+    final data = ThemePackScope.resolve(context).data;
+    final radius = data.radiusForCard(20);
     return Material(
-      color: colors.surfaceContainerLow,
+      color: data.cardFill(colors.surfaceContainerLow),
       shape: RoundedRectangleBorder(
         borderRadius: radius,
-        side: BorderSide(
-          color: colors.outlineVariant.withValues(
-            alpha: highContrast ? 1 : .60,
+        side: data.cardSide(
+          BorderSide(
+            color: colors.outlineVariant.withValues(
+              alpha: highContrast ? 1 : .60,
+            ),
+            width: .75,
           ),
-          width: .75,
         ),
       ),
       clipBehavior: Clip.antiAlias,
