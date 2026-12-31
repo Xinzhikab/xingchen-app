@@ -273,6 +273,13 @@ class PlayerController implements Disposable {
           canInstall: () => initialization.isActive,
           offset: params.offset,
           forceSoftwareDecode: params.forceSoftwareDecode,
+          softwareStart:
+              params.forceSoftwareDecode &&
+                  !params.isLive &&
+                  (params.startPositionMs ?? 0) > 0
+              ? Duration(milliseconds: params.startPositionMs!)
+              : null,
+          hasExternalAudio: params.audioUrl != null,
           videoSourceFormat: params.videoSourceFormat,
         );
       }

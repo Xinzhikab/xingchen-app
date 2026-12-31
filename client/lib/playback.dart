@@ -713,6 +713,103 @@ class RoomPlaybackAttempt {
     });
   }
 
+  bool _startingSoftware = false;
+  bool get startingSoftware => _startingSoftware;
+  Future<void>? _softwareStart;
+
+  // Duplicate failures share one open, including during the handoff.
+  Future<void> startSoftware(
+    RoomInterface link,
+    PlaybackInitParams params, {
+    Map? before,
+    Duration? position,
+  }) => _softwareStart ??= _startSoftware(link, params, before, position);
+
+  Future<void> _startSoftware(
+    RoomInterface link,
+    PlaybackInitParams params,
+    Map? before,
+    Duration? position,
+  ) async {
+    if (!active) return;
+    _startingSoftware = true;
+    interruptProgress();
+    final log = VideoLog.instance;
+    try {
+      final initial = link.current();
+      var startMs = params.startPositionMs ?? params.offset * 1000;
+      if (before != null && position != null) {
+        startMs = identical(before, initial.playback)
+            ? position.inMilliseconds
+            : link.targetPositionMs(initial);
+      }
+      if (params.isLive || startMs < 0) startMs = 0;
+      log.add('MPV 软解打开 · 起点 $startMs ms · 房间播放=${initial.isPlaying}');
+      await initialize(
+        params.copyWith(startPositionMs: startMs),
+        software: true,
+      );
+      if (!active) return;
+      final media = player.playback.mediaPlayer!;
+      bool current() => active && player.playback.isCurrentPlayer(media);
+      var applied = Duration(milliseconds: startMs);
+      var seekFailed = false;
+      player.playback.startOffset = applied.inSeconds;
+      while (current()) {
+        final room = link.current();
+        if (!params.isLive) {
+          // Position can still be zero during probing. Media.start already
+          // carries the initial target. Only seek for a newer room clock.
+          final target = identical(room.playback, initial.playback)
+              ? Duration(milliseconds: startMs)
+              : Duration(milliseconds: link.targetPositionMs(room));
+          if (!seekFailed && target != applied) {
+            try {
+              await _waitForMpvDuration(timeout: const Duration(seconds: 3));
+              if (!current()) return;
+              if (!identical(room.playback, link.current().playback)) continue;
+              await media.seek(target).timeout(const Duration(seconds: 3));
+              if (!current()) return;
+              applied = target;
+              player.playback.startOffset = target.inSeconds;
+              log.add('MPV 跳转已提交 · ${target.inMilliseconds} ms');
+            } catch (error) {
+              if (!current()) return;
+              // A stream of room samples must not restart the duration wait.
+              // Normal clock sync can retry after playback has started.
+              seekFailed = true;
+              log.add(
+                'MPV 跳转${error is TimeoutException ? "超时" : "失败"} · 继续按房间状态起播',
+                level: NetworkLogLevel.warning,
+              );
+            }
+          }
+          if (!identical(room.playback, link.current().playback)) continue;
+          await player.setPlaybackSpeed(
+            (room.playback['playbackRate'] as num?)?.toDouble() ?? 1,
+          );
+          if (!current()) return;
+        }
+        final latest = link.current();
+        if (!identical(room.playback, latest.playback)) continue;
+        if (latest.isPlaying != media.state.playing) {
+          await (latest.isPlaying ? media.play() : media.pause());
+          if (!current()) return;
+        }
+        if (!identical(latest.playback, link.current().playback)) continue;
+        player.syncPlaybackState();
+        log.add('MPV 软解起播 · 房间播放=${latest.isPlaying} · ${_mpvStatus()}');
+        return;
+      }
+    } finally {
+      _startingSoftware = false;
+    }
+  }
+
+  String _mpvStatus() =>
+      '播放=${player.playback.playing} · 缓冲=${player.playback.isBuffering} · '
+      '${player.debug.playerWidth}×${player.debug.playerHeight} · 位置 ${player.playback.currentPosition.inMilliseconds} ms';
+
   Future<void> initialize(
     PlaybackInitParams params, {
     bool software = false,
@@ -728,6 +825,7 @@ class RoomPlaybackAttempt {
         offset: 0,
       );
     }
+    final mpvClock = Stopwatch()..start();
     _ownsResources = true;
     final ready = await player
         .init(params)
@@ -748,11 +846,15 @@ class RoomPlaybackAttempt {
     // Mounting the room surface depends on roomOpen returning. Observe the
     // frame asynchronously, independently of the audio/progress clock.
     const label = 'MPV';
-    VideoLog.instance.add('$label 初始化完成 · 等待首帧');
+    final initializedAt = mpvClock.elapsedMilliseconds;
+    VideoLog.instance.add('$label 初始化完成 · 等待首帧 · 初始化 $initializedAt ms');
     bool current() =>
         active && identical(output, player.playback.videoController);
     if (requireFirstFrame) {
-      _firstFrameTimer = Timer(const Duration(seconds: 20), () {
+      final timeout = software
+          ? RoomProgress.softwareTimeout
+          : const Duration(seconds: 20);
+      _firstFrameTimer = Timer(timeout, () {
         if (current()) _failMpv(firstFrame: true, timedOut: true);
       });
     }
@@ -761,10 +863,11 @@ class RoomPlaybackAttempt {
         (_) {
           if (!current()) return;
           mpvFrameReady = true;
+          player.playback.markMpvFrameReady();
           _firstFrameTimer?.cancel();
           _firstFrameTimer = null;
           VideoLog.instance.add(
-            '$label 首帧就绪 · ${_elapsed.elapsedMilliseconds} ms',
+            '$label 首帧就绪 · 等待 ${mpvClock.elapsedMilliseconds - initializedAt} ms · ${_mpvStatus()}',
             level: NetworkLogLevel.success,
           );
         },
@@ -777,12 +880,14 @@ class RoomPlaybackAttempt {
     );
   }
 
-  Future<void> _waitForMpvDuration() async {
+  Future<void> _waitForMpvDuration({
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
     final mpv = player.playback.mediaPlayer!;
     if (mpv.state.duration <= Duration.zero) {
       await mpv.stream.duration
           .firstWhere((d) => d > Duration.zero)
-          .timeout(const Duration(seconds: 12));
+          .timeout(timeout);
     }
   }
 
@@ -852,7 +957,6 @@ class _Session extends StatefulWidget {
 
 class _SessionState extends State<_Session> {
   final _softwareFallback = RoomSoftwareFallback();
-  RoomPlaybackAttempt? _startingSoftware;
   late final repo = HistoryRepository();
   late final history = HistoryController(repo);
   late final downloads = DownloadRepository();
@@ -993,6 +1097,14 @@ class _SessionState extends State<_Session> {
             progress.resetSamples();
             return;
           }
+          if (media != null &&
+              _softwareFallback.used &&
+              attempt?.mpvFrameReady != true) {
+            // The first-frame watchdog owns this phase, even when MPV has
+            // not published its initial buffering state yet.
+            progress.resetSamples();
+            return;
+          }
           final stalled = native != null
               ? progress.sampleMedia3(
                   position: native.position,
@@ -1007,7 +1119,16 @@ class _SessionState extends State<_Session> {
                     progress.sample(
                       media.state,
                       playing: widget.host.room.isPlaying,
+                      software: _softwareFallback.used,
                     );
+          if (media != null &&
+              _softwareFallback.used &&
+              attempt != null &&
+              const {3, 8, 24}.contains(progress.stalled)) {
+            VideoLog.instance.add(
+              'MPV 进度停滞 ${progress.stalled} 秒 · ${attempt._mpvStatus()}',
+            );
+          }
           if (native != null) {
             if (stalled ||
                 progress.exhausted ||
@@ -1106,7 +1227,7 @@ class _SessionState extends State<_Session> {
             !params.autoPlay &&
             link.service.canControl(link.current());
         if (software) {
-          await _startSoftware(attempt, params);
+          await attempt.startSoftware(link, params);
         } else {
           await attempt.initialize(
             requestPlay ? params.copyWith(autoPlay: true) : params,
@@ -1200,7 +1321,8 @@ class _SessionState extends State<_Session> {
     PlaybackInitParams params,
   ) async {
     final state = player.playback;
-    final native = state.media3!;
+    final native = state.media3;
+    if (!attempt.active || native == null || attempt.startingSoftware) return;
     final before = link.current().playback;
     final position = native.startupComplete || native.position > Duration.zero
         ? native.position
@@ -1215,7 +1337,12 @@ class _SessionState extends State<_Session> {
     _playbackIntentAt = null;
     state.loading = true;
     try {
-      await _startSoftware(attempt, params, before: before, position: position);
+      await attempt.startSoftware(
+        link,
+        params,
+        before: before,
+        position: position,
+      );
       if (!attempt.active) return;
       await _monitorMpv(attempt, syncNow: false);
     } catch (error) {
@@ -1224,51 +1351,6 @@ class _SessionState extends State<_Session> {
       _videoReady = false;
       _videoComments.stop();
       attempt._failMpv(firstFrame: false, timedOut: error is TimeoutException);
-    }
-  }
-
-  Future<void> _startSoftware(
-    RoomPlaybackAttempt attempt,
-    PlaybackInitParams params, {
-    Map? before,
-    Duration? position,
-  }) async {
-    _startingSoftware = attempt;
-    attempt.interruptProgress();
-    try {
-      await attempt.initialize(params, software: true);
-      if (!attempt.active) return;
-      final media = player.playback.mediaPlayer!;
-      bool active() => attempt.active && player.playback.isCurrentPlayer(media);
-      while (active()) {
-        final room = link.current();
-        if (!params.isLive) {
-          final target = identical(before, room.playback) && position != null
-              ? position
-              : Duration(milliseconds: link.targetPositionMs(room));
-          if (target != media.state.position) {
-            await attempt._waitForMpvDuration();
-            if (!active()) return;
-            if (!identical(room.playback, link.current().playback)) continue;
-            await media.seek(target);
-            if (!active()) return;
-          }
-          player.playback.startOffset = target.inSeconds;
-          await player.setPlaybackSpeed(
-            (room.playback['playbackRate'] as num?)?.toDouble() ?? 1,
-          );
-          if (!active()) return;
-        }
-        final latest = link.current();
-        if (!identical(room.playback, latest.playback)) continue;
-        if (latest.isPlaying) await media.play();
-        if (!active() || identical(latest.playback, link.current().playback)) {
-          return;
-        }
-        if (media.state.playing) await media.pause();
-      }
-    } finally {
-      if (identical(_startingSoftware, attempt)) _startingSoftware = null;
     }
   }
 
@@ -1614,8 +1696,7 @@ class _SessionState extends State<_Session> {
     final media = player.playback.mediaPlayer;
     if (!mounted ||
         player.playback.loading ||
-        (_startingSoftware != null &&
-            identical(_startingSoftware, currentAttempt))) {
+        currentAttempt?.startingSoftware == true) {
       return;
     }
     if (player.playback.usingMedia3) {

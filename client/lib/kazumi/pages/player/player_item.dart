@@ -1542,10 +1542,7 @@ class _PlayerItemState extends State<PlayerItem>
                       // first 4K frame is already on screen. Once dimensions
                       // are known, keep the video visible instead of leaving
                       // a permanent spinner over a playable frame.
-                      ((playerController.playback.isBuffering &&
-                                  (playerController.debug.playerWidth <= 0 ||
-                                      playerController.debug.playerHeight <=
-                                          0)) ||
+                      (playerController.playback.showBuffering ||
                               videoPageController.loading)
                           ? const Positioned.fill(
                               child: Center(child: CircularProgressIndicator()),

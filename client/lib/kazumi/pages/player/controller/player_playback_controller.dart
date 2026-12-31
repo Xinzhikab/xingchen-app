@@ -1,4 +1,3 @@
-import 'package:xingchen/video_log.dart';
 // ignore_for_file: library_private_types_in_public_api
 
 import 'dart:async';
@@ -7,6 +6,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
+import 'package:xingchen/auth_service.dart' show NetworkLogLevel;
+import 'package:xingchen/video_log.dart';
 import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_debug_controller.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_super_resolution.dart';
@@ -16,6 +17,7 @@ import 'package:xingchen/kazumi/services/logging/logger.dart';
 import 'package:xingchen/kazumi/services/network/proxy_utils.dart';
 import 'package:xingchen/kazumi/services/network/system_proxy_service.dart';
 import 'package:xingchen/kazumi/services/player/playback_cache_policy.dart';
+import 'package:xingchen/kazumi/services/player/mpv_audio_fallback.dart';
 import 'package:xingchen/kazumi/services/player/player_error_mapper.dart';
 import 'package:xingchen/kazumi/services/storage/storage.dart';
 import 'package:xingchen/kazumi/services/video_source/video_source_format.dart';
@@ -53,6 +55,7 @@ final class _OwnedPlayer {
   _OwnedPlayer(this.player);
 
   final Player player;
+  MpvAudioFallback? audioFallback;
   Future<void>? _disposeFuture;
 
   Future<void> dispose() {
@@ -60,6 +63,7 @@ final class _OwnedPlayer {
   }
 
   Future<void> _dispose() async {
+    audioFallback?.dispose();
     try {
       await player.dispose();
     } catch (error, stackTrace) {
@@ -102,6 +106,16 @@ abstract class _PlayerPlaybackController with Store {
   set media3(Media3Bridge? value) => runInAction(() => _media3.value = value);
   Object? get playbackIdentity => media3 ?? mediaPlayer;
   bool get usingMedia3 => media3 != null;
+  final _mpvFrameReady = Observable(false);
+  bool get showBuffering =>
+      isBuffering &&
+      (usingMedia3 || !_mpvFrameReady.value) &&
+      (debug.playerWidth <= 0 || debug.playerHeight <= 0);
+
+  void markMpvFrameReady() => runInAction(() {
+    _mpvFrameReady.value = true;
+    syncPlaybackState();
+  });
   bool get canSeek {
     final session = media3;
     if (session == null) return mediaPlayer != null;
@@ -374,6 +388,8 @@ abstract class _PlayerPlaybackController with Store {
 
   @action
   void resetForInit() {
+    _mpvFrameReady.value = false;
+    debug.playerWidth = debug.playerHeight = 0;
     playing = false;
     loading = true;
     isBuffering = true;
@@ -492,8 +508,7 @@ abstract class _PlayerPlaybackController with Store {
   /// demuxer then burns through ffmpeg's reconnect/segment retries and marks
   /// the stream EOF, leaving playback permanently stuck once foregrounded.
   /// Suspending zeroes the readahead window so no new requests are issued
-  /// while buffered data stays available; restore values are mpv defaults,
-  /// which media_kit leaves untouched. Writes are serialized and apply the
+  /// while buffered data stays available. Writes are serialized and apply the
   /// latest requested state, so rapid lifecycle flips cannot reorder.
   Future<void> setPrefetchSuspended(bool suspended) async {
     if (!Platform.isAndroid) {
@@ -534,6 +549,8 @@ abstract class _PlayerPlaybackController with Store {
     required bool Function() canInstall,
     int offset = 0,
     bool forceSoftwareDecode = false,
+    Duration? softwareStart,
+    bool hasExternalAudio = false,
     VideoSourceFormat videoSourceFormat = VideoSourceFormat.auto,
   }) async {
     startOffset = offset;
@@ -568,6 +585,13 @@ abstract class _PlayerPlaybackController with Store {
       return null;
     }
     _ownedPlayer = candidate;
+    bool current() => canInstall() && isCurrentPlayer(player);
+    player.stream.playing.listen((value) {
+      if (current()) playing = value;
+    });
+    player.stream.buffering.listen((value) {
+      if (current()) isBuffering = value;
+    });
     player.stream.position.listen((position) {
       if (isCurrentPlayer(player)) {
         _positions.add(position);
@@ -610,6 +634,19 @@ abstract class _PlayerPlaybackController with Store {
         return await _discardIfNotCurrent(candidate);
       }
       if (Platform.isAndroid) {
+        // Keep the byte budget controlled by PlaybackCachePolicy. Rebuffer
+        // on underrun, without requiring a full cache before the first frame.
+        for (final option in const {
+          'vd-lavc-threads': '0',
+          'network-timeout': '30',
+          'cache-pause': 'yes',
+          'cache-pause-initial': 'no',
+          'cache-pause-wait': '1',
+          'demuxer-readahead-secs': '1',
+        }.entries) {
+          if (!current()) return null;
+          await pp.setProperty(option.key, option.value);
+        }
         await pp.setProperty("volume-max", "100");
         if (!isCurrentPlayer(player)) {
           return await _discardIfNotCurrent(candidate);
@@ -701,9 +738,36 @@ abstract class _PlayerPlaybackController with Store {
         return await _discardIfNotCurrent(candidate);
       }
 
-      bool showPlayerError = GStorage.getSetting(SettingsKeys.showPlayerError);
+      final showPlayerError = GStorage.getSetting(SettingsKeys.showPlayerError);
+      final opening = Stopwatch();
+      var loggedTracks = false;
+      if (Platform.isAndroid && !hasExternalAudio) {
+        final fallback = candidate.audioFallback = MpvAudioFallback(
+          player,
+          isCurrent: current,
+          onUnavailable: () {
+            const message = 'MPV 音轨不支持，未能切换至可解码音轨';
+            VideoLog.instance.add(message, level: NetworkLogLevel.warning);
+            KazumiDialog.showToast(message: message, showActionButton: true);
+          },
+        );
+        player.stream.tracks.listen((tracks) {
+          if (!current()) return;
+          if (!loggedTracks &&
+              (tracks.video.length > 2 || tracks.audio.length > 2)) {
+            loggedTracks = true;
+            VideoLog.instance.add(
+              'MPV 轨道就绪 · 打开后 ${opening.elapsedMilliseconds} ms',
+            );
+          }
+          fallback.update();
+        });
+        player.stream.track.listen((_) => fallback.update());
+      }
       player.stream.error.listen((event) {
-        if (!isCurrentPlayer(player)) return;
+        if (!current() || candidate.audioFallback?.handleError(event) == true) {
+          return;
+        }
         final issue = VideoLog.issue(event);
         VideoLog.instance.add('MPV 播放错误 · $issue');
         final actionableMessage = PlayerErrorMapper.toActionableMessage(
@@ -736,11 +800,14 @@ abstract class _PlayerPlaybackController with Store {
       // A refresh invalidates the session before queued disposal detaches MPV.
       if (!canInstall()) return null;
       VideoLog.instance.add('MPV 打开媒体 · 渲染器 ${videoRenderer ?? "默认"}');
-      // Let MPV and the Android video output finish their first parameter
+      opening.start();
+      // Software decoding uses MPV's on-load start position. For MediaCodec,
+      // let MPV and the Android video output finish their first parameter
       // negotiation before applying a resume seek. Passing a large start
       // offset into open() can issue seek while the Surface is still being
       // attached, which is the race seen in the vivo logs.
-      final deferStartOffset = Platform.isAndroid && offset > 0;
+      final deferStartOffset =
+          Platform.isAndroid && !forceSoftwareDecode && offset > 0;
       final Future<bool>? videoParamsReadyFuture = deferStartOffset
           ? player.stream.videoParams
                 .firstWhere(
@@ -750,7 +817,11 @@ abstract class _PlayerPlaybackController with Store {
           : null;
       await openMpvMedia(
         player,
-        Media(videoUrl(), httpHeaders: httpHeaders),
+        Media(
+          videoUrl(),
+          httpHeaders: httpHeaders,
+          start: forceSoftwareDecode ? softwareStart : null,
+        ),
         forceSoftwareDecode: forceSoftwareDecode,
         isCurrent: () => canInstall() && isCurrentPlayer(player),
         // An Android open can outlive the room selection, even at offset 0.
@@ -800,6 +871,7 @@ abstract class _PlayerPlaybackController with Store {
         return await _discardIfNotCurrent(candidate);
       }
 
+      syncPlaybackState();
       if (cachePolicy.networkAutomatic) {
         KazumiDialog.showToast(message: '移动数据下已自动开启低内存模式，可在播放设置中改为始终关闭');
       }
@@ -932,6 +1004,14 @@ abstract class _PlayerPlaybackController with Store {
       state = player.state;
     } catch (_) {
       return;
+    }
+    final width =
+        state.width ?? state.videoParams.dw ?? state.videoParams.w ?? 0;
+    final height =
+        state.height ?? state.videoParams.dh ?? state.videoParams.h ?? 0;
+    if (width > 0 && height > 0) {
+      debug.playerWidth = width;
+      debug.playerHeight = height;
     }
     if (playing != state.playing) {
       playing = state.playing;
