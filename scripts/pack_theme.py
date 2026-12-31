@@ -25,9 +25,12 @@ profileCardText profileCardMuted chipBg chipText searchBg sheetBg'''.split())
 BORDERS = {'cardBorderColor', 'scrimColor', 'navBorderColor', 'profileCardBorderColor'}
 NUMBERS = set('''cardOpacity cardRadius cardBorderWidth scrimOpacity navBgOpacity navRadius
 profileCardRadius'''.split())
+HOME_TILES = ('members', 'album', 'live', 'calendar')
+HOME_TILE_ICONS = {f'home_tile_{tile}_icon' for tile in HOME_TILES}
 SLOTS = set('''nav_bg nav_indicator nav_room_on nav_room_off nav_library_on nav_library_off
 nav_source_on nav_source_off nav_mine_on nav_mine_off home_bg home_header_bg home_tab_bg
-room_card_bg profile_card_bg avatar_frame other_bg library_bg source_bg mine_bg settings_bg player_bg'''.split())
+room_card_bg profile_card_bg avatar_frame other_bg library_bg source_bg mine_bg settings_bg player_bg
+home_tile_bg'''.split()) | HOME_TILE_ICONS | {f'home_tile_{tile}_bg' for tile in HOME_TILES}
 
 
 def require(condition, message):
@@ -120,6 +123,9 @@ def validate(manifest, files):
                 if section == 'assets':
                     require(key in SLOTS, f'未知槽位 {key}')
                     asset(value)
+                    if key in HOME_TILE_ICONS:
+                        require(Path(value).suffix.lower() in ('.png', '.webp', '.svg'),
+                                f'首页卡片图标仅支持 PNG、WebP 或 SVG {key}')
                 elif section == 'colors' or key in BORDERS:
                     require(key in (COLORS if section == 'colors' else BORDERS) and
                             isinstance(value, str) and re.fullmatch('#[a-fA-F0-9]{6}([a-fA-F0-9]{2})?', value),

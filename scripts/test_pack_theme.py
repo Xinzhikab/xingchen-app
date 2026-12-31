@@ -88,6 +88,46 @@ class ThemePackagingTest(unittest.TestCase):
             self.assertNotIn('README.md', archive.namelist())
             self.assertIn('assets/dark/wave.png', archive.namelist())
 
+    def test_home_tiles_package_and_variants(self):
+        manifest = json.loads(self.manifest.read_text())
+        assets = manifest['assets']
+        tiles = ('members', 'album', 'live', 'calendar')
+        slots = {'home_tile_bg'} | {f'home_tile_{tile}_{kind}' for tile in tiles
+                                   for kind in ('bg', 'icon')}
+        self.assertEqual({k for k in assets if k.startswith('home_tile_')}, slots)
+        self.assertEqual(len(assets.keys() - {'light', 'dark'}), 31)
+        Image.new('RGBA', (96, 72)).save(self.src / 'icon.webp')
+        for tile in tiles:
+            assets['light'][f'home_tile_{tile}_icon'] = 'assets/tile.png'
+            assets['dark'][f'home_tile_{tile}_icon'] = 'icon.webp'
+        self.manifest.write_text(json.dumps(manifest))
+        item = self.pack()
+        with ZipFile(self.root / item['url']) as archive:
+            packed = json.loads(archive.read('theme.json'))['assets']
+            self.assertEqual(packed, assets)
+            for layer in (packed, packed['light'], packed['dark']):
+                for slot in slots.intersection(layer):
+                    path = layer[slot]
+                    self.assertEqual(archive.read(path), (self.src / path).read_bytes())
+
+    def test_home_tile_validation(self):
+        manifest = json.loads(self.manifest.read_text())
+        Image.new('RGB', (64, 64)).save(self.src / 'photo.jpg')
+        for slot in manifest['assets']:
+            if not slot.startswith('home_tile_'):
+                continue
+            with self.subTest(slot=slot):
+                icon = slot.endswith('_icon')
+                manifest['assets']['dark'] = {slot: 'photo.jpg' if icon else 'absent.png'}
+                self.manifest.write_text(json.dumps(manifest))
+                self.assertIn('图标仅支持' if icon else '引用图片不存在', self.pack(valid=False))
+        for slot in ('home_tile_bg', 'home_tile_album_icon'):
+            with self.subTest(slot=slot):
+                Image.new('RGB', (1, 4097)).save(self.src / 'tall.png')
+                manifest['assets']['dark'] = {slot: 'tall.png'}
+                self.manifest.write_text(json.dumps(manifest))
+                self.assertIn('位图尺寸超限', self.pack(valid=False))
+
     def test_player_bg_and_dark_override(self):
         manifest = json.loads(self.manifest.read_text())
         assets = manifest['assets']

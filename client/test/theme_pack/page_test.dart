@@ -124,8 +124,9 @@ void main() {
     expect(store.imported, 'picked.xctheme');
     expect(find.text('海潮'), findsNWidgets(2));
     await tap(t, '槽位覆盖');
-    expect(find.text('浅色 · 0/22'), findsOneWidget);
-    Navigator.pop(t.element(find.text('浅色 · 0/22')));
+    final coverage = find.text('浅色 · 0/${themePackSlots.length}');
+    expect(coverage, findsOneWidget);
+    Navigator.pop(t.element(coverage));
     await t.pumpAndSettle();
     await tap(t, '恢复默认');
     expect(c.activeId, isNull);

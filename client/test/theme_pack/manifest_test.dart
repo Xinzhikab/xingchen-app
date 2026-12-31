@@ -90,6 +90,53 @@ void main() {
       files['assets/bg.webp'],
     );
   });
+  test('协议 v1 支持 31 个槽位，首页四卡仅底图共享回退', () {
+    const tiles = ['members', 'album', 'live', 'calendar'];
+    expect(themePackSlots, hasLength(31));
+    final manifest = ThemePackManifest.fromJson({
+      ...fields,
+      'assets': {
+        'home_tile_bg': 'shared.webp',
+        'home_tile_album_bg': 'missing.png',
+        'dark': {
+          for (final tile in tiles) 'home_tile_${tile}_bg': '$tile.jpg',
+          for (final tile in tiles) 'home_tile_${tile}_icon': '$tile.svg',
+        },
+      },
+    });
+    final files = {
+      for (final path in [
+        'shared.webp',
+        'dark/shared.webp',
+        for (final tile in tiles) '$tile.jpg',
+        for (final tile in tiles) '$tile.svg',
+      ])
+        path: File(path),
+    };
+    final light = manifest.resolve(Brightness.light, files: files);
+    final dark = manifest.resolve(Brightness.dark, files: files);
+    final old = ThemePackManifest.fromJson({
+      ...fields,
+      'assets': {'other_bg': 'shared.webp', 'home_bg': 'shared.webp'},
+    }).resolve(Brightness.light, files: files);
+    for (final tile in tiles) {
+      final bg = 'home_tile_${tile}_bg';
+      final icon = 'home_tile_${tile}_icon';
+      expect(light.asset(bg), files['shared.webp']);
+      expect(light.asset(icon), isNull);
+      expect(dark.asset(bg), files['$tile.jpg']);
+      expect(dark.asset(icon), files['$tile.svg']);
+      expect(old.asset(bg), isNull);
+      expect(old.asset(icon), isNull);
+    }
+    files.remove('live.jpg');
+    expect(
+      manifest
+          .resolve(Brightness.dark, files: files)
+          .asset('home_tile_live_bg'),
+      files['dark/shared.webp'],
+    );
+  });
   test('主题保留基底设置并导出建议模式', () {
     final base = ThemeData.dark().copyWith(
       navigationBarTheme: const NavigationBarThemeData(height: 71),
@@ -128,6 +175,9 @@ void main() {
       {'mode': 'auto'},
       {'version': ''},
       {'preview': 'file://a.png'},
+      {
+        'assets': {'home_tile_members_icon': 'photo.jpg'},
+      },
       {
         'assets': {
           'dark': {'home_bg': '../bad.png'},

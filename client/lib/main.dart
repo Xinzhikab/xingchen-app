@@ -1652,6 +1652,8 @@ class _QuickActionGrid extends StatelessWidget {
     final items = [
       (
         icon: Icons.group_outlined,
+        bgSlot: ThemeAssetSlot.homeTileMembersBg,
+        iconSlot: ThemeAssetSlot.homeTileMembersIcon,
         title: '房间成员',
         subtitle: room == null ? '点击加入' : '${room!.members.length} 人在线',
         color: Color(0xFFD7E5FF),
@@ -1659,6 +1661,8 @@ class _QuickActionGrid extends StatelessWidget {
       ),
       (
         icon: Icons.photo_library_outlined,
+        bgSlot: ThemeAssetSlot.homeTileAlbumBg,
+        iconSlot: ThemeAssetSlot.homeTileAlbumIcon,
         title: '观影相册',
         subtitle: '记录精彩瞬间',
         color: Color(0xFFCFEFE8),
@@ -1666,6 +1670,8 @@ class _QuickActionGrid extends StatelessWidget {
       ),
       (
         icon: Icons.live_tv_outlined,
+        bgSlot: ThemeAssetSlot.homeTileLiveBg,
+        iconSlot: ThemeAssetSlot.homeTileLiveIcon,
         title: '直播',
         subtitle: '房间频道',
         color: Color(0xFFE6E2FF),
@@ -1673,6 +1679,8 @@ class _QuickActionGrid extends StatelessWidget {
       ),
       (
         icon: Icons.event_available_outlined,
+        bgSlot: ThemeAssetSlot.homeTileCalendarBg,
+        iconSlot: ThemeAssetSlot.homeTileCalendarIcon,
         title: '观影日历',
         subtitle: '12 月 23 日',
         color: Color(0xFFFFE8EF),
@@ -1730,6 +1738,8 @@ class _QuickActionGrid extends StatelessWidget {
 
 typedef _QuickAction = ({
   IconData icon,
+  String bgSlot,
+  String iconSlot,
   String title,
   String subtitle,
   Color color,
@@ -1848,6 +1858,8 @@ class _WatchAlbumQuickAction extends StatelessWidget {
     builder: (context, count) => _QuickActionCard(
       item: (
         icon: item.icon,
+        bgSlot: item.bgSlot,
+        iconSlot: item.iconSlot,
         title: item.title,
         subtitle: count == null || count == 0 ? item.subtitle : '$count 张照片',
         color: item.color,
@@ -1861,25 +1873,91 @@ class _WatchAlbumQuickAction extends StatelessWidget {
 class _QuickActionCard extends StatelessWidget {
   const _QuickActionCard({required this.item, this.onTap});
   final VoidCallback? onTap;
-
-  final ({
-    IconData icon,
-    String title,
-    String subtitle,
-    Color color,
-    Color iconColor,
-  })
-  item;
+  final _QuickAction item;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final dark = colors.brightness == Brightness.dark;
     final highContrast = MediaQuery.highContrastOf(context);
-    final data = ThemePackScope.resolve(context).data;
+    final pack = ThemePackScope.resolve(context);
+    final data = pack.data;
+    final bgFile = pack.asset(item.bgSlot);
+    final iconFile = pack.asset(item.iconSlot);
     final radius = data.radiusForCard(20);
+    final defaultIcon = Icon(
+      item.icon,
+      color: dark ? item.color : item.iconColor,
+      size: 21,
+    );
+    final content = InkWell(
+      borderRadius: radius,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: dark
+                    ? Color.alphaBlend(
+                        item.color.withValues(alpha: .15),
+                        colors.surface,
+                      )
+                    : item.color,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: iconFile == null
+                  ? defaultIcon
+                  : Padding(
+                      padding: const EdgeInsets.all(6),
+                      child: ThemePackImage(
+                        file: iconFile,
+                        fit: ThemePackFit.contain,
+                        fallback: defaultIcon,
+                      ),
+                    ),
+            ),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.title,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      item.subtitle,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: colors.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    final shade = dark ? const Color(0xFF101318) : Colors.white;
+    final fill = data.cardFill(colors.surfaceContainerLow);
     return Material(
-      color: data.cardFill(colors.surfaceContainerLow),
+      color: bgFile == null ? fill : Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: radius,
         side: data.cardSide(
@@ -1892,65 +1970,42 @@ class _QuickActionCard extends StatelessWidget {
         ),
       ),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        borderRadius: radius,
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                decoration: BoxDecoration(
-                  color: dark
-                      ? Color.alphaBlend(
-                          item.color.withValues(alpha: .15),
-                          colors.surface,
-                        )
-                      : item.color,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  item.icon,
-                  color: dark ? item.color : item.iconColor,
-                  size: 21,
-                ),
-              ),
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        item.title,
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: Theme.of(context).colorScheme.onSurface,
-                        ),
+      child: bgFile == null
+          ? content
+          : Stack(
+              fit: StackFit.expand,
+              children: [
+                DecoratedBox(
+                  position: DecorationPosition.foreground,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: const Alignment(-.55, -1),
+                      end: Alignment.bottomLeft,
+                      stops: const [0, .26, .65, 1],
+                      colors: [
+                        shade.withValues(alpha: .02),
+                        shade.withValues(alpha: .12),
+                        shade.withValues(alpha: highContrast ? .9 : .72),
+                        shade.withValues(alpha: highContrast ? 1 : .88),
+                      ],
+                    ),
+                  ),
+                  child: Opacity(
+                    opacity: pack.cardOpacity,
+                    child: ThemePackImage(
+                      file: bgFile,
+                      fit: ThemePackFit.cover,
+                      fallback: ColoredBox(
+                        color:
+                            data.colors['card'] ?? colors.surfaceContainerLow,
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        item.subtitle,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-        ),
-      ),
+                // Keep the ink response above the artwork.
+                Material(type: MaterialType.transparency, child: content),
+              ],
+            ),
     );
   }
 }

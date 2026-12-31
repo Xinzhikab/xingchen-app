@@ -20,7 +20,11 @@ void main() {
 
   tearDown(() => root.delete(recursive: true));
 
-  test('五套官方主题真实导入并覆盖全部 22 个槽位', () async {
+  test('五套旧版官方主题仍可导入并覆盖原有 22 个槽位', () async {
+    final legacySlots = themePackSlots.where(
+      (s) => !s.startsWith('home_tile_'),
+    );
+    expect(legacySlots, hasLength(22));
     final index = jsonDecode(
       await File('../themes/index.json').readAsString(),
     ) as Map<String, dynamic>;
@@ -52,12 +56,7 @@ void main() {
         final resolved = pack.manifest.resolve(brightness, files: pack.files);
         expect(
           resolved.assets.keys,
-          containsAll(themePackSlots),
-          reason: '$id/$brightness',
-        );
-        expect(
-          resolved.assets.length,
-          themePackSlots.length,
+          unorderedEquals(legacySlots),
           reason: '$id/$brightness',
         );
       }
