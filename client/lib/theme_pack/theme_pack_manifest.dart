@@ -27,8 +27,30 @@ abstract final class ThemeAssetSlot {
 
   /// 22 号可选槽位：播放页背景，缺失时兜底 [otherBg]。
   static const playerBg = 'player_bg';
+
+  static const homeTileBg = 'home_tile_bg';
+  static const homeTileMembersBg = 'home_tile_members_bg';
+  static const homeTileMembersIcon = 'home_tile_members_icon';
+  static const homeTileAlbumBg = 'home_tile_album_bg';
+  static const homeTileAlbumIcon = 'home_tile_album_icon';
+  static const homeTileLiveBg = 'home_tile_live_bg';
+  static const homeTileLiveIcon = 'home_tile_live_icon';
+  static const homeTileCalendarBg = 'home_tile_calendar_bg';
+  static const homeTileCalendarIcon = 'home_tile_calendar_icon';
 }
 
+const _homeTileBackgrounds = {
+  ThemeAssetSlot.homeTileMembersBg,
+  ThemeAssetSlot.homeTileAlbumBg,
+  ThemeAssetSlot.homeTileLiveBg,
+  ThemeAssetSlot.homeTileCalendarBg,
+};
+const _homeTileIcons = {
+  ThemeAssetSlot.homeTileMembersIcon,
+  ThemeAssetSlot.homeTileAlbumIcon,
+  ThemeAssetSlot.homeTileLiveIcon,
+  ThemeAssetSlot.homeTileCalendarIcon,
+};
 const themePackSlots = {
   ThemeAssetSlot.navBg,
   ThemeAssetSlot.navIndicator,
@@ -52,6 +74,9 @@ const themePackSlots = {
   ThemeAssetSlot.mineBg,
   ThemeAssetSlot.settingsBg,
   ThemeAssetSlot.playerBg,
+  ThemeAssetSlot.homeTileBg,
+  ..._homeTileBackgrounds,
+  ..._homeTileIcons,
 };
 const _otherPages = {
   ThemeAssetSlot.libraryBg,
@@ -224,7 +249,15 @@ class ThemePackManifest {
       );
       _paths[b] = _layer(json['assets'], b.name, (k, v) {
         if (!themePackSlots.contains(k)) throw FormatException('未知图片槽位 $k');
-        return checkThemePath(v);
+        final path = checkThemePath(v);
+        if (_homeTileIcons.contains(k) &&
+            !RegExp(
+              r'[.](png|webp|svg)$',
+              caseSensitive: false,
+            ).hasMatch(path)) {
+          throw FormatException('首页卡片图标仅支持 PNG、WebP 或 SVG $k');
+        }
+        return path;
       });
     }
     final assets = json['assets'] as Map<String, dynamic>?;
@@ -291,7 +324,11 @@ class ResolvedThemePack {
   final ThemePackManifest? manifest;
   final ThemePackData data;
   final Map<String, File> assets;
-  File? asset(String slot) => assets[slot];
+  File? asset(String slot) =>
+      assets[slot] ??
+      (_homeTileBackgrounds.contains(slot)
+          ? assets[ThemeAssetSlot.homeTileBg]
+          : null);
   Map<String, Color> get colors => data.colors;
   Map<String, Object> get surfaces => data.surfaces;
   ThemeMode? get themeModeOverride => data.themeModeOverride;

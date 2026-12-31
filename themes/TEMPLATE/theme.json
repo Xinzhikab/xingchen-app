@@ -100,6 +100,15 @@
     "mine_bg": "assets/wave.png",
     "settings_bg": "assets/wave.png",
     "player_bg": "assets/wave.png",
+    "home_tile_bg": "assets/wave.png",
+    "home_tile_members_bg": "assets/wave.png",
+    "home_tile_members_icon": "assets/on.svg",
+    "home_tile_album_bg": "assets/wave.png",
+    "home_tile_album_icon": "assets/off.svg",
+    "home_tile_live_bg": "assets/wave.png",
+    "home_tile_live_icon": "assets/on.svg",
+    "home_tile_calendar_bg": "assets/wave.png",
+    "home_tile_calendar_icon": "assets/off.svg",
     "light": {
       "home_bg": "assets/light/wave.png"
     },

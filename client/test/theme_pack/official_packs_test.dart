@@ -20,7 +20,12 @@ void main() {
 
   tearDown(() => root.delete(recursive: true));
 
-  test('商店仅保留美乐蒂和蜡笔小新，校验元数据、预览、摘要和全部 22 个槽位', () async {
+  test('商店仅保留美乐蒂和蜡笔小新，校验元数据、预览、摘要和兼容 22 个既有槽位', () async {
+    final legacySlots = themePackSlots.where(
+      (s) => !s.startsWith('home_tile_'),
+    );
+    expect(legacySlots, hasLength(22));
+    expect(themePackSlots, hasLength(31));
     final index = jsonDecode(
       await File('../themes/index.json').readAsString(),
     ) as Map<String, dynamic>;
@@ -65,12 +70,7 @@ void main() {
         final resolved = pack.manifest.resolve(brightness, files: pack.files);
         expect(
           resolved.assets.keys,
-          containsAll(themePackSlots),
-          reason: '$id/$brightness',
-        );
-        expect(
-          resolved.assets.length,
-          themePackSlots.length,
+          unorderedEquals(legacySlots),
           reason: '$id/$brightness',
         );
       }
