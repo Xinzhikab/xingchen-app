@@ -31,25 +31,25 @@
     "sheetBg": "#FFFBF8",
     "dark": {
       "seed": "#F2A7BB",
-      "primary": "#F2B8C6",
-      "secondary": "#A8CCE4",
-      "surface": "#2E2630",
-      "card": "#3D3342",
+      "primary": "#FFC7DD",
+      "secondary": "#FFEA96",
+      "surface": "#2B2440",
+      "card": "#3E3260",
       "onSurface": "#FFF1F2",
-      "onSurfaceMuted": "#CBB8C2",
-      "divider": "#4E4152",
-      "navTextActive": "#FFD3DE",
-      "navTextInactive": "#B7A3B4",
+      "onSurfaceMuted": "#C9B8E8",
+      "divider": "#55467E",
+      "navTextActive": "#FFEA96",
+      "navTextInactive": "#C9B8E8",
       "navIndicator": "#26FFFFFF",
-      "homeTabActive": "#FFD3DE",
-      "homeTabInactive": "#B7A3B4",
-      "homeTabIndicator": "#F2B8C6",
+      "homeTabActive": "#FFEA96",
+      "homeTabInactive": "#C9B8E8",
+      "homeTabIndicator": "#FFC7DD",
       "profileCardText": "#FFF1F2",
-      "profileCardMuted": "#CBB8C2",
-      "chipBg": "#453847",
-      "chipText": "#FFD3DE",
-      "searchBg": "#3A303E",
-      "sheetBg": "#352B38"
+      "profileCardMuted": "#C9B8E8",
+      "chipBg": "#4A3A72",
+      "chipText": "#FFEA96",
+      "searchBg": "#3E3260",
+      "sheetBg": "#342A52"
     }
   },
   "surfaces": {
@@ -67,8 +67,8 @@
     "homeBgFit": "cover",
     "otherBgFit": "repeat",
     "dark": {
-      "scrimColor": "#2E2630",
-      "scrimOpacity": 0.32,
+      "scrimColor": "#2B2440",
+      "scrimOpacity": 0.28,
       "cardBorderColor": "#40F2A7BB",
       "navBorderColor": "#404E4152"
     }
