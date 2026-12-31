@@ -1453,18 +1453,13 @@ class _SessionState extends State<_Session> {
     if (!enabled) {
       _videoComments.stop();
     } else if (_videoReady) {
-      unawaited(_videoComments.load(link.snapshot));
+      final room = link.selectedRoom;
+      if (room != null) unawaited(_videoComments.load(room));
     }
   }
 
   void _checkVideoSelection() {
-    final next = link.service.room.value;
-    if (next == null ||
-        next.id != link.snapshot.id ||
-        next.selection != link.snapshot.selection ||
-        next.playback['fileId'] != link.snapshot.playback['fileId'] ||
-        next.party?.descriptor != link.snapshot.party?.descriptor ||
-        link.scope != link.service.cacheScope(link.snapshot)) {
+    if (link.selectedRoom == null) {
       _videoReady = false;
       _videoComments.stop();
     }
@@ -1479,7 +1474,13 @@ class _SessionState extends State<_Session> {
           _videoReady &&
           currentAttempt?.active == true &&
           auth.danmakuEnabled.value &&
-          _isCurrentSelection(),
+          (room.party?.video != null
+              ? link.selectedRoom != null
+              : _isCurrentSelection()),
+      position: () =>
+          player.playback.playerPosition -
+          Duration(milliseconds: (layer.timelineOffsetSeconds * 1000).round()),
+      positions: player.playback.positionStream,
       clear: () {
         layer.danDanmakus.clear();
         if (layer.roomCanvasReady) layer.canvasController.clear();

@@ -102,19 +102,29 @@ class RoomInterface extends ChangeNotifier {
     super.dispose();
   }
 
-  Room current({bool control = false}) {
-    if (_disposed) throw StateError('播放页已关闭');
+  // Public timed comments may finish during socket recovery. They still
+  // belong to this exact account, origin, generation and selection.
+  Room? get selectedRoom {
     final r = service.room.value;
-    if (r == null ||
+    if (_disposed ||
+        r == null ||
         r.id != snapshot.id ||
         scope == null ||
         service.cacheScope(snapshot) != scope ||
         service.adminPage?.origin != _origin ||
-        service.recovering.value ||
         r.data['generation'] != snapshot.data['generation'] ||
         r.selection != snapshot.selection ||
         r.party?.descriptor != snapshot.party?.descriptor ||
         r.playback['fileId'] != snapshot.playback['fileId']) {
+      return null;
+    }
+    return r;
+  }
+
+  Room current({bool control = false}) {
+    if (_disposed) throw StateError('播放页已关闭');
+    final r = selectedRoom;
+    if (r == null || service.recovering.value) {
       throw StateError('房间或选集已变化');
     }
     if (control && !service.canControl(r)) throw StateError('无播放权限');

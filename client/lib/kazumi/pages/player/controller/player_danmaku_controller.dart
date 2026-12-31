@@ -71,6 +71,17 @@ abstract class _PlayerDanmakuController with Store {
   late canvas.DanmakuController canvasController;
   bool roomCanvasReady = false;
   void Function()? onRoomCanvasReady;
+  void Function()? onTimedCommentsReady;
+
+  void syncCanvas(bool playing) {
+    if (!roomCanvasReady || canvasController.running == playing) return;
+    if (playing) {
+      canvasController.resume();
+    } else {
+      canvasController.pause();
+    }
+  }
+
   canvas.DanmakuController? chatCanvas;
   Future<bool> Function(int)? selectRoomEpisode;
   void Function(bool)? toggleRoomVideo;
@@ -86,7 +97,7 @@ abstract class _PlayerDanmakuController with Store {
 
   double get timelineOffsetSeconds {
     final offset = GStorage.getSetting(SettingsKeys.danmakuTimeOffset);
-    return offset;
+    return offset.isFinite ? offset.clamp(-180.0, 180.0) : 0;
   }
 
   // Entries in [from, to); requires from <= to.
@@ -303,6 +314,7 @@ abstract class _PlayerDanmakuController with Store {
     danDanmakus
       ..addAll(listToAdd)
       ..sort((a, b) => a.time.compareTo(b.time));
+    if (listToAdd.isNotEmpty) onTimedCommentsReady?.call();
   }
 
   void updateDanmakuSpeed(double playerSpeed) {

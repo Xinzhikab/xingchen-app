@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show SynchronousFuture;
@@ -252,13 +253,19 @@ class _AvatarImage extends ImageProvider<Uri> {
   @override
   ImageStreamCompleter loadImage(Uri key, ImageDecoderCallback decode) {
     Future<ui.Codec> load() async {
-      final bytes = await downloadAvatar(key, serverOrigin);
-      return decode(
-        await ui.ImmutableBuffer.fromUint8List(bytes),
-        getTargetSize: (w, h) => w >= h
-            ? ui.TargetImageSize(width: w.clamp(1, 256))
-            : ui.TargetImageSize(height: h.clamp(1, 256)),
-      );
+      try {
+        final bytes = await downloadAvatar(key, serverOrigin);
+        return await decode(
+          await ui.ImmutableBuffer.fromUint8List(bytes),
+          getTargetSize: (w, h) => w >= h
+              ? ui.TargetImageSize(width: w.clamp(1, 256))
+              : ui.TargetImageSize(height: h.clamp(1, 256)),
+        );
+      } catch (_) {
+        // A failed completer otherwise remains pending for this same URI.
+        scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(key));
+        rethrow;
+      }
     }
 
     return MultiFrameImageStreamCompleter(codec: load(), scale: 1);

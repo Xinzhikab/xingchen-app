@@ -483,6 +483,170 @@ void main() {
       isTrue,
     );
   });
+  test('raw DEFLATE 的未压缩块也可带 78 01 前缀，跨块重试，兼容 deflate 两种封装', () async {
+    final tail = utf8.encode(xml.substring(1));
+    final bytes = [
+      0x78,
+      1,
+      0,
+      254,
+      255,
+      60,
+      1,
+      tail.length & 255,
+      tail.length >> 8,
+      255 - (tail.length & 255),
+      255 - (tail.length >> 8),
+      ...tail,
+    ];
+    for (final body in [bytes, zlib.encode(utf8.encode(xml))]) {
+      for (final header in [null, 'deflate']) {
+        http.overrideResponse = (_) => ResponseBody(
+          Stream.fromIterable(body.map((b) => Uint8List.fromList([b]))),
+          200,
+          headers: {
+            if (header != null) 'Content-Encoding': [header],
+          },
+        );
+        expect(await service.danmaku(101), hasLength(4));
+      }
+    }
+    expect(http.requests, hasLength(4));
+  });
+  test('原生 XML 属性顺序、混合 CDATA、实体、逆向及高级纯文字', () {
+    final items = BiliDanmaku.parse('''<i><d id="2" p="1.25,6,25,12345" pool="1">&lt;<![CDATA[ &amp; ]]>大&#x661f;</d>
+      <d p="0.125,7,25,16777215">[0,0,"1-1",4,"高级文字",0]</d>
+      <d p="0,7,25,0">invalid</d><d p="0,8,25,0">code</d></i>''');
+    expect(items.map((e) => e.text), ['高级文字', '< &amp; 大星']);
+    expect(items.last.timeSeconds, 1.25);
+    expect(items.last.color, 12345);
+  });
+  test('XML 非 200、损坏或空时按序匿名回退 list.so，成功后不再请求', () async {
+    service.setCookie(accountScope: 'a', cookie: 'mock=local');
+    for (final first in [
+      ResponseBody.fromString('', 429),
+      ResponseBody.fromString('bad data', 200),
+      ResponseBody.fromString('<i/>', 200),
+    ]) {
+      http.requests.clear();
+      http.overrideResponse = (uri) => uri.host == 'comment.bilibili.com'
+          ? first
+          : ResponseBody.fromBytes(
+              zlib.encode(utf8.encode(xml)),
+              200,
+              headers: {
+                'content-encoding': ['deflate'],
+              },
+            );
+      expect(await service.danmaku(101), hasLength(4));
+      expect(http.requests.map((r) => r.uri.toString()), [
+        'https://comment.bilibili.com/101.xml',
+        'https://api.bilibili.com/x/v1/dm/list.so?oid=101',
+      ]);
+      expect(
+        http.requests.every(
+          (r) =>
+              !r.followRedirects &&
+              !r.headers.keys.any((k) => k.toLowerCase() == 'cookie'),
+        ),
+        isTrue,
+      );
+    }
+  });
+  test('匿名分段读取毫秒时间，跳过未知字段，拒绝截断或溢出', () async {
+    service.setCookie(accountScope: 'a', cookie: 'mock=local');
+    final text = utf8.encode('星辰');
+    final elem = [
+      8,
+      1,
+      16,
+      0xdc,
+      0x0b,
+      24,
+      5,
+      40,
+      42,
+      58,
+      text.length,
+      ...text,
+      77,
+      0,
+      0,
+      0,
+      0,
+    ];
+    final bytes = Uint8List.fromList([10, elem.length, ...elem, 16, 0]);
+    http.overrideResponse = (uri) => uri.path.endsWith('/seg.so')
+        ? ResponseBody.fromBytes(bytes, 200)
+        : ResponseBody.fromString('<i/>', 200);
+    final row = (await service.danmaku(101, fallbackSegment: () => 2)).single;
+    expect(
+      (row.text, row.mode, row.color, row.timeSeconds),
+      ('星辰', 5, 42, 1.5),
+    );
+    expect(
+      http.requests.last.uri.toString(),
+      'https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=101&segment_index=2',
+    );
+    expect(
+      http.requests.every(
+        (r) =>
+            !r.followRedirects &&
+            !r.headers.keys.any((k) => k.toLowerCase() == 'cookie'),
+      ),
+      isTrue,
+    );
+    for (final bad in [
+      [10, 10, 1],
+      [10, 1, 8],
+      [10, ...List.filled(11, 255)],
+      [0],
+      [9, 2],
+    ]) {
+      expect(
+        () => BiliDanmaku.parseSegment(Uint8List.fromList(bad)),
+        throwsA(isA<BiliException>()),
+      );
+    }
+  });
+  test('主入口失败后关闭服务阻止继续拉取', () async {
+    final pending = Completer<ResponseBody>();
+    http.overrideResponse = (_) => pending.future;
+    final request = service.danmaku(101);
+    service.close();
+    pending.complete(ResponseBody.fromString('', 500));
+    await expectLater(request, throwsA(isA<BiliException>()));
+    expect(http.requests, hasLength(1));
+  });
+  test('list.so 解压越界直接熔断，分段同样有传输、解压上限', () async {
+    final bomb = compressedXml(zlib.encoder, BiliDanmaku.maxXmlBytes + 1);
+    http.overrideResponse = (uri) => uri.host == 'comment.bilibili.com'
+        ? ResponseBody.fromString('', 500)
+        : ResponseBody.fromBytes(
+            bomb,
+            200,
+            headers: {
+              'Content-Encoding': ['deflate'],
+            },
+          );
+    await expectLater(service.danmaku(101), throwsA(limitError('12 MiB')));
+    expect(http.requests, hasLength(2));
+    await expectLater(
+      service.danmakuSegment(101, 2),
+      throwsA(limitError('12 MiB')),
+    );
+    http.overrideResponse = (_) => ResponseBody.fromBytes(
+      [],
+      200,
+      headers: {
+        'Content-Length': ['4194305'],
+      },
+    );
+    await expectLater(
+      service.danmakuSegment(101, 2),
+      throwsA(limitError('4 MiB')),
+    );
+  });
   test('弹幕 Content-Length 超限时取消订阅，不等正文', () async {
     var cancelled = false;
     final controller = StreamController<Uint8List>(

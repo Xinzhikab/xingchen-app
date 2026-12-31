@@ -145,6 +145,13 @@ class _Request extends Fake implements HttpClientRequest {
   Future<HttpClientResponse> close() async => response;
 }
 
+class _AvatarHttp extends HttpOverrides {
+  _AvatarHttp(this.client);
+  final _Client client;
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => client;
+}
+
 class _Client extends Fake implements HttpClient {
   final requests = <_Request>[];
   int status = 200;
@@ -559,6 +566,39 @@ void main() {
     expect(find.text('新昵称'), findsOneWidget);
     expect(find.text('已云端同步'), findsOneWidget);
     expect((await repository.load(auth.accountScope))?.displayName, '新昵称');
+  });
+
+  testWidgets('头像 401 后重进同一 URL 重新请求，换头像使用新 URL', (t) async {
+    final http = _Client()..status = 401;
+    final next = _path.replaceFirst('01234567-', '11234567-');
+    Widget avatar(String path) => MaterialApp(
+      home: Scaffold(
+        body: UserAvatar(
+          displayName: '青山',
+          serverOrigin: _server,
+          avatarUrl: path,
+        ),
+      ),
+    );
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _AvatarHttp(http);
+    addTearDown(() => HttpOverrides.global = previous);
+    PaintingBinding.instance.imageCache.evict(_server.resolve(_path));
+    await t.pumpWidget(avatar(_path));
+    await t.pump();
+    expect(find.byType(ProfileAvatar), findsOneWidget);
+    expect(http.requests, hasLength(1));
+    expect(
+      PaintingBinding.instance.imageCache.containsKey(_server.resolve(_path)),
+      isFalse,
+    );
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(avatar(_path));
+    await t.pump();
+    await t.pumpWidget(avatar(next));
+    await t.pump();
+    expect(http.requests.map((r) => r.uri.path), [_path, _path, next]);
+    expect(find.byKey(ValueKey(_server.resolve(next))), findsOneWidget);
   });
 
   testWidgets('图片加载失败保留首字，恢复预设时保留未提交的昵称', (t) async {
