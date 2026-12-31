@@ -161,6 +161,20 @@ private enum WatchAlbum {
           file.resolvingSymlinksInPath().path == directory.resolvingSymlinksInPath()
             .appendingPathComponent(file.lastPathComponent).path else { return result(error) }
     switch call.method {
+    case "shareFrame":
+      guard manager.fileExists(atPath: path),
+            let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+              .first(where: { $0.activationState == .foregroundActive }),
+            let presenter = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController,
+            presenter.presentedViewController == nil else { return result(error) }
+      let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+      if let popover = sheet.popoverPresentationController {
+        popover.sourceView = presenter.view
+        popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY,
+                                    width: 1, height: 1)
+        popover.permittedArrowDirections = []
+      }
+      presenter.present(sheet, animated: true) { result(nil) }
     case "deleteFrame":
       do {
         if manager.fileExists(atPath: path) { try manager.removeItem(at: file) }

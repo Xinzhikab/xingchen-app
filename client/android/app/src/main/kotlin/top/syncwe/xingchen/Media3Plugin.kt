@@ -2,6 +2,7 @@ package top.syncwe.xingchen
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Build
 import android.os.Environment
@@ -9,6 +10,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.media3.common.util.Log
 import androidx.media3.common.util.UnstableApi
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -198,6 +200,8 @@ internal class Media3Plugin : FlutterPlugin, EventChannel.StreamHandler {
     }
 }
 
+class AlbumFileProvider : FileProvider()
+
 /** Only app-generated JPEGs directly within the private album may be opened. */
 internal class MediaAlbumFiles(private val filesDir: File) {
     private val generatedName = Regex(
@@ -363,6 +367,23 @@ internal class MediaAlbumBridge(
             val args = call.arguments as? Map<*, *>
             val exportId = (args?.get("exportId") as? String)?.takeIf {
                 it.length in 1..24 && it.all { digit -> digit in '0'..'9' }
+            }
+            if (call.method == "shareFrame") {
+                try {
+                    val file = files.frame(args?.get("path") as? String ?: "")
+                    require(file != null && file.isFile)
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.album.fileprovider", file)
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "image/jpeg"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(send, "分享照片").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    result.success(null)
+                } catch (_: Exception) {
+                    result.error("ALBUM_SHARE", "Cannot share photo", null)
+                }
+                return@setMethodCallHandler
             }
             if (call.method == "deleteFrame") {
                 val path = args?.get("path") as? String

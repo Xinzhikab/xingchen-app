@@ -2,6 +2,9 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 
+import 'theme_pack/theme_pack_manifest.dart';
+import 'theme_pack/theme_pack_scope.dart';
+import 'theme_pack/theme_pack_widgets.dart';
 import 'ui/liquid_glass/surfaces.dart';
 import 'watch_album.dart';
 import 'watch_history.dart';
@@ -25,7 +28,7 @@ class WatchAlbumPage extends StatefulWidget {
 }
 
 class _WatchAlbumPageState extends State<WatchAlbumPage> {
-  bool _byFilm = false;
+  bool _oldestFirst = false;
   bool _clearing = false;
   bool _accountEnded = false;
 
@@ -82,18 +85,29 @@ class _WatchAlbumPageState extends State<WatchAlbumPage> {
         key: ValueKey(account),
         future: account == null ? null : widget.store.photos(account),
         builder: (context, snapshot) {
-          final photos = [...?snapshot.data];
-          if (_byFilm) {
-            photos.sort((a, b) {
-              final film = a.title.compareTo(b.title);
-              if (film != 0) return film;
-              final recent = b.createdAtMs.compareTo(a.createdAtMs);
-              return recent != 0 ? recent : a.id.compareTo(b.id);
-            });
-          }
+          final photos = snapshot.data ?? const <WatchAlbumPhoto>[];
+          final theme = Theme.of(context);
           return Scaffold(
             appBar: AppBar(
-              title: const Text('观影相册'),
+              centerTitle: false,
+              toolbarHeight: 68,
+              scrolledUnderElevation: 0,
+              title: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('观影相册'),
+                    if (snapshot.hasData)
+                      Text(
+                        '${photos.length} 张照片',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
               actions: [
                 if (account != null && photos.isNotEmpty)
                   IconButton(
@@ -105,40 +119,32 @@ class _WatchAlbumPageState extends State<WatchAlbumPage> {
                   PopupMenuButton<bool>(
                     tooltip: '照片排序',
                     icon: const Icon(Icons.sort_rounded),
-                    initialValue: _byFilm,
-                    onSelected: (byFilm) => setState(() => _byFilm = byFilm),
+                    initialValue: _oldestFirst,
+                    onSelected: (oldest) =>
+                        setState(() => _oldestFirst = oldest),
                     itemBuilder: (_) => const [
                       PopupMenuItem(value: false, child: Text('最近拍摄')),
-                      PopupMenuItem(value: true, child: Text('按影片排列')),
+                      PopupMenuItem(value: true, child: Text('最早拍摄')),
                     ],
                   ),
               ],
             ),
-            body: SafeArea(
-              top: false,
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 840),
-                  child: CustomScrollView(
-                    slivers: [
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                          child: Text(
-                            '${photos.length} 张照片',
-                            style: Theme.of(context).textTheme.titleMedium,
-                          ),
-                        ),
-                      ),
-                      if (photos.isEmpty)
-                        SliverToBoxAdapter(
-                          child: Padding(
+            body: ThemePackBackground(
+              slot: ThemeAssetSlot.otherBg,
+              child: SafeArea(
+                top: false,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 840),
+                    child: photos.isEmpty
+                        ? SingleChildScrollView(
                             padding: const EdgeInsets.all(24),
                             child: Column(
                               children: [
-                                const Icon(
+                                Icon(
                                   Icons.photo_library_outlined,
                                   size: 40,
+                                  color: theme.colorScheme.primary,
                                 ),
                                 const SizedBox(height: 12),
                                 Text(
@@ -152,43 +158,22 @@ class _WatchAlbumPageState extends State<WatchAlbumPage> {
                                 ),
                               ],
                             ),
-                          ),
-                        )
-                      else
-                        SliverPadding(
-                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                          sliver: SliverGrid.builder(
-                            gridDelegate:
-                                SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 2,
-                                  crossAxisSpacing: 12,
-                                  mainAxisSpacing: 12,
-                                  mainAxisExtent:
-                                      124 +
-                                      MediaQuery.textScalerOf(context)
-                                          .scale(72),
+                          )
+                        : _AlbumGallery(
+                            photos: photos,
+                            oldestFirst: _oldestFirst,
+                            onOpen: (photo) => Navigator.of(context).push<void>(
+                              MaterialPageRoute(
+                                builder: (_) => _WatchAlbumViewer(
+                                  account: account!,
+                                  store: widget.store,
+                                  id: photo.id,
+                                  accountChanges: widget.accountChanges,
+                                  isAccountCurrent: () => _current,
                                 ),
-                            itemCount: photos.length,
-                            itemBuilder: (context, index) {
-                              final photo = photos[index];
-                              return _PhotoCard(
-                                photo: photo,
-                                onTap: () => Navigator.of(context).push<void>(
-                                  MaterialPageRoute(
-                                    builder: (_) => _WatchAlbumViewer(
-                                      account: account!,
-                                      store: widget.store,
-                                      id: photo.id,
-                                      accountChanges: widget.accountChanges,
-                                      isAccountCurrent: () => _current,
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
+                              ),
+                            ),
                           ),
-                        ),
-                    ],
                   ),
                 ),
               ),
@@ -200,6 +185,182 @@ class _WatchAlbumPageState extends State<WatchAlbumPage> {
   );
 }
 
+class _AlbumGallery extends StatefulWidget {
+  const _AlbumGallery({
+    required this.photos,
+    required this.oldestFirst,
+    required this.onOpen,
+  });
+  final List<WatchAlbumPhoto> photos;
+  final bool oldestFirst;
+  final ValueChanged<WatchAlbumPhoto> onOpen;
+
+  @override
+  State<_AlbumGallery> createState() => _AlbumGalleryState();
+}
+
+class _AlbumGalleryState extends State<_AlbumGallery> {
+  WatchAlbumGroup? _selected;
+  final _groups = <WatchAlbumGroup, List<WatchAlbumPhoto>>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _groupPhotos();
+  }
+
+  @override
+  void didUpdateWidget(_AlbumGallery oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.photos != widget.photos) _groupPhotos();
+  }
+
+  void _groupPhotos() {
+    // The store returns newest first, so insertion order follows each group's latest photo.
+    _groups.clear();
+    for (final photo in widget.photos) {
+      (_groups[classifyPhoto(photo)] ??= []).add(photo);
+    }
+    if (!_groups.containsKey(_selected)) _selected = null;
+  }
+
+  Widget _chip(WatchAlbumGroup? group) {
+    final count = group == null ? widget.photos.length : _groups[group]!.length;
+    return ChoiceChip(
+      label: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 200),
+        child: Text(
+          '${group?.name ?? '全部'} ($count)',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+      shape: const StadiumBorder(),
+      selected: _selected == group,
+      onSelected: (_) => setState(() => _selected = group),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final groups = widget.oldestFirst
+        ? _groups.keys.toList().reversed
+        : _groups.keys;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              _chip(null),
+              for (final group in _groups.keys) ...[
+                const SizedBox(width: 8),
+                _chip(group),
+              ],
+            ],
+          ),
+        ),
+        Expanded(
+          child: CustomScrollView(
+            key: ValueKey((_selected, widget.oldestFirst)),
+            slivers: [
+              for (final group in groups)
+                if (_selected == null || _selected == group) ...[
+                  SliverToBoxAdapter(
+                    child: _GroupHeader(group, _groups[group]!.length),
+                  ),
+                  _grid(context, _groups[group]!),
+                ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _grid(BuildContext context, List<WatchAlbumPhoto> items) =>
+      SliverPadding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        sliver: SliverGrid.builder(
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            crossAxisSpacing: 12,
+            mainAxisSpacing: 12,
+            mainAxisExtent: 124 + MediaQuery.textScalerOf(context).scale(72),
+          ),
+          itemCount: items.length,
+          itemBuilder: (context, index) {
+            final photo =
+                items[widget.oldestFirst ? items.length - 1 - index : index];
+            return _PhotoCard(photo: photo, onTap: () => widget.onOpen(photo));
+          },
+        ),
+      );
+}
+
+class _GroupHeader extends StatelessWidget {
+  const _GroupHeader(this.group, this.count);
+  final WatchAlbumGroup group;
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final icon = switch (group.kind) {
+      WatchAlbumKind.film => Icons.movie_filter_rounded,
+      WatchAlbumKind.bili => Icons.tv_rounded,
+      WatchAlbumKind.live => Icons.sensors_rounded,
+    };
+    return Semantics(
+      header: true,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Row(
+          children: [
+            Icon(icon, color: colors.primary, size: 22),
+            const SizedBox(width: 8),
+            Flexible(
+              child: RichText(
+                textScaler: MediaQuery.textScalerOf(context),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                text: TextSpan(
+                  text: group.name,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            DecoratedBox(
+              decoration: ShapeDecoration(
+                color: colors.secondaryContainer,
+                shape: const StadiumBorder(),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                child: Text(
+                  '$count 张',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: colors.onSecondaryContainer,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _PhotoCard extends StatelessWidget {
   const _PhotoCard({required this.photo, required this.onTap});
   final WatchAlbumPhoto photo;
@@ -208,9 +369,13 @@ class _PhotoCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final pack = ThemePackScope.resolve(context).data;
     return Material(
-      color: theme.colorScheme.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(20),
+      color: pack.cardFill(theme.colorScheme.surfaceContainerLow),
+      shape: RoundedRectangleBorder(
+        borderRadius: pack.radiusForCard(20),
+        side: pack.cardBorder ?? BorderSide.none,
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
@@ -338,6 +503,13 @@ class _WatchAlbumViewerState extends State<_WatchAlbumViewer> {
     }
   }
 
+  Future<void> _share() => _run(() async {
+    final photo = await widget.store.photo(widget.account, widget.id);
+    if (!mounted || !_current) return;
+    if (photo == null) return _message('照片已不可用');
+    await WatchAlbumPlatform.shareFrame(photo.path);
+  });
+
   void _message(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
@@ -406,6 +578,11 @@ class _WatchAlbumViewerState extends State<_WatchAlbumViewer> {
             foregroundColor: Colors.white,
             actions: [
               if (photo != null) ...[
+                IconButton(
+                  tooltip: '分享照片',
+                  onPressed: _busy ? null : _share,
+                  icon: const Icon(Icons.share_outlined),
+                ),
                 IconButton(
                   tooltip: '保存到手机相册',
                   onPressed: _busy ? null : _save,
