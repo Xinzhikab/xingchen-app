@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../artwork.dart';
 import '../../library_entry.dart';
 import '../../library_work_info.dart';
+import '../../playback_sheet.dart';
 import '../../room.dart';
 import '../../ui/liquid_glass/controls.dart';
 import '../bean/card/bangumi_info_card.dart';
@@ -124,21 +125,9 @@ class _InfoPageState extends State<InfoPage>
   }
 
   void _startWatching() {
-    showGlassSheet<void>(
+    showWorkPlaybackSheet<void>(
       context: context,
-      builder: (sheet) => FractionallySizedBox(
-        heightFactor: .88,
-        child: Theme(
-          data: Theme.of(sheet).copyWith(
-            scaffoldBackgroundColor: Colors.transparent,
-            appBarTheme: const AppBarThemeData(
-              backgroundColor: Colors.transparent,
-              surfaceTintColor: Colors.transparent,
-            ),
-          ),
-          child: widget.playback(context, item),
-        ),
-      ),
+      builder: (_) => widget.playback(context, item),
     );
   }
 

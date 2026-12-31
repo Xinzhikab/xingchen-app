@@ -1,8 +1,9 @@
 import 'dart:convert';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 
 import 'auth_service.dart';
+import 'kazumi/bean/widget/loading_indicator.dart';
 import 'room.dart';
 import 'library_entry.dart';
 
@@ -188,67 +189,65 @@ class _DiscoveryState extends State<DiscoverySheet> {
   }
 
   @override
-  Widget build(BuildContext context) => DraggableScrollableSheet(
-    initialChildSize: .62,
-    minChildSize: .38,
-    maxChildSize: .96,
-    expand: false,
-    builder: (ctx, scroll) => Padding(
-      padding: EdgeInsets.zero,
-      child: Material(
-        type: MaterialType.transparency,
-        child: ListenableBuilder(
-          listenable: widget.lookup.source.room,
-          builder: (context, _) {
-            final rows = hits
-                .where((h) => filter == '全部' || h.kind == filter.toLowerCase())
-                .toList();
-            final exact = rows.where((v) => _norm(v.title) == _norm(term)),
-                others = rows.where((v) => _norm(v.title) != _norm(term));
-            Widget tile(Hit v) => ListTile(
-              title: Text(v.title),
-              subtitle: Text(
-                '${v.site} · ${v.kind == 'kazumi' ? 'Kazumi' : 'TVBox'} · ${v.ms} ms',
-              ),
-            );
-            return ListView(
-              controller: scroll,
-              padding: EdgeInsets.fromLTRB(
-                18,
-                12,
-                18,
-                32 + MediaQuery.viewInsetsOf(context).bottom,
-              ),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.lookup.source.room,
+    builder: (context, _) {
+      final theme = Theme.of(context);
+      final colors = theme.colorScheme;
+      final rows = hits
+          .where((h) => filter == '全部' || h.kind == filter.toLowerCase())
+          .toList();
+      final exact = rows.where((v) => _norm(v.title) == _norm(term));
+      final others = rows.where((v) => _norm(v.title) != _norm(term));
+      Widget tile(Hit v) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Material(
+          color: colors.surfaceContainer,
+          borderRadius: BorderRadius.circular(16),
+          child: ListTile(
+            title: Text(v.title),
+            subtitle: Text(
+              '${v.site} · ${v.kind == 'kazumi' ? 'Kazumi' : 'TVBox'} · ${v.ms} ms',
+            ),
+          ),
+        ),
+      );
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 12, 12),
+            child: Row(
               children: [
-                Center(
-                  child: Container(
-                    height: 4,
-                    width: 38,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.outline,
-                      borderRadius: BorderRadius.circular(4),
+                Expanded(
+                  child: Text(
+                    '查找片源',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
-                const SizedBox(height: 16),
+                if (active)
+                  Text('$done / $total', style: theme.textTheme.labelMedium),
+                const SizedBox(width: 8),
+                IconButton.filledTonal(
+                  tooltip: '关闭',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+          ),
+          Flexible(
+            child: ListView(
+              primary: false,
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              children: [
                 if (!active)
                   const Text('房间或作品已变化，请返回重试')
                 else ...[
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          '查找片源',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                      ),
-                      Text('$done / $total'),
-                      IconButton(
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(Icons.close),
-                      ),
-                    ],
-                  ),
                   TextField(
                     controller: query,
                     enabled: !busy,
@@ -256,15 +255,18 @@ class _DiscoveryState extends State<DiscoverySheet> {
                     onSubmitted: (_) => search(),
                     textInputAction: TextInputAction.search,
                     decoration: InputDecoration(
+                      filled: true,
+                      fillColor: colors.surfaceContainer,
                       counterText: '',
                       hintText: '修改关键词',
                       suffixIcon: IconButton(
                         tooltip: '重新搜索',
                         onPressed: busy ? null : search,
-                        icon: const Icon(Icons.search),
+                        icon: const Icon(Icons.search_rounded),
                       ),
                     ),
                   ),
+                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
                     children: [
@@ -272,17 +274,29 @@ class _DiscoveryState extends State<DiscoverySheet> {
                         ChoiceChip(
                           label: Text(f),
                           selected: filter == f,
+                          shape: const StadiumBorder(),
+                          side: BorderSide.none,
+                          backgroundColor: colors.surfaceContainer,
+                          selectedColor: colors.secondaryContainer,
                           onSelected: (_) => setState(() => filter = f),
                         ),
                     ],
                   ),
-                  if (busy) const LinearProgressIndicator(),
+                  const SizedBox(height: 8),
+                  if (busy)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 8),
+                      child: Center(child: LoadingIndicator(size: 24)),
+                    ),
                   if (message.isNotEmpty) Text(message),
                   if (errors > 0) Text('$errors 个站点查询失败或未授权'),
                   if (rows.isNotEmpty)
-                    Text(
-                      '这里只显示候选片源，可在片库搜索中选择播放。',
-                      style: Theme.of(context).textTheme.bodySmall,
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        '这里只显示候选片源，可在片库搜索中选择播放。',
+                        style: theme.textTheme.bodySmall,
+                      ),
                     ),
                   if (!busy && rows.isEmpty && total > 0)
                     const Text('未找到匹配结果，可更换关键词重试'),
@@ -294,10 +308,10 @@ class _DiscoveryState extends State<DiscoverySheet> {
                     ),
                 ],
               ],
-            );
-          },
-        ),
-      ),
-    ),
+            ),
+          ),
+        ],
+      );
+    },
   );
 }

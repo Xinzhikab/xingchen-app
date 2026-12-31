@@ -234,7 +234,7 @@ void main() {
     await t.tap(second);
     await t.pumpAndSettle();
     expect(find.byType(LinearProgressIndicator), findsNothing);
-    expect(find.byTooltip('返回').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('关闭').hitTestable(), findsOneWidget);
     expect(find.text('房间 · 第 1 集 · 0:30'), findsOneWidget);
   });
   testWidgets('缺源收藏保留资料和取消入口', (t) async {
