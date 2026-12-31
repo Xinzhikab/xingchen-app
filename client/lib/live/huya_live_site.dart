@@ -32,8 +32,10 @@ class HuyaLiveSite extends LiveSite {
           cancelToken: cancel,
         );
         int extract(String names) {
-          final match = RegExp('"(?:$names)"' + r'\s*:\s*"?(\d{1,19})\b')
-              .firstMatch(html);
+          final match = RegExp(
+            '"(?:$names)"'
+            r'\s*:\s*"?(\d{1,19})\b',
+          ).firstMatch(html);
           return int.tryParse(match?[1] ?? '') ?? 0;
         }
 
@@ -163,9 +165,10 @@ class HuyaLiveSite extends LiveSite {
 
   @override
   Future<LiveRoomDetail> getRoomDetail(String roomId) async {
+    if (!isHuyaRoomId(roomId)) throw const LiveException(LiveError.notFound);
     final root = await _http.json(
       'https://mp.huya.com/cache.php',
-      query: {'m': 'Live', 'do': 'profileRoom', 'roomid': numericId(roomId)},
+      query: {'m': 'Live', 'do': 'profileRoom', 'roomid': roomId},
     );
     _check(root);
     final data = object(root['data']);
@@ -193,7 +196,9 @@ class HuyaLiveSite extends LiveSite {
     final on = data['liveStatus'] == 'ON';
     return LiveRoomDetail(
       platform: platform,
-      roomId: str(live['profileRoom'] ?? profile['profileRoom'] ?? roomId),
+      roomId: numericId(
+        live['profileRoom'] ?? profile['profileRoom'] ?? roomId,
+      ),
       isLive: on,
       online: optionalCount(live['totalCount'] ?? live['onlineCount']),
       danmakuParams: {

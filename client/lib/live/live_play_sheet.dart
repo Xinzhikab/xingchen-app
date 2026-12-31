@@ -145,9 +145,17 @@ class _PlaySheetState extends State<_PlaySheet> {
           ),
   );
 
+  // Huya aliases resolve to a numeric profileRoom. Both follows and shared
+  // playback require that number, while other sites keep the public input id.
+  String _publicId(LiveRoomDetail room) =>
+      room.platform == LivePlatform.huya &&
+          RegExp(r'[a-zA-Z]').hasMatch(widget.id)
+      ? room.roomId
+      : widget.id;
+
   Widget _followButton(LiveRoomDetail room, ThemeData theme) {
     final store = LiveFollowStore.instance;
-    final active = store.isFollowed(room.platform.name, widget.id);
+    final active = store.isFollowed(room.platform.name, _publicId(room));
     return IconButton(
       tooltip: active ? '取消关注' : '关注主播',
       icon: Icon(
@@ -157,7 +165,11 @@ class _PlaySheetState extends State<_PlaySheet> {
       onPressed: () async {
         if (!_current) return;
         final saved = await store.toggle(
-          LiveFollowEntry.fromRoom(room, widget.id, listCover: widget.cover),
+          LiveFollowEntry.fromRoom(
+            room,
+            _publicId(room),
+            listCover: widget.cover,
+          ),
         );
         if (_current) {
           setState(() => _followFailed = !saved);
@@ -261,7 +273,7 @@ class _PlaySheetState extends State<_PlaySheet> {
                     LivePlaybackRequest(
                       room: room!,
                       quality: _selected!,
-                      publicRoomId: widget.id,
+                      publicRoomId: _publicId(room),
                       listCover: widget.cover,
                       source: source,
                       line: _line,
