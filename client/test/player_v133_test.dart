@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -74,6 +75,94 @@ class _Player extends Fake implements Player {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('仅 Android 强制软解在打开前启用快速探测和关键帧跳转', () async {
+    for (final android in [true, false]) {
+      for (final software in [true, false]) {
+        final player = _Player();
+        await openMpvMedia(
+          player,
+          Media('https://media.invalid/video'),
+          forceSoftwareDecode: software,
+          isAndroid: android,
+          play: true,
+          isCurrent: () => true,
+        );
+        expect(player.calls, [
+          if (software) ('hwdec', 'no', true),
+          if (android && software) ...[
+            ('hr-seek', 'no', true),
+            ('vd-lavc-fast', 'yes', true),
+            ('demuxer-lavf-probesize', '1048576', true),
+            ('demuxer-lavf-analyzeduration', '1', true),
+          ],
+          ('open', !software),
+        ]);
+      }
+    }
+  });
+
+  testWidgets('软解首帧前只记录三条脱敏警告和一次六秒快照，首帧或切片后停止', (t) async {
+    final log = VideoLog.instance..clear();
+    addTearDown(log.clear);
+    final logs = StreamController<PlayerLog>.broadcast(sync: true);
+    addTearDown(logs.close);
+    var current = true;
+    const external = 'https://media.invalid/external';
+    MpvStartupDiagnostics start() => MpvStartupDiagnostics(
+      logs: logs.stream,
+      isCurrent: () => current,
+      state: () => const PlayerState(
+        buffering: true,
+        width: 1920,
+        height: 1080,
+        position: Duration(milliseconds: 84072),
+        tracks: Tracks(
+          audio: [
+            AudioTrack('auto', null, null),
+            AudioTrack('no', null, null),
+            AudioTrack(external, null, null),
+          ],
+        ),
+      ),
+    );
+    void emit(String source, String level) => logs.add(
+      PlayerLog(
+        prefix: source,
+        level: level,
+        text: 'surface timeout $external',
+      ),
+    );
+    final slow = start();
+    emit('ad', 'error');
+    emit('vo', 'info');
+    emit('vd', 'warn');
+    emit('vo/gpu', 'error');
+    emit('vd', 'error');
+    emit('vo', 'warn');
+    await t.pump(const Duration(milliseconds: 5999));
+    expect(log.entries, hasLength(3));
+    expect(log.entries[1].message, contains('vo · error'));
+    await t.pump(const Duration(milliseconds: 1));
+    expect(
+      log.entries.last.message,
+      'MPV 软解等待首帧 · 6s · 播放=false · 缓冲=true · 视频轨=0 · 音轨=1 · 尺寸=1920×1080 · 位置=84072 ms',
+    );
+    expect(
+      log.entries.any((e) => e.message.contains('media.invalid')),
+      isFalse,
+    );
+    await t.pump(const Duration(seconds: 7));
+    slow.dispose();
+    start().dispose();
+    emit('vo', 'error');
+    final stale = start();
+    current = false;
+    emit('vd', 'warn');
+    await t.pump(const Duration(seconds: 7));
+    stale.dispose();
+    expect(log.entries, hasLength(4));
+  });
 
   test('MPV 软解先关闭硬解，再暂停打开，过期会话不打开媒体', () async {
     final player = _Player();

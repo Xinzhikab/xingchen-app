@@ -43,10 +43,23 @@ Future<void> openMpvMedia(
   required bool forceSoftwareDecode,
   required bool play,
   required bool Function() isCurrent,
+  bool? isAndroid,
 }) async {
   if (forceSoftwareDecode) {
     // This waits for the video controller to finish configuring libmpv.
-    await (player.platform as NativePlayer).setProperty('hwdec', 'no');
+    final native = player.platform as NativePlayer;
+    await native.setProperty('hwdec', 'no');
+    if (isAndroid ?? Platform.isAndroid) {
+      for (final option in const {
+        'hr-seek': 'no',
+        'vd-lavc-fast': 'yes',
+        'demuxer-lavf-probesize': '1048576',
+        'demuxer-lavf-analyzeduration': '1',
+      }.entries) {
+        if (!isCurrent()) return;
+        await native.setProperty(option.key, option.value);
+      }
+    }
   }
   if (isCurrent()) await player.open(media, play: play && !forceSoftwareDecode);
 }
@@ -110,11 +123,73 @@ void listenMpvErrors({
   });
 }
 
+/// Starts before open() so a slow media probe is visible too.
+@visibleForTesting
+final class MpvStartupDiagnostics {
+  MpvStartupDiagnostics({
+    required Stream<PlayerLog> logs,
+    required PlayerState Function() state,
+    required bool Function() isCurrent,
+  }) {
+    _timer = Timer(const Duration(seconds: 6), () {
+      if (!isCurrent()) return;
+      final s = state();
+      // Ignore media_kit's synthetic auto and no tracks. IDs may be URLs.
+      bool real(String id) => id != 'auto' && id != 'no';
+      final video = s.tracks.video.where((t) => real(t.id)).length;
+      final audio = s.tracks.audio.where((t) => real(t.id)).length;
+      VideoLog.instance.add(
+        'MPV 软解等待首帧 · 6s · 播放=${s.playing} · 缓冲=${s.buffering} · '
+        '视频轨=$video · 音轨=$audio · 尺寸=${s.width ?? 0}×${s.height ?? 0} · '
+        '位置=${s.position.inMilliseconds} ms',
+        level: NetworkLogLevel.warning,
+      );
+    });
+    var remaining = 3;
+    _logs = logs.listen((log) {
+      if (remaining == 0 ||
+          !isCurrent() ||
+          (log.level != 'warn' && log.level != 'error')) {
+        return;
+      }
+      final source = log.prefix.split('/').first;
+      if (source != 'vd' && source != 'vo') return;
+      final message = log.text.toLowerCase();
+      final issue = switch (message) {
+        _ when message.contains('timeout') || message.contains('timed out') =>
+          '超时',
+        _ when message.contains('surface') => '渲染表面',
+        _ when message.contains('opengl') || message.contains('egl') =>
+          'OpenGL',
+        _ when message.contains('pixel format') => '像素格式',
+        _ when message.contains('frame') => '视频帧',
+        _ when message.contains('codec') || message.contains('decoder') =>
+          '解码器',
+        _ => source == 'vd' ? '视频解码' : '视频输出',
+      };
+      remaining--;
+      VideoLog.instance.add(
+        'MPV 软解首帧前 · $source · ${log.level} · $issue',
+        level: NetworkLogLevel.warning,
+      );
+    });
+  }
+
+  late final Timer _timer;
+  late final StreamSubscription<PlayerLog> _logs;
+
+  void dispose() {
+    _timer.cancel();
+    unawaited(_logs.cancel());
+  }
+}
+
 final class _OwnedPlayer {
   _OwnedPlayer(this.player);
 
   final Player player;
   MpvAudioFallback? audioFallback;
+  MpvStartupDiagnostics? startup;
   Future<void>? _disposeFuture;
 
   Future<void> dispose() {
@@ -122,6 +197,7 @@ final class _OwnedPlayer {
   }
 
   Future<void> _dispose() async {
+    startup?.dispose();
     audioFallback?.dispose();
     try {
       await player.dispose();
@@ -174,6 +250,8 @@ abstract class _PlayerPlaybackController with Store {
       (debug.playerWidth <= 0 || debug.playerHeight <= 0);
 
   void markMpvFrameReady() => runInAction(() {
+    _ownedPlayer?.startup?.dispose();
+    _ownedPlayer?.startup = null;
     _mpvFrameReady.value = true;
     syncPlaybackState();
   });
@@ -828,9 +906,7 @@ abstract class _PlayerPlaybackController with Store {
           }
           unawaited(fallback.refreshAudio());
         });
-        player.stream.track.listen(
-          (_) => unawaited(fallback.refreshAudio()),
-        );
+        player.stream.track.listen((_) => unawaited(fallback.refreshAudio()));
       }
       listenMpvErrors(
         errors: player.stream.error,
@@ -840,7 +916,10 @@ abstract class _PlayerPlaybackController with Store {
         report: (event, prefix) {
           final issue = VideoLog.issue(event);
           final source = prefix == null ? '' : '($prefix)';
-          VideoLog.instance.add('MPV 播放错误$source · $issue');
+          // media_kit also forwards vd errors through the log stream.
+          if (prefix != 'vd' || candidate.startup == null) {
+            VideoLog.instance.add('MPV 播放错误$source · $issue');
+          }
           final actionableMessage = PlayerErrorMapper.toActionableMessage(
             event,
             isBuffering: playerBuffering,
@@ -873,6 +952,13 @@ abstract class _PlayerPlaybackController with Store {
       if (!canInstall()) return null;
       VideoLog.instance.add('MPV 打开媒体 · 渲染器 ${videoRenderer ?? "默认"}');
       opening.start();
+      if (Platform.isAndroid && forceSoftwareDecode) {
+        candidate.startup = MpvStartupDiagnostics(
+          logs: player.stream.log,
+          state: () => player.state,
+          isCurrent: current,
+        );
+      }
       // Software decoding uses MPV's on-load start position. For MediaCodec,
       // let MPV and the Android video output finish their first parameter
       // negotiation before applying a resume seek. Passing a large start
