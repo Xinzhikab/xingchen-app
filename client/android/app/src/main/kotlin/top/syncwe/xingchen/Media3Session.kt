@@ -21,6 +21,7 @@ import androidx.media3.common.util.CodecSpecificDataUtil
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -67,6 +68,34 @@ internal fun stopMedia3Loading(player: Player, cancelLoads: () -> Unit) {
     }
 }
 
+internal data class Media3BufferConfig(
+    val minBufferMs: Int,
+    val maxBufferMs: Int,
+    val bufferForPlaybackMs: Int,
+    val bufferForPlaybackAfterRebufferMs: Int,
+    val targetBufferBytes: Int
+) {
+    @UnstableApi
+    fun build() = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(minBufferMs, maxBufferMs, bufferForPlaybackMs, bufferForPlaybackAfterRebufferMs)
+        .setTargetBufferBytes(targetBufferBytes)
+        // Time priority can exceed the byte target until minBufferMs, even at 4K bitrates.
+        .setPrioritizeTimeOverSizeThresholds(false)
+        .build()
+}
+
+internal fun media3BufferConfig(isLive: Boolean, maxHeapBytes: Long): Media3BufferConfig {
+    // Leave room for the prefetch window, decoders and UI. The allocator target
+    // is a soft limit. 24 MiB covers 6 s at 20 Mbps (15 MB) with headroom.
+    val mib = 1024 * 1024
+    val budgetMiB = maxHeapBytes / 4 / mib
+    return if (isLive) {
+        Media3BufferConfig(10_000, 20_000, 1_000, 2_000, budgetMiB.coerceIn(12, 32).toInt() * mib)
+    } else {
+        Media3BufferConfig(30_000, 60_000, 1_500, 6_000, budgetMiB.coerceIn(24, 96).toInt() * mib)
+    }
+}
+
 @UnstableApi
 internal class Media3Session(
     context: Context,
@@ -99,6 +128,7 @@ internal class Media3Session(
         .setLoadErrorHandlingPolicy(Media3DataSource.RetryPolicy(metrics))
     private val renderers = Media3RenderersFactory(context)
     private val player = ExoPlayer.Builder(context, renderers)
+        .setLoadControl(media3BufferConfig(media.isLive, Runtime.getRuntime().maxMemory()).build())
         .setAudioAttributes(AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
         .setHandleAudioBecomingNoisy(true)

@@ -1647,7 +1647,6 @@ class _PlayerItemState extends State<PlayerItem>
                             layer.roomCanvasReady = false;
                             WidgetsBinding.instance.addPostFrameCallback((_) {
                               if (!mounted ||
-                              if (!mounted ||
                                   !identical(layer.canvasController, e)) {
                                 return;
                               }
