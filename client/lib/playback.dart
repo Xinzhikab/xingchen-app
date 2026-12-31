@@ -1536,14 +1536,23 @@ class _SessionState extends State<_Session> {
       try {
         if (!current()) return null;
         final room = link.snapshot;
+        final file = room.currentFile;
+        final title = watchDisplayTitle(room.title);
         final photo = WatchAlbumPhoto.capture(
           path: path,
           width: frame!['width'] as int,
           height: frame['height'] as int,
-          title: watchDisplayTitle(
-            room.currentFile?['workTitle'],
-            fallback: watchDisplayTitle(room.title),
+          title: title,
+          workTitle: albumWorkTitle(
+            watchDisplayTitle(file?['workTitle'], fallback: title),
           ),
+          sourceKind: room.party?.video != null
+              ? 'bili'
+              : room.party?.isLive == true ||
+                    file?['isLive'] == true ||
+                    room.playback['isLive'] == true
+              ? 'live'
+              : 'drive',
           roomId: room.id,
           positionMs: frame['positionMs'] as int,
         );

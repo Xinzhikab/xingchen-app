@@ -16,6 +16,8 @@ class WatchAlbumPhoto {
     required this.width,
     required this.height,
     required this.title,
+    this.workTitle,
+    this.sourceKind,
     required this.roomId,
     required this.positionMs,
     required this.createdAtMs,
@@ -27,6 +29,8 @@ class WatchAlbumPhoto {
     required int width,
     required int height,
     required Object? title,
+    String? workTitle,
+    String? sourceKind,
     required String roomId,
     required int positionMs,
     DateTime? createdAt,
@@ -34,11 +38,16 @@ class WatchAlbumPhoto {
     if (!_validPath(path) || width <= 0 || height <= 0 || positionMs < 0) {
       throw ArgumentError('无效的观影截图');
     }
+    final work = watchDisplayTitle(workTitle, fallback: '');
     return WatchAlbumPhoto._(
       path: path,
       width: width,
       height: height,
       title: watchDisplayTitle(title),
+      workTitle: work.isEmpty ? null : work,
+      sourceKind: const {'bili', 'live', 'drive', 'web'}.contains(sourceKind)
+          ? sourceKind
+          : null,
       roomId: watchDisplayTitle(roomId, fallback: ''),
       positionMs: positionMs,
       createdAtMs: (createdAt ?? DateTime.now()).millisecondsSinceEpoch,
@@ -55,6 +64,7 @@ class WatchAlbumPhoto {
       !path.split('/').any((part) => part == '.' || part == '..');
 
   final String path, title, roomId, caption;
+  final String? workTitle, sourceKind;
   final int width, height, positionMs, createdAtMs;
 
   String get id => path.substring(path.lastIndexOf('/') + 1, path.length - 4);
@@ -65,6 +75,8 @@ class WatchAlbumPhoto {
     width: width,
     height: height,
     title: title,
+    workTitle: workTitle,
+    sourceKind: sourceKind,
     roomId: roomId,
     positionMs: positionMs,
     createdAtMs: createdAtMs,
@@ -76,6 +88,8 @@ class WatchAlbumPhoto {
     'width': width,
     'height': height,
     'title': title,
+    'workTitle': ?workTitle,
+    'sourceKind': ?sourceKind,
     'roomId': roomId,
     'positionMs': positionMs,
     'createdAtMs': createdAtMs,
@@ -101,6 +115,8 @@ class WatchAlbumPhoto {
         width: value['width'] as int,
         height: value['height'] as int,
         title: value['title'],
+        workTitle: value['workTitle'] is String ? value['workTitle'] : null,
+        sourceKind: value['sourceKind'] is String ? value['sourceKind'] : null,
         roomId: value['roomId'] as String,
         positionMs: value['positionMs'] as int,
         createdAt: DateTime.fromMillisecondsSinceEpoch(
@@ -113,6 +129,51 @@ class WatchAlbumPhoto {
       return null;
     }
   }
+}
+
+enum WatchAlbumKind { film, bili, live }
+
+// A film named “直播” must remain distinct from the live source.
+typedef WatchAlbumGroup = ({WatchAlbumKind kind, String name});
+
+final _biliTitle = RegExp(
+  r'^(?:P\d+\s*·\s*|[【\[]?(?:b\s*站|哔哩哔哩|bilibili))|BV[a-zA-Z0-9]{10}',
+  caseSensitive: false,
+);
+final _liveTitle = RegExp(r'直播|\blive\b', caseSensitive: false);
+final _videoExtension = RegExp(
+  r'\.(?:mkv|mp4|avi|ts|mov|m4v|webm)$',
+  caseSensitive: false,
+);
+final _episodeSuffix = RegExp(
+  r'[\s._·—–\-【\[（(]*(?:第\s*[零〇一二三四五六七八九十百两\d]+\s*[季集话話期]'
+  r'|S\d{1,3}[ ._-]*EP?\s*\d+|\bS(?:eason)?\s*\d{1,3}|EP\s*\d+|\bE\s*\d+)'
+  r'[】\]）)]?$',
+  caseSensitive: false,
+);
+
+String albumWorkTitle(String title) {
+  var work = title.trim().replaceFirst(_videoExtension, '');
+  // Composite labels can contain both a season and an episode.
+  while (true) {
+    final base = work.replaceFirst(_episodeSuffix, '').trimRight();
+    if (base.isEmpty || base == work) return work.isEmpty ? title : work;
+    work = base;
+  }
+}
+
+WatchAlbumGroup classifyPhoto(WatchAlbumPhoto photo) {
+  final kind = photo.sourceKind;
+  if (kind == 'bili' || (kind == null && _biliTitle.hasMatch(photo.title))) {
+    return (kind: WatchAlbumKind.bili, name: 'B 站');
+  }
+  if (kind == 'live' || (kind == null && _liveTitle.hasMatch(photo.title))) {
+    return (kind: WatchAlbumKind.live, name: '直播');
+  }
+  return (
+    kind: WatchAlbumKind.film,
+    name: photo.workTitle ?? albumWorkTitle(photo.title),
+  );
 }
 
 /// A single export consent. Once revoked, signing in again cannot revive it.
@@ -165,6 +226,9 @@ class WatchAlbumPlatform {
 
   static Future<void> deleteFrame(String path) =>
       channel.invokeMethod<void>('deleteFrame', {'path': path});
+
+  static Future<void> shareFrame(String path) =>
+      channel.invokeMethod<void>('shareFrame', {'path': path});
 
   static Future<void> saveToGallery(
     String path,
