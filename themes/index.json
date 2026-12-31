@@ -13,5 +13,42 @@
     "size",
     "sha256"
   ],
-  "themes": []
+  "themes": [
+    {
+      "id": "starlight-cinema",
+      "name": "星幕影院",
+      "author": "星辰官方",
+      "version": "1.0.0",
+      "mode": "dark",
+      "description": "深海墨蓝与克制星辉，构成沉静的观影界面。",
+      "url": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/starlight-cinema.zip",
+      "size": 212607,
+      "sha256": "70beeed5182c87b8439f3617f2b4a07daf513220e69fcec093b6b382859f9f36",
+      "preview": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/starlight-cinema-preview-704a78f3.png"
+    },
+    {
+      "id": "sakura-breeze",
+      "name": "樱风轻雾",
+      "author": "星辰官方",
+      "version": "1.0.0",
+      "mode": "light",
+      "description": "柔白淡樱雾光与斜向珠光卡面，点缀樱桃玫红线性图标。",
+      "url": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/sakura-breeze.zip",
+      "size": 214484,
+      "sha256": "fecd1de33c4d808681d8f16e7e15873afb2e5c93868c0af83c485a473a4a377c",
+      "preview": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/sakura-breeze-preview-67d02b22.png"
+    },
+    {
+      "id": "mist-aurora",
+      "name": "雾光极光",
+      "author": "星辰官方",
+      "version": "1.0.0",
+      "mode": "adaptive",
+      "description": "浅雾薄荷与暮色蓝紫轻柔交融，随系统明暗切换。",
+      "url": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/mist-aurora.zip",
+      "size": 238487,
+      "sha256": "97a802f4e54720f109ae8eb15b30af96081c7dfc5362f9a9b8eae19b336129f9",
+      "preview": "https://raw.githubusercontent.com/Xinzhikab/xingchen-app/feature/source-picker/themes/packs/mist-aurora-preview-d87b8068.png"
+    }
+  ]
 }
