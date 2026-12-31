@@ -8,6 +8,7 @@ import 'package:xingchen/kazumi/pages/download/download_controller.dart';
 import 'package:xingchen/kazumi/pages/player/media3_bridge.dart';
 import 'package:xingchen/kazumi/pages/player/player_controller.dart';
 import 'package:xingchen/kazumi/pages/player/player_item.dart';
+import 'package:xingchen/kazumi/pages/player/player_item_surface.dart';
 import 'package:xingchen/kazumi/services/player/audio_controller.dart';
 import 'package:xingchen/kazumi/services/shaders/shader_asset_service.dart';
 import 'package:xingchen/kazumi/pages/video/video_controller.dart';
@@ -17,8 +18,9 @@ import 'package:xingchen/kazumi/services/download/download_manager.dart';
 import 'package:xingchen/kazumi/repositories/download_repository.dart';
 import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
 import 'package:media_kit/media_kit.dart'
-    show Player, PlayerState, PlayerStream;
-import 'package:media_kit_video/media_kit_video.dart' show VideoController;
+    show PlatformPlayer, Player, PlayerState, PlayerStream;
+import 'package:media_kit_video/media_kit_video.dart'
+    show PlatformVideoController, VideoController;
 import 'package:xingchen/kazumi/pages/player/controller/player_playback_controller.dart';
 
 import 'dart:async';
@@ -72,6 +74,21 @@ class _Output extends Fake implements VideoController {
   late final frame = Completer<void>();
   @override
   Future<void> get waitUntilFirstFrameRendered => frame.future;
+}
+
+class _Texture extends Fake implements PlatformVideoController {
+  @override
+  final id = ValueNotifier<int?>(7);
+  @override
+  final rect = ValueNotifier<Rect?>(const Rect.fromLTWH(0, 0, 1920, 1080));
+}
+
+class _TextureOutput extends Fake implements VideoController {
+  _TextureOutput(this.player);
+  @override
+  final Player player;
+  @override
+  final notifier = ValueNotifier<PlatformVideoController?>(_Texture());
 }
 
 class _SoftwarePlayback extends PlayerPlaybackController {
@@ -328,12 +345,24 @@ class _RoomService extends Fake implements AuthService {
 }
 
 class _MediaStream extends Fake implements PlayerStream {
+  @override
+  Stream<int?> get width => const Stream.empty();
+  @override
+  Stream<int?> get height => const Stream.empty();
+  @override
+  Stream<bool> get playing => const Stream.empty();
+  @override
+  Stream<List<String>> get subtitle => const Stream.empty();
+
   final durations = StreamController<Duration>.broadcast();
   @override
   Stream<Duration> get duration => durations.stream;
 }
 
 class _Media extends Fake implements Player {
+  @override
+  PlatformPlayer? get platform => null;
+
   @override
   late final _MediaStream stream = _MediaStream();
   @override
@@ -368,6 +397,57 @@ class _Media extends Fake implements Player {
 }
 
 void main() {
+  test('Android 软解覆盖已保存的渲染器和硬解选项，始终使用 GPU 和 SurfaceProducer', () {
+    for (final renderer in ['auto', 'gpu', 'gpu-next', 'mediacodec_embed']) {
+      final config = mpvVideoConfiguration(
+        androidRenderer: renderer,
+        forceSoftwareDecode: true,
+        enableHardwareAcceleration: true,
+        hardwareDecoder: 'mediacodec',
+      );
+      expect(config.vo, 'gpu');
+      expect(config.hwdec, 'no');
+      expect(config.enableHardwareAcceleration, isFalse);
+      expect(config.enableAndroidSurfaceProducer, isTrue);
+    }
+  });
+
+  test('直接使用 MPV 时保留解码选择，仅 Android 开启 SurfaceProducer', () {
+    for (final (renderer, hardware, vo, hwdec) in [
+      ('auto', false, 'gpu', 'no'),
+      ('auto', true, 'gpu', 'mediacodec-copy'),
+      ('gpu-next', true, 'gpu-next', 'auto-safe'),
+      ('mediacodec_embed', false, 'mediacodec_embed', 'mediacodec'),
+      (null, true, null, 'auto-safe'),
+    ]) {
+      final config = mpvVideoConfiguration(
+        androidRenderer: renderer,
+        forceSoftwareDecode: false,
+        enableHardwareAcceleration: hardware,
+        hardwareDecoder: 'auto-safe',
+      );
+      expect((config.vo, config.hwdec), (vo, hwdec));
+      expect(config.enableAndroidSurfaceProducer, renderer != null);
+    }
+  });
+
+  testWidgets('同一帧换 MPV 控制器后，旧控制器的零尺寸不会隐藏新视频纹理', (t) async {
+    final player = _PlaybackPlayer();
+    Future<void> mount(_Media media) async {
+      player.playback
+        ..videoController = _TextureOutput(media)
+        ..loading = false;
+      await t.pumpWidget(
+        MaterialApp(home: PlayerItemSurface(playerController: player)),
+      );
+    }
+
+    await mount(_Media());
+    expect(find.byType(Texture), findsNothing);
+    await mount(_Media()..state = const PlayerState(width: 1920, height: 1080));
+    expect(t.widget<Texture>(find.byType(Texture)).textureId, 7);
+  });
+
   testWidgets('播放页系统返回先退出全屏，再返回房间，根页面保留', (t) async {
     final room = _RoomService().room.value!;
     var backs = 0;

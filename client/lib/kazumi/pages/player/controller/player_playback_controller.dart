@@ -37,6 +37,36 @@ class PlayerPlaybackController = _PlayerPlaybackController
     with _$PlayerPlaybackController;
 
 @visibleForTesting
+VideoControllerConfiguration mpvVideoConfiguration({
+  required String? androidRenderer,
+  required bool forceSoftwareDecode,
+  required bool enableHardwareAcceleration,
+  required String hardwareDecoder,
+}) {
+  final isAndroid = androidRenderer != null;
+  final automatic = androidRenderer == 'auto';
+  final vo = isAndroid && (forceSoftwareDecode || automatic)
+      ? 'gpu'
+      : androidRenderer;
+  if (vo == 'mediacodec_embed') {
+    enableHardwareAcceleration = true;
+    hardwareDecoder = 'mediacodec';
+  } else if (automatic &&
+      (hardwareDecoder == 'auto' || hardwareDecoder == 'auto-safe')) {
+    hardwareDecoder = 'mediacodec-copy';
+  }
+  final hardware = enableHardwareAcceleration && !forceSoftwareDecode;
+  return VideoControllerConfiguration(
+    vo: vo,
+    enableHardwareAcceleration: hardware,
+    hwdec: hardware ? hardwareDecoder : 'no',
+    // SurfaceTexture is Skia-only. Let media_kit size the producer from
+    // videoParams and bind its wid before switching from vo=null to gpu.
+    enableAndroidSurfaceProducer: isAndroid,
+  );
+}
+
+@visibleForTesting
 Future<void> openMpvMedia(
   Player player,
   Media media, {
@@ -573,8 +603,6 @@ abstract class _PlayerPlaybackController with Store {
   final AsyncSerialQueue _prefetchWrites = AsyncSerialQueue();
   bool _prefetchSuspendWanted = false;
 
-  bool hAenable = true;
-  late String hardwareDecoder;
   bool androidEnableOpenSLES = true;
   bool autoPlay = true;
   bool playerDebugMode = false;
@@ -798,11 +826,18 @@ abstract class _PlayerPlaybackController with Store {
     superResolutionMode = SuperResolutionMode.fromStorageValue(
       GStorage.getSetting(SettingsKeys.defaultSuperResolutionMode),
     );
-    hAenable = GStorage.getSetting(SettingsKeys.hAenable);
+    final androidRenderer = Platform.isAndroid
+        ? GStorage.getSetting(SettingsKeys.androidVideoRenderer)
+        : null;
+    final videoConfig = mpvVideoConfiguration(
+      androidRenderer: androidRenderer,
+      forceSoftwareDecode: forceSoftwareDecode,
+      enableHardwareAcceleration: GStorage.getSetting(SettingsKeys.hAenable),
+      hardwareDecoder: GStorage.getSetting(SettingsKeys.hardwareDecoder),
+    );
     androidEnableOpenSLES = GStorage.getSetting(
       SettingsKeys.androidEnableOpenSLES,
     );
-    hardwareDecoder = GStorage.getSetting(SettingsKeys.hardwareDecoder);
     autoPlay =
         !forceSoftwareDecode && GStorage.getSetting(SettingsKeys.autoPlay);
     playerDebugMode = GStorage.getSetting(SettingsKeys.playerDebugMode);
@@ -920,51 +955,10 @@ abstract class _PlayerPlaybackController with Store {
       await player.setAudioTrack(AudioTrack.auto());
       if (!current()) return null;
 
-      String? videoRenderer;
-      if (Platform.isAndroid) {
-        final String androidVideoRenderer = GStorage.getSetting(
-          SettingsKeys.androidVideoRenderer,
-        );
-
-        if (androidVideoRenderer == 'auto') {
-          // Keep the conservative OpenGL path on every Android version. The
-          // Vulkan renderer can leave a vivo surface black during fallback.
-          videoRenderer = 'gpu';
-          // Copy decoded frames through MediaCodec on the automatic path.
-          // Manual renderer and decoder choices remain untouched below.
-          if (hardwareDecoder == 'auto' || hardwareDecoder == 'auto-safe') {
-            hardwareDecoder = 'mediacodec-copy';
-          }
-        } else {
-          videoRenderer = androidVideoRenderer;
-        }
-      }
-
-      if (videoRenderer == 'mediacodec_embed') {
-        hAenable = true;
-        hardwareDecoder = 'mediacodec';
+      if (androidRenderer == 'mediacodec_embed') {
         superResolutionMode = SuperResolutionMode.off;
       }
-
-      if (forceSoftwareDecode) {
-        if (Platform.isAndroid) videoRenderer = 'gpu';
-        hAenable = false;
-        hardwareDecoder = 'no';
-      }
-
-      videoController ??= VideoController(
-        player,
-        configuration: VideoControllerConfiguration(
-          vo: videoRenderer,
-          enableHardwareAcceleration: hAenable,
-          // Match Kazumi's stable Android defaults. The SurfaceProducer path
-          // can leave MediaCodec without a native window during 4K HEVC
-          // startup on some vivo devices.
-          enableAndroidSurfaceProducer: false,
-          hwdec: hAenable ? hardwareDecoder : 'no',
-          androidAttachSurfaceAfterVideoParameters: false,
-        ),
-      );
+      videoController = VideoController(player, configuration: videoConfig);
       player.setPlaylistMode(PlaylistMode.none);
       if (!current()) return null;
 
@@ -1039,7 +1033,10 @@ abstract class _PlayerPlaybackController with Store {
 
       // A refresh invalidates the session before queued disposal detaches MPV.
       if (!current()) return null;
-      VideoLog.instance.add('MPV 打开媒体 · 渲染器 ${videoRenderer ?? "默认"}');
+      VideoLog.instance.add(
+        'MPV 打开媒体 · 渲染器 ${videoConfig.vo ?? "默认"} · hwdec=${videoConfig.hwdec} '
+        '· surfaceProducer=${videoConfig.enableAndroidSurfaceProducer}',
+      );
       opening.start();
       if (Platform.isAndroid && forceSoftwareDecode) {
         candidate.startup = MpvStartupDiagnostics(

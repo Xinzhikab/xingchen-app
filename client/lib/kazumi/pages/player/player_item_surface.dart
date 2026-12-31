@@ -42,6 +42,7 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
                 fit: aspectRatioMode.fit,
               )
             : Video(
+                key: ObjectKey(playerController.playback.videoController),
                 controller: playerController.playback.videoController!,
                 controls: NoVideoControls,
                 pauseUponEnteringBackgroundMode: false,
