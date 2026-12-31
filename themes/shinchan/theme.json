@@ -4,7 +4,7 @@
   "id": "shinchan",
   "name": "蜡笔小新 · 春日部夜空",
   "author": "晨鑫",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "白天在春日部草地奔跑，夜里抱着小白看星星。",
   "mode": "adaptive",
   "preview": "preview.png",
@@ -17,9 +17,9 @@
     "onSurface": "#3B2F1E",
     "onSurfaceMuted": "#7A6A4F",
     "divider": "#F0DFB2",
-    "navTextActive": "#7F1D1D",
+    "navTextActive": "#B91C1C",
     "navTextInactive": "#9A8A68",
-    "navIndicator": "#FEF08A",
+    "navIndicator": "#66FFFFFF",
     "homeTabActive": "#B91C1C",
     "homeTabInactive": "#9A8A68",
     "homeTabIndicator": "#DC2626",
@@ -37,9 +37,9 @@
       "onSurface": "#F5EFD8",
       "onSurfaceMuted": "#B9C2DE",
       "divider": "#2A3A6E",
-      "navTextActive": "#7F1D1D",
+      "navTextActive": "#FDE047",
       "navTextInactive": "#8E9AC4",
-      "navIndicator": "#FEF08A",
+      "navIndicator": "#33FFFFFF",
       "homeTabActive": "#FDE047",
       "homeTabInactive": "#8E9AC4",
       "homeTabIndicator": "#FACC15",
@@ -48,7 +48,8 @@
       "chipBg": "#22315F",
       "chipText": "#FDE68A",
       "searchBg": "#16224A",
-      "sheetBg": "#101C42"
+      "sheetBg": "#101C42",
+      "seed": "#3B82F6"
     }
   },
   "surfaces": {
@@ -74,7 +75,6 @@
   },
   "assets": {
     "nav_bg": "assets/nav_bg.png",
-    "nav_indicator": "assets/nav_indicator.png",
     "nav_room_on": "assets/nav_room_on.svg",
     "nav_room_off": "assets/nav_room_off.svg",
     "nav_library_on": "assets/nav_library_on.svg",
