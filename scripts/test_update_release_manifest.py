@@ -49,22 +49,72 @@ class UpdateManifestTest(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.env = os.environ | {"PATH": f"{self.bin}:{os.environ['PATH']}"}
-        for key in ("UPDATE_MIRRORS_JSON", "RC_LABEL"):
+        for key in ("UPDATE_MIRRORS_JSON", "RC_LABEL", "RELEASE_NOTES_FILE"):
             self.env.pop(key, None)
 
     def command(self, *args):
         return subprocess.run(args, cwd=self.root, env=self.env, capture_output=True, text=True)
 
-    def generate(self):
+    def generate(self, body="星辰客户端 1.1.21+137\n- 更新说明"):
         return self.command(
             self.scripts / "update_release_manifest.sh",
-            "1.1.21+137", TAG, self.apk,
-            "星辰客户端 1.1.21+137\n- 更新说明",
+            "1.1.21+137", TAG, self.apk, body,
         )
 
     def stub(self, path, script):
         path.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + script)
         path.chmod(0o755)
+
+    def assert_notes(self, body, expected):
+        result = self.generate(body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.manifest.read_text())["notes"], expected)
+
+    def test_markdown_keeps_only_readable_change_items(self):
+        self.assert_notes("""> **星辰客户端 v1.1.21** · 构建号 **137** · 正式版
+摘要不属于更新条目
+## ✨ 新功能
+- **房间**支持邀请好友 <!-- 发布备注 -->
+<!--
+- 未发布的功能
+-->
+> 使用说明
+## 🐛 问题修复
+* 修复 `Media3` 播放问题
+## ⚡ 优化与改进
+1. 优化[海报缓存](https://example.org/cache)
+## 📝 更新内容
+- 改进登录提示
+---
+| 平台 | 文件名 | 大小 | SHA-256 |
+| --- | --- | ---: | --- |
+| iOS 无签 IPA | 待上传 | — | — <!-- ios-ipa-row --> |
+- [Full Changelog](https://github.com/example/repo/compare/a...b)
+## 📦 安装包与校验
+- 请自行签名
+| Android ARM64 | app.apk | 54 MiB | `abcd` |
+## 📋 构建信息
+- 构建提交 `1234567`
+- 不能出现在弹窗的构建说明
+<!--
+Build-Number: 137
+-->
+""", ["房间支持邀请好友", "修复 Media3 播放问题", "优化海报缓存", "改进登录提示"])
+
+    def test_legacy_text_and_plain_heading(self):
+        self.assert_notes("星辰客户端 1.1.21+137\n修复闪退\n- 优化播放\nBuild-Number: 137\n"
+                          "SHA-256 abcdef\nFull Changelog: https://example.org\nhttps://example.org",
+                          ["修复闪退", "优化播放"])
+        self.assert_notes("## 更新内容\n- 允许切换清晰度\n## 下载\n- 下载地址", ["允许切换清晰度"])
+
+    def test_legacy_metadata_only_falls_back_to_version(self):
+        self.assert_notes("星辰客户端 1.1.21+137\n\n构建提交 abcdef\n\nSHA-256 " + "a" * 64,
+                          ["星辰客户端 v1.1.21 正式版"])
+
+    def test_empty_changes_use_version_or_existing_same_build_notes(self):
+        self.assert_notes("## 📝 更新内容\n---\n## 📦 安装包与校验\n- 附件", ["星辰客户端 v1.1.21 正式版"])
+        self.assert_notes("- 支持投屏", ["支持投屏"])
+        self.assert_notes("", ["支持投屏"])
 
     def test_generates_valid_json_and_keeps_original_on_publish_failure(self):
         original = self.manifest.read_bytes()
@@ -104,8 +154,7 @@ fi
         self.assertEqual(self.manifest.read_bytes(), original)
         self.assertEqual(list(self.updates.iterdir()), [self.manifest])
 
-    def test_already_published_release_survives_manifest_failure(self):
-        original = self.manifest.read_bytes()
+    def prepare_upload(self):
         apk = self.root / "client/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk"
         apk.parent.mkdir(parents=True)
         shutil.copyfile(self.apk, apk)
@@ -114,11 +163,24 @@ fi
         build_tools = sdk / "build-tools/36"
         build_tools.mkdir(parents=True)
         self.env["ANDROID_HOME"] = str(sdk)
-        self.env["UPDATE_MIRRORS_JSON"] = '["https://untrusted.test/app.apk"]'
         self.stub(self.bin / "git", """
 case "$*" in
   "rev-parse HEAD"|"rev-parse --short HEAD") echo fixture ;;
   "show -s --format=%cs HEAD") echo 2026-12-29 ;;
+  "rev-parse --verify --quiet refs/tags/client-release-20261229-v1.1.20^{commit}") exit 0 ;;
+  "log --no-merges --format=%s refs/tags/client-release-20261229-v1.1.20..fixture --")
+    cat <<'SUBJECTS'
+build: prepare client 1.1.21+137
+build(client): prepare v1.1.20-rc.2 (+136)
+Merge branch 'feature/source-picker'
+docs: record v1.1.20
+feat(room): 支持邀请
+fix(player): 修复黑屏
+perf: 优化加载
+优化加载
+更新提示文案
+SUBJECTS
+    ;;
   *) exit 99 ;;
 esac
 """)
@@ -133,12 +195,21 @@ BADGING
         self.stub(build_tools / "apksigner", """
 echo 'Signer #1 certificate SHA-256 digest: dcb917a3655e903cd679a3d7d6dc0adc61100a4c10b6a285d07b98725e34ad51'
 """)
+
         self.stub(self.bin / "gh", f"""
 case "$1 $2" in
   "release view")
-    if [[ "$3" == "-R" ]]; then
-      echo '{{"tagName":"{TAG}","isDraft":false,"isPrerelease":false,"body":"星辰客户端 1.1.21+137"}}'
+    if [[ "$3" == "{TAG}" ]]; then
+      test -f release.md
+    elif [[ "$*" == *"--json tagName --jq .tagName" ]]; then
+      echo client-release-20261229-v1.1.20
+    else
+      jq -n --rawfile body release.md '{{tagName:"{TAG}",isDraft:false,isPrerelease:false,body:$body}}'
     fi ;;
+  "release create")
+    [[ "$3" == "{TAG}" && "$*" == *" --latest "* && ! -f release.md ]]
+    while [[ "$1" != --notes-file ]]; do shift; done
+    cp "$2" release.md ;;
   "api repos/Xinzhikab/xingchen-app/commits/{TAG}") echo fixture ;;
   "release download")
     mkdir -p -- "${{!#}}"
@@ -146,6 +217,38 @@ case "$1 $2" in
   *) exit 99 ;;
 esac
 """)
+
+    def test_upload_auto_groups_commits_and_round_trips_manifest(self):
+        self.prepare_upload()
+        result = self.command(self.scripts / "upload_client_apk.sh")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = (self.root / "release.md").read_text()
+        self.assertTrue(body.startswith("> **星辰客户端 v1.1.21** · 构建号 **137** · **正式版**"))
+        for heading in ("✨ 新功能", "🐛 问题修复", "⚡ 优化与改进", "📝 更新内容", "📦 安装包与校验", "📋 构建信息"):
+            self.assertIn(f"## {heading}", body)
+        self.assertIn(f"Android ARM64（正式签名已校验） | `{APK}` | 0.00 MiB | `{hashlib.sha256(b'fixture').hexdigest()}`", body)
+        self.assertEqual(body.count("<!-- ios-ipa-row -->"), 1)
+        self.assertIn("\nBuild-Number: 137\n", body)
+        self.assertIn(f"https://github.com/Xinzhikab/xingchen-app/compare/client-release-20261229-v1.1.20...{TAG}", body)
+        self.assertEqual(json.loads(self.manifest.read_text())["notes"],
+                         ["支持邀请", "修复黑屏", "优化加载", "更新提示文案"])
+
+    def test_upload_explicit_file_overrides_environment(self):
+        self.prepare_upload()
+        self.env["RELEASE_NOTES_FILE"] = "默认.md"
+        (self.root / "默认.md").write_text("- 默认说明")
+        (self.root / "更新 内容.md").write_text("## ✨ 新功能\n- **手动说明**")
+        for args, expected in (([], "默认说明"), (["--notes-file", "更新 内容.md"], "手动说明")):
+            result = self.command(self.scripts / "upload_client_apk.sh", *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(self.manifest.read_text())["notes"], [expected])
+            (self.root / "release.md").unlink()
+
+    def test_already_published_release_survives_manifest_failure(self):
+        original = self.manifest.read_bytes()
+        self.prepare_upload()
+        (self.root / "release.md").write_text("星辰客户端 1.1.21+137")
+        self.env["UPDATE_MIRRORS_JSON"] = '["https://untrusted.test/app.apk"]'
         result = self.command(self.scripts / "upload_client_apk.sh")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("GitHub Release 与回下载校验已完成", result.stderr)

@@ -11,10 +11,15 @@ skip_checks=0
 allow_unsigned=0
 dry_run=0
 variant=arm64
+notes_file="${RELEASE_NOTES_FILE:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --universal) variant=universal; shift ;;
+    --notes-file)
+      notes_file="${2:?--notes-file 需要 Markdown 文件路径}"
+      shift 2
+      ;;
     --rc)
       mode="rc"
       if [[ $# -ge 2 && "$2" =~ ^rc\.[0-9]+$ ]]; then
@@ -42,10 +47,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     -h|--help)
       cat <<'EOF'
-用法: scripts/release_android.sh [--rc [rc.N] | --release] [--skip-checks] [--allow-unsigned] [--dry-run] [--universal]
+用法: scripts/release_android.sh [--rc [rc.N] | --release] [--notes-file <文件>] [--skip-checks] [--allow-unsigned] [--dry-run] [--universal]
   默认仅发 ARM64，可用 --universal 改发通用包
   --rc [rc.N]       预发布模式：保持主版本号不变，自动递增 versionCode 与 rc.N 并上传 Pre-release
   --release         正式版模式（默认）：递增 patch 与 versionCode 并发布为 GitHub Latest
+  --notes-file      更新内容 Markdown 文件，优先于 RELEASE_NOTES_FILE，默认按上次正式版以来的提交生成
   --skip-checks     当前提交刚跑过 scripts/fast_check.sh 时跳过重复全量 analyze/test
   --allow-unsigned  仅 RC 模式有效，允许无正式签名证书时继续上传
   --dry-run         仅计算下一个版本号和将执行的步骤，不做任何修改或上传
@@ -59,6 +65,10 @@ EOF
   esac
 done
 
+if [[ -n "$notes_file" ]]; then
+  [[ -f "$notes_file" && -r "$notes_file" && -s "$notes_file" ]] || { echo '更新说明文件不存在、为空或不可读' >&2; exit 1; }
+  notes_file="$(realpath -- "$notes_file")"
+fi
 cd "$ROOT_DIR"
 branch="$(git branch --show-current)"
 [[ -n "$branch" && "$branch" != main && "$branch" != release/* ]] || { echo "请在任务分支打包" >&2; exit 1; }
@@ -154,6 +164,9 @@ fi
 git push origin "$commit:refs/heads/$branch"
 
 upload_args=("--$variant")
+if [[ -n "$notes_file" ]]; then
+  upload_args+=(--notes-file "$notes_file")
+fi
 if [[ -n "$rc_label" ]]; then
   upload_args+=(--rc "$rc_label")
 fi
