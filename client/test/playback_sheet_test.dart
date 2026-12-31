@@ -52,6 +52,15 @@ class _Owner extends AuthService {
   bool get canManageDrive => room.value != null;
 
   final calls = <(String, Map)>[];
+  final warmed = <(String, Object?)>[];
+  Completer<void>? warming;
+
+  @override
+  Future<void> prewarmRoomStream(Room r, Map file) async {
+    warmed.add((r.id, file['id']));
+    await warming?.future;
+  }
+
   final queue = Completer<Map<String, dynamic>>();
   final rules = Completer<Map<String, dynamic>>();
   bool failSelection = false;
@@ -290,6 +299,63 @@ void main() {
     expect(entered, 1);
     expect(auth.calls, isEmpty);
     expect(find.byType(PlaybackSheet), findsNothing);
+  });
+
+  testWidgets('抽屉静默预热具体网盘文件，等待中仍可选片并关闭', (t) async {
+    _viewport(t, const Size(390, 844));
+    final auth = _Owner(_movie.files)..warming = Completer<void>();
+    var entered = 0;
+    await t.pumpWidget(_app(auth: auth, onPlay: () => entered++));
+    expect(auth.warmed, isEmpty);
+    await _tap(t, find.text('开始观看'));
+    expect(auth.warmed, [('A', 'film')]);
+    expect(auth.calls, isEmpty);
+    expect(find.byType(LoadingIndicator), findsNothing);
+
+    await _tap(t, find.text('一起看'));
+    expect(entered, 1);
+    expect(auth.warmed, [('A', 'film')]);
+    expect(find.byType(PlaybackSheet), findsNothing);
+    auth.warming!.completeError(StateError('预热失败'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    expect(find.textContaining('预热失败'), findsNothing);
+  });
+
+  testWidgets('无房间会话或版本不可播时跳过预热', (t) async {
+    _viewport(t, const Size(390, 844));
+    final items = [
+      LibraryEntry(
+        [
+          {..._file, 'directory': true},
+        ],
+        const {'title': '目录'},
+      ),
+      LibraryEntry(
+        [
+          {..._file, 'syncOnly': true},
+        ],
+        const {'title': '同步'},
+      ),
+      LibraryEntry(
+        [
+          {..._file, 'provider': 'local-smoke'},
+        ],
+        const {'title': '房间文件'},
+      ),
+    ];
+    for (final item in items) {
+      final auth = _Owner(item.files);
+      await t.pumpWidget(_app(item: item, auth: auth));
+      await _tap(t, find.text('开始观看'));
+      expect(auth.warmed, isEmpty);
+      await _tap(t, _inside(find.byType(PlaybackSheet), find.byTooltip('关闭')));
+    }
+
+    final offline = _Owner(_movie.files)..room.value = null;
+    await t.pumpWidget(_app(auth: offline));
+    await _tap(t, find.text('开始观看'));
+    expect(offline.warmed, isEmpty);
   });
 
   testWidgets('房主待播防连点，选片失败可重试并进入房间', (t) async {

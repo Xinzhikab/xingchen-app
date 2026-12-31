@@ -48,6 +48,7 @@ class PlayerController implements Disposable {
   Widget? roomFavorite;
   Future<void> Function(String, {required bool chat})? roomSend;
   void Function(String reason)? onMedia3Failure;
+  void Function(String reason)? onMpvError;
   void Function()? onMedia3Sync;
   void Function(bool paused)? onMedia3Progress;
   void Function()? onHistoryBoundary;
@@ -267,6 +268,11 @@ class PlayerController implements Disposable {
         player = await playback.createVideoController(
           params,
           canInstall: () => initialization.isActive,
+          onError: (reason) {
+            if (_isInitializationCurrent(initialization)) {
+              onMpvError?.call(reason);
+            }
+          },
         );
       }
     } catch (e) {
@@ -503,6 +509,7 @@ class PlayerController implements Disposable {
     if (_shutdownFuture == null) onHistoryBoundary?.call();
     _initializations.close();
     onMedia3Failure = null;
+    onMpvError = null;
     onMedia3Sync = null;
     onMedia3Progress = null;
     if (_shutdownFuture != null) {
@@ -568,6 +575,7 @@ class PlayerController implements Disposable {
   Future<void> stop() async {
     _initializations.cancel();
     onMedia3Failure = null;
+    onMpvError = null;
     onMedia3Sync = null;
     onMedia3Progress = null;
     await _releasePlaybackResources();

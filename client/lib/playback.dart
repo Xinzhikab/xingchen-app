@@ -14,6 +14,8 @@ import 'package:hive_ce/hive.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'room.dart';
+import 'playback_codec_hints.dart';
+import 'room_stream_cache.dart';
 import 'party_covers.dart';
 import 'party_source.dart';
 import 'party_favorite_button.dart';
@@ -468,7 +470,7 @@ class _RoomVideoState extends State<RoomVideo> {
   }
 }
 
-/// Scoped to the room selection, including refreshes and stall retries.
+/// Claims an unsupported Media3 error once per playback attempt.
 class RoomSoftwareFallback {
   bool _used = false;
   bool get used => _used;
@@ -527,6 +529,9 @@ class RoomPlaybackAttempt {
   bool _cancelled = false;
   bool _ownsResources = false;
   bool mpvFrameReady = false;
+  bool usesSoftware = false;
+  VoidCallback? onMpvStartFailure;
+  VoidCallback? invalidateStream;
   final _historySubscriptions = <StreamSubscription<dynamic>>[];
 
   int? _playingSeekSerial;
@@ -768,8 +773,10 @@ class RoomPlaybackAttempt {
   ) async {
     if (!active) return;
     _startingSoftware = true;
+    usesSoftware = true;
     interruptProgress();
     final log = VideoLog.instance;
+    var opening = false;
     try {
       final initial = link.current();
       var startMs = params.startPositionMs ?? params.offset * 1000;
@@ -780,6 +787,7 @@ class RoomPlaybackAttempt {
       }
       if (params.isLive || startMs < 0) startMs = 0;
       log.add('MPV 软解打开 · 起点 $startMs ms · 房间播放=${initial.isPlaying}');
+      opening = true;
       await initialize(
         params.copyWith(startPositionMs: startMs),
         software: true,
@@ -840,6 +848,9 @@ class RoomPlaybackAttempt {
         log.add('MPV 软解起播 · 房间播放=${latest.isPlaying} · ${_mpvStatus()}');
         return;
       }
+    } catch (_) {
+      if (opening && active && !mpvFrameReady) onMpvStartFailure?.call();
+      rethrow;
     } finally {
       _startingSoftware = false;
     }
@@ -945,6 +956,8 @@ class RoomPlaybackAttempt {
     bool stalled = false,
   }) {
     if (!active) return;
+    if (!mpvFrameReady) onMpvStartFailure?.call();
+    invalidateStream?.call();
     cancel();
     player.playback.loading = true;
     stopPlayer();
@@ -1069,7 +1082,6 @@ class _Session extends StatefulWidget {
 }
 
 class _SessionState extends State<_Session> {
-  final _softwareFallback = RoomSoftwareFallback();
   late final repo = HistoryRepository();
   late final history = HistoryController(repo);
   late final downloads = DownloadRepository();
@@ -1194,6 +1206,7 @@ class _SessionState extends State<_Session> {
       _videoReady = false;
       _videoComments.stop();
       final initialOpen = currentAttempt == null;
+      final softwareFallback = RoomSoftwareFallback();
       if (!_automaticReopen) progress.retried = false;
       _automaticReopen = false;
       final attempt = RoomPlaybackAttempt(
@@ -1235,7 +1248,7 @@ class _SessionState extends State<_Session> {
             return;
           }
           if (media != null &&
-              _softwareFallback.used &&
+              attempt?.usesSoftware == true &&
               attempt?.mpvFrameReady != true) {
             // The first-frame watchdog owns this phase, even when MPV has
             // not published its initial buffering state yet.
@@ -1256,11 +1269,11 @@ class _SessionState extends State<_Session> {
                     progress.sample(
                       media.state,
                       playing: widget.host.room.isPlaying,
-                      software: _softwareFallback.used,
+                      software: attempt?.usesSoftware == true,
                     );
           if (media != null &&
-              _softwareFallback.used &&
               attempt != null &&
+              attempt.usesSoftware &&
               const {3, 8, 24}.contains(progress.stalled)) {
             VideoLog.instance.add(
               'MPV 进度停滞 ${progress.stalled} 秒 · ${attempt._mpvStatus()}',
@@ -1273,6 +1286,7 @@ class _SessionState extends State<_Session> {
               native.logStall(progress.stalled);
             }
             if (progress.exhausted) {
+              attempt?.invalidateStream?.call();
               native.stallFailed();
               return;
             }
@@ -1281,11 +1295,13 @@ class _SessionState extends State<_Session> {
               VideoLog.instance.add('Media3 停滞自动重开 · 已使用唯一重试');
             }
           }
-          if (_softwareFallback.used && (stalled || progress.exhausted)) {
+          if (attempt?.usesSoftware == true &&
+              (stalled || progress.exhausted)) {
             attempt?._failMpv(firstFrame: false, timedOut: true, stalled: true);
             return;
           }
           if (stalled) {
+            attempt?.invalidateStream?.call();
             timer.cancel();
             unawaited(
               page.changeEpisode(
@@ -1299,6 +1315,7 @@ class _SessionState extends State<_Session> {
       );
       currentAttempt = attempt;
       player.onMedia3Failure = null;
+      player.onMpvError = null;
       player.onMedia3Sync = null;
       player.onMedia3Progress = null;
       _intentTimer?.cancel();
@@ -1309,6 +1326,32 @@ class _SessionState extends State<_Session> {
       final elapsed = attempt._elapsed;
       bool active() => attempt.active;
 
+      final hints = PlaybackCodecHints.shared;
+      final hintScope = link.scope;
+      Object? resolvedFileId;
+      final hintFile = <String, Object?>{};
+      bool canRemember() =>
+          hintScope != null &&
+          resolvedFileId != null &&
+          link.snapshot.party == null;
+      void clearRememberedSource() {
+        if (link.selectedRoom != null && canRemember()) {
+          unawaited(hints.clearHint(hintScope!, hintFile));
+        }
+      }
+
+      if (r.party == null) {
+        attempt.invalidateStream = () {
+          if (link.selectedRoom case final room?) {
+            link.service.invalidateRoomStream(room);
+          }
+        };
+        player.onMpvError = (reason) {
+          if (active() && roomStreamNeedsRefresh(reason)) {
+            attempt.invalidateStream?.call();
+          }
+        };
+      }
       log.add('开始解析房间片源');
       var stage = '片源解析';
       try {
@@ -1318,18 +1361,36 @@ class _SessionState extends State<_Session> {
               startPosition: Platform.isAndroid
                   ? (room) => active() ? timeline.media3StartPosition(room) : 0
                   : null,
+              onResolvedFile: (id) => resolvedFileId = id,
             )
             .timeout(const Duration(seconds: 25));
         if (!active()) return;
-        final native =
-            params.useMedia3 && Platform.isAndroid && !_softwareFallback.used;
+        hintFile['fileId'] = resolvedFileId;
+        final eligibleForMedia3 = params.useMedia3 && Platform.isAndroid;
+        final remembered =
+            eligibleForMedia3 &&
+            !params.isLive &&
+            canRemember() &&
+            hints.shouldPreferSoftware(hintScope!, hintFile);
+        if (remembered) {
+          log.add('命中软解记忆 · 跳过 Media3 试播，直接启 MPV 软解');
+          attempt.onMpvStartFailure = clearRememberedSource;
+        }
+        final native = eligibleForMedia3 && !remembered;
         _startHistory(attempt, params.isLive);
         stage = native ? 'Media3 初始化' : 'MPV 初始化';
         log.add('解析成功 · ${elapsed.elapsedMilliseconds} ms · $stage');
         if (native) {
           player.onMedia3Failure = (reason) {
-            if (!active()) return;
-            if (_isCurrentSelection() && _softwareFallback.claim(reason)) {
+            if (!active() || link.selectedRoom == null) return;
+            if (roomStreamNeedsRefresh(reason)) {
+              attempt.invalidateStream?.call();
+            }
+            if (_isCurrentSelection() && softwareFallback.claim(reason)) {
+              if (!params.isLive && canRemember()) {
+                unawaited(hints.markPreferSoftware(hintScope!, hintFile));
+                attempt.onMpvStartFailure = clearRememberedSource;
+              }
               log.add('Media3 不支持当前编码/容器，自动切换软解播放');
               unawaited(_switchToSoftware(attempt, params));
               return;
@@ -1357,14 +1418,12 @@ class _SessionState extends State<_Session> {
             reconnect();
           };
         }
-        final software = _softwareFallback.used;
         final requestPlay =
             !player.playback.backgroundPaused &&
-            !software &&
             (initialOpen || !Platform.isAndroid) &&
             !params.autoPlay &&
             link.service.canControl(link.current());
-        if (software) {
+        if (remembered) {
           await attempt.startSoftware(link, params);
         } else {
           await attempt.initialize(
@@ -1390,6 +1449,12 @@ class _SessionState extends State<_Session> {
         }
       } catch (error) {
         if (!active()) return;
+        if (stage == 'MPV 初始化' ||
+            roomStreamNeedsRefresh(error) ||
+            (error is SourceFailure &&
+                const {403, 410}.contains(error.status))) {
+          attempt.invalidateStream?.call();
+        }
         log.add(
           '${stage}失败 · ${error is TimeoutException ? "超时" : VideoLog.issue(error)}',
           level: NetworkLogLevel.error,
@@ -1401,7 +1466,7 @@ class _SessionState extends State<_Session> {
         attempt.stopPlayer();
         rethrow;
       }
-      await _monitorMpv(attempt, syncNow: !_softwareFallback.used);
+      await _monitorMpv(attempt, syncNow: !attempt.usesSoftware);
     };
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {

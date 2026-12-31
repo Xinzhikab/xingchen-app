@@ -818,6 +818,7 @@ abstract class _PlayerPlaybackController with Store {
   Future<Player?> createVideoController(
     PlaybackInitParams params, {
     required bool Function() canInstall,
+    void Function(String reason)? onError,
   }) async {
     final offset = params.offset;
     final forceSoftwareDecode = params.forceSoftwareDecode;
@@ -1001,6 +1002,7 @@ abstract class _PlayerPlaybackController with Store {
         fallback: candidate.audioFallback,
         isCurrent: current,
         report: (event, prefix) {
+          onError?.call(event);
           final issue = VideoLog.issue(event);
           final source = prefix == null ? '' : '($prefix)';
           // media_kit also forwards vd errors through the log stream.

@@ -269,6 +269,7 @@ class _RoomService extends Fake implements AuthService {
   @override
   String? sessionToken = "fixture";
   String? mode;
+  String? resolvedResourceId;
   final failures = <String>[];
   var resolveCount = 0;
   Completer<void>? resolving;
@@ -283,7 +284,11 @@ class _RoomService extends Fake implements AuthService {
     resolveCount++;
     await resolving?.future;
     if (failures.isNotEmpty) throw SourceFailure(failures.removeAt(0));
-    return {'mode': mode, 'url': 'https://fixture.invalid/video.mp4'};
+    return {
+      'mode': mode,
+      'url': 'https://fixture.invalid/video.mp4',
+      'resourceId': ?resolvedResourceId,
+    };
   }
 
   @override
@@ -809,6 +814,28 @@ void main() {
       await t.pump();
       expect(media.plays, 1);
     });
+
+    for (final cancelled in [false, true]) {
+      testWidgets('直接软解首帧失败仅在仍属当前尝试时清除记忆，取消=$cancelled', (t) async {
+        var failures = 0;
+        var invalidations = 0;
+        attempt.onMpvStartFailure = () => failures++;
+        attempt.invalidateStream = () => invalidations++;
+        player.ready.complete();
+        await attempt.startSoftware(link, params);
+        expect(attempt.usesSoftware, isTrue);
+        expect(player.opens.single.forceSoftwareDecode, isTrue);
+        expect(player.opens.single.useMedia3, isFalse);
+        expect(failures, 0);
+
+        if (cancelled) attempt.cancel();
+        player.output.frame.completeError(StateError('fixture'));
+        await t.pump();
+        expect(attempt.active, isFalse);
+        expect(failures, cancelled ? 0 : 1);
+        expect(invalidations, cancelled ? 0 : 1);
+      });
+    }
 
     test('保留毫秒进度，未收到时长也能起播，重复回退只打开一次', () async {
       const position = Duration(milliseconds: 13579);
@@ -3141,6 +3168,17 @@ void main() {
       expect(p.episode, 1);
     });
   }
+  test('解析版本回退时提供实际文件 ID，而不是房间选择 ID', () async {
+    auth.resolvedResourceId = 'episode';
+    Object? resolved;
+    await link.resolve(bangumiId: 0, onResolvedFile: (id) => resolved = id);
+    expect(resolved, 'episode');
+    expect(link.snapshot.playback['fileId'], 'film');
+    auth.resolvedResourceId = null;
+    await link.resolve(bangumiId: 0, onResolvedFile: (id) => resolved = id);
+    expect(resolved, 'film');
+  });
+
   testWidgets('直链校验失败后仅重试一次，采用最新房间进度', (t) async {
     auth.mode = 'provider-direct';
     auth.failures.add('OPENLIST_DIRECT_UNVERIFIED');
