@@ -1,15 +1,14 @@
 {
-  "version": "1.1.45",
-  "buildNumber": 161,
-  "tag": "client-release-20270101-v1.1.45",
-  "apkName": "xingchen-v1.1.45-arm64-v8a.apk",
-  "apkSize": 58286978,
-  "sha256": "0f185dd6ff08b0b5a6b59c32069976d4fa001a478f6934b97223dbd03cc6199e",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.45/xingchen-v1.1.45-arm64-v8a.apk",
+  "version": "1.1.46",
+  "buildNumber": 162,
+  "tag": "client-release-20270101-v1.1.46",
+  "apkName": "xingchen-v1.1.46-arm64-v8a.apk",
+  "apkSize": 58614762,
+  "sha256": "52e5ea7bb784cf8387e8a814f26a8b3fbde9f8c50ba86bac36a32973107296c3",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.46/xingchen-v1.1.46-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修复网络片源点击分集一直卡在「正在解析并等待房间确认」：修复 Headless WebView 未等待原生就绪就加载导致空转超时，补齐 Android 原生流拦截与 360×640 视口，并对 .m3u8/.mp4 直链启用 0ms 直通起播。",
-    "片库搜索正式打通房间网络片源分组：在「片库」页搜片时自动并发检索当前房间所有网络片源分组已启用规则，点击命中结果直接进入线路/选集页解析并发起同房「一起看」。",
-    "多源容错与分类覆盖：单站点返回 403/超时不影响其他源结果，改词/切房自动取消旧请求，同步放开电影/剧集/动漫等分类网络片源展示。"
+    "网络片源手动验证网页（支持验证码与 WAF 站点）：当搜片遇到需要人机验证（如 mutefun）或 HTTP 403 防火墙拦截的片源时，可在对应片源卡片点击「手动验证」打开应用内网页亲自完成验证；验证通过后自动保存本机当前会话 Cookie 与 UA 并复用/重试搜片（凭据仅存本机内存，不上传服务端）。",
+    "网络片源播放页内直接切集与换线路：通过网络片源分组发起同房「一起看」进入播放页后，「选集」面板直接展示该影片的全部线路与分集；房主与管理员无需退出播放页即可在播放器内一键切换下一集或换线路并同步全房。"
   ]
 }

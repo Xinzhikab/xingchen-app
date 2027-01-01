@@ -7,10 +7,10 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本** `v1.1.45 (+161)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270101-v1.1.45)，[发版记录](docs/releases/v1.1.45-20270101.md)）
-- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.45/xingchen-v1.1.45-arm64-v8a.apk)，58,286,978 字节。标签 `client-release-20270101-v1.1.45`，SHA-256 `0f185dd6ff08b0b5a6b59c32069976d4fa001a478f6934b97223dbd03cc6199e`。
+- **当前版本** `v1.1.46 (+162)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270101-v1.1.46)，[发版记录](docs/releases/v1.1.46-20270101.md)）
+- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.46/xingchen-v1.1.46-arm64-v8a.apk)，58,614,762 字节。标签 `client-release-20270101-v1.1.46`，SHA-256 `52e5ea7bb784cf8387e8a814f26a8b3fbde9f8c50ba86bac36a32973107296c3`。
 - **开发分支** `feature/source-picker`，稳定分支 `main`。
-- **下一步** [待主会话热同步 v1.1.45 NAS 更新源与实体机回归](docs/handoff/current.md)
+- **下一步** [待主会话热同步 v1.1.46 NAS 更新源与实体机回归](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
@@ -22,12 +22,12 @@
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
 
+- [x] `v1.1.46 (+162)` 正式发布。验证码/HTTP 403 手动网页验证、采集结果直显与单源重试；网络片源播放页全线路选集、连续切集/换线同步，补齐代次清理、取消防重入与早于 ACK 的确认记录。
 - [x] `v1.1.45 (+161)` 正式发布。片库全分类打通房间共享网络片源分组，逐源实时搜片、取消隔离、选集联播；修复三平台 WebView 创建竞态，补齐 Android 原生嗅探与媒体直链直通、分阶段脱敏诊断。
 - [x] `v1.1.44 (+160)` 正式发布。根治 Kazumi 冷启动存储与网络初始化顺序问题，补齐 WebView 特性探测、即时解析与失败清理；搜片命中置顶、分类中文错误与脱敏诊断上线。
 - [x] `v1.1.43 (+159)` 正式发布。上线房间共享网络片源分组与 Kazumi 导入/搜片/选集联播，修复仓库传输和播放直链公网校验、重连房间绑定及代次隔离，补齐解析取消和成员菜单权限。
 - [x] `v1.1.42 (+158)` 正式发布。竖屏系统栏与选集工具栏透明，横竖屏/全屏/PiP 保留播放器、面板与聊天草稿；修复滚动工具栏透底和双面板选集 key 冲突。
 - [x] `v1.1.41 (+157)` 正式发布。修复首页房间标题栏背景遮挡主题壁纸，统一主题卡片操作按钮的尺寸、状态和行高。
-- [x] `v1.1.40 (+156)` 正式发布。加入分房间代次的软解记忆、选源静默预热与 90 秒直链缓存、MPV 首块预拉与尾部续读，支持粘贴四平台直播分享链接直达画质选择。
 
 ## 当前风险与外部待办
 - [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。
