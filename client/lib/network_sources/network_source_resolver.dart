@@ -1,0 +1,225 @@
+import 'dart:async';
+
+import 'package:xingchen/kazumi/modules/roads/road_module.dart';
+import 'package:xingchen/kazumi/modules/search/plugin_search_module.dart';
+import 'package:xingchen/kazumi/plugins/plugins.dart';
+import 'package:xingchen/kazumi/services/plugin/rule_engine_models.dart';
+import 'package:xingchen/kazumi/services/video_source/video_source_resolver_pool.dart';
+import 'package:xingchen/kazumi/services/video_source/video_source_service.dart';
+
+import 'network_source_models.dart';
+
+export 'package:xingchen/kazumi/modules/roads/road_module.dart' show Road;
+export 'package:xingchen/kazumi/services/plugin/rule_engine_models.dart'
+    show RuleCancelToken;
+
+typedef NetworkRuleSearcher = Future<PluginSearchResponse> Function(
+  Plugin plugin,
+  String keyword, {
+  RuleCancelToken? cancelToken,
+});
+typedef NetworkRoadsLoader = Future<List<Road>> Function(
+  Plugin plugin,
+  String detailUrl, {
+  RuleCancelToken? cancelToken,
+});
+typedef NetworkStreamResolver = Future<VideoSource> Function(
+  Plugin plugin,
+  String episodeUrl, {
+  required Duration timeout,
+});
+
+class NetworkSourceResolver {
+  NetworkSourceResolver({
+    NetworkRuleSearcher? searcher,
+    NetworkRoadsLoader? roadsLoader,
+    this.streamResolver,
+    VideoSourceResolverPool Function()? poolFactory,
+  }) : _searcher = searcher ?? _search,
+       _roadsLoader = roadsLoader ?? _roads,
+       _poolFactory = poolFactory ?? VideoSourceResolverPool.new;
+
+  final NetworkRuleSearcher _searcher;
+  final NetworkRoadsLoader _roadsLoader;
+  final NetworkStreamResolver? streamResolver;
+  final VideoSourceResolverPool Function() _poolFactory;
+
+  /// Results retain rule order; callbacks run in completion order. Cancellation
+  /// returns only completed rules and suppresses late callbacks/results.
+  Future<List<NetworkRuleSearchState>> searchGroup(
+    NetworkSourceGroup group,
+    String keyword, {
+    String? onlyRuleId,
+    RuleCancelToken? cancelToken,
+    int maxConcurrency = 4,
+    void Function(NetworkRuleSearchState state)? onRuleDone,
+  }) async {
+    if (maxConcurrency < 1) {
+      throw ArgumentError.value(maxConcurrency, 'maxConcurrency', '并发数必须大于零');
+    }
+    final query = keyword.trim();
+    if (query.isEmpty || cancelToken?.isCancelled == true) return [];
+    final rules = group.enabledRules
+        .where((rule) => onlyRuleId == null || rule.id == onlyRuleId)
+        .toList();
+    final results = List<NetworkRuleSearchState?>.filled(rules.length, null);
+    var next = 0;
+    Future<void> worker() async {
+      while (next < rules.length && cancelToken?.isCancelled != true) {
+        final index = next++;
+        final rule = rules[index];
+        final stopwatch = Stopwatch()..start();
+        List<NetworkSearchHit> hits = [];
+        Object? error;
+        var captcha = false;
+        try {
+          final response = await _withCancel(
+            _searcher(rule.plugin, query, cancelToken: cancelToken),
+            cancelToken,
+          );
+          hits = response.data
+              .map(
+                (item) => NetworkSearchHit.fromSearchItem(
+                  groupId: group.id,
+                  rule: rule,
+                  item: item,
+                ),
+              )
+              .toList();
+        } on NoResultException {
+          // An empty result is a successful search, not a site failure.
+        } on CaptchaRequiredException catch (cause) {
+          error = cause;
+          captcha = true;
+        } catch (cause) {
+          error = cause;
+        } finally {
+          stopwatch.stop();
+        }
+        if (cancelToken?.isCancelled == true) return;
+        final state = NetworkRuleSearchState(
+          ruleId: rule.id,
+          ruleName: rule.name,
+          hits: List.unmodifiable(hits),
+          error: error,
+          captchaRequired: captcha,
+          elapsedMs: stopwatch.elapsedMilliseconds,
+        );
+        results[index] = state;
+        onRuleDone?.call(state);
+      }
+    }
+
+    await Future.wait(
+      List.generate(rules.length.clamp(0, maxConcurrency), (_) => worker()),
+    );
+    return List.unmodifiable(results.whereType<NetworkRuleSearchState>());
+  }
+
+  Future<List<Road>> loadRoads(
+    Plugin plugin,
+    String detailUrl, {
+    RuleCancelToken? cancelToken,
+  }) async {
+    if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+    return _withCancel(
+      _roadsLoader(plugin, detailUrl, cancelToken: cancelToken),
+      cancelToken,
+    );
+  }
+
+  Future<NetworkResolvedStream> resolveStream(
+    Plugin plugin, {
+    required String title,
+    required String detailUrl,
+    required int roadIndex,
+    required String roadName,
+    required int episodeIndex,
+    required String episodeName,
+    required String episodeUrl,
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    if (timeout <= Duration.zero) throw ArgumentError.value(timeout, 'timeout');
+    final fullUrl = plugin.buildFullUrl(episodeUrl);
+    if (fullUrl.isEmpty) throw const FormatException('剧集页 URL 不能为空');
+    final resolver = streamResolver;
+    final source = resolver == null
+        ? await _resolveWithPool(plugin, fullUrl, timeout)
+        : await resolver(plugin, fullUrl, timeout: timeout).timeout(
+            timeout,
+            onTimeout: () => throw VideoSourceTimeoutException(timeout),
+          );
+    if (source.url.trim().isEmpty) throw const VideoSourceNotFoundException();
+    return NetworkResolvedStream(
+      url: source.url,
+      headers: Map.unmodifiable(plugin.buildHttpHeaders()),
+      title: title,
+      episodeName: episodeName,
+      ruleName: plugin.name,
+      detailUrl: detailUrl,
+      roadIndex: roadIndex,
+      episodeIndex: episodeIndex,
+      roadName: roadName,
+    );
+  }
+
+  Future<VideoSource> _resolveWithPool(
+    Plugin plugin,
+    String url,
+    Duration timeout,
+  ) async {
+    // Each request owns its pool, so overlapping episode changes cannot reuse
+    // a busy worker and every success/failure/timeout disposes its webview.
+    final pool = _poolFactory();
+    VideoSourceResolverLease? lease;
+    try {
+      lease = pool.tryAcquire('network-source');
+      if (lease == null) throw StateError('视频解析器不可用');
+      return await lease
+          .resolve(
+            url,
+            useLegacyParser: plugin.useLegacyParser,
+            timeout: timeout,
+          )
+          .timeout(
+            timeout,
+            onTimeout: () => throw VideoSourceTimeoutException(timeout),
+          );
+    } finally {
+      try {
+        if (lease != null) pool.release(lease);
+      } finally {
+        await pool.dispose();
+      }
+    }
+  }
+
+  static Future<T> _withCancel<T>(
+    Future<T> work,
+    RuleCancelToken? token,
+  ) async {
+    if (token == null) return work;
+    final result = await Future.any<T>([
+      work,
+      token.whenCancel.then<T>((error) => throw error),
+    ]);
+    if (token.isCancelled) throw token.cancelError!;
+    return result;
+  }
+
+  static Future<PluginSearchResponse> _search(
+    Plugin plugin,
+    String keyword, {
+    RuleCancelToken? cancelToken,
+  }) => plugin.queryBangumi(
+    keyword,
+    shouldRethrow: true,
+    cancelToken: cancelToken,
+  );
+
+  static Future<List<Road>> _roads(
+    Plugin plugin,
+    String url, {
+    RuleCancelToken? cancelToken,
+  }) => plugin.queryChapterRoads(url, cancelToken: cancelToken);
+}
