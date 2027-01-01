@@ -4,7 +4,7 @@
   "id": "yier_bubu",
   "name": "一二布布 · 情侣日常",
   "author": "晨鑫",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "白熊一二和棕熊布布的日常，陪你一起看。",
   "mode": "adaptive",
   "preview": "preview.png",
@@ -33,11 +33,11 @@
       "seed": "#FFB7C9",
       "primary": "#FFC7D6",
       "secondary": "#A8CCE4",
-      "surface": "#3D3338",
-      "card": "#4E3F46",
+      "surface": "#232A4D",
+      "card": "#323A63",
       "onSurface": "#FFF3EE",
       "onSurfaceMuted": "#C9B4B8",
-      "divider": "#5E5058",
+      "divider": "#46508A",
       "navTextActive": "#FFD9E4",
       "navTextInactive": "#BFA8AE",
       "navIndicator": "#26FFFFFF",
@@ -46,10 +46,10 @@
       "homeTabIndicator": "#FFB7C9",
       "profileCardText": "#FFF1F2",
       "profileCardMuted": "#C9B4B8",
-      "chipBg": "#5A4A52",
+      "chipBg": "#3A4470",
       "chipText": "#FFD9E4",
-      "searchBg": "#4E4248",
-      "sheetBg": "#453A40"
+      "searchBg": "#323A63",
+      "sheetBg": "#2B3358"
     }
   },
   "surfaces": {
