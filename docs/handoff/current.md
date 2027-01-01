@@ -1,14 +1,12 @@
-# v1.1.55 发布后交接
+# v1.1.56 发布后交接
 
-分支 `feature/source-picker`。功能 `817eb1e`，版本构建及标签目标 `5f908d8`。[发布记录](../releases/v1.1.55-20270101.md) · [上轮交接](archive/2027-01-01-v1.1.54.md)
+分支 `feature/source-picker`。功能 `d7ef26a` / `ecb83ff` / `c0fcec7`，版本构建及标签目标 `31ff509`。[发布记录](../releases/v1.1.56-20270101.md) · [上轮交接](archive/2027-01-01-v1.1.55.md)
 
-- [x] `v1.1.54 (+170)` 已由顶层完成 NAS 热同步（依据本轮交接状态）。
-- [x] `v1.1.55 (+171)` 正式发布 [GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270101-v1.1.55)；正式签名、Manifest、仅 ARM64、上传回下载 cmp 一致。
-- [x] 片库/全站键盘背景锁高，液态玻璃与转场高刷新率优化；视频初始加载层接入 ThemePackPlayerLoading。
-- [x] 顶层交接的独立只读审查 0 P0 / 0 P1；本轮 Python 39 项全过，全量 fast_check：Analyze 0 error / 0 warning、192 条既有 info，Flutter 1433 项通过、3 项既有跳过。
-- [x] 未改依赖、未执行 pub get；CircularProgressIndicator 为 0，Android MPV SurfaceProducer 保持启用。
-- [x] updates/latest.json：1.1.55 / 171，3 条非空 notes，mirrors=[]；APK 58,680,526 字节，SHA-256 `47748e0ca5c3238d8ab345cbe18504404a2788668d470c850bbcf99f7c723e3d`。
-- [x] 临时 notes、Python 字节码已删除；Flutter 构建散列缓存仅保留最新 2 个目录；旧交接原样归档，PROJECT 保留最近 6 条里程碑。
-- [x] 未改旧应用、主题清单或用户主题包，未执行 NAS SSH 或 suggest_workflow。
-- [x] 顶层已热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.55 / 171`，原 inode `6886676` / `xin:Users` / `644`，未重启容器；主备 `/api/app-update/latest` 均已返回 `1.1.55 / 171`）。
-- [ ] 实体机外部验收：键盘背景稳定、120Hz 液态玻璃/转场、深浅色与横竖屏、视频主题加载/首帧黑底/缓冲保帧；无 ADB 不阻塞软件流。
+- [x] `v1.1.56 (+172)` 正式发布 [GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270101-v1.1.56)；正式签名、Manifest、仅 ARM64、上传回下载 cmp 一致。
+- [x] 接入双核（Media3 + MPV）统一字幕功能：内封字幕轨检测/切换/关闭、本地 SRT/ASS/SSA/VTT 外挂零中断渲染、双语重叠、±0.5s 时间微调、样式持久化及竖屏/横屏字幕面板入口。
+- [x] 独立只读审查发现的 1 项 P1（畸形未闭合标签平方级正则回溯阻塞 UI）已修清：改为 O(N) 线性扫描、单条正文限长、后台 isolate 解析并保留 `epoch` 代次隔离。
+- [x] 全量门禁通过（Kotlin 132、Python 39、Flutter 全量 + Analyze 0 error / 0 warning）；`CircularProgressIndicator` 为 0，Android MPV `enableAndroidSurfaceProducer: true` 保持启用。
+- [x] `updates/latest.json`：`1.1.56 / 172`，4 条非空 notes，`mirrors=[]`；APK `58,680,642` 字节，SHA-256 `22ef3ed5e7aef46dbe3f3191921afbd27f55b209d84032e5eb2ae5de08e9d24f`。
+- [x] 顶层已热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.56 / 172`，原 inode `6886676` / `xin:Users` / `644`，未重启容器；主备 `/api/app-update/latest` 均已返回 `1.1.56 / 172`）。
+- [x] Flutter 构建散列缓存仅保留最新 2 个目录；未修改旧应用、商店清单或用户主题包。
+- [ ] 实体机外部验收：MKV/MP4 内封多语字幕切换、本地 SRT/ASS/VTT 导入与时间微调、样式调节与切集重置、横竖屏面板无溢出；无 ADB 不阻塞软件流。

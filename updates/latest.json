@@ -1,15 +1,16 @@
 {
-  "version": "1.1.55",
-  "buildNumber": 171,
-  "tag": "client-release-20270101-v1.1.55",
-  "apkName": "xingchen-v1.1.55-arm64-v8a.apk",
-  "apkSize": 58680526,
-  "sha256": "47748e0ca5c3238d8ab345cbe18504404a2788668d470c850bbcf99f7c723e3d",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.55/xingchen-v1.1.55-arm64-v8a.apk",
+  "version": "1.1.56",
+  "buildNumber": 172,
+  "tag": "client-release-20270101-v1.1.56",
+  "apkName": "xingchen-v1.1.56-arm64-v8a.apk",
+  "apkSize": 58680642,
+  "sha256": "22ef3ed5e7aef46dbe3f3191921afbd27f55b209d84032e5eb2ae5de08e9d24f",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.56/xingchen-v1.1.56-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修复片库及全站输入时键盘顶起主题背景的问题，保持背景高度稳定。",
-    "修复视频初始加载层未使用主题加载动图的问题，统一接入主题播放器加载样式。",
-    "优化高刷新率屏幕下液态玻璃、底栏及页面转场动效，提升 120fps 场景流畅度。"
+    "新增统一字幕控制，支持 Media3 / MPV 内封字幕切换、关闭与本地 SRT / ASS / SSA / VTT 字幕导入。",
+    "新增外挂字幕时间微调、字号、底部位置及背景样式设置，支持双语与重叠字幕显示。",
+    "本地字幕在后台解析，畸形标签采用线性扫描并限制单条正文长度，避免播放器界面卡顿。",
+    "完善切集、关闭播放后的字幕代次隔离，优化横竖屏及深浅色字幕面板适配。"
   ]
 }

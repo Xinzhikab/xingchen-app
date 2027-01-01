@@ -7,10 +7,10 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本** `v1.1.55 (+171)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270101-v1.1.55)，[发版记录](docs/releases/v1.1.55-20270101.md)）
-- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.55/xingchen-v1.1.55-arm64-v8a.apk)，58,680,526 字节。标签 `client-release-20270101-v1.1.55`，SHA-256 `47748e0ca5c3238d8ab345cbe18504404a2788668d470c850bbcf99f7c723e3d`。
+- **当前版本** `v1.1.56 (+172)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270101-v1.1.56)，[发版记录](docs/releases/v1.1.56-20270101.md)）
+- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.56/xingchen-v1.1.56-arm64-v8a.apk)，58,680,642 字节。标签 `client-release-20270101-v1.1.56`，SHA-256 `22ef3ed5e7aef46dbe3f3191921afbd27f55b209d84032e5eb2ae5de08e9d24f`。
 - **开发分支** `feature/source-picker`，稳定分支 `main`。
-- **下一步** [v1.1.54 已热同步；待顶层热同步 v1.1.55 NAS 更新源与实体机回归](docs/handoff/current.md)
+- **下一步** [v1.1.56 已热同步主备 NAS 更新源，待实体机验收](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
@@ -22,12 +22,12 @@
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
 
+- [x] `v1.1.56 (+172)` 正式发布。接入双核（Media3 + MPV）统一字幕功能：内封字幕轨检测与切换、本地 SRT/ASS/SSA/VTT 外挂零中断渲染、±0.5s 时间微调、样式持久化、O(N) 线性后台解析与竖屏/横屏字幕面板。
 - [x] `v1.1.55 (+171)` 正式发布。修复片库/全站键盘顶起主题背景，视频初始加载层接入主题加载动图；优化 120fps 液态玻璃、底栏与页面转场。
 - [x] `v1.1.54 (+170)` 正式发布。修复房间视频首帧前透明穿透：Media3 原生黑幕与 Flutter 黑底双层保护；首帧后缓冲保帧，覆盖切面/挂起/回退与纯音频，新增 5 项离线 Widget 回归。
 - [x] `v1.1.53 (+169)` 正式发布。升级全站物理弹簧与玻璃动效、统一 15 个二级页样式；主题扩展至 35 槽位，新增加载动图/聊天背景/空状态/启动页，补齐 GIF 完整块与帧边界校验及启动遮罩路由感知。
 - [x] `v1.1.52 (+168)` 正式发布。修复 Hi10P 等影片 Media3 4001–4003 失败后未切 MPV 软解；补齐 DRM/非媒体排除、格式能力分类与脱敏轨道诊断，保留单次回退及软解记忆隔离。
 - [x] `v1.1.51 (+167)` 正式发布。修复 HTTPS 规则导入连接工厂遗漏 TLS 升级导致 HTTP 400，使用原域名 SNI/证书校验；调整安全镜像顺序并支持镜像 HTTP 故障切换，补齐连接竞态离线回归与原站真实 TLS 验证。
-- [x] `v1.1.50 (+166)` 正式发布。修复网络规则导入、多 IP 与安全镜像回退、GitHub 链接及第三方目录兼容；补齐房间分片、脱敏诊断、Android 文件选择与导入抽屉反馈，修清镜像凭据隔离和权限恢复边界。
 
 ## 当前风险与外部待办
 - [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。
