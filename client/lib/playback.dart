@@ -1133,7 +1133,7 @@ class _SessionState extends State<_Session> {
     );
     final auth = link.service, account = link.service.accountScope;
     if (account != null) {
-      if (r.party case final party? when !party.isNetwork) {
+      if (r.party case final party?) {
         player.roomFavorite = PartyFavoriteButton(
           source: party,
           current: () =>
@@ -1143,6 +1143,7 @@ class _SessionState extends State<_Session> {
               link.selectedRoom != null,
           liveDetail: () => link.liveDetail,
           videoDetail: () => link.videoDetail,
+          networkSession: () => link.networkSession,
         );
       }
       player.watchAlbumAccount = account;

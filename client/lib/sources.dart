@@ -1,3 +1,4 @@
+import 'network_sources/network_favorite_store.dart';
 import 'network_sources/network_source_widgets.dart'
     show networkSourceErrorMessage, networkSourceMessage;
 import 'network_sources/network_source_group_page.dart';
@@ -34,6 +35,18 @@ import 'library_work_info.dart';
 import 'media_preview.dart';
 import 'watch_history.dart';
 export 'media_preview.dart';
+
+bool matchesLibraryCategory(int category, {String? pluginType}) {
+  if (category == 0) return true;
+  final type = switch (pluginType?.trim().toLowerCase()) {
+    'movie' || 'film' || '电影' => 1,
+    'tv' || 'drama' || 'series' || '剧集' || '电视剧' => 2,
+    'anime' || 'animation' || '动漫' || '动画' => 3,
+    'documentary' || 'doc' || '纪录片' => 4,
+    _ => null,
+  };
+  return type != null && type == category;
+}
 
 List<Map> _files(Room? room) {
   final files = room?.data['files'];
@@ -491,6 +504,10 @@ class _SourceTabState extends State<SourceTab> {
     request++;
   }
 
+  void _networkFavoritesChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _networkSourcesChanged() {
     if (!mounted) return;
     final snapshot = _networkConfiguration;
@@ -754,6 +771,7 @@ class _SourceTabState extends State<SourceTab> {
     super.initState();
     _bindNetworkSources();
     networkStore.addListener(_networkSourcesChanged);
+    NetworkFavoriteStore.instance.addListener(_networkFavoritesChanged);
     auth.signedIn.addListener(_bindNetworkSources);
     auth.room.addListener(_bindNetworkSources);
     auth.recovering.addListener(_networkRecoveryChanged);
@@ -1249,6 +1267,7 @@ class _SourceTabState extends State<SourceTab> {
     auth.recovering.removeListener(_networkRecoveryChanged);
     auth.networkGroupsRevision.removeListener(_refreshNetworkGroups);
     networkStore.removeListener(_networkSourcesChanged);
+    NetworkFavoriteStore.instance.removeListener(_networkFavoritesChanged);
     catalog._watchHistory.removeListener(_progressChanged);
     catalog.removeListener(_warmupChanged);
     _localUpdate?.cancel();
@@ -1275,7 +1294,19 @@ class _SourceTabState extends State<SourceTab> {
     final generation = networkStore.accountGeneration;
     bool valid() => current() && generation == networkStore.accountGeneration;
     final groups = _hasRoomNetworkRules
-        ? networkStore.groups
+        ? [
+            for (final group in networkStore.groups)
+              group.copyWith(
+                rules: group.enabledRules
+                    .where(
+                      (rule) => matchesLibraryCategory(
+                        category,
+                        pluginType: rule.plugin.type,
+                      ),
+                    )
+                    .toList(),
+              ),
+          ]
         : <NetworkSourceGroup>[];
     final grouped = <Map>[];
     final legacy = <Map>[];
@@ -1338,9 +1369,9 @@ class _SourceTabState extends State<SourceTab> {
             .catchError((Object _) {
               failed = true;
             }),
-      if (auth.canManageDrive)
+      if (category == 0 && auth.canManageDrive)
         oldSearch(() => ruleResults(auth, snapshot, text)),
-      if (auth.canSearchAnime)
+      if ((category == 0 || category == 3) && auth.canSearchAnime)
         oldSearch(
           () async => ((await auth.anime(query: text))['items'] as List)
               .whereType<Map>()
@@ -1391,10 +1422,11 @@ class _SourceTabState extends State<SourceTab> {
     });
   }
 
-  void _openNetworkHit(NetworkSearchHit hit) {
+  void _openNetworkHit(NetworkSearchHit hit, {bool favorite = false}) {
     final snapshot = widget.room;
     if (snapshot == null ||
-        !results.any((row) => identical(row['networkHit'], hit))) {
+        (!favorite &&
+            !results.any((row) => identical(row['networkHit'], hit)))) {
       return;
     }
     final account = auth.accountScope;
@@ -1428,6 +1460,26 @@ class _SourceTabState extends State<SourceTab> {
         ),
       ),
     );
+  }
+
+  void _openNetworkFavorite(NetworkFavoriteEntry entry) {
+    final favorites = NetworkFavoriteStore.instance;
+    if (!favorites.available ||
+        !favorites.isBoundTo(auth.accountScope) ||
+        !favorites.contains(entry.key)) {
+      return;
+    }
+    final match = entry.resolveRule(networkStore.groups);
+    if (match == null) {
+      networkSourceMessage(
+        context,
+        entry.hasDisabledRule(networkStore.groups)
+            ? '当前房间已停用片源「${entry.ruleName}」，请先在片源分组中启用'
+            : '当前房间未导入片源「${entry.ruleName}」，请先在片源分组中导入',
+      );
+      return;
+    }
+    _openNetworkHit(entry.toSearchHit(match.group, match.rule), favorite: true);
   }
 
   Future<void> episodes(Map item) async {
@@ -1763,6 +1815,28 @@ class _SourceTabState extends State<SourceTab> {
                       : saved.contains(f.key))),
         )
         .toList();
+    final favoriteStore = NetworkFavoriteStore.instance;
+    final networkFavorites =
+        favoritesOnly &&
+            !demo &&
+            favoriteStore.available &&
+            favoriteStore.isBoundTo(auth.accountScope)
+        ? favoriteStore
+              .search(query)
+              .where(
+                (entry) => matchesLibraryCategory(
+                  category,
+                  pluginType:
+                      entry
+                          .resolveRule(networkStore.groups)
+                          ?.rule
+                          .plugin
+                          .type ??
+                      entry.ruleType,
+                ),
+              )
+              .toList()
+        : <NetworkFavoriteEntry>[];
     final playback = widget.room?.playback;
     final activeIndex = demo
         ? null
@@ -1859,7 +1933,10 @@ class _SourceTabState extends State<SourceTab> {
                   const ListTile(title: Text('暂时无法读取本机收藏'))
                 else
                   const SizedBox.shrink()
-              else if (favoritesOnly && !demo && films.isEmpty)
+              else if (favoritesOnly &&
+                  !demo &&
+                  films.isEmpty &&
+                  networkFavorites.isEmpty)
                 box([
                   ListTile(
                     title: Text(
@@ -1867,10 +1944,10 @@ class _SourceTabState extends State<SourceTab> {
                           ? '没有匹配的收藏'
                           : '当前房间还没有可显示的收藏',
                     ),
-                    subtitle: const Text('在影片详情页点击爱心，收藏仅保存在本机。'),
+                    subtitle: const Text('在影片详情页或网络剧集选集/播放页点击爱心，收藏仅保存在本机。'),
                   ),
                 ])
-              else if (films.isEmpty)
+              else if (films.isEmpty && networkFavorites.isEmpty)
                 box([
                   ListTile(
                     title: Text(
@@ -1896,6 +1973,46 @@ class _SourceTabState extends State<SourceTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (networkFavorites.isNotEmpty) ...[
+                label('网络剧集'),
+                box([
+                  for (final entry in networkFavorites)
+                    ListTile(
+                      key: ValueKey(('network-favorite', entry.key)),
+                      leading: const Icon(Icons.movie_outlined),
+                      title: Text(entry.title),
+                      subtitle: Text('网络 · ${entry.ruleName}'),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: '取消收藏',
+                            icon: const Icon(
+                              Icons.favorite_rounded,
+                              color: Color(0xffff758b),
+                            ),
+                            onPressed: () async {
+                              final generation = favoriteStore.generation;
+                              final saved = await favoriteStore.removeByKey(
+                                entry.key,
+                              );
+                              if (!mounted ||
+                                  generation != favoriteStore.generation) {
+                                return;
+                              }
+                              networkSourceMessage(
+                                context,
+                                saved ? '已取消收藏' : '保存失败，请重试',
+                              );
+                            },
+                          ),
+                          const Icon(Icons.chevron_right),
+                        ],
+                      ),
+                      onTap: () => _openNetworkFavorite(entry),
+                    ),
+                ]),
+              ],
               if (network && query.isNotEmpty && !favoritesOnly) ...[
                 label(demo ? '网络 · ${room.rules.join(' / ')} 示例' : '网络片源'),
                 if (busy) const LinearProgressIndicator(),
@@ -2025,7 +2142,11 @@ class _SourceTabState extends State<SourceTab> {
                   borderRadius: BorderRadius.circular(14),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(14),
-                    onTap: () => setState(() => category = i),
+                    onTap: () {
+                      if (category == i) return;
+                      category = i;
+                      search(query);
+                    },
                     child: Center(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 9),

@@ -26,6 +26,7 @@ abstract class AccountCollection<T extends CollectionEntry>
   SharedPreferences? _preferences;
 
   int get generation => _generation;
+  bool isBoundTo(String? scope) => scope != null && scope == _scope;
   Future<void> get ready => loading ? _loading : Future.value();
   bool get available => _preferences != null;
   bool get loading => _scope != null && !available && !_failed;

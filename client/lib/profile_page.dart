@@ -16,6 +16,7 @@ import 'profile/profile_components.dart';
 import 'profile/profile_overview.dart';
 import 'profile/profile_sheets.dart';
 import 'profile_store.dart';
+import 'network_sources/network_favorite_store.dart';
 import 'profile_sync_service.dart';
 import 'remote_diagnostics.dart';
 import 'room.dart';
@@ -101,6 +102,7 @@ class _ProfilePageState extends State<ProfilePage> {
   void initState() {
     super.initState();
     _listen(_auth);
+    NetworkFavoriteStore.instance.addListener(_networkFavoritesChanged);
     _refresh(force: true);
   }
 
@@ -138,8 +140,23 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   void dispose() {
     _unlisten(_auth);
+    NetworkFavoriteStore.instance.removeListener(_networkFavoritesChanged);
     _closePrivateSheet();
     super.dispose();
+  }
+
+  void _networkFavoritesChanged() {
+    if (mounted) setState(() {});
+  }
+
+  int? get _totalFavorites {
+    final store = NetworkFavoriteStore.instance;
+    final networkCount = store.available && store.isBoundTo(_scope)
+        ? store.entries.length
+        : 0;
+    return _favorites == null && networkCount == 0
+        ? null
+        : (_favorites ?? 0) + networkCount;
   }
 
   void _sessionChanged() => setState(_refresh);
@@ -649,7 +666,7 @@ class _ProfilePageState extends State<ProfilePage> {
                 ProfileShortcuts(
                   historyCount: widget.historyCount,
                   albumCount: widget.albumCount,
-                  favorites: _favorites,
+                  favorites: _totalFavorites,
                   albumAvailable: album != null,
                   room: room,
                   onHistory: widget.openHistory ?? () => _activity('观看历史'),

@@ -1,4 +1,7 @@
 import 'dart:async';
+
+import 'package:xingchen/network_sources/network_favorite_store.dart';
+
 import 'dart:convert';
 import 'dart:io';
 
@@ -145,6 +148,31 @@ void main() {
   });
   tearDown(() async {
     await auth.logout();
+  });
+
+  test('真实登录绑定网络收藏，登出同步清空并禁止旧账号写入', () async {
+    final store = NetworkFavoriteStore.instance;
+    await store.ready;
+    expect(store.available, isTrue);
+    expect(store.isBoundTo(auth.accountScope), isTrue);
+    final scope = auth.accountScope!;
+    final entry = NetworkFavoriteEntry(
+      groupId: 'g',
+      groupName: '合成',
+      ruleId: 'r',
+      ruleName: '合成源',
+      title: '合成片目',
+      detailUrl: '/detail',
+      savedAtMs: 1,
+    );
+    expect(await store.toggle(entry), isTrue);
+    await auth.logout();
+    expect(store.available, isFalse);
+    expect(store.entries, isEmpty);
+    expect(await store.toggle(entry), isFalse);
+    await store.load(scope);
+    expect(store.entries.single.title, '合成片目');
+    await store.load(null);
   });
 
   void recordContext() {

@@ -8,6 +8,8 @@ import 'package:xingchen/room.dart';
 import 'package:xingchen/watch_album.dart';
 import 'package:xingchen/watch_history.dart';
 
+import 'package:xingchen/network_sources/network_favorite_store.dart';
+
 import 'watch_history_album_test.dart' show alice, entry, media, photo;
 
 class _WatchAuth extends AuthService {
@@ -94,5 +96,46 @@ void main() {
       MemberActivity.settings,
       MemberActivity.mine,
     ]);
+  });
+
+  testWidgets('我的收藏计数实时合并网络剧集，切号后立即隔离', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(420, 900);
+    addTearDown(t.view.reset);
+    final auth = _WatchAuth()..room.value = Room.parse({'id': 'A'});
+    SharedPreferences.setMockInitialValues({
+      'library.local.$alice/A': ['room-film'],
+    });
+    final store = NetworkFavoriteStore.instance;
+    await store.load(null);
+    await store.load(alice);
+    addTearDown(() => store.load(null));
+    await t.pumpWidget(MaterialApp(home: MainPage(auth: auth)));
+    await t.tap(find.text('我的'));
+    await settle(t);
+    expect(find.text('1 部收藏'), findsOneWidget);
+    final item = NetworkFavoriteEntry(
+      groupId: 'g',
+      groupName: '合成分组',
+      ruleId: 'r',
+      ruleName: '合成规则',
+      title: '合成动画',
+      detailUrl: '/detail',
+      savedAtMs: 1,
+      ruleType: 'anime',
+    );
+    await store.toggle(item);
+    await t.pump();
+    expect(find.text('2 部收藏'), findsOneWidget);
+    await store.toggle(item);
+    await t.pump();
+    expect(find.text('1 部收藏'), findsOneWidget);
+    await store.toggle(item);
+    auth.scope = 'bob';
+    await store.load('bob');
+    auth.signedIn.notifyListeners();
+    await settle(t);
+    expect(find.text('2 部收藏'), findsNothing);
+    expect(find.text('0 部收藏'), findsOneWidget);
   });
 }

@@ -21,6 +21,10 @@ class NetworkPlaybackSession {
     required Plugin plugin,
     required this.title,
     required this.detailUrl,
+    this.groupId = '',
+    this.groupName = '',
+    this.ruleId = '',
+    this.ruleName = '',
     required List<Road> roads,
     required this.roadIndex,
     required this.episodeIndex,
@@ -37,6 +41,7 @@ class NetworkPlaybackSession {
   final String descriptor;
   final String title;
   final String detailUrl;
+  final String groupId, groupName, ruleId, ruleName;
   final int roadIndex;
   final int episodeIndex;
   // In-memory copies only. A plugin can contain private request configuration.
@@ -206,6 +211,10 @@ class NetworkPlaybackRegistry {
         plugin: session.plugin,
         title: session.title,
         detailUrl: session.detailUrl,
+        groupId: session.groupId,
+        groupName: session.groupName,
+        ruleId: session.ruleId,
+        ruleName: session.ruleName,
         roads: session._roads,
         roadIndex: roadIndex,
         episodeIndex: episodeIndex,

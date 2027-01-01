@@ -1,4 +1,5 @@
 import 'network_sources/network_source_store.dart';
+import 'network_sources/network_favorite_store.dart';
 import 'network_sources/network_playback_session.dart';
 
 import 'dart:async';
@@ -881,6 +882,7 @@ class AuthService {
     }
     unawaited(LiveFollowStore.instance.load(scope));
     unawaited(BiliFavoriteStore.instance.load(scope));
+    unawaited(NetworkFavoriteStore.instance.load(scope));
   }
 
   Future<void> _syncBiliAccount(String? scope) async {

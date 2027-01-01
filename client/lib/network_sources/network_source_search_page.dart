@@ -8,6 +8,8 @@ import '../party_source.dart';
 import '../playback.dart' show playParty;
 import '../room.dart';
 import 'network_source_models.dart';
+import 'network_favorite_store.dart';
+import 'network_favorite_button.dart';
 import 'network_source_diagnostics.dart';
 import 'network_source_resolver.dart';
 import 'network_source_store.dart';
@@ -399,7 +401,9 @@ class NetworkSourceEpisodesPage extends StatefulWidget {
     this.openPlayer,
     this.isAccountCurrent,
     this.partyPlayer,
+    this.favoriteStore,
   });
+  final NetworkFavoriteStore? favoriteStore;
   final NetworkSearchHit hit;
   final NetworkSourceController controller;
   final NetworkSourceResolver resolver;
@@ -426,6 +430,14 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
         ),
   );
   final cancel = RuleCancelToken();
+  RuleCancelToken? playCancel;
+
+  void _cancelPlay() {
+    playCancel?.cancel();
+    playCancel = null;
+    if (mounted) setState(() => resolving = null);
+  }
+
   List<Road>? roads;
   String error = '';
   int road = 0;
@@ -452,7 +464,10 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
   }
 
   void _changed() {
-    if (!current) cancel.cancel();
+    if (!current) {
+      cancel.cancel();
+      _cancelPlay();
+    }
     if (mounted) setState(() {});
   }
 
@@ -460,6 +475,7 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
   void dispose() {
     widget.controller.removeListener(_changed);
     cancel.cancel();
+    playCancel?.cancel();
     super.dispose();
   }
 
@@ -506,11 +522,14 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
       setState(() => error = '无播放控制权限，请联系房主');
       return;
     }
+    final token = playCancel = RuleCancelToken();
     final roomScope = auth.cacheScope(snapshot);
     final selection = active.selection;
     final account = auth.accountScope;
     bool roomCurrent() =>
         current &&
+        identical(playCancel, token) &&
+        !token.isCancelled &&
         auth.accountScope == account &&
         auth.cacheScope(snapshot) == roomScope &&
         !auth.recovering.value &&
@@ -537,7 +556,7 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
         episodeIndex: episode,
         episodeName: episodeName,
         episodeUrl: selectedRoad.data[episode],
-        cancelToken: cancel,
+        cancelToken: token,
       );
       if (!roomCurrent()) return;
       logNetworkSourceStage('解析完成', widget.hit.ruleName);
@@ -572,6 +591,10 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
           plugin: widget.hit.plugin,
           title: widget.hit.title,
           detailUrl: widget.hit.detailUrl,
+          groupId: widget.hit.groupId,
+          groupName: widget.controller.groupById(widget.hit.groupId)!.name,
+          ruleId: widget.hit.ruleId,
+          ruleName: widget.hit.ruleName,
           roads: roads!,
           roadIndex: roadIndex,
           episodeIndex: episode,
@@ -588,10 +611,12 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
       logNetworkSourceStage('打开播放页', widget.hit.ruleName);
       widget.openPlayer?.call();
     } on FormatException {
-      if (current) logNetworkSourceStage('解析或同步失败 · 地址校验', widget.hit.ruleName);
-      if (current) setState(() => error = '播放地址或标题不安全，请更换片源');
+      if (roomCurrent()) {
+        logNetworkSourceStage('解析或同步失败 · 地址校验', widget.hit.ruleName);
+      }
+      if (roomCurrent()) setState(() => error = '播放地址或标题不安全，请更换片源');
     } catch (cause) {
-      if (current) {
+      if (roomCurrent()) {
         logNetworkSourceStage(
           '解析或同步失败 · ${networkSourceFailure(cause).code}',
           widget.hit.ruleName,
@@ -601,7 +626,10 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
         );
       }
     } finally {
-      if (current) setState(() => resolving = null);
+      if (mounted && identical(playCancel, token)) {
+        playCancel = null;
+        setState(() => resolving = null);
+      }
     }
   }
 
@@ -610,6 +638,22 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
     final selected = roads != null && roads!.isNotEmpty ? roads![road] : null;
     return NetworkSourceScaffold(
       title: widget.hit.title,
+      actions: [
+        NetworkFavoriteButton(
+          store: widget.favoriteStore,
+          isCurrent: () => current,
+          entry: () => NetworkFavoriteEntry(
+            groupId: widget.hit.groupId,
+            groupName: widget.controller.groupById(widget.hit.groupId)!.name,
+            ruleId: widget.hit.ruleId,
+            ruleName: widget.hit.ruleName,
+            ruleType: widget.hit.plugin.type,
+            title: widget.hit.title,
+            detailUrl: widget.hit.detailUrl,
+            savedAtMs: DateTime.now().millisecondsSinceEpoch,
+          ),
+        ),
+      ],
       child: !current
           ? networkSourceUnavailable
           : ListView(
@@ -705,6 +749,10 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
                         const LoadingIndicator(size: 32),
                         const SizedBox(width: 8),
                         Flexible(child: Text(resolvingStage)),
+                        TextButton(
+                          onPressed: _cancelPlay,
+                          child: const Text('取消'),
+                        ),
                       ],
                     ),
                   ),

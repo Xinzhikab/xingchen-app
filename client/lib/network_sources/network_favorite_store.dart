@@ -42,6 +42,7 @@ class NetworkFavoriteEntry implements CollectionEntry {
     required String detailUrl,
     required this.savedAtMs,
     String cover = '',
+    this.ruleType = '',
   }) : groupName = _cleanLabel(groupName, 256),
        ruleName = _cleanLabel(ruleName, 256),
        title = _cleanLabel(title, 512),
@@ -58,9 +59,11 @@ class NetworkFavoriteEntry implements CollectionEntry {
         detailUrl: row['detailUrl'] as String,
         savedAtMs: row['savedAtMs'] as int,
         cover: row['cover'] as String? ?? '',
+        ruleType: row['ruleType'] as String? ?? '',
       );
 
   final String groupId, groupName, ruleId, ruleName, title, detailUrl, cover;
+  final String ruleType;
   final int savedAtMs;
 
   /// The tuple encoding avoids delimiter collisions and survives rule imports.
@@ -83,6 +86,7 @@ class NetworkFavoriteEntry implements CollectionEntry {
     'detailUrl': detailUrl,
     'savedAtMs': savedAtMs,
     'cover': cover,
+    'ruleType': ruleType,
   };
 
   ({NetworkSourceGroup group, NetworkSourceRule rule})? resolveRule(

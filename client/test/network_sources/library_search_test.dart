@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:xingchen/network_sources/network_favorite_store.dart';
+
 import 'package:dio/dio.dart';
 import 'package:xingchen/network_sources/network_source_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,6 +75,7 @@ void main() {
   late List<Map<String, dynamic>> groups;
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    await NetworkFavoriteStore.instance.load(null);
     await fixture.setUp();
     fixture.store.importRules(fixture.group.id, [uiRule('命中源')]);
     final other = fixture.store.createGroup('电影分组');
@@ -91,6 +94,7 @@ void main() {
     NetworkSourceResolver resolver, {
     Brightness brightness = Brightness.light,
     VoidCallback? openPlayer,
+    String? activity,
   }) => networkTestApp(
     Scaffold(
       body: SourceTab(
@@ -98,6 +102,7 @@ void main() {
         networkSourceController: fixture.store,
         networkSourceResolver: resolver,
         library: true,
+        activity: activity,
         preview: null,
         room: auth.room.value,
         openPlayer: openPlayer,
@@ -113,6 +118,7 @@ void main() {
     WidgetTester tester,
     NetworkSourceResolver resolver, {
     Brightness brightness = Brightness.light,
+    bool expectEnabled = true,
   }) async {
     await tester.runAsync(() async {
       await fixture.store.bindRoom(
@@ -125,12 +131,14 @@ void main() {
     });
     await tester.pumpWidget(page(resolver, brightness: brightness));
     await tester.pumpAndSettle();
-    expect(
-      fixture.store.groups.any((g) => g.enabledCount > 0),
-      isTrue,
-      reason:
-          'scope=${fixture.store.accountScope} loading=${fixture.store.isLoading} error=${fixture.store.syncError} groups=${fixture.store.groups.length}',
-    );
+    if (expectEnabled) {
+      expect(
+        fixture.store.groups.any((g) => g.enabledCount > 0),
+        isTrue,
+        reason:
+            'scope=${fixture.store.accountScope} loading=${fixture.store.isLoading} error=${fixture.store.syncError} groups=${fixture.store.groups.length}',
+      );
+    }
   }
 
   Future<void> search(WidgetTester tester, String keyword) async {
@@ -164,11 +172,15 @@ void main() {
       expect(find.text('蜡笔·合成影片'), findsOneWidget);
       expect(find.text('我的影视 · 命中源'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
-      for (final category in ['电影', '剧集', '动漫', '纪录片', '全部']) {
+      for (final category in ['电影', '剧集', '动漫', '纪录片']) {
         await tester.tap(find.text(category).first);
         await tester.pump();
-        expect(find.text('蜡笔·合成影片'), findsOneWidget);
+        expect(find.text('蜡笔·合成影片'), findsNothing);
       }
+      await tester.tap(find.text('全部').first);
+      await tester.pump(const Duration(milliseconds: 451));
+      await tester.pump();
+      expect(find.text('蜡笔·合成影片'), findsOneWidget);
       await tester.ensureVisible(find.text('蜡笔·合成影片'));
       await tester.tap(find.text('蜡笔·合成影片'));
       await tester.pump(const Duration(milliseconds: 350));
@@ -285,6 +297,37 @@ void main() {
     expect(find.text('旧接口独有影片'), findsOneWidget);
   });
 
+  testWidgets('旧动画接口只在全部与动漫显示，不污染剧集电影纪录片', (t) async {
+    final legacy = _LegacyAuth()
+      ..manager = true
+      ..failLegacy = false;
+    legacy.networkHandler = auth.networkHandler;
+    legacy.animeResult.complete({
+      'items': [
+        {'id': 'legacy', 'title': '旧合成动画'},
+      ],
+    });
+    auth = legacy;
+    final resolver = NetworkSourceResolver(
+      searcher: (plugin, keyword, {cancelToken}) async =>
+          PluginSearchResponse(pluginName: plugin.name, data: []),
+    );
+    await ready(t, resolver);
+    await search(t, '合成');
+    await t.pumpAndSettle();
+    expect(find.text('旧合成动画'), findsOneWidget);
+    for (final name in ['剧集', '电影', '纪录片']) {
+      await t.tap(find.text(name).first);
+      await t.pump(const Duration(milliseconds: 451));
+      await t.pumpAndSettle();
+      expect(find.text('旧合成动画'), findsNothing);
+    }
+    await t.tap(find.text('动漫').first);
+    await t.pump(const Duration(milliseconds: 451));
+    await t.pumpAndSettle();
+    expect(find.text('旧合成动画'), findsOneWidget);
+  });
+
   for (final action in ['新词', '清空', '切房', '房间代次', '切号', '销毁', '禁用规则']) {
     testWidgets('$action 立即取消旧搜索且晚到结果不会回写', (tester) async {
       final pending = <Completer<PluginSearchResponse>>[];
@@ -361,4 +404,148 @@ void main() {
     expect(find.text('刷新后的分组 · 命中源'), findsOneWidget);
     expect(find.text('电影分组 · 另一源'), findsNothing);
   });
+
+  testWidgets('分组名为剧集但 type 为 anime，分类即时过滤并仅搜索匹配源', (t) async {
+    groups = [
+      {
+        ...groups.first,
+        'name': '剧集',
+        'rules': [
+          {
+            ...(groups.first['rules'] as List).first as Map,
+            'plugin': {
+              ...((groups.first['rules'] as List).first as Map)['plugin']
+                  as Map,
+              'type': ' aNiMe ',
+              'name': 'cyfz',
+            },
+          },
+        ],
+      },
+    ];
+    final called = <String>[];
+    final resolver = NetworkSourceResolver(
+      searcher: (plugin, keyword, {cancelToken}) async {
+        called.add(plugin.type);
+        return response(keyword);
+      },
+    );
+    await ready(t, resolver);
+    await search(t, '分类');
+    await t.pumpAndSettle();
+    expect(find.text('剧集 · cyfz'), findsOneWidget);
+    await t.tap(find.text('剧集').first);
+    await t.pump(const Duration(milliseconds: 451));
+    await t.pumpAndSettle();
+    expect(find.text('分类·合成影片'), findsNothing);
+    expect(called.length, 1);
+    await t.tap(find.text('动漫').first);
+    await t.pump(const Duration(milliseconds: 451));
+    await t.pumpAndSettle();
+    expect(find.text('分类·合成影片'), findsOneWidget);
+    expect(called.length, 2);
+    await t.tap(find.text('全部').first);
+    await t.pump(const Duration(milliseconds: 451));
+    await t.pumpAndSettle();
+    expect(find.text('分类·合成影片'), findsOneWidget);
+  });
+
+  for (final mode in ['enabled', 'disabled', 'missing']) {
+    testWidgets('网络收藏 $mode：本机搜索分类、空态与匹配规则直达选集', (t) async {
+      t.view.physicalSize = const Size(900, 1500);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final rule = fixture.group.rules.first;
+      groups = [
+        {
+          ...groups.first,
+          'name': '剧集',
+          'rules': [
+            if (mode != 'missing')
+              {
+                ...rule.toJson(),
+                'enabled': mode != 'disabled',
+                'plugin': {...rule.plugin.toJson(), 'type': 'anime'},
+              },
+          ],
+        },
+      ];
+      final entry = NetworkFavoriteEntry(
+        groupId: fixture.group.id,
+        groupName: '剧集',
+        ruleId: rule.id,
+        ruleName: rule.name,
+        title: '我的合成动画',
+        detailUrl: 'https://rules.example/detail',
+        savedAtMs: 1,
+        ruleType: mode == 'enabled' ? 'tv' : 'anime',
+      );
+      await NetworkFavoriteStore.instance.load('account-a');
+      await NetworkFavoriteStore.instance.toggle(entry);
+      var searches = 0, opened = 0;
+      final resolver = NetworkSourceResolver(
+        searcher: (plugin, keyword, {cancelToken}) async {
+          searches++;
+          return response(keyword);
+        },
+        roadsLoader: (_, url, {cancelToken}) async => [
+          Road(
+            name: '线路',
+            data: ['https://media.example/movie.mp4'],
+            identifier: ['第一集'],
+          ),
+        ],
+        poolFactory: () => throw StateError('合成直链无需外网'),
+      );
+      await ready(t, resolver, expectEnabled: false);
+      auth.control = true;
+      await t.pumpWidget(
+        page(resolver, activity: '我的收藏', openPlayer: () => opened++),
+      );
+      // SourceTab initializes favoritesOnly once; recreate for the activity route.
+      await t.pumpWidget(const SizedBox());
+      await t.pumpWidget(
+        page(resolver, activity: '我的收藏', openPlayer: () => opened++),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('网络剧集'), findsOneWidget);
+      expect(find.text('我的合成动画'), findsOneWidget);
+      expect(find.text('当前房间还没有可显示的收藏'), findsNothing);
+      await search(t, '未命中');
+      await t.pumpAndSettle();
+      expect(find.text('我的合成动画'), findsNothing);
+      expect(find.text('没有匹配的收藏'), findsOneWidget);
+      await search(t, '合成');
+      await t.pumpAndSettle();
+      expect(find.text('我的合成动画'), findsOneWidget);
+      await t.tap(find.text('剧集').first);
+      await t.pumpAndSettle();
+      expect(find.text('我的合成动画'), findsNothing);
+      await t.tap(find.text('动漫').first);
+      await t.pumpAndSettle();
+      expect(find.text('我的合成动画'), findsOneWidget);
+      await t.tap(find.text('全部').first);
+      await t.pumpAndSettle();
+      await networkTap(t, find.text('我的合成动画'));
+      if (mode == 'enabled') {
+        expect(find.byType(NetworkSourceEpisodesPage), findsOneWidget);
+        await networkTap(t, find.text('第一集'));
+        expect(opened, 1);
+        expect(find.byType(NetworkSourceEpisodesPage), findsNothing);
+        expect(auth.requests.single['event'], 'play-remote');
+      } else {
+        expect(find.byType(NetworkSourceEpisodesPage), findsNothing);
+        expect(
+          find.textContaining(mode == 'disabled' ? '当前房间已停用片源' : '当前房间未导入片源'),
+          findsOneWidget,
+        );
+      }
+      await search(t, '');
+      await t.pumpAndSettle();
+      await networkTap(t, find.byTooltip('取消收藏'));
+      expect(find.text('我的合成动画'), findsNothing);
+      expect(find.text('当前房间还没有可显示的收藏'), findsOneWidget);
+      expect(searches, 0);
+    });
+  }
 }
