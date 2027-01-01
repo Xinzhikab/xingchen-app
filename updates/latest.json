@@ -1,14 +1,15 @@
 {
-  "version": "1.1.48",
-  "buildNumber": 164,
-  "tag": "client-release-20270101-v1.1.48",
-  "apkName": "xingchen-v1.1.48-arm64-v8a.apk",
-  "apkSize": 58614762,
-  "sha256": "7d70749f94cedc8b30d4ac5004ee42abeb9ae4355147e161e94cd3167be128d1",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.48/xingchen-v1.1.48-arm64-v8a.apk",
+  "version": "1.1.49",
+  "buildNumber": 165,
+  "tag": "client-release-20270101-v1.1.49",
+  "apkName": "xingchen-v1.1.49-arm64-v8a.apk",
+  "apkSize": 58614994,
+  "sha256": "d9013a389ac6fe47071550d55808f060bc06aacab084c39f04064575536e6bee",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.49/xingchen-v1.1.49-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修复开启代理/VPN（FakeIP 模式）时网络片源播放失败：兼容手机 Clash / sing-box / v2rayN 等 TUN 代理将公网域名解析至 FakeIP 段（198.18.0.0/15 / fc00::/18）的场景；URL 字面量私网 IP 与真实局域网/回环/元数据地址（127.x、10.x、172.16-31.x、192.168.x、169.254.x、::1、fe80::/10）仍严格拦截。同步兼容规则仓库与 URL 导入在 FakeIP 环境下的下载。",
-    "完善播放解析错误诊断提示：VideoLog 正确展示 FormatException / StateError 脱敏错误摘要，不再笼统显示「未提供具体错误码」；远程诊断环境标签准确区分 selection=network。"
+    "网络剧集爱心收藏与「我的收藏」直达：网络剧集选集页顶部与播放页顶部均新增爱心收藏按钮（按账号隔离本机保存）；在「片库 → 我的收藏」页集中展示已收藏的网络剧集，支持关键词搜索与取消收藏，点击直接进入选集页发起同房「一起看」（规则重导后可按源名自动兜底匹配），并同步计入「我的」页收藏数。",
+    "片库分类筛选按规则 type 精准过滤网络片源：修复切换「电影 / 剧集 / 动漫 / 纪录片」分类时下方网络片源未随分类过滤的问题，直接依据 Kazumi 规则的 type 字段精准归类，不再在「剧集」分类中混入 anime 片源。",
+    "观影历史「网络」标签与解析取消按钮：观影历史中网络片源记录升级为清晰的「网络」标签与图标（兼容旧记录），并在选集页解析视频地址等待条旁新增「取消」按钮，遇失效源可随时中断。"
   ]
 }
