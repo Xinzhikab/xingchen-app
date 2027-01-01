@@ -10,6 +10,6 @@
 - [x] `updates/latest.json` 已更新为 `1.1.45 / 161`；APK 58,286,978 字节，SHA-256 `0f185dd6ff08b0b5a6b59c32069976d4fa001a478f6934b97223dbd03cc6199e`。
 - [x] iOS 标签 Actions 已触发：[53125853050](https://github.com/Xinzhikab/xingchen-app/actions/runs/53125853050)，不等待结束。
 - [x] Flutter 构建散列缓存仅保留最新 2 个；清理后检查时磁盘剩余 6,165,012,480 字节（5.74 GiB）。
-- [ ] 待主会话热同步 NAS 主备 `latest-update.json` 到 `1.1.45 / 161`，不得重启容器；本会话未调用任何 NAS SSH 工具。
+- [x] 主会话已热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.45 / 161`，原 inode 写盘，未重启容器）。
 - [ ] 实体机回归：冷启动片库搜「蜡笔小新」、部分站点 403、电影/剧集分类、`7sefun` HD高清选集起播、WebView/直链联播、横竖屏/PiP。
 - [ ] 正式版本累计至 `v1.1.50` 时执行逢十自我进化复盘。
