@@ -1,14 +1,14 @@
 {
-  "version": "1.1.47",
-  "buildNumber": 163,
-  "tag": "client-release-20270101-v1.1.47",
-  "apkName": "xingchen-v1.1.47-arm64-v8a.apk",
+  "version": "1.1.48",
+  "buildNumber": 164,
+  "tag": "client-release-20270101-v1.1.48",
+  "apkName": "xingchen-v1.1.48-arm64-v8a.apk",
   "apkSize": 58614762,
-  "sha256": "38ddfa43a59dea9e896502a365cfd7960c8147af8ce80464d0f30d8e34f8b226",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.47/xingchen-v1.1.47-arm64-v8a.apk",
+  "sha256": "7d70749f94cedc8b30d4ac5004ee42abeb9ae4355147e161e94cd3167be128d1",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.48/xingchen-v1.1.48-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修复 API 规则单集/电影无 $ 分隔符导致「查选集失败」：兼容 cyfz 等站点在单部电影或直链线路中直接返回纯 URL（不含 正片$ 前缀）的 vod_play_url 格式，不再误跳过导致整条线路为空。",
-    "加固 Android WebView 视频流嗅探与脱敏日志：关闭 mediaPlaybackRequiresUserGesture 限制避免 autoplay 播放器被浏览器拦截不发流请求，扩展 .mp4 / .flv 等直接媒体流拦截，并将 WebView 加载与嗅探关键阶段（仅域名与状态，脱敏无敏感参数）写入诊断日志方便排障。"
+    "修复开启代理/VPN（FakeIP 模式）时网络片源播放失败：兼容手机 Clash / sing-box / v2rayN 等 TUN 代理将公网域名解析至 FakeIP 段（198.18.0.0/15 / fc00::/18）的场景；URL 字面量私网 IP 与真实局域网/回环/元数据地址（127.x、10.x、172.16-31.x、192.168.x、169.254.x、::1、fe80::/10）仍严格拦截。同步兼容规则仓库与 URL 导入在 FakeIP 环境下的下载。",
+    "完善播放解析错误诊断提示：VideoLog 正确展示 FormatException / StateError 脱敏错误摘要，不再笼统显示「未提供具体错误码」；远程诊断环境标签准确区分 selection=network。"
   ]
 }
