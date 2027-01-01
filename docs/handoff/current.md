@@ -11,6 +11,6 @@
 - [x] `updates/latest.json` 为 `1.1.46 / 162`；APK 58,614,762 字节，SHA-256 `52e5ea7bb784cf8387e8a814f26a8b3fbde9f8c50ba86bac36a32973107296c3`。
 - [x] iOS 标签 Actions 已触发：[53127975923](https://github.com/Xinzhikab/xingchen-app/actions/runs/53127975923)，仅查询，不等结束。
 - [x] Flutter 构建散列缓存仅保留最新 2 个；清理后磁盘剩余 6,908,076,032 字节（6.43 GiB）。
-- [ ] 待主会话热同步主备 NAS 更新源 `latest-update.json` 到 `1.1.46 / 162`，不得重启容器；本会话未调用 NAS SSH。
+- [x] 主会话已热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.46 / 162`，原 inode 写盘，未重启容器）。
 - [ ] 实体机回归：验证码/WAF 网页、起播后连续切集/换线、房主/管理员/普通成员、横竖屏/PiP、切号/切房与断网重连。
 - [ ] 正式版本累计至 `v1.1.50` 时执行逢十自我进化复盘。
