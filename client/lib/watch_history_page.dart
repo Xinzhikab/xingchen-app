@@ -381,9 +381,16 @@ class _HistoryCard extends StatelessWidget {
                       spacing: 6,
                       runSpacing: 4,
                       children: [
-                        if (episode.isNotEmpty || !item.completed)
+                        if (kind.isSource ||
+                            (episode.isEmpty && !item.completed))
                           _Pill(
-                            episode.isEmpty ? kind.label : episode,
+                            kind.label,
+                            colors.surfaceContainerHighest,
+                            colors.onSurfaceVariant,
+                          ),
+                        if (episode.isNotEmpty)
+                          _Pill(
+                            episode,
                             colors.surfaceContainerHighest,
                             colors.onSurfaceVariant,
                           ),
@@ -457,12 +464,18 @@ enum _MediaKind {
   movie('影片', Icons.movie_filter_rounded),
   series('剧集', Icons.video_library_rounded),
   bili('B 站', Icons.tv_rounded),
+  network('网络', Icons.language_rounded),
   live('直播', Icons.sensors_rounded),
   drive('网盘', Icons.cloud_outlined);
 
   const _MediaKind(this.label, this.icon);
   final String label;
   final IconData icon;
+
+  bool get isSource => switch (this) {
+    bili || network || live || drive => true,
+    _ => false,
+  };
 
   // Some remote IDs are stored as digests. Only use explicit source markers.
   static final _source = RegExp(
@@ -476,6 +489,8 @@ enum _MediaKind {
     switch (media.sourceKind) {
       case 'bili':
         return bili;
+      case 'network':
+        return network;
       case 'live':
         return live;
       case 'drive':
@@ -551,6 +566,7 @@ class _HistoryCover extends StatelessWidget {
     final accent = switch (kind) {
       _MediaKind.movie => colors.primary,
       _MediaKind.series => colors.tertiary,
+      _MediaKind.network => colors.primary,
       _MediaKind.bili =>
         dark ? const Color(0xffffb1cf) : const Color(0xffa63165),
       _MediaKind.live =>

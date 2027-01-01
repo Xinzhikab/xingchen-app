@@ -9,6 +9,7 @@ const _scope = '["https://watch.invalid","alice","A","host"]';
 const _cover = 'https://i0.hdslb.com/bfs/archive/video.jpg';
 const _poster = 'https://image.tmdb.org/t/p/w342/poster.jpg';
 const _file = {'id': 'remote:bili://BV1ab411c7XY/123/1', 'title': 'P1 · 开场'};
+const _networkFile = {'id': 'remote:net://synthetic/film/1', 'title': '合成网络影片'};
 
 WatchMedia _media({Map file = _file, String? sourceKind, String? coverUrl}) =>
     WatchMedia.forFile(
@@ -29,6 +30,61 @@ WatchHistoryEntry _entry(WatchMedia media) => WatchHistoryEntry(
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('网络片源在 ID 摘要前识别来源，显式来源和文件元数据均可往返保存', () async {
+    SharedPreferences.setMockInitialValues({});
+    final store = WatchHistoryStore();
+    addTearDown(store.dispose);
+    for (final media in [
+      _media(file: _networkFile),
+      _media(file: {..._networkFile, 'provider': 'network'}),
+      _media(file: {'id': 'opaque-network'}, sourceKind: 'network'),
+      _media(file: {'id': 'metadata-network', 'sourceKind': 'network'}),
+    ]) {
+      expect(media.sourceKind, 'network');
+      final row = _entry(media);
+      await store.save(_account, row);
+      final saved = (await store.entries(_account))
+          .singleWhere((entry) => entry.media.key == media.key);
+      expect(saved.toJson(), row.toJson());
+      expect(saved.media.sourceKind, 'network');
+    }
+    expect(_media(file: _networkFile).fileId, startsWith('~sha256:'));
+    expect(await store.resumeSeconds(_account, _scope, _networkFile), 12);
+  });
+
+  test('无来源的旧网络历史从原始 fileId 识别，保留身份、进度与续播', () async {
+    final row = _entry(_media(file: _networkFile));
+    for (final source in [
+      <String, Object?>{},
+      {'sourceKind': null},
+    ]) {
+      final legacy = row.toJson()..remove('sourceKind');
+      legacy.addAll({...source, 'fileId': _networkFile['id']});
+      final decoded = WatchHistoryEntry.decode(
+        row.media.key,
+        jsonEncode(legacy),
+      )!;
+      expect(decoded.media.sourceKind, 'network');
+      expect(decoded.media.key, row.media.key);
+      expect(decoded.media.identity, row.media.identity);
+      expect(decoded.positionMs, row.positionMs);
+      expect(decoded.durationMs, row.durationMs);
+      expect(decoded.completed, row.completed);
+      expect(decoded.media.matchesFile(_networkFile), isTrue);
+
+      SharedPreferences.setMockInitialValues({
+        row.media.key: jsonEncode(legacy),
+      });
+      final store = WatchHistoryStore();
+      addTearDown(store.dispose);
+      expect(
+        (await store.entries(_account)).single.media.sourceKind,
+        'network',
+      );
+      expect(await store.resumeSeconds(_account, _scope, _networkFile), 12);
+    }
+  });
 
   test('新记录往返保存来源与公开封面，旧记录保持原格式和进度', () async {
     final legacy = _entry(_media());
