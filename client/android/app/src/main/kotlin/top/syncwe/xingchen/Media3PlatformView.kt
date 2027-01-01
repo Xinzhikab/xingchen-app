@@ -1,6 +1,7 @@
 package top.syncwe.xingchen
 
 import android.content.Context
+import android.graphics.Color
 import android.os.Build
 import android.view.Gravity
 import android.view.SurfaceView
@@ -34,17 +35,30 @@ internal class Media3PlatformView(
         isClickable = false
         isFocusable = false
     }
+    private val shutter = View(context).apply {
+        setBackgroundColor(Color.BLACK)
+        isClickable = false
+        isFocusable = false
+        visibility = View.VISIBLE
+    }
     private val content = AspectRatioFrameLayout(context).apply {
+        setBackgroundColor(Color.BLACK)
         addView(surface, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
     private val root = FrameLayout(context).apply {
+        setBackgroundColor(Color.BLACK)
         isClickable = false
         clipChildren = true
         descendantFocusability = FrameLayout.FOCUS_BLOCK_DESCENDANTS
         addView(content, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
+        addView(shutter, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         addView(subtitles, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
     private var disposed = false
+
+    fun setShutterVisible(visible: Boolean) {
+        shutter.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+    }
 
     fun resize(video: VideoSize, mode: String) {
         if (disposed) return

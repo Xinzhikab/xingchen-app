@@ -140,6 +140,10 @@ internal class Media3Session(
     private var suspended = false
     private var interrupted = false
     private var firstFrame = false
+        set(value) {
+            field = value
+            output?.setShutterVisible(!value)
+        }
     private var ready = false
     private var fit = "contain"
     private var surfaceEpoch = 0L
@@ -328,6 +332,7 @@ internal class Media3Session(
         if (released || failed || output === view) return
         output?.let { detach(it) }
         output = view
+        view.setShutterVisible(true)
         firstFrame = false
         val holder = view.surface.holder
         holder.addCallback(this)
@@ -341,7 +346,9 @@ internal class Media3Session(
     }
 
     fun detach(view: Media3PlatformView) {
+        view.setShutterVisible(true)
         if (output !== view) return
+        firstFrame = false
         invalidateCapture()
         output = null
         view.surface.keepScreenOn = false

@@ -442,10 +442,13 @@ class _RoomVideoState extends State<RoomVideo> {
           );
         }
         if (!s.hasData) {
-          return Center(
-            child: ThemePackPlayerLoading(
-              fallback: LoadingIndicator(
-                color: Theme.of(context).colorScheme.tertiaryContainer,
+          return ColoredBox(
+            color: Colors.black,
+            child: Center(
+              child: ThemePackPlayerLoading(
+                fallback: LoadingIndicator(
+                  color: Theme.of(context).colorScheme.tertiaryContainer,
+                ),
               ),
             ),
           );

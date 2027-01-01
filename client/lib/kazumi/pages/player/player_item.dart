@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:xingchen/theme_pack/theme_pack_widgets.dart';
+import 'package:xingchen/kazumi/pages/player/player_loading_overlay.dart';
 import 'package:xingchen/watch_album_page.dart';
 import 'package:xingchen/ui/liquid_glass/player_glass.dart';
 import 'package:xingchen/kazumi/pages/player/player_item_panel.dart';
@@ -23,7 +23,6 @@ import 'package:xingchen/kazumi/services/sync/webdav.dart';
 import 'package:flutter/gestures.dart';
 import 'package:xingchen/kazumi/pages/player/player_controller.dart';
 import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
-import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:flutter_modular/flutter_modular.dart';
 import 'package:xingchen/kazumi/pages/video/video_controller.dart';
@@ -1561,25 +1560,14 @@ class _PlayerItemState extends State<PlayerItem>
                       playerController: playerController,
                     ),
                   ),
-                  // A decoder can report buffering briefly after the
-                  // first 4K frame is already on screen. Once dimensions
-                  // are known, keep the video visible instead of leaving
-                  // a permanent spinner over a playable frame.
+                  // Cover the HC creation window until this surface renders.
+                  // Later buffering keeps the decoded picture visible.
                   Positioned.fill(
                     child: Observer(
-                      builder: (context) =>
-                          playerController.playback.showBuffering ||
-                              videoPageController.loading
-                          ? Center(
-                              child: ThemePackPlayerLoading(
-                                fallback: LoadingIndicator(
-                                  color: Theme.of(context)
-                                      .colorScheme
-                                      .tertiaryContainer,
-                                ),
-                              ),
-                            )
-                          : const SizedBox.shrink(),
+                      builder: (context) => PlayerLoadingOverlay(
+                        playback: playerController.playback,
+                        pageLoading: videoPageController.loading,
+                      ),
                     ),
                   ),
                   Observer(

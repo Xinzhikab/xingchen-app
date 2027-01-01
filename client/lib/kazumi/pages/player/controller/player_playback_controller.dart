@@ -374,6 +374,7 @@ abstract class _PlayerPlaybackController with Store {
   set media3(Media3Bridge? value) => runInAction(() => _media3.value = value);
   Object? get playbackIdentity => media3 ?? mediaPlayer;
   bool get usingMedia3 => media3 != null;
+  bool get media3FirstFrame => media3?.firstFrame ?? false;
   // Session-owned. Survives resetForInit and engine replacement.
   bool backgroundPaused = false;
   final _mpvFrameReady = Observable(false);
@@ -651,6 +652,7 @@ abstract class _PlayerPlaybackController with Store {
 
   @action
   void resetForInit() {
+    media3?.firstFrame = false;
     _mpvFrameReady.value = false;
     debug.playerWidth = debug.playerHeight = 0;
     playing = false;

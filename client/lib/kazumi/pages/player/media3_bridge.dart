@@ -176,7 +176,11 @@ class Media3Bridge {
   int _sequence = 0;
   int? _view;
   bool _opened = false, _disposed = false, _failed = false;
-  bool ready = false, firstFrame = false, suspended = false;
+  bool ready = false, suspended = false;
+  // Observable at the source: attach and suspend can reset before native events.
+  final _firstFrame = Observable(false);
+  bool get firstFrame => _firstFrame.value;
+  set firstFrame(bool value) => runInAction(() => _firstFrame.value = value);
   int _suspensionEpoch = 0;
   int get suspensionEpoch => _suspensionEpoch;
   // Remains true during rebuffering and at EOF for manual seeks and stall checks.
@@ -677,6 +681,7 @@ class Media3Bridge {
   Future<void> _dispose() async {
     _resetSurfaceLog();
     _disposed = true;
+    firstFrame = false;
     runInAction(() => _telemetry.value = const Media3Telemetry._());
     _stopStartupSampling();
     _watchdog?.cancel();
