@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:xingchen/kazumi/webview/video/webview_diagnostics.dart';
+
 import 'package:xingchen/kazumi/services/platform/webview_feature_service.dart';
 import 'package:xingchen/kazumi/webview/video/video_webview_controller.dart';
 import 'package:xingchen/kazumi/services/video_source/video_source_service.dart';
@@ -71,21 +73,23 @@ class WebViewVideoSourceService implements IVideoSourceService {
       request.throwIfNotCurrent(_activeRequest);
       final webview = _webviewFactory();
       _webview = webview;
+      _logSubscription = webview.onLog.listen((log) {
+        final safe = safeWebViewStage(log);
+        if (!_logController.isClosed && safe != null) _logController.add(safe);
+      });
+      _logController.add('WebView initializing');
       try {
         await webview.init();
+        _logController.add('WebView ready');
       } catch (_) {
         _webview = null;
+        await _logSubscription?.cancel();
+        _logSubscription = null;
         try {
           await webview.dispose();
         } catch (_) {}
         rethrow;
       }
-
-      _logSubscription = _webview!.onLog.listen((log) {
-        if (!_logController.isClosed) {
-          _logController.add(log);
-        }
-      });
     }
 
     var didStartLoad = false;

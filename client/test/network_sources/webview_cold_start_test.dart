@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xingchen/kazumi/services/video_source/video_source_service.dart';
 import 'package:xingchen/kazumi/services/video_source/webview_video_source_service.dart';
@@ -11,6 +13,9 @@ class MemoryWebview extends VideoWebviewController<Object> {
   var unloads = 0;
   @override
   Future<void> init() async {
+    logEventController.add(
+      'HTTP error: https://user:private-pass@init.example/private-path?token=private-token code=403',
+    );
     if (failInit) throw StateError('synthetic init');
   }
 
@@ -36,6 +41,22 @@ class MemoryWebview extends VideoWebviewController<Object> {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('初始化日志在 init 前订阅并脱敏，失败后移除订阅', () async {
+    final webview = MemoryWebview(failInit: true);
+    final service = WebViewVideoSourceService(webviewFactory: () => webview);
+    final logs = <String>[];
+    final sub = service.onLog.listen(logs.add);
+    await expectLater(
+      service.resolve('https://rules.example/play', useLegacyParser: false),
+      throwsStateError,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(logs, contains('HTTP error host=init.example code=403'));
+    expect(logs.join(), isNot(contains('private-')));
+    expect(webview.logEventController.hasListener, isFalse);
+    await sub.cancel();
+    await service.dispose();
+  });
   test('冷启动即时解析不会因晚订阅丢失首个视频事件', () async {
     final webview = MemoryWebview();
     final service = WebViewVideoSourceService(webviewFactory: () => webview);

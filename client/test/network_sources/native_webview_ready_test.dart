@@ -10,6 +10,7 @@ import 'package:xingchen/kazumi/webview/video/video_webview_controller.dart';
 class _Controller extends Fake implements PlatformInAppWebViewController {
   final loaded = <String>[];
   final handlers = <String>[];
+  final callbacks = <String, JavaScriptHandlerCallback>{};
   @override
   Future<void> loadUrl({
     required URLRequest urlRequest,
@@ -25,7 +26,14 @@ class _Controller extends Fake implements PlatformInAppWebViewController {
     required JavaScriptHandlerCallback callback,
   }) {
     handlers.add(handlerName);
+    callbacks[handlerName] = callback;
   }
+
+  @override
+  Future<dynamic> evaluateJavascript({
+    required String source,
+    ContentWorld? contentWorld,
+  }) async => null;
 
   @override
   Future<void> addUserScripts({required List<UserScript> userScripts}) async {}
@@ -140,45 +148,117 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
-  for (final range in [false, true]) {
-    test('Android 有效视口与原生${range ? 'Range' : 'm3u8'}嗅探，过滤广告且只通知一次', () async {
-      final webview = VideoWebviewAndroidImpl();
+  for (final factory in factories.entries.where((e) => e.key != 'Apple')) {
+    for (final extension in ['m3u8', 'mp4', 'flv', 'range']) {
+      test('${factory.key} 拦截 $extension 并过滤广告与带查询的静态资源', () async {
+        final webview = factory.value();
+        final init = webview.init();
+        await Future<void>.delayed(Duration.zero);
+        final params = platform.views.single.params;
+        expect(params.initialSize.width, 360);
+        expect(params.initialSize.height, 640);
+        expect(params.initialSettings!.useShouldInterceptRequest, isTrue);
+        expect(
+          params.initialSettings!.mediaPlaybackRequiresUserGesture,
+          isFalse,
+        );
+        final controller = _Controller();
+        params.onWebViewCreated!(controller);
+        await init;
+        await webview.loadUrl('https://rules.example/play', false);
+        final hits = <VideoParserEvent>[];
+        final sub = webview.onVideoURLParser.listen(hits.add);
+        for (final url in [
+          'https://googleads.example/ad.m3u8',
+          'https://doubleclick.example/ad.mp4',
+          for (final ext in [
+            'js',
+            'css',
+            'html',
+            'json',
+            'png',
+            'jpg',
+            'jpeg',
+            'webp',
+            'gif',
+            'svg',
+            'woff',
+            'woff2',
+            'wasm',
+          ])
+            'https://media.example/file.$ext?redirect=movie.m3u8',
+        ]) {
+          await params.shouldInterceptRequest!(
+            controller,
+            WebResourceRequest(
+              url: WebUri(url),
+              headers: {'rAnGe': 'bytes=0-'},
+            ),
+          );
+        }
+        await Future<void>.delayed(Duration.zero);
+        expect(hits, isEmpty);
+        final url =
+            'https://media.example/video.${extension == 'range' ? 'bin' : extension}?key=synthetic';
+        for (var i = 0; i < 2; i++) {
+          await params.shouldInterceptRequest!(
+            controller,
+            WebResourceRequest(
+              url: WebUri(url),
+              headers: extension == 'range' ? {'rAnGe': 'bytes=0-'} : null,
+            ),
+          );
+        }
+        await Future<void>.delayed(Duration.zero);
+        expect(hits.map((hit) => hit.url), [url]);
+        await sub.cancel();
+        await webview.dispose();
+      });
+    }
+    test('${factory.key} 阶段、HTTP 与原生错误日志只保留 host 和错误码', () async {
+      final webview = factory.value();
       final init = webview.init();
       await Future<void>.delayed(Duration.zero);
       final params = platform.views.single.params;
-      expect(params.initialSize.width, 360);
-      expect(params.initialSize.height, 640);
-      expect(params.initialSettings!.useShouldInterceptRequest, isTrue);
       final controller = _Controller();
       params.onWebViewCreated!(controller);
-      await Future<void>.delayed(Duration.zero);
       await init;
       await webview.loadUrl('https://rules.example/play', false);
-      final hits = <VideoParserEvent>[];
-      final sub = webview.onVideoURLParser.listen(hits.add);
-      await params.shouldInterceptRequest!(
-        controller,
-        WebResourceRequest(url: WebUri('https://googleads.example/ad.m3u8')),
+      final logs = <String>[];
+      final sub = webview.onLog.listen(logs.add);
+      final url = WebUri(
+        'https://user:private-pass@rules.example/private-path?token=private-token#private-fragment',
       );
-      expect(hits, isEmpty);
-      final url = range
-          ? 'https://media.example/video.mp4?key=synthetic'
-          : 'https://media.example/video.m3u8?key=synthetic';
-      for (var i = 0; i < 2; i++) {
-        await params.shouldInterceptRequest!(
-          controller,
-          WebResourceRequest(
-            url: WebUri(url),
-            headers: range ? {'Range': 'bytes=0-'} : null,
-          ),
-        );
-      }
+      params.onLoadStart!(controller, url);
+      params.onReceivedError!(
+        controller,
+        WebResourceRequest(url: url),
+        WebResourceError(
+          type: WebResourceErrorType.HOST_LOOKUP,
+          description: 'Cookie=private-cookie token=private-token',
+        ),
+      );
+      params.onReceivedHttpError!(
+        controller,
+        WebResourceRequest(url: url),
+        WebResourceResponse(statusCode: 403, reasonPhrase: 'private-cookie'),
+      );
+      controller.callbacks['LogBridge']!(['M3U8 source found: $url']);
+      controller.callbacks['LogBridge']!([
+        'private-cookie token=private-token',
+      ]);
       await Future<void>.delayed(Duration.zero);
-      expect(hits.map((hit) => hit.url), [url]);
+      expect(logs, contains('started loading host=rules.example'));
+      expect(logs, contains('HTTP error host=rules.example code=403'));
+      expect(
+        logs,
+        contains(startsWith('WebView error host=rules.example code=')),
+      );
+      expect(logs, contains('M3U8 source found host=rules.example'));
+      expect(logs.join(), isNot(contains('private-')));
+      expect(logs.join(), isNot(contains('?')));
       await sub.cancel();
-      final disposal = webview.dispose();
-      await Future<void>.delayed(Duration.zero);
-      await disposal;
+      await webview.dispose();
     });
   }
 }

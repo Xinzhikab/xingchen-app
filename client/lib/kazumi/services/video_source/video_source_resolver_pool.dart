@@ -106,6 +106,7 @@ class VideoSourceResolverLease {
 
   bool get isCancelled => _isCancelled;
   bool get shouldRetire => _shouldRetire;
+  Stream<String> get onLog => _worker._service.onLog;
 
   Future<VideoSource> resolve(
     String episodeUrl, {

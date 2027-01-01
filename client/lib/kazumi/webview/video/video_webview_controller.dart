@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
 
+import 'webview_diagnostics.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:xingchen/kazumi/webview/video/impl/video_webview_android_impl.dart';
 import 'package:xingchen/kazumi/webview/video/impl/video_webview_impl.dart';
@@ -90,7 +92,7 @@ abstract class VideoWebviewController<T> {
     final name = 'kazumi_${md5.convert(utf8.encode(playlist))}.m3u8';
     final file = File(path.join(await getPlayerTempPath(), name));
     await file.writeAsString(playlist);
-    logEventController.add('Loading $method playlist body from $url');
+    logEventController.add('Loading video source host=${webViewHost(url)}');
     notifyVideoSourceResolved(file.path, format: VideoSourceFormat.hls);
   }
 

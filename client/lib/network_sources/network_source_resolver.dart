@@ -9,6 +9,7 @@ import 'package:xingchen/kazumi/services/storage/storage.dart';
 import 'package:xingchen/kazumi/services/plugin/rule_engine_models.dart';
 import 'package:xingchen/kazumi/services/video_source/video_source_resolver_pool.dart';
 import 'package:xingchen/kazumi/services/video_source/video_source_service.dart';
+import 'package:xingchen/kazumi/webview/video/webview_diagnostics.dart';
 
 import 'network_source_models.dart';
 import 'network_source_diagnostics.dart';
@@ -242,9 +243,17 @@ class NetworkSourceResolver {
     // a busy worker and every success/failure/timeout disposes its webview.
     final pool = _poolFactory();
     VideoSourceResolverLease? lease;
+    StreamSubscription<String>? logSubscription;
+    final stages = <String>[];
     try {
       lease = pool.tryAcquire('network-source');
       if (lease == null) throw StateError('视频解析器不可用');
+      logSubscription = lease.onLog.listen((message) {
+        final safe = safeWebViewStage(message);
+        if (safe == null) return;
+        stages.add(safe);
+        if (stages.length > 6) stages.removeAt(0);
+      });
       return await _withCancel(
         lease.resolve(
           url,
@@ -257,9 +266,18 @@ class NetworkSourceResolver {
         onTimeout: () => throw VideoSourceTimeoutException(timeout),
       );
     } catch (_) {
+      if (cancelToken?.isCancelled != true) {
+        logNetworkSourceStage(
+          'WebView · ${stages.isEmpty ? '未收到加载阶段回调' : stages.join(' | ')}',
+          plugin.name,
+        );
+      }
       lease?.cancel();
       rethrow;
     } finally {
+      // Broadcast cancellation removes the listener immediately. Do not let
+      // asynchronous log cleanup delay the bounded native disposal timer.
+      unawaited(logSubscription?.cancel().catchError((Object _) {}));
       try {
         if (lease != null) pool.release(lease);
       } finally {

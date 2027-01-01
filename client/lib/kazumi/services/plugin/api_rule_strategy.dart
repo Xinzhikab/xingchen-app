@@ -349,16 +349,21 @@ class ApiRuleStrategy {
         final entry = entries[episodeIndex].trim();
         if (entry.isEmpty) continue;
         final separatorIndex = entry.indexOf(config.fieldSeparator);
-        if (separatorIndex < 0) {
+        final isBareUrl = entry.startsWith('http://') ||
+            entry.startsWith('https://') ||
+            entry.startsWith('/');
+        if (separatorIndex < 0 && !isBareUrl) {
           diagnostics.add(
             '线路 $roadIndex 的剧集条目 $episodeIndex 缺少字段分隔符，已跳过',
           );
           continue;
         }
-        final name = entry.substring(0, separatorIndex).trim();
-        final rawUrl = entry
-            .substring(separatorIndex + config.fieldSeparator.length)
-            .trim();
+        final name = separatorIndex < 0
+            ? (entries.length == 1 ? '正片' : '第${episodeIndex + 1}集')
+            : entry.substring(0, separatorIndex).trim();
+        final rawUrl = separatorIndex < 0
+            ? entry
+            : entry.substring(separatorIndex + config.fieldSeparator.length).trim();
         try {
           final pageUrl = _resolveEpisodeUrl(
             config,

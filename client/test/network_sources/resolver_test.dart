@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/video_log.dart';
 import 'package:xingchen/kazumi/modules/search/plugin_search_module.dart';
 import 'package:xingchen/kazumi/plugins/plugins.dart';
 import 'package:xingchen/kazumi/services/video_source/video_source_resolver_pool.dart';
@@ -57,6 +59,9 @@ class MemoryLease extends Fake implements VideoSourceResolverLease {
   MemoryLease(this.work);
   final Future<VideoSource> Function() work;
   bool cancelled = false;
+  final logs = StreamController<String>.broadcast(sync: true);
+  @override
+  Stream<String> get onLog => logs.stream;
   @override
   void cancel() => cancelled = true;
   String? url;
@@ -134,6 +139,56 @@ class BridgePlugin extends Fake implements Plugin {
 }
 
 void main() {
+  for (final failure in ['timeout', 'error', 'cancel']) {
+    test('资源池 $failure 只记录最近六条脱敏阶段且取消不记录', () async {
+      NetworkLogController.instance.clear();
+      VideoLog.instance.clear();
+      final pending = Completer<VideoSource>();
+      final lease = MemoryLease(() => pending.future);
+      final token = RuleCancelToken();
+      final work = resolve(
+        NetworkSourceResolver(poolFactory: () => MemoryPool(lease)),
+        cancelToken: token,
+        timeout: const Duration(milliseconds: 5),
+      );
+      for (var i = 0; i < 9; i++) {
+        lease.logs.add(
+          'started loading: https://user:private-pass@stage$i.example/private-path?token=private-token#private-fragment',
+        );
+      }
+      lease.logs.add('Cookie=private-cookie');
+      lease.logs.add(
+        'HTTP error host=last.example code=403 token=private-token',
+      );
+      if (failure == 'error')
+        pending.completeError(StateError('private-error'));
+      if (failure == 'cancel') token.cancel();
+      await expectLater(work, throwsA(anything));
+      final entries = VideoLog.instance.entries;
+      if (failure == 'cancel') {
+        expect(entries, isEmpty);
+      } else {
+        expect(entries, hasLength(1));
+        final message = entries.single.message;
+        expect(message, isNot(contains('stage3.example')));
+        expect(message, contains('stage4.example'));
+        expect(message, contains('stage8.example'));
+        expect(message, contains('HTTP error host=last.example code=403'));
+        expect(message, isNot(contains('private-')));
+        expect(message, isNot(contains('?')));
+        expect(
+          NetworkLogController.instance.entries.map((e) => e.message),
+          contains(message),
+        );
+      }
+      expect(lease.logs.hasListener, isFalse);
+      lease.logs.add(
+        'started loading: https://late.example/?token=private-late',
+      );
+      if (!pending.isCompleted) pending.complete(video);
+      await lease.logs.close();
+    });
+  }
   for (final extension in ['m3u8', 'mp4', 'mkv', 'flv']) {
     test('明确 $extension 直链即时返回，不创建 WebView 或存储', () async {
       var pools = 0;
