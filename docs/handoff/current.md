@@ -9,5 +9,5 @@
 - [x] updates/latest.json：1.1.53 / 169，8 条非空 notes，mirrors=[]；APK 58,680,530 字节，SHA-256 `c486932d6827d88f1e8b6211923814578b7ab84555d0afedd9bfa2058f9cdabe`。
 - [x] 远端独立主题提交原样合入并逐文件核验与远端一致；客户端构建输入未变；未编辑商店清单或用户主题内容。
 - [x] 临时 notes、Python 字节码已删除，构建散列缓存仅保留最新 2 个；根目录旧应用未改，未执行 NAS SSH 或 suggest_workflow。
-- [ ] **NAS 热同步待顶层执行**：将 v1.1.53 / 169 的 updates/latest.json 热同步到主备 latest-update.json，保留 inode/属主/权限、不重启容器，并核验主备更新接口。
+- [x] 顶层已热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.53 / 169`，原 inode `6886676` / `xin:Users` / `644`，未重启容器；主备 `/api/app-update/latest` 均已返回 `1.1.53 / 169`）。
 - [ ] 实体机外部验收：动效与深浅色、横竖屏/前后台、四个主题槽位、启动页晚恢复与弹窗，以及 Hi10P + FLAC 自动软解、切集和网络/Range/DRM 排除回归。
