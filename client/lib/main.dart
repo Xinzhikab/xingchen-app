@@ -194,15 +194,10 @@ class _SwAppState extends State<SwApp> {
           TargetPlatform.windows: XingchenPageTransitionsBuilder(),
         },
       ),
-      appBarTheme: AppBarTheme(
+      appBarTheme: const AppBarTheme(
         backgroundColor: Colors.transparent,
         surfaceTintColor: Colors.transparent,
         scrolledUnderElevation: 0,
-        titleTextStyle: TextStyle(
-          color: colors.onSurface,
-          fontSize: 20,
-          fontWeight: FontWeight.w600,
-        ),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,

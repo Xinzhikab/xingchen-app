@@ -936,7 +936,7 @@ void main() {
       expect(input.focusedBorder!.borderSide.color, theme.colorScheme.primary);
       expect(theme.appBarTheme.scrolledUnderElevation, 0);
       expect(theme.appBarTheme.backgroundColor, Colors.transparent);
-      expect(theme.appBarTheme.titleTextStyle!.fontSize, 20);
+      expect(theme.appBarTheme.titleTextStyle, isNull);
       expect(theme.cardTheme.elevation, 0);
       expect(
         theme.filledButtonTheme.style!.minimumSize!.resolve({}),
@@ -962,4 +962,55 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('TactilePress survives unmount while pointer is still down', (
+    t,
+  ) async {
+    final show = ValueNotifier(true);
+    addTearDown(show.dispose);
+    await t.pumpWidget(
+      MaterialApp(
+        home: ValueListenableBuilder<bool>(
+          valueListenable: show,
+          builder: (_, visible, _) => visible
+              ? const Center(
+                  child: TactilePress(
+                    child: SizedBox(width: 120, height: 60),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ),
+    );
+    final gesture = await t.startGesture(t.getCenter(find.byType(TactilePress)));
+    await t.pump();
+    show.value = false;
+    await t.pumpAndSettle();
+    await gesture.up();
+    await t.pump();
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('AppBar title inherits local foregroundColor over base theme', (
+    t,
+  ) async {
+    await t.pumpWidget(const SwApp());
+    await t.pumpAndSettle();
+    final appTheme = Theme.of(t.element(find.byType(MainPage)));
+    await t.pumpWidget(
+      MaterialApp(
+        theme: appTheme,
+        home: Scaffold(
+          appBar: AppBar(
+            backgroundColor: Colors.black,
+            foregroundColor: Colors.white,
+            title: const Text('相册照片'),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    final style = DefaultTextStyle.of(t.element(find.text('相册照片'))).style;
+    expect(style.color, Colors.white);
+  });
 }

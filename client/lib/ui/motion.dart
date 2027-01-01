@@ -490,7 +490,17 @@ class _TactilePressState extends State<TactilePress> {
   void _reset() {
     _pointer = null;
     _origin = null;
-    if (_pressed) setState(() => _pressed = false);
+    if (!_pressed) return;
+    _pressed = false;
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _pointer = null;
+    _origin = null;
+    _pressed = false;
+    super.dispose();
   }
 
   @override
@@ -511,7 +521,7 @@ class _TactilePressState extends State<TactilePress> {
     return Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (event) {
-        if (!enabled || _pointer != null) return;
+        if (!mounted || !enabled || _pointer != null) return;
         _pointer = event.pointer;
         _origin = event.position;
         setState(() => _pressed = true);
