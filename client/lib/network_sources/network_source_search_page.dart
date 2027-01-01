@@ -8,6 +8,7 @@ import '../party_source.dart';
 import '../playback.dart' show playParty;
 import '../room.dart';
 import 'network_source_models.dart';
+import 'network_source_diagnostics.dart';
 import 'network_source_resolver.dart';
 import 'network_source_store.dart';
 import 'network_source_widgets.dart';
@@ -155,6 +156,19 @@ class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
     final group = session.current ? store.groupById(widget.groupId) : null;
     final enabled = group?.enabledRules ?? <NetworkSourceRule>[];
     final selected = enabled.any((r) => r.id == onlyRuleId) ? onlyRuleId : null;
+    int rank(NetworkSourceRule rule) {
+      final state = states[rule.id];
+      if (state == null) return 1;
+      if (state.hits.isNotEmpty) return 0;
+      return state.error != null || state.captchaRequired ? 3 : 2;
+    }
+
+    final order = {for (var i = 0; i < enabled.length; i++) enabled[i].id: i};
+    final visible = enabled.where((r) => pending.contains(r.id)).toList()
+      ..sort((a, b) {
+        final result = rank(a).compareTo(rank(b));
+        return result != 0 ? result : order[a.id]!.compareTo(order[b.id]!);
+      });
     return NetworkSourceScaffold(
       title: '${group?.name ?? '分组'} · 搜片',
       child: group == null
@@ -236,11 +250,10 @@ class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
                   ),
                 if (!searched && enabled.isNotEmpty)
                   const NetworkSourceNotice('输入片名，在房间分组的规则中搜索'),
-                for (final rule in enabled.where(
-                  (r) => pending.contains(r.id),
-                )) ...[
+                for (final rule in visible) ...[
                   const SizedBox(height: 8),
                   NetworkSourcePanel(
+                    key: ValueKey('network-rule-${rule.id}'),
                     child: Column(
                       children: [
                         ListTile(
@@ -287,7 +300,7 @@ class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
       : state.captchaRequired
       ? '该源需要验证码，请换源或稍后重试'
       : state.error != null
-      ? '该源搜索失败，可稍后重试'
+      ? networkSourceFailure(state.error!).message
       : '${state.hits.length} 个结果 · ${state.elapsedMs} ms';
 }
 
@@ -382,8 +395,12 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
         roads = result;
         road = 0;
       });
-    } catch (_) {
-      if (current) setState(() => error = '线路加载失败，请稍后重试');
+    } catch (cause) {
+      if (current) {
+        setState(
+          () => error = '线路加载失败 · ${networkSourceFailure(cause).message}',
+        );
+      }
     } finally {
       if (current) setState(() => loading = false);
     }
@@ -461,8 +478,12 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
       widget.openPlayer?.call();
     } on FormatException {
       if (current) setState(() => error = '播放地址或标题不安全，请更换片源');
-    } catch (_) {
-      if (current) setState(() => error = '解析或发起播放失败，请稍后重试');
+    } catch (cause) {
+      if (current) {
+        setState(
+          () => error = '解析或发起播放失败 · ${networkSourceFailure(cause).message}',
+        );
+      }
     } finally {
       if (current) setState(() => resolving = null);
     }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:xingchen/kazumi/services/platform/webview_feature_service.dart';
 import 'package:xingchen/kazumi/webview/video/video_webview_controller.dart';
 import 'package:xingchen/kazumi/services/video_source/video_source_service.dart';
 
@@ -9,6 +10,11 @@ import 'package:xingchen/kazumi/services/video_source/video_source_service.dart'
 /// WebView 实例在服务生命周期内复用，切换集数时调用 unloadPage 释放页面资源，
 /// 仅在 [dispose] 时才真正销毁 WebView。
 class WebViewVideoSourceService implements IVideoSourceService {
+  WebViewVideoSourceService({VideoWebviewController Function()? webviewFactory})
+    : _webviewFactory =
+          webviewFactory ?? VideoWebviewControllerFactory.getController;
+
+  final VideoWebviewController Function() _webviewFactory;
   VideoWebviewController? _webview;
   StreamSubscription? _logSubscription;
 
@@ -61,8 +67,19 @@ class WebViewVideoSourceService implements IVideoSourceService {
     request.throwIfNotCurrent(_activeRequest);
 
     if (_webview == null) {
-      _webview = VideoWebviewControllerFactory.getController();
-      await _webview!.init();
+      await WebViewFeatureService.initialize();
+      request.throwIfNotCurrent(_activeRequest);
+      final webview = _webviewFactory();
+      _webview = webview;
+      try {
+        await webview.init();
+      } catch (_) {
+        _webview = null;
+        try {
+          await webview.dispose();
+        } catch (_) {}
+        rethrow;
+      }
 
       _logSubscription = _webview!.onLog.listen((log) {
         if (!_logController.isClosed) {
@@ -72,18 +89,26 @@ class WebViewVideoSourceService implements IVideoSourceService {
     }
 
     var didStartLoad = false;
+    StreamSubscription<VideoParserEvent>? parserSubscription;
+    final parsed = Completer<VideoParserEvent>();
     try {
       request.throwIfNotCurrent(_activeRequest);
       didStartLoad = true;
-      await _webview!.loadUrl(
-        episodeUrl,
-        useLegacyParser,
-        offset: offset,
+      // Subscribe before navigation: a cached page can resolve immediately.
+      parserSubscription = _webview!.onVideoURLParser.listen(
+        (event) {
+          if (!parsed.isCompleted) parsed.complete(event);
+        },
+        onError: (Object error, StackTrace stack) {
+          if (!parsed.isCompleted) parsed.completeError(error, stack);
+        },
+        onDone: () {
+          if (!parsed.isCompleted) {
+            parsed.completeError(const VideoSourceCancelledException());
+          }
+        },
       );
-
-      request.throwIfNotCurrent(_activeRequest);
-
-      final parserFuture = _webview!.onVideoURLParser.first.timeout(
+      final parserFuture = parsed.future.timeout(
         timeout,
         onTimeout: () {
           request.throwIfNotCurrent(_activeRequest);
@@ -93,7 +118,12 @@ class WebViewVideoSourceService implements IVideoSourceService {
       final cancelFuture = request.cancelled.then<VideoParserEvent>((_) {
         throw const VideoSourceCancelledException();
       });
-      final event = await Future.any([parserFuture, cancelFuture]);
+      final eventFuture = Future.any([parserFuture, cancelFuture]);
+      // Attach an error handler even if navigation itself throws.
+      unawaited(eventFuture.then<void>((_) {}, onError: (_) {}));
+      await _webview!.loadUrl(episodeUrl, useLegacyParser, offset: offset);
+      request.throwIfNotCurrent(_activeRequest);
+      final event = await eventFuture;
 
       request.throwIfNotCurrent(_activeRequest);
 
@@ -110,8 +140,16 @@ class WebViewVideoSourceService implements IVideoSourceService {
       request.throwIfNotCurrent(_activeRequest);
       rethrow;
     } finally {
+      await parserSubscription?.cancel();
+      if (!parsed.isCompleted && parserSubscription != null) {
+        parsed.completeError(const VideoSourceCancelledException());
+      }
       if (didStartLoad) {
-        await _webview?.unloadPage();
+        try {
+          await _webview?.unloadPage();
+        } catch (_) {
+          // Cleanup must preserve the original resolution error.
+        }
       }
       if (identical(_activeRequest, request)) {
         _activeRequest = null;

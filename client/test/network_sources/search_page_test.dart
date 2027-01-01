@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/kazumi/modules/search/plugin_search_module.dart';
 import 'package:xingchen/kazumi/plugins/plugins.dart';
@@ -38,6 +39,79 @@ void main() {
     offset: 0,
     type: VideoSourceType.online,
   );
+
+  for (final brightness in Brightness.values) {
+    testWidgets('命中置顶，其次搜索中、零结果、失败，错误文案清晰 $brightness', (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      fixture.store.importRules(fixture.group.id, [
+        uiRule('失败源'),
+        uiRule('空源'),
+        uiRule('慢源'),
+        uiRule('命中源'),
+      ]);
+      final slow = Completer<PluginSearchResponse>();
+      final resolver = NetworkSourceResolver(
+        searcher: (plugin, keyword, {cancelToken}) async {
+          if (plugin.name == '失败源') {
+            throw SearchErrorException(
+              plugin.name,
+              cause: DioException(
+                requestOptions: RequestOptions(
+                  path: 'https://rules.example/?token=hidden',
+                ),
+                type: DioExceptionType.receiveTimeout,
+              ),
+            );
+          }
+          if (plugin.name == '慢源') return slow.future;
+          return PluginSearchResponse(
+            pluginName: plugin.name,
+            data: [
+              if (plugin.name == '命中源')
+                SearchItem(name: '命中的合成影片', src: '/detail'),
+            ],
+          );
+        },
+      );
+      await tester.pumpWidget(
+        networkTestApp(
+          NetworkSourceSearchPage(
+            groupId: fixture.group.id,
+            controller: fixture.store,
+            resolver: resolver,
+            initialKeyword: '影片',
+          ),
+          brightness: brightness,
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      Finder panel(String name) => find.byKey(
+        ValueKey(
+          'network-rule-${fixture.group.rules.firstWhere((r) => r.name == name).id}',
+        ),
+      );
+      final order = ['命中源', '慢源', '空源', '失败源'];
+      for (var i = 1; i < order.length; i++) {
+        expect(
+          tester.getTopLeft(panel(order[i - 1])).dy,
+          lessThan(tester.getTopLeft(panel(order[i])).dy),
+        );
+      }
+      expect(find.text('请求超时，请换源或稍后重试'), findsOneWidget);
+      expect(find.textContaining('token=hidden'), findsNothing);
+      slow.complete(PluginSearchResponse(pluginName: '慢源', data: []));
+      await tester.pumpAndSettle();
+      // Equal ranks preserve the configured rule order.
+      expect(
+        tester.getTopLeft(panel('空源')).dy,
+        lessThan(tester.getTopLeft(panel('慢源')).dy),
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('全组并发搜索实时展示部分命中、错误和验证码', (tester) async {
     fixture.store.importRules(fixture.group.id, [

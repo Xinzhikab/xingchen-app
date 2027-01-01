@@ -50,7 +50,7 @@ class VideoWebviewLinuxImpl extends VideoWebviewController<WebkitWebview> {
     }
 
     final (host, port) = parsed;
-    KazumiLogger().i('WebView: 代理设置成功 $host:$port');
+    KazumiLogger().i('WebView: 代理设置成功');
     return WebkitProxy(host: host, port: port);
   }
 

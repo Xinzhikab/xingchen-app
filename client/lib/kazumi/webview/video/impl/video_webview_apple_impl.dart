@@ -337,8 +337,8 @@ class VideoWebviewAppleImpl
 
   @override
   Future<void> unloadPage() async {
-    await webviewController!
-        .loadUrl(urlRequest: URLRequest(url: WebUri("about:blank")));
+    await webviewController
+        ?.loadUrl(urlRequest: URLRequest(url: WebUri("about:blank")));
   }
 
   @override

@@ -21,6 +21,8 @@ export 'package:xingchen/kazumi/services/storage/settings_keys.dart';
 
 class GStorage {
   static bool _initialized = false;
+  static Future<void>? _initializing;
+  static bool _adaptersRegistered = false;
   static bool get isInitialized => _initialized;
 
   /// Don't use favorites box, it's replaced by collectibles.
@@ -29,7 +31,7 @@ class GStorage {
   static late Box<History> histories;
   static late Box<CollectedBangumiChange> collectChanges;
   static late Box<String> shieldList;
-  static late final Box<dynamic> _setting;
+  static late Box<dynamic> _setting;
   static late Box<SearchHistory> searchHistory;
   static late Box<DownloadRecord> downloads;
 
@@ -149,10 +151,19 @@ class GStorage {
     });
   }
 
-  static Future init() async {
-    _hivePath = '${(await getApplicationSupportDirectory()).path}/hive';
+  /// Shared by playback and network sources; failed attempts can be retried.
+  static Future<void> init() {
+    if (_initialized) return Future<void>.value();
+    return _initializing ??= _init().whenComplete(() => _initializing = null);
+  }
 
-    Hive.registerAdapters();
+  static Future<void> _init() async {
+    _hivePath ??= '${(await getApplicationSupportDirectory()).path}/hive';
+    Hive.init(_hivePath!);
+    if (!_adaptersRegistered) {
+      Hive.registerAdapters();
+      _adaptersRegistered = true;
+    }
 
     // Open each box with automatic recovery on corruption
     favorites = await _openBoxSafe<BangumiItem>('favorites');
@@ -364,6 +375,7 @@ class GStorage {
     SettingContext context = const SettingContext(),
   }) {
     final defaultValue = key.resolveDefault(context);
+    if (!_initialized) return defaultValue;
     final storedValue = _setting.get(key.name);
     if (storedValue is T) {
       return storedValue;
@@ -391,6 +403,7 @@ class GStorage {
     String key, {
     List<String> defaultValue = const [],
   }) {
+    if (!_initialized) return defaultValue;
     final storedValue = _setting.get(key);
     if (storedValue is List) {
       return storedValue.whereType<String>().toList();

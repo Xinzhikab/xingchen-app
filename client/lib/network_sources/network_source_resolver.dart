@@ -3,11 +3,15 @@ import 'dart:async';
 import 'package:xingchen/kazumi/modules/roads/road_module.dart';
 import 'package:xingchen/kazumi/modules/search/plugin_search_module.dart';
 import 'package:xingchen/kazumi/plugins/plugins.dart';
+import 'package:xingchen/kazumi/request/core/dio_factory.dart';
+import 'package:xingchen/kazumi/request/core/ech_transport.dart';
+import 'package:xingchen/kazumi/services/storage/storage.dart';
 import 'package:xingchen/kazumi/services/plugin/rule_engine_models.dart';
 import 'package:xingchen/kazumi/services/video_source/video_source_resolver_pool.dart';
 import 'package:xingchen/kazumi/services/video_source/video_source_service.dart';
 
 import 'network_source_models.dart';
+import 'network_source_diagnostics.dart';
 
 export 'package:xingchen/kazumi/modules/roads/road_module.dart' show Road;
 export 'package:xingchen/kazumi/services/plugin/rule_engine_models.dart'
@@ -38,12 +42,31 @@ class NetworkSourceResolver {
     VideoSourceResolverPool Function()? poolFactory,
   }) : _searcher = searcher ?? _search,
        _roadsLoader = roadsLoader ?? _roads,
-       _poolFactory = poolFactory ?? VideoSourceResolverPool.new;
+       _poolFactory = poolFactory ?? VideoSourceResolverPool.new,
+       _usesDefaultPool = poolFactory == null;
 
   final NetworkRuleSearcher _searcher;
   final NetworkRoadsLoader _roadsLoader;
   final NetworkStreamResolver? streamResolver;
   final VideoSourceResolverPool Function() _poolFactory;
+  final bool _usesDefaultPool;
+  static Future<void>? _storageReady;
+
+  static Future<void> _ensureStorage() => _storageReady ??= (() async {
+    try {
+      final wasReady = GStorage.isInitialized;
+      await GStorage.init();
+      if (!wasReady) {
+        // Discard clients constructed with cold-start defaults; in-flight
+        // requests keep their leases and finish with their original settings.
+        DioFactory.reset();
+        EchTransport.reset();
+      }
+    } catch (error) {
+      logNetworkSourceFailure('存储初始化', 'Kazumi', error);
+      // Read-only network operations can proceed using safe defaults.
+    }
+  })().whenComplete(() => _storageReady = null);
 
   /// Results retain rule order; callbacks run in completion order. Cancellation
   /// returns only completed rules and suppresses late callbacks/results.
@@ -98,6 +121,7 @@ class NetworkSourceResolver {
           stopwatch.stop();
         }
         if (cancelToken?.isCancelled == true) return;
+        if (error != null) logNetworkSourceFailure('搜片', rule.name, error);
         final state = NetworkRuleSearchState(
           ruleId: rule.id,
           ruleName: rule.name,
@@ -123,10 +147,17 @@ class NetworkSourceResolver {
     RuleCancelToken? cancelToken,
   }) async {
     if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
-    return _withCancel(
-      _roadsLoader(plugin, detailUrl, cancelToken: cancelToken),
-      cancelToken,
-    );
+    try {
+      return await _withCancel(
+        _roadsLoader(plugin, detailUrl, cancelToken: cancelToken),
+        cancelToken,
+      );
+    } catch (error) {
+      if (cancelToken?.isCancelled != true) {
+        logNetworkSourceFailure('查选集', plugin.name, error);
+      }
+      rethrow;
+    }
   }
 
   Future<NetworkResolvedStream> resolveStream(
@@ -146,32 +177,39 @@ class NetworkSourceResolver {
     final fullUrl = plugin.buildFullUrl(episodeUrl);
     if (fullUrl.isEmpty) throw const FormatException('剧集页 URL 不能为空');
     final resolver = streamResolver;
-    final source = resolver == null
-        ? await _resolveWithPool(plugin, fullUrl, timeout, cancelToken)
-        : await _withCancel(
-            resolver(
-              plugin,
-              fullUrl,
-              timeout: timeout,
-              cancelToken: cancelToken,
-            ),
-            cancelToken,
-          ).timeout(
-            timeout,
-            onTimeout: () => throw VideoSourceTimeoutException(timeout),
-          );
-    if (source.url.trim().isEmpty) throw const VideoSourceNotFoundException();
-    return NetworkResolvedStream(
-      url: source.url,
-      headers: Map.unmodifiable(plugin.buildHttpHeaders()),
-      title: title,
-      episodeName: episodeName,
-      ruleName: plugin.name,
-      detailUrl: detailUrl,
-      roadIndex: roadIndex,
-      episodeIndex: episodeIndex,
-      roadName: roadName,
-    );
+    try {
+      final source = resolver == null
+          ? await _resolveWithPool(plugin, fullUrl, timeout, cancelToken)
+          : await _withCancel(
+              resolver(
+                plugin,
+                fullUrl,
+                timeout: timeout,
+                cancelToken: cancelToken,
+              ),
+              cancelToken,
+            ).timeout(
+              timeout,
+              onTimeout: () => throw VideoSourceTimeoutException(timeout),
+            );
+      if (source.url.trim().isEmpty) throw const VideoSourceNotFoundException();
+      return NetworkResolvedStream(
+        url: source.url,
+        headers: Map.unmodifiable(plugin.buildHttpHeaders()),
+        title: title,
+        episodeName: episodeName,
+        ruleName: plugin.name,
+        detailUrl: detailUrl,
+        roadIndex: roadIndex,
+        episodeIndex: episodeIndex,
+        roadName: roadName,
+      );
+    } catch (error) {
+      if (cancelToken?.isCancelled != true) {
+        logNetworkSourceFailure('解析流', plugin.name, error);
+      }
+      rethrow;
+    }
   }
 
   Future<VideoSource> _resolveWithPool(
@@ -180,6 +218,10 @@ class NetworkSourceResolver {
     Duration timeout,
     RuleCancelToken? cancelToken,
   ) async {
+    if (_usesDefaultPool) {
+      await _withCancel(_ensureStorage(), cancelToken);
+      if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+    }
     // Each request owns its pool, so overlapping episode changes cannot reuse
     // a busy worker and every success/failure/timeout disposes its webview.
     final pool = _poolFactory();
@@ -232,15 +274,23 @@ class NetworkSourceResolver {
     Plugin plugin,
     String keyword, {
     RuleCancelToken? cancelToken,
-  }) => plugin.queryBangumi(
-    keyword,
-    shouldRethrow: true,
-    cancelToken: cancelToken,
-  );
+  }) async {
+    await _withCancel(_ensureStorage(), cancelToken);
+    if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+    return plugin.queryBangumi(
+      keyword,
+      shouldRethrow: true,
+      cancelToken: cancelToken,
+    );
+  }
 
   static Future<List<Road>> _roads(
     Plugin plugin,
     String url, {
     RuleCancelToken? cancelToken,
-  }) => plugin.queryChapterRoads(url, cancelToken: cancelToken);
+  }) async {
+    await _withCancel(_ensureStorage(), cancelToken);
+    if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
+    return plugin.queryChapterRoads(url, cancelToken: cancelToken);
+  }
 }

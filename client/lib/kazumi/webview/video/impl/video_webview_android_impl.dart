@@ -294,8 +294,8 @@ class VideoWebviewAndroidImpl
 
   @override
   Future<void> unloadPage() async {
-    await webviewController!
-        .loadUrl(urlRequest: URLRequest(url: WebUri("about:blank")));
+    await webviewController
+        ?.loadUrl(urlRequest: URLRequest(url: WebUri("about:blank")));
   }
 
   @override
@@ -336,9 +336,9 @@ class VideoWebviewAndroidImpl
           ],
         ),
       );
-      KazumiLogger().i('WebView: 代理设置成功 $formattedProxy');
+      KazumiLogger().i('WebView: 代理设置成功');
     } catch (e) {
-      KazumiLogger().e('WebView: 设置代理失败 $e');
+      KazumiLogger().e('WebView: 设置代理失败 (${e.runtimeType})');
     }
   }
 }

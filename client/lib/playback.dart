@@ -10,9 +10,6 @@ import 'kazumi/repositories/collect_crud_repository.dart';
 import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 
-import 'package:hive_ce/hive.dart';
-import 'package:path_provider/path_provider.dart';
-
 import 'room.dart';
 import 'playback_codec_hints.dart';
 import 'room_stream_cache.dart';
@@ -382,7 +379,6 @@ class _RoomVideoState extends State<RoomVideo> {
   static Future<ShaderAssetService>? boot;
   static Future<ShaderAssetService> setup() async {
     if (!Platform.isAndroid) MediaKit.ensureInitialized();
-    Hive.init('${(await getApplicationSupportDirectory()).path}/hive');
     await GStorage.init();
     final auth = AuthService.instance;
     await Future.wait([
