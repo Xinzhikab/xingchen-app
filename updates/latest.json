@@ -1,16 +1,15 @@
 {
-  "version": "1.1.51",
-  "buildNumber": 167,
-  "tag": "client-release-20270101-v1.1.51",
-  "apkName": "xingchen-v1.1.51-arm64-v8a.apk",
+  "version": "1.1.52",
+  "buildNumber": 168,
+  "tag": "client-release-20270101-v1.1.52",
+  "apkName": "xingchen-v1.1.52-arm64-v8a.apk",
   "apkSize": 58614990,
-  "sha256": "baa235dd436446335d32e05b396814ff7658dee253efc42f92e806df967a75b6",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.51/xingchen-v1.1.51-arm64-v8a.apk",
+  "sha256": "1c094cf7dddd428f1bb4d5ec56dd3e3573ad0e8b1b8b345ffc85c80c77115fcd",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.52/xingchen-v1.1.52-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修复 HTTPS 规则仓库和直链导入误发明文请求、返回 HTTP 400 的问题，连接经安全校验的地址后正确建立 TLS，并使用原始域名校验证书。",
-    "TLS 握手失败或超时后尝试其他已校验地址，取消或关闭时清理连接及迟到响应。",
-    "GitHub Raw 传输失败时优先尝试 gh-proxy.org、jsDelivr，再尝试 ghfast.top，官方仓库继续保留 GitCode 备用。",
-    "镜像节点返回 HTTP 错误时继续尝试下一镜像；保留原站 HTTP 错误不回退、凭据隔离、DNS/FakeIP、SSRF、逐跳重定向和 5 MiB 限制。"
+    "修复部分夸克网盘 10-bit H.264 / Hi10P 动画因硬件解码失败无法播放的问题；Media3 解码器初始化、查询或解码失败时自动切换一次 MPV 软解，并记住对应影片的软解选择。",
+    "保持网络、HTTP、Range、非媒体内容与 DRM 内容保护错误的排除规则，避免误切软解；软解启动失败仍会清除记忆。",
+    "解码失败且轨道明确超出设备能力时显示精确的视频或音频格式提示，并补充脱敏轨道诊断，便于定位播放兼容问题。"
   ]
 }
