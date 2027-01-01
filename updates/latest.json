@@ -1,14 +1,15 @@
 {
-  "version": "1.1.41",
-  "buildNumber": 157,
-  "tag": "client-release-20270101-v1.1.41",
-  "apkName": "xingchen-v1.1.41-arm64-v8a.apk",
+  "version": "1.1.42",
+  "buildNumber": 158,
+  "tag": "client-release-20270101-v1.1.42",
+  "apkName": "xingchen-v1.1.42-arm64-v8a.apk",
   "apkSize": 57565894,
-  "sha256": "c4dab917bbd3cbe6cfa4fb95a6c169fd6b14893b6ab8e2fa04a04f4a6b2c557f",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.41/xingchen-v1.1.41-arm64-v8a.apk",
+  "sha256": "19fa6db4ae873f4439f479bae1621ba0507f3e259d0b592a7a08f3f39bb09365",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.42/xingchen-v1.1.42-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "首页顶部标题栏透明直透主题背景：移除首页「我的房间」顶部栏额外叠加的 home_header_bg / home_tab_bg 方块背景，让全屏主题壁纸（home_bg）完整自然衔接，不再截断画面。",
-    "主题页卡片布局与按钮状态统一：将主题列表与详情抽屉中的「下载 / 更新 / 使用 / 使用中」统一为等高 40dp 满宽胶囊按钮，「使用中」状态配主题高亮底色与对勾图标，并统一「槽位覆盖」与删除按钮行高，修复左右卡片错位及选中按钮呈透明文字的问题。"
+    "竖屏播放器状态栏透明直透主题背景：竖屏播放页系统状态栏改为透明并按深浅色主题自动匹配图标明暗，同时将 player_bg 主题背景向上下安全区贯通铺满（保持 16:9 视频黑底与横屏/全屏/画中画零影响，键盘弹出背景不跳动），消除顶部白/米色实底条。",
+    "选集工具栏去白底透明化：将选集面板内季数/线路标签及「共 N 集」工具栏在未滚动遮挡时的背景改为透明，彻底移除竖屏主题背景上的白色矩形底块，滑动切换「聊天室 / 选集」衔接更自然。",
+    "切换播放模式保留状态：横竖屏、全屏与画中画切换时保留播放器、弹幕及竖屏面板状态和聊天草稿，避免 Surface 重建；横屏与竖屏选集独立定位，滚动内容进入吸顶工具栏下方时自动呈现遮挡底色与边框。"
   ]
 }

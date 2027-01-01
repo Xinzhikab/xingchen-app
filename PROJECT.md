@@ -7,10 +7,10 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本** `v1.1.41 (+157)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270101-v1.1.41)，[发版记录](docs/releases/v1.1.41-20270101.md)）
-- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.41/xingchen-v1.1.41-arm64-v8a.apk)，57,565,894 字节。标签 `client-release-20270101-v1.1.41`，SHA-256 `c4dab917bbd3cbe6cfa4fb95a6c169fd6b14893b6ab8e2fa04a04f4a6b2c557f`。
+- **当前版本** `v1.1.42 (+158)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270101-v1.1.42)，[发版记录](docs/releases/v1.1.42-20270101.md)）
+- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.42/xingchen-v1.1.42-arm64-v8a.apk)，57,565,894 字节。标签 `client-release-20270101-v1.1.42`，SHA-256 `19fa6db4ae873f4439f479bae1621ba0507f3e259d0b592a7a08f3f39bb09365`。
 - **开发分支** `feature/source-picker`，稳定分支 `main`。
-- **下一步** [v1.1.41 发布后验收与复盘](docs/handoff/current.md)
+- **下一步** [v1.1.42 发布后 NAS 热同步与实体机回归](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
@@ -21,12 +21,12 @@
 - 决策与交接归档：[docs/decisions/README.md](docs/decisions/README.md) / [docs/handoff/archive/](docs/handoff/archive/)
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
+- [x] `v1.1.42 (+158)` 正式发布。竖屏系统栏与选集工具栏透明，横竖屏/全屏/PiP 保留播放器、面板与聊天草稿；修复滚动工具栏透底和双面板选集 key 冲突。
 - [x] `v1.1.41 (+157)` 正式发布。修复首页房间标题栏背景遮挡主题壁纸，统一主题卡片操作按钮的尺寸、状态和行高。
 - [x] `v1.1.40 (+156)` 正式发布。加入分房间代次的软解记忆、选源静默预热与 90 秒直链缓存、MPV 首块预拉与尾部续读，支持粘贴四平台直播分享链接直达画质选择。
 - [x] `v1.1.39 (+155)` 正式发布。修复 Android MPV Impeller 黑屏与键盘背景上移，上线每日签到/星尘装扮中心与同房好友互见、31 槽位主题（含 `player_bg` 与首页 4 卡）、全平台直播关注与 B 站收藏 URL、观影历史 B 站封面及相册分类分享。
 - [x] `v1.1.38 (+154)` 正式发布。新增 Android MPV 4×1MB 预取代理、M3E 选源抽屉/观影历史/底栏切换动画与双列主题商店。
 - [x] `v1.1.37 (+153)` 正式发布。统一在线与离线成员列表，升级编辑资料抽屉，优化 Android 软解起播并补充首帧诊断。
-- [x] `v1.1.36 (+152)` 正式发布。新增 21 槽位主题装扮、沉浸个人卡面和成员动态，修复 TrueHD 备轨切换、弹幕消失和账号资料同步问题。
 
 ## 当前风险与外部待办
 - [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。
