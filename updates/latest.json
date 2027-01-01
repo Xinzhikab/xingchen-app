@@ -1,19 +1,14 @@
 {
-  "version": "1.1.43",
-  "buildNumber": 159,
-  "tag": "client-release-20270101-v1.1.43",
-  "apkName": "xingchen-v1.1.43-arm64-v8a.apk",
+  "version": "1.1.44",
+  "buildNumber": 160,
+  "tag": "client-release-20270101-v1.1.44",
+  "apkName": "xingchen-v1.1.44-arm64-v8a.apk",
   "apkSize": 58286978,
-  "sha256": "2bd77c594fe56847ec56ab42c0114b076ac5a721f49f6bf395880e55c40d62d2",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.43/xingchen-v1.1.43-arm64-v8a.apk",
+  "sha256": "d0f0db4f5417aa57a6f3f7fb0bba1da7ebe141c90e2c2a8b70d0ac719adec3f9",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.44/xingchen-v1.1.44-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "房间制网络片源分组（权限套用网盘）：片源页右上角「＋」菜单新增「网络片源分组」，房主与管理员可创建、重命名、删除房间共享的网络片源分组，并直接展示在片源首页统一列表中；普通成员可只读查看分组与组内片源。",
-    "Kazumi 规则直接导入与管理：点开网络片源分组可查看、启停、排序与导出组内片源规则，支持直接粘贴 Kazumi JSON / Base64、导入本地 .json 文件、以及从 Kazumi 规则仓库目录或单规则 URL 一键导入（内置公网 SSRF 与大小上限校验）。",
-    "分组内搜片选集与同房一起看：支持按整个分组多源并发搜索或点击单条源独立搜索，加载剧集线路并解析视频流后直接发起房间「一起看」，与同房成员同步观看。",
-    "统一规则仓库与链接导入的公网校验，逐跳检查重定向、校验 DNS 全部地址并限制 15 秒超时与 5 MiB 下载；粘贴规则限制 5 MiB、单次 200 条。",
-    "拒绝规则搜索中的本地与私网地址，网络直链播放前检查 DNS 解析结果，阻止同房成员被引导访问内网。",
-    "修复同账号断线重连丢失房间分组绑定；恢复后同步共享分组，分组更新通知严格隔离房间代次。",
-    "剧集解析支持取消，原生解析资源清理设置等待上限；普通成员的网络分组管理入口置灰，统一房间共享文案。"
+    "修复网络片源分组搜片全部失败：解决未进入播放页前 GStorage / Hive 尚未初始化导致 DioFactory.pluginDio 读取代理配置抛出 LateInitializationError 的问题；为 GStorage.getSetting 补齐未初始化安全回退，并在网络片源搜片、查选集与流解析入口自动完成单飞幂等初始化，同步核验 WebView 视频流解析依赖。",
+    "优化网络片源搜片体验与诊断日志：有命中结果的片源自动置顶显示，失败条目展示明确原因（超时、网络错误、验证码等）并同步记录脱敏诊断日志，方便后续排障。"
   ]
 }
