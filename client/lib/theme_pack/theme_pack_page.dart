@@ -643,47 +643,97 @@ class _ThemePackPageState extends State<ThemePackPage> {
                   ],
                 )
               else ...[
-                if (item == null && pack != null)
+                if (item == null && pack != null) ...[
                   Row(
                     children: [
                       Expanded(
                         child: TextButton(
+                          style: TextButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
                           onPressed: () => _coverage(pack),
                           child: const Text('槽位覆盖'),
                         ),
                       ),
                       IconButton(
                         tooltip: '删除主题',
+                        visualDensity: VisualDensity.compact,
                         onPressed: c.busy ? null : () => _delete(c, pack),
                         icon: const Icon(Icons.delete_outline_rounded),
                       ),
                     ],
                   ),
-                if (item != null && (pack == null || update))
-                  FilledButton.icon(
-                    onPressed: c.busy
-                        ? null
-                        : () => _run(() => c.downloadAndInstall(item)),
-                    icon: const Icon(Icons.download_rounded),
-                    label: Text(update ? '更新' : '下载'),
-                  )
-                else if (active)
-                  const SizedBox(
-                    width: double.infinity,
-                    child: Center(child: Text('使用中')),
-                  )
-                else
-                  FilledButton.tonal(
-                    onPressed: c.busy
-                        ? null
-                        : () => _run(() => c.applyPack(pack!.id)),
-                    child: const Text('使用'),
-                  ),
+                  const SizedBox(height: 6),
+                ],
+                _primaryAction(
+                  context,
+                  c,
+                  pack: pack,
+                  item: item,
+                  update: update,
+                  active: active,
+                ),
               ],
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _primaryAction(
+    BuildContext context,
+    ThemePackController c, {
+    required InstalledThemePack? pack,
+    required ThemeStoreItem? item,
+    required bool update,
+    required bool active,
+    VoidCallback? beforeAction,
+  }) {
+    final colors = Theme.of(context).colorScheme;
+    final baseStyle = FilledButton.styleFrom(
+      minimumSize: const Size(double.infinity, 40),
+      fixedSize: const Size.fromHeight(40),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      shape: const StadiumBorder(),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+    );
+    if (item != null && (pack == null || update)) {
+      return FilledButton.icon(
+        style: baseStyle,
+        onPressed: c.busy
+            ? null
+            : () {
+                beforeAction?.call();
+                unawaited(_run(() => c.downloadAndInstall(item)));
+              },
+        icon: const Icon(Icons.download_rounded, size: 18),
+        label: Text(update ? '更新' : '下载'),
+      );
+    }
+    if (active) {
+      return FilledButton.tonalIcon(
+        style: baseStyle.copyWith(
+          backgroundColor: WidgetStatePropertyAll(colors.primaryContainer),
+          foregroundColor: WidgetStatePropertyAll(colors.onPrimaryContainer),
+          iconColor: WidgetStatePropertyAll(colors.onPrimaryContainer),
+        ),
+        onPressed: null,
+        icon: const Icon(Icons.check_rounded, size: 18),
+        label: const Text('使用中'),
+      );
+    }
+    return FilledButton.tonal(
+      style: baseStyle,
+      onPressed: c.busy
+          ? null
+          : () {
+              beforeAction?.call();
+              unawaited(_run(() => c.applyPack(pack!.id)));
+            },
+      child: const Text('使用'),
     );
   }
 
@@ -736,30 +786,19 @@ class _ThemePackPageState extends State<ThemePackPage> {
               Text(description),
             ],
             const SizedBox(height: 16),
-            if (item != null &&
-                (pack == null || pack.manifest.version != item.version))
-              FilledButton.icon(
-                onPressed: c.busy
-                    ? null
-                    : () {
-                        Navigator.pop(context);
-                        unawaited(_run(() => c.downloadAndInstall(item)));
-                      },
-                icon: const Icon(Icons.download_rounded),
-                label: Text(pack == null ? '下载' : '更新'),
-              )
-            else if (pack != null && c.activeId != pack.id)
-              FilledButton.tonal(
-                onPressed: c.busy
-                    ? null
-                    : () {
-                        Navigator.pop(context);
-                        unawaited(_run(() => c.applyPack(pack.id)));
-                      },
-                child: const Text('使用'),
-              )
-            else if (pack != null)
-              const Center(child: Text('使用中')),
+            if (item != null || pack != null)
+              _primaryAction(
+                context,
+                c,
+                pack: pack,
+                item: item,
+                update:
+                    item != null &&
+                    pack != null &&
+                    pack.manifest.version != item.version,
+                active: pack != null && c.activeId == pack.id,
+                beforeAction: () => Navigator.pop(context),
+              ),
             if (pack != null) ...[
               TextButton(
                 onPressed: () {

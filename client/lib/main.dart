@@ -1429,15 +1429,9 @@ class _RoomToolbar extends StatelessWidget {
         ),
       ],
     );
-    return ThemePackBackground(
-      slot: ThemeAssetSlot.homeHeaderBg,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-        child: ThemePackBackground(
-          slot: ThemeAssetSlot.homeTabBg,
-          child: actions,
-        ),
-      ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+      child: actions,
     );
   }
 }

@@ -161,6 +161,15 @@ void main() {
     await tap(t, '使用');
     expect(c.activeId, 'tide');
     expect(find.text('使用中'), findsOneWidget);
+    final activeButton = find.ancestor(
+      of: find.text('使用中'),
+      matching: find.byType(FilledButton),
+    );
+    expect(activeButton, findsOneWidget);
+    expect(t.getSize(activeButton).height, 40);
+    final style = t.widget<FilledButton>(activeButton).style;
+    expect(style?.backgroundColor?.resolve({WidgetState.disabled}), isNotNull);
+    expect(style?.iconColor?.resolve({WidgetState.disabled}), isNotNull);
   });
   testWidgets('热切换时作用域刷新卡面', (t) async {
     await t.pumpWidget(

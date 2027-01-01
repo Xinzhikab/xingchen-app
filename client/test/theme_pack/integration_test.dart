@@ -174,13 +174,11 @@ void main() {
     expect(glass.borderColor, const Color(0xFF334455));
     expect(t.widget<Text>(_tab('房间')).style!.color, const Color(0xFFFFEEDD));
     expect(t.widget<Text>(_tab('片库')).style!.color, const Color(0xFFCCCCDD));
-    for (final slot in [
-      'home_bg',
-      'home_header_bg',
-      'home_tab_bg',
-      'room_card_bg',
-    ]) {
+    for (final slot in ['home_bg', 'room_card_bg']) {
       expect(_image(slot), findsOneWidget);
+    }
+    for (final slot in ['home_header_bg', 'home_tab_bg']) {
+      expect(_image(slot), findsNothing);
     }
     expect(
       t.widget<ThemePackImage>(_image('home_bg')).fit,
