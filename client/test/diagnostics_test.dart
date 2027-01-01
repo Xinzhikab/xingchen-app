@@ -7,6 +7,34 @@ import 'package:xingchen/video_log.dart';
 import 'package:xingchen/auth_service.dart';
 
 void main() {
+  test('格式和状态异常只输出受控原因，不泄露异常正文或 source', () {
+    const secret = 'https://user:private-pass@198.18.0.1/a?token=private-token';
+    for (final (message, expected) in [
+      ('网络片源域名解析到内网或非公共 IP 地址', '域名解析为非公网地址'),
+      ('非公共IP', '域名解析为非公网地址'),
+      ('当前影片不在播放列表', '不在播放列表'),
+      ('房间或选集已变化', '已变化'),
+      ('地址格式无效', '地址格式无效'),
+    ]) {
+      for (final error in [
+        FormatException('$message $secret', secret),
+        StateError('$message $secret'),
+      ]) {
+        expect(VideoLog.issue(error), expected);
+      }
+    }
+    for (final error in [
+      const FormatException('', secret),
+      StateError(secret),
+      StateError('任意中文凭据'),
+      const FormatException('任意中文凭据', secret),
+    ]) {
+      final reason = VideoLog.issue(error);
+      expect(reason, anyOf('地址格式无效', '播放状态无效'));
+      expect(reason, isNot(contains('未提供具体错误码')));
+    }
+  });
+
   testWidgets('首页、路由和对话框无悬浮窗，三类日志仍可用于远程诊断', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 600);

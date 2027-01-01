@@ -267,7 +267,11 @@ class NetworkSourceImporter {
       final literal = InternetAddress.tryParse(host);
       final addresses = literal == null ? await dnsLookup(host) : [literal];
       if (addresses.isEmpty ||
-          addresses.any((address) => !isPublicNetworkSourceAddress(address))) {
+          addresses.any(
+            (address) => !(literal == null
+                ? isAllowedResolvedNetworkSourceAddress(address)
+                : isPublicNetworkSourceAddress(address)),
+          )) {
         throw const FormatException('规则域名解析到内网或非公共 IP 地址，已阻止下载');
       }
       return Socket.startConnect(addresses.first, uri.port);

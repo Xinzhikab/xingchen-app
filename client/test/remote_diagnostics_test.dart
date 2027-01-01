@@ -9,6 +9,7 @@ import 'package:xingchen/artwork_log.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/diagnostic_error.dart';
 import 'package:xingchen/room.dart';
+import 'package:xingchen/party_source.dart';
 import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/video_log.dart';
 
@@ -164,6 +165,23 @@ void main() {
     for (final client in clients) {
       expect(client.forcedCloses, [true]);
     }
+  });
+  test('网络片源概要标注 network 而非 bili', () {
+    final auth = _UploadAuth();
+    final source = PartySource.network(
+      url: 'https://media.example/a.m3u8',
+      title: '合成',
+    );
+    auth.room.value = Room.parse({
+      'id': 'fixture',
+      'playback': {
+        'fileId': 'remote:${source.descriptor}',
+        'remote': source.fields,
+      },
+    });
+    final summary =
+        (RemoteDiagnostics.build(auth: auth)['network'] as List).first;
+    expect(summary['message'], contains('selection=network'));
   });
   test('概要首行包含安全环境字段，并保留每通道 60 条上限', () async {
     await RemoteDiagnostics.loadEnvironment();

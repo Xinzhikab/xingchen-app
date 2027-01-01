@@ -24,6 +24,7 @@ class MemoryClient extends Fake implements HttpClient {
   final responses = <MemoryResponse>[];
   final requested = <Uri>[];
   bool closed = false;
+  bool validateConnections = false;
   Future<ConnectionTask<Socket>> Function(Uri, String?, int?)? connect;
 
   @override
@@ -37,6 +38,7 @@ class MemoryClient extends Fake implements HttpClient {
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     requested.add(url);
+    if (validateConnections) await connect!(url, null, null);
     return MemoryRequest(responses.removeAt(0));
   }
 
@@ -45,6 +47,8 @@ class MemoryClient extends Fake implements HttpClient {
     closed = force;
   }
 }
+
+class MemorySocket extends Fake implements Socket {}
 
 class MemoryRequest extends Fake implements HttpClientRequest {
   MemoryRequest(this.response);
@@ -95,6 +99,101 @@ class MemoryResponse extends Stream<List<int>> implements HttpClientResponse {
 }
 
 void main() {
+  for (final ip in [
+    '198.18.0.1',
+    '198.19.1.2',
+    'fc00::1',
+    '::ffff:198.19.1.2',
+    '127.0.0.1',
+    '10.0.0.1',
+    '172.16.0.1',
+    '192.168.1.1',
+    '169.254.169.254',
+    '100.64.0.1',
+    '0.0.0.1',
+    '::1',
+    'fe80::1',
+    'fc40::1',
+    'fd00::1',
+  ]) {
+    for (final catalog in [false, true]) {
+      test('默认${catalog ? '仓库' : 'URL'}传输校验 DNS $ip 且固定连接地址', () async {
+        final allowed = [
+          '198.18.0.1',
+          '198.19.1.2',
+          'fc00::1',
+          '::ffff:198.19.1.2',
+        ].contains(ip);
+        final custom = NetworkSourceImporter(
+          dnsLookup: (host) async {
+            expect(host, 'repo.example');
+            return [InternetAddress(ip)];
+          },
+        );
+        final client = MemoryClient()
+          ..validateConnections = true
+          ..responses.add(
+            MemoryResponse(
+              chunks: [
+                bytes(
+                  jsonEncode([
+                    catalog
+                        ? {
+                            'name': '合成',
+                            'version': '1',
+                            'useNativePlayer': true,
+                            'author': '合成',
+                          }
+                        : ruleJson('合成'),
+                  ]),
+                ),
+              ],
+            ),
+          );
+        var connections = 0;
+        await IOOverrides.runZoned(
+          () => HttpOverrides.runZoned(() async {
+            if (catalog) {
+              if (allowed) {
+                expect(
+                  await custom.fetchRepositoryCatalog('https://repo.example/'),
+                  hasLength(1),
+                );
+              } else {
+                await expectLater(
+                  custom.fetchRepositoryCatalog('https://repo.example/'),
+                  throwsFormatException,
+                );
+              }
+            } else {
+              final result = await custom.importFromUrl(
+                'https://repo.example/rule.json',
+              );
+              expect(result.plugins, allowed ? hasLength(1) : isEmpty);
+              expect(result.errors, allowed ? isEmpty : isNotEmpty);
+            }
+          }, createHttpClient: (_) => client),
+          socketStartConnect:
+              (host, port, {sourceAddress, sourcePort = 0}) async {
+                connections++;
+                expect(host, isA<InternetAddress>());
+                expect(
+                  (host as InternetAddress).rawAddress,
+                  InternetAddress(ip).rawAddress,
+                );
+                expect(port, 443);
+                return ConnectionTask.fromSocket(
+                  Future<Socket>.value(MemorySocket()),
+                  () {},
+                );
+              },
+        );
+        expect(connections, allowed ? 1 : 0);
+        expect(client.closed, isTrue);
+      });
+    }
+  }
+
   late NetworkSourceImporter importer;
   setUp(() {
     importer = NetworkSourceImporter();
@@ -372,6 +471,9 @@ void main() {
     'http://localhost/a',
     'http://foo.localhost/a',
     'http://device.local/a',
+    'https://198.18.0.1/a.m3u8',
+    'http://198.19.1.2/a',
+    'http://[::ffff:198.18.0.1]/a',
     'http://127.0.0.1/a',
     'http://0.0.0.0/a',
     'http://10.1.2.3/a',

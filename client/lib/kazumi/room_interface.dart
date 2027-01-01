@@ -480,7 +480,11 @@ class RoomInterface extends ChangeNotifier {
           ? await dnsLookup(host).timeout(const Duration(seconds: 15))
           : [literal];
       if (addresses.isEmpty ||
-          addresses.any((address) => !isPublicNetworkSourceAddress(address))) {
+          addresses.any(
+            (address) => !(literal == null
+                ? isAllowedResolvedNetworkSourceAddress(address)
+                : isPublicNetworkSourceAddress(address)),
+          )) {
         throw const FormatException('网络片源域名解析到内网或非公共 IP 地址');
       }
     }

@@ -162,8 +162,15 @@ void main() {
     );
   });
 
-  for (final scheme in ['http', 'https']) {
-    test('$scheme 网络片源直接交给 RoomInterface，不调用 B站或直播解析', () async {
+  for (final (scheme, ip) in [
+    ('http', '8.8.8.8'),
+    ('https', '8.8.8.8'),
+    ('https', '198.18.0.1'),
+    ('https', '198.19.1.2'),
+    ('https', 'fc00::1'),
+    ('https', '::ffff:198.18.0.1'),
+  ]) {
+    test('$scheme / $ip 网络片源直接交给 RoomInterface，不调用 B站或直播解析', () async {
       final auth = NetworkTestAuth();
       final source = PartySource.network(
         url: '$scheme://media.example/video.mp4',
@@ -179,7 +186,10 @@ void main() {
         auth,
         room,
         room.files,
-        dnsLookup: (_) async => [InternetAddress('8.8.8.8')],
+        dnsLookup: (host) async {
+          expect(host, 'media.example');
+          return [InternetAddress(ip)];
+        },
       );
       addTearDown(link.dispose);
       final params = await link.resolve(bangumiId: 1);
@@ -226,7 +236,12 @@ void main() {
     ['169.254.169.254'],
     ['0.0.0.0'],
     ['::1'],
-    ['fc00::1'],
+    ['fc40::1'],
+    ['fd00::1'],
+    ['172.16.0.1'],
+    ['192.168.1.1'],
+    ['100.64.0.1'],
+    ['198.18.0.1', '10.0.0.1'],
     ['fe80::1'],
     ['::'],
     ['::ffff:192.168.1.1'],

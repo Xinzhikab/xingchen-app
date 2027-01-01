@@ -45,6 +45,7 @@ class RemoteDiagnostics {
     final room = auth.room.value;
     final party = room?.party;
     final type = switch (party?.isLive) {
+      _ when party?.isNetwork == true => 'network',
       true => 'live',
       false => 'bili',
       null

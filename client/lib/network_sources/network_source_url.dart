@@ -73,3 +73,21 @@ bool isPublicNetworkSourceAddress(InternetAddress address) {
           (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100))) ||
       (b[0] == 203 && b[1] == 0 && b[2] == 113));
 }
+
+/// Standard TUN FakeIP pools. Never use this to validate a literal IP URL.
+bool isVpnFakeIpAddress(InternetAddress address) {
+  final b = address.rawAddress;
+  if (b.length == 16) {
+    if (b.take(10).every((v) => v == 0) && b[10] == 255 && b[11] == 255) {
+      return isVpnFakeIpAddress(
+        InternetAddress.fromRawAddress(Uint8List.fromList(b.sublist(12))),
+      );
+    }
+    return b[0] == 0xfc && (b[1] & 0xc0) == 0;
+  }
+  return b[0] == 198 && (b[1] == 18 || b[1] == 19);
+}
+
+/// Only for DNS results of a domain already accepted by publicNetworkSourceUri.
+bool isAllowedResolvedNetworkSourceAddress(InternetAddress address) =>
+    isPublicNetworkSourceAddress(address) || isVpnFakeIpAddress(address);

@@ -261,6 +261,34 @@ class VideoLog extends ChangeNotifier {
         _ => '服务端未返回可用片源',
       };
     }
+    // Classify message fields only; FormatException.source may contain secrets.
+    // Return controlled labels rather than copying arbitrary Chinese text.
+    if (error is FormatException || error is StateError) {
+      final message = error is FormatException
+          ? error.message
+          : (error as StateError).message;
+      if (message.contains('内网') ||
+          message.contains('非公共 IP') ||
+          message.contains('非公网') ||
+          message.contains('非公共IP')) {
+        return '域名解析为非公网地址';
+      }
+      for (final reason in const [
+        '不在播放列表',
+        '已变化',
+        '已变更',
+        '地址格式无效',
+        '登录状态已失效',
+        '播放页已关闭',
+        '无播放权限',
+        '影片不可用',
+        '缺少剧集信息',
+        '没有该片源的选集信息',
+      ]) {
+        if (message.contains(reason)) return reason;
+      }
+      return error is FormatException ? '地址格式无效' : '播放状态无效';
+    }
     final originalText = error.toString();
     final text = originalText.toLowerCase();
     final netCode = RegExp(
