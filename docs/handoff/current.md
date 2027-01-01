@@ -8,6 +8,6 @@
 - [x] 正式证书、应用名「星辰」、包名 `top.syncwe.xingchen`、版本 `1.1.42+158`、仅 `arm64-v8a` 已核验。
 - [x] `updates/latest.json` 已更新为 `1.1.42 / 158`，APK 57,565,894 字节，SHA-256 `19fa6db4ae873f4439f479bae1621ba0507f3e259d0b592a7a08f3f39bb09365`。
 - [x] iOS 无签 IPA Actions 已触发：[53110749276](https://github.com/Xinzhikab/xingchen-app/actions/runs/53110749276)，不阻塞等待完成。
-- [ ] 待主会话热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.42 / 158`）；本会话未调用 NAS SSH，热同步无需重启容器。
+- [x] 主会话已热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.42 / 158`，原 inode 写盘，未重启容器）。
 - [ ] 实体机回归状态栏明暗、横竖屏/全屏/PiP 播放连续性、聊天草稿与选集工具栏遮挡，以及登录、4K 播放、连续切集、弱网重连和多人联播。
 - [ ] 后续正式版本累计至 `v1.1.50` 时执行逢十自我进化复盘。
