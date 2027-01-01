@@ -7,10 +7,10 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本** `v1.1.52 (+168)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270101-v1.1.52)，[发版记录](docs/releases/v1.1.52-20270101.md)）
-- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.52/xingchen-v1.1.52-arm64-v8a.apk)，58,614,990 字节。标签 `client-release-20270101-v1.1.52`，SHA-256 `1c094cf7dddd428f1bb4d5ec56dd3e3573ad0e8b1b8b345ffc85c80c77115fcd`。
+- **当前版本** `v1.1.53 (+169)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270101-v1.1.53)，[发版记录](docs/releases/v1.1.53-20270101.md)）
+- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.53/xingchen-v1.1.53-arm64-v8a.apk)，58,680,530 字节。标签 `client-release-20270101-v1.1.53`，SHA-256 `c486932d6827d88f1e8b6211923814578b7ab84555d0afedd9bfa2058f9cdabe`。
 - **开发分支** `feature/source-picker`，稳定分支 `main`。
-- **下一步** [待顶层热同步 v1.1.52 NAS 更新源与 Hi10P 实体机回归](docs/handoff/current.md)
+- **下一步** [待顶层热同步 v1.1.53 NAS 更新源与客户端实体机回归](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
@@ -22,12 +22,12 @@
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
 
+- [x] `v1.1.53 (+169)` 正式发布。升级全站物理弹簧与玻璃动效、统一 15 个二级页样式；主题扩展至 35 槽位，新增加载动图/聊天背景/空状态/启动页，补齐 GIF 完整块与帧边界校验及启动遮罩路由感知。
 - [x] `v1.1.52 (+168)` 正式发布。修复 Hi10P 等影片 Media3 4001–4003 失败后未切 MPV 软解；补齐 DRM/非媒体排除、格式能力分类与脱敏轨道诊断，保留单次回退及软解记忆隔离。
 - [x] `v1.1.51 (+167)` 正式发布。修复 HTTPS 规则导入连接工厂遗漏 TLS 升级导致 HTTP 400，使用原域名 SNI/证书校验；调整安全镜像顺序并支持镜像 HTTP 故障切换，补齐连接竞态离线回归与原站真实 TLS 验证。
 - [x] `v1.1.50 (+166)` 正式发布。修复网络规则导入、多 IP 与安全镜像回退、GitHub 链接及第三方目录兼容；补齐房间分片、脱敏诊断、Android 文件选择与导入抽屉反馈，修清镜像凭据隔离和权限恢复边界。
 - [x] `v1.1.49 (+165)` 正式发布。网络剧集两处爱心与片库收藏/计数接入，分类仅按规则 `type`，独立解析取消支持重试，观影历史显示「网络」标签。
 - [x] `v1.1.48 (+164)` 正式发布。播放与规则导入兼容 VPN FakeIP DNS，保留字面量与真实私网拦截；完善中文脱敏错误摘要与 network 环境标记。
-- [x] `v1.1.47 (+163)` 正式发布。修复 API 无分隔符电影直链选集失败，放行 Android WebView 自动播放并扩展媒体嗅探，补齐最近六阶段脱敏诊断与有界取消清理。
 
 ## 当前风险与外部待办
 - [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。

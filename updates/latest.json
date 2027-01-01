@@ -1,15 +1,20 @@
 {
-  "version": "1.1.52",
-  "buildNumber": 168,
-  "tag": "client-release-20270101-v1.1.52",
-  "apkName": "xingchen-v1.1.52-arm64-v8a.apk",
-  "apkSize": 58614990,
-  "sha256": "1c094cf7dddd428f1bb4d5ec56dd3e3573ad0e8b1b8b345ffc85c80c77115fcd",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.52/xingchen-v1.1.52-arm64-v8a.apk",
+  "version": "1.1.53",
+  "buildNumber": 169,
+  "tag": "client-release-20270101-v1.1.53",
+  "apkName": "xingchen-v1.1.53-arm64-v8a.apk",
+  "apkSize": 58680530,
+  "sha256": "c486932d6827d88f1e8b6211923814578b7ab84555d0afedd9bfa2058f9cdabe",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.53/xingchen-v1.1.53-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修复部分夸克网盘 10-bit H.264 / Hi10P 动画因硬件解码失败无法播放的问题；Media3 解码器初始化、查询或解码失败时自动切换一次 MPV 软解，并记住对应影片的软解选择。",
-    "保持网络、HTTP、Range、非媒体内容与 DRM 内容保护错误的排除规则，避免误切软解；软解启动失败仍会清除记忆。",
-    "解码失败且轨道明确超出设备能力时显示精确的视频或音频格式提示，并补充脱敏轨道诊断，便于定位播放兼容问题。"
+    "主题包新增 4 个可选槽位：player_loading 视频加载动图、chat_bg 聊天室背景、empty_state 空状态插图、splash_bg 启动页；自定义加载动图自动隐藏原加载动画，无槽位时沿用默认展示。",
+    "官方主题模板扩展至 35 槽位，打包与导入支持受限 GIF、动态 WebP 和 APNG，完善动图尺寸、帧数与结构安全校验。",
+    "UI 动效体系升级：融合 BiliPai GlassMorphSprings 物理弹簧、StaggeredEntrance 错峰入场、AnimatedCountText 等宽数字脉冲、全站统一轻视差页面转场及 TactilePress 即时按压触感。",
+    "液态玻璃弹窗、菜单与抽屉统一对称进出场动画，底栏胶囊采用弹簧过渡，并适配减少动态效果与控件卸载生命周期。",
+    "全站深浅色主题令牌保持一致，统一 15 个二级页的弹窗、抽屉、透明顶栏和主题背景样式。",
+    "修复畸形 GIF 可通过主题 ZIP 导入及冷启动恢复的问题：完整遍历色表、扩展与图像数据子块，拒绝零帧、超过 300 帧、帧超画布、截断数据及非法尾部；同步核验 APNG、动态 WebP 的 300 帧上限。",
+    "修复主题初始化较晚时启动页遮挡已打开二级页或弹窗的问题；恢复完成时感知当前路由并跳过启动遮罩。",
+    "修复按压动效卸载后的状态回调及局部顶栏前景色继承，提升交互稳定性和文字可读性。"
   ]
 }
