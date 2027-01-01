@@ -11,7 +11,9 @@ import yaml
 
 
 WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/ios-release.yml'
-JOBS = yaml.safe_load(WORKFLOW.read_text())['jobs']
+DOC = yaml.safe_load(WORKFLOW.read_text())
+TRIGGERS = DOC.get('on', DOC.get(True))
+JOBS = DOC['jobs']
 PACKAGE = JOBS['package']
 UPDATE = PACKAGE['steps'][-1]
 MARKER = '<!-- ios-ipa-row -->'
@@ -19,6 +21,10 @@ MARKER = '<!-- ios-ipa-row -->'
 
 class IosReleaseTest(unittest.TestCase):
     def test_scripts_and_concurrency(self):
+        self.assertEqual(TRIGGERS['push'], {'tags': ['client-release-*']})
+        self.assertIn('workflow_dispatch', TRIGGERS)
+        self.assertNotIn('working-directory', JOBS['resolve']['defaults']['run'])
+        self.assertEqual(PACKAGE['defaults']['run']['working-directory'], 'client')
         self.assertEqual(PACKAGE['needs'], 'resolve')
         self.assertIn('needs.resolve.outputs.tag', PACKAGE['concurrency']['group'])
         self.assertIs(PACKAGE['concurrency']['cancel-in-progress'], False)
@@ -65,28 +71,23 @@ fi
     def test_all_triggers_resolve_the_same_tag(self):
         script = JOBS['resolve']['steps'][-1]['run']
         tag = 'client-release-20261231-v1.1.35'
-        (self.root / 'pubspec.yaml').write_text('version: 1.1.35+151\n')
-        git = self.root / 'git'
-        git.write_text('''#!/bin/bash
-case "$3" in
-  --format=%s) echo 'build: prepare client 1.1.35+151' ;;
-  --format=%cs) echo '2026-12-31' ;;
-  *) exit 1 ;;
-esac
-''')
-        git.chmod(0o700)
         output = self.root / 'output'
         for event, ref, value in [('workflow_dispatch', 'branch', tag),
-                                  ('push', 'tag', ''), ('push', 'branch', ''),
+                                  ('push', 'tag', ''),
                                   ('workflow_dispatch', 'branch', '')]:
             with self.subTest(event=event, ref=ref, value=value):
                 output.write_text('')
                 subprocess.run(['bash', '-c', script], cwd=self.root, check=True, env={
-                    'PATH': str(self.root) + ':' + os.environ['PATH'], 'INPUT_TAG': value,
+                    'PATH': os.environ['PATH'], 'INPUT_TAG': value,
                     'GITHUB_EVENT_NAME': event, 'GITHUB_REF_TYPE': ref, 'GITHUB_REF_NAME': tag,
                     'GITHUB_OUTPUT': str(output)})
                 expected = '' if event == 'workflow_dispatch' and not value else f'tag={tag}\n'
                 self.assertEqual(output.read_text(), expected)
+        bad = subprocess.run(['bash', '-c', script], cwd=self.root, env={
+            'PATH': os.environ['PATH'], 'INPUT_TAG': '',
+            'GITHUB_EVENT_NAME': 'push', 'GITHUB_REF_TYPE': 'branch', 'GITHUB_REF_NAME': 'feature/source-picker',
+            'GITHUB_OUTPUT': str(output)}, capture_output=True, text=True)
+        self.assertNotEqual(bad.returncode, 0)
 
     def test_matching_asset_preserves_other_lines(self):
         result = self.update()

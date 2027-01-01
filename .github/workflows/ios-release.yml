@@ -2,10 +2,6 @@ name: iOS unsigned IPA
 
 on:
   push:
-    branches:
-      - 'feature/source-picker'
-    paths:
-      - 'client/pubspec.yaml'
     tags:
       - 'client-release-*'
   workflow_dispatch:
@@ -22,20 +18,14 @@ permissions:
 jobs:
   resolve:
     if: >-
-      github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' ||
-      startsWith(github.event.head_commit.message, 'build: prepare client ')
+      github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.target.outputs.tag }}
     defaults:
       run:
-        working-directory: client
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
       - name: Resolve and validate release tag
         id: target
         env:
@@ -48,11 +38,8 @@ jobs:
           elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
             tag="$GITHUB_REF_NAME"
           else
-            # The Android script pushes this commit before creating its Release via API.
-            version=$(awk '/^version: / {print $2}' pubspec.yaml)
-            [[ "$(git show -s --format=%s HEAD)" == "build: prepare client $version" ]]
-            date=$(git show -s --format=%cs HEAD | tr -d '-')
-            tag="client-release-$date-v${version%+*}"
+            echo 'Unsupported trigger.' >&2
+            exit 1
           fi
           pattern='^client-(release|rc)-[0-9]{8}-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'
           if [[ ! "$tag" =~ $pattern ]]; then
