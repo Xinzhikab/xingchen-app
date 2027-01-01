@@ -54,13 +54,13 @@
       "id": "asuka",
       "name": "明日香 · EVA 红黑",
       "author": "晨鑫",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "mode": "adaptive",
       "description": "明日香与 EVA 红黑，陪你一起看。",
-      "url": "packages/asuka-3ca7bb5ee7be.zip",
-      "size": 4425208,
-      "sha256": "3ca7bb5ee7be5e5a7b3631ca858347489840b126fee6641340da24de8942d5bf",
-      "preview": "packages/asuka-3ca7bb5ee7be-preview-a969aad6.png"
+      "url": "packages/asuka-f01fe1f07914.zip",
+      "size": 4124419,
+      "sha256": "f01fe1f079149016f932770f1e7f1ec7124f361650c9baea0e1b968a7e13bea9",
+      "preview": "packages/asuka-f01fe1f07914-preview.png"
     }
   ]
 }
