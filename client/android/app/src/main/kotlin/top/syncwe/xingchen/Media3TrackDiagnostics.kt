@@ -3,6 +3,7 @@ package top.syncwe.xingchen
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 
 @UnstableApi
@@ -33,6 +34,22 @@ internal object Media3TrackDiagnostics {
         C.FORMAT_UNSUPPORTED_DRM -> "DRM"
         C.FORMAT_UNSUPPORTED_TYPE, C.FORMAT_UNSUPPORTED_SUBTYPE -> "${kind}_UNSUPPORTED"
         else -> kind
+    }
+
+    fun errorCategory(code: Int, kind: String?, support: Int?): String? = when (code) {
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
+            kind?.let { category(it, C.FORMAT_EXCEEDS_CAPABILITIES) }
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+            kind?.let { category(it, support) }
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED -> when (support) {
+            C.FORMAT_EXCEEDS_CAPABILITIES,
+            C.FORMAT_UNSUPPORTED_SUBTYPE,
+            C.FORMAT_UNSUPPORTED_TYPE -> kind?.let { category(it, support) }
+            C.FORMAT_UNSUPPORTED_DRM -> "DRM"
+            else -> null
+        }
+        else -> null
     }
 
     fun format(format: Format, video: Boolean): Map<String, Any?> {

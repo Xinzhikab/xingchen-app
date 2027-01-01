@@ -473,11 +473,11 @@ class RoomSoftwareFallback {
   bool get used => _used;
 
   static final _transport = RegExp(
-    r'HTTP|RANGE|NETWORK|TIMEOUT|DNS|SOCKET|TLS|Media3 2\d{3}|网络|超时|范围|续传|非媒体|不安全|内容保护',
+    r'HTTP|RANGE|NETWORK|TIMEOUT|DNS|SOCKET|TLS|DRM|NOT_MEDIA|Media3 2\d{3}|网络|超时|范围|续传|非媒体|不安全|内容保护',
     caseSensitive: false,
   );
   static final _unsupported = RegExp(
-    r'Media3 (400[45]|3003)\b|\bPARSE\b|设备没有支持该(视频|音频)格式的解码器|格式超出解码能力',
+    r'Media3 (400[1-5]|3003)\b|\bPARSE\b|设备没有支持该(视频|音频)格式的解码器|格式超出解码能力',
     caseSensitive: false,
   );
 

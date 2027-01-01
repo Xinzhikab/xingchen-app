@@ -202,6 +202,15 @@ void main() {
 
   test('解码和容器错误每次选片仅回退一次，网络、Range、非媒体与内容保护不回退', () {
     for (final reason in [
+      'Media3 4001',
+      'Media3 4002',
+      'Media3 4003',
+      '播放异常 · Media3 4003',
+      '视频格式超出解码能力 · Media3 4003',
+      VideoLog.media3Issue({'code': 4001}),
+      VideoLog.media3Issue({'code': 4002}),
+      VideoLog.media3Issue({'code': 4003}),
+      VideoLog.media3Issue({'category': 'VIDEO_CAPABILITIES', 'code': 4003}),
       VideoLog.media3Issue({'code': 4005}),
       VideoLog.media3Issue({'code': 3003}),
       VideoLog.media3Issue({'category': 'VIDEO_UNSUPPORTED'}),
@@ -214,6 +223,19 @@ void main() {
         'PARSE RANGE',
         'PARSE · 网络超时',
         'PARSE · Media3 2000',
+        for (final category in [
+          'DRM',
+          'RANGE',
+          'NOT_MEDIA',
+          'HTTP 403',
+          '网络',
+          '内容保护',
+        ]) ...[
+          '$category · Media3 4003',
+          '视频格式超出解码能力 · Media3 4003 · $category',
+        ],
+        for (final category in ['DRM', 'RANGE', 'NOT_MEDIA'])
+          VideoLog.media3Issue({'category': category, 'code': 4003}),
         VideoLog.media3Issue({'category': 'RANGE', 'code': 3003}),
         VideoLog.media3Issue({'category': 'NOT_MEDIA', 'code': 3003}),
         VideoLog.media3Issue({'category': 'DRM', 'code': 4005}),

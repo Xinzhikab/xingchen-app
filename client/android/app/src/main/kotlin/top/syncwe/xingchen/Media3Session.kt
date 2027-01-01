@@ -658,7 +658,10 @@ internal class Media3Session(
                 }
             else -> null
         }
-        if (error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+        val formatCategory = Media3TrackDiagnostics.errorCategory(
+            error.errorCode, kind, rendererError?.rendererFormatSupport)
+        if (formatCategory != null ||
+            error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
             error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED) {
             if (rendererFormat != null && kind != null) {
                 reportTrack(rendererFormat, kind == "VIDEO", "error", rendererError.rendererFormatSupport, null)
@@ -684,13 +687,6 @@ internal class Media3Session(
         val causes = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
         val status = causes.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
         val category = causes.filterIsInstance<MediaResponseFailure>().firstOrNull()?.category
-        val formatCategory = when (error.errorCode) {
-            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ->
-                kind?.let { Media3TrackDiagnostics.category(it, C.FORMAT_EXCEEDS_CAPABILITIES) }
-            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
-                kind?.let { Media3TrackDiagnostics.category(it, rendererError?.rendererFormatSupport) }
-            else -> null
-        }
         fail(error.errorCode, category ?: formatCategory ?: "PLAYBACK", status)
     }
 
