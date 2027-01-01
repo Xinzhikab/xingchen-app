@@ -1,20 +1,15 @@
 {
-  "version": "1.1.53",
-  "buildNumber": 169,
-  "tag": "client-release-20270101-v1.1.53",
-  "apkName": "xingchen-v1.1.53-arm64-v8a.apk",
-  "apkSize": 58680530,
-  "sha256": "c486932d6827d88f1e8b6211923814578b7ab84555d0afedd9bfa2058f9cdabe",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.53/xingchen-v1.1.53-arm64-v8a.apk",
+  "version": "1.1.54",
+  "buildNumber": 170,
+  "tag": "client-release-20270101-v1.1.54",
+  "apkName": "xingchen-v1.1.54-arm64-v8a.apk",
+  "apkSize": 58680526,
+  "sha256": "c90b4a3e4032cdcf3329ee65a007c104755915dd264db165503e2d96b09103f8",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.54/xingchen-v1.1.54-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "主题包新增 4 个可选槽位：player_loading 视频加载动图、chat_bg 聊天室背景、empty_state 空状态插图、splash_bg 启动页；自定义加载动图自动隐藏原加载动画，无槽位时沿用默认展示。",
-    "官方主题模板扩展至 35 槽位，打包与导入支持受限 GIF、动态 WebP 和 APNG，完善动图尺寸、帧数与结构安全校验。",
-    "UI 动效体系升级：融合 BiliPai GlassMorphSprings 物理弹簧、StaggeredEntrance 错峰入场、AnimatedCountText 等宽数字脉冲、全站统一轻视差页面转场及 TactilePress 即时按压触感。",
-    "液态玻璃弹窗、菜单与抽屉统一对称进出场动画，底栏胶囊采用弹簧过渡，并适配减少动态效果与控件卸载生命周期。",
-    "全站深浅色主题令牌保持一致，统一 15 个二级页的弹窗、抽屉、透明顶栏和主题背景样式。",
-    "修复畸形 GIF 可通过主题 ZIP 导入及冷启动恢复的问题：完整遍历色表、扩展与图像数据子块，拒绝零帧、超过 300 帧、帧超画布、截断数据及非法尾部；同步核验 APNG、动态 WebP 的 300 帧上限。",
-    "修复主题初始化较晚时启动页遮挡已打开二级页或弹窗的问题；恢复完成时感知当前路由并跳过启动遮罩。",
-    "修复按压动效卸载后的状态回调及局部顶栏前景色继承，提升交互稳定性和文字可读性。"
+    "修复从片库详情进入房间时，视频首帧前播放器透明穿透、露出下层页面的问题；原生黑幕与 Flutter 黑底双层保护。",
+    "修复横竖屏切面、前后台恢复及解码回退期间的首帧遮罩状态；播放中缓冲保留当前视频画面。",
+    "纯音频保留黑底且不持续显示加载动图；播放器冷启动等待也使用不透明黑底。"
   ]
 }
