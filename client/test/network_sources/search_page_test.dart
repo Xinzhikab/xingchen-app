@@ -123,7 +123,7 @@ void main() {
     var parsed = 0, opened = 0;
     final resolver = NetworkSourceResolver(
       roadsLoader: (_, url, {cancelToken}) async => roads(),
-      streamResolver: (_, url, {required timeout}) async {
+      streamResolver: (_, url, {required timeout, cancelToken}) async {
         parsed++;
         return stream;
       },
@@ -159,7 +159,8 @@ void main() {
     final pending = Completer<VideoSource>();
     final resolver = NetworkSourceResolver(
       roadsLoader: (_, url, {cancelToken}) async => roads(),
-      streamResolver: (_, url, {required timeout}) => pending.future,
+      streamResolver: (_, url, {required timeout, cancelToken}) =>
+          pending.future,
     );
     await tester.pumpWidget(
       networkTestApp(
@@ -192,7 +193,8 @@ void main() {
     final pending = Completer<VideoSource>();
     final resolver = NetworkSourceResolver(
       roadsLoader: (_, url, {cancelToken}) async => roads(),
-      streamResolver: (_, url, {required timeout}) => pending.future,
+      streamResolver: (_, url, {required timeout, cancelToken}) =>
+          pending.future,
     );
     await tester.pumpWidget(
       networkTestApp(
@@ -221,7 +223,8 @@ void main() {
     final pending = Completer<VideoSource>();
     final resolver = NetworkSourceResolver(
       roadsLoader: (_, url, {cancelToken}) async => roads(),
-      streamResolver: (_, url, {required timeout}) => pending.future,
+      streamResolver: (_, url, {required timeout, cancelToken}) =>
+          pending.future,
     );
     await tester.pumpWidget(
       networkTestApp(

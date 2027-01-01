@@ -11,6 +11,7 @@ import 'package:xingchen/kazumi/request/apis/plugin_catalog_api.dart';
 import 'package:xingchen/kazumi/request/config/rules_repository_config.dart';
 
 import 'network_source_models.dart';
+import 'network_source_url.dart';
 
 export 'package:xingchen/kazumi/plugins/plugins_controller.dart'
     show PluginCatalogLoader, PluginLoader;
@@ -38,30 +39,42 @@ class NetworkSourceImporter {
     PluginCatalogLoader? catalogLoader,
     PluginLoader? pluginLoader,
     this.httpFetcher,
-  }) : _catalogLoader = catalogLoader ?? PluginCatalogApi.getPluginList,
-       _pluginLoader = pluginLoader ?? PluginCatalogApi.getPlugin;
+    this.dnsLookup = InternetAddress.lookup,
+  }) : _catalogLoader = catalogLoader,
+       _pluginLoader = pluginLoader;
 
   static const maxDownloadBytes = 5 * 1024 * 1024;
   static const downloadTimeout = Duration(seconds: 15);
-  final PluginCatalogLoader _catalogLoader;
-  final PluginLoader _pluginLoader;
+  static const maxRules = 200;
+  final PluginCatalogLoader? _catalogLoader;
+  final PluginLoader? _pluginLoader;
+  final NetworkSourceDnsLookup dnsLookup;
   final NetworkRuleHttpFetcher? httpFetcher;
 
   NetworkRuleParseResult parseRulesText(String raw) {
     try {
+      if (raw.length > maxDownloadBytes ||
+          utf8.encode(raw).length > maxDownloadBytes) {
+        return _failure('规则内容超过 5 MiB 大小上限');
+      }
       var text = raw.trim().replaceFirst(RegExp(r'^\uFEFF'), '').trim();
       if (text.isEmpty) return _failure('规则内容为空');
       if (text.startsWith('kazumi://')) text = text.substring(9);
       if (!text.startsWith('{') && !text.startsWith('[')) {
         try {
-          text = utf8.decode(
-            base64.decode(
-              base64.normalize(text.replaceAll(RegExp(r'\s+'), '')),
-            ),
+          final decodedBytes = base64.decode(
+            base64.normalize(text.replaceAll(RegExp(r'\s+'), '')),
           );
+          if (decodedBytes.length > maxDownloadBytes) {
+            return _failure('解码后的规则内容超过 5 MiB 大小上限');
+          }
+          text = utf8.decode(decodedBytes);
         } catch (_) {
           return _failure('规则内容不是有效的 JSON 或 Base64 编码');
         }
+      }
+      if (utf8.encode(text).length > maxDownloadBytes) {
+        return _failure('解码后的规则内容超过 5 MiB 大小上限');
       }
       final decoded = jsonDecode(text);
       Object? entries = decoded;
@@ -72,6 +85,7 @@ class NetworkSourceImporter {
       }
       if (entries is Map) entries = [entries];
       if (entries is! List) return _failure('规则 JSON 必须是对象或数组');
+      if (entries.length > maxRules) return _failure('单次最多导入 200 条规则');
       final plugins = <Plugin>[];
       final warnings = <String>[];
       final errors = <String>[];
@@ -123,7 +137,16 @@ class NetworkSourceImporter {
 
   Future<List<PluginHTTPItem>> fetchRepositoryCatalog(String repositoryUrl) {
     final repository = RulesRepositoryConfig.normalizeForStorage(repositoryUrl);
-    return _catalogLoader(repository);
+    final uri = publicNetworkSourceUri(
+      RulesRepositoryConfig.catalogUri(repository).toString(),
+    );
+    final loader = _catalogLoader;
+    return loader != null
+        ? loader(repository)
+        : _fetchBytes(uri).then(
+            (bytes) =>
+                PluginCatalogApi.parsePluginList(utf8.decode(bytes)).items,
+          );
   }
 
   Future<NetworkRuleParseResult> downloadFromRepository(
@@ -133,6 +156,9 @@ class NetworkSourceImporter {
     final String repository;
     try {
       repository = RulesRepositoryConfig.normalizeForStorage(repositoryUrl);
+      publicNetworkSourceUri(
+        RulesRepositoryConfig.catalogUri(repository).toString(),
+      );
     } on FormatException {
       return _failure('规则仓库地址无效，请输入 HTTP/HTTPS 规则目录地址');
     }
@@ -141,16 +167,28 @@ class NetworkSourceImporter {
         .where((name) => name.isNotEmpty)
         .toSet()
         .toList();
+    if (names.length > maxRules) return _failure('单次最多导入 200 条规则');
     final results = List<NetworkRuleParseResult?>.filled(names.length, null);
     var next = 0;
     Future<void> worker() async {
       while (next < names.length) {
         final index = next++;
         try {
-          final plugin = await _pluginLoader(repository, names[index]);
-          results[index] = parseRulesText(
-            jsonEncode(NetworkSourceRule.pluginJson(plugin)),
+          final uri = publicNetworkSourceUri(
+            RulesRepositoryConfig.ruleUri(repository, names[index]).toString(),
           );
+          final loader = _pluginLoader;
+          results[index] = loader == null
+              ? parseRulesBytes(await _fetchBytes(uri))
+              : parseRulesText(
+                  jsonEncode(
+                    NetworkSourceRule.pluginJson(
+                      await loader(repository, names[index]),
+                    ),
+                  ),
+                );
+        } on FormatException catch (error) {
+          results[index] = _failure(error.message);
         } catch (_) {
           results[index] = _failure('规则「${names[index]}」下载失败，请检查网络或仓库');
         }
@@ -167,10 +205,8 @@ class NetworkSourceImporter {
 
   Future<NetworkRuleParseResult> importFromUrl(String url) async {
     try {
-      final uri = _publicUri(url);
-      final bytes = await (httpFetcher?.call(uri) ?? _fetchPublic(uri)).timeout(
-        downloadTimeout,
-      );
+      final uri = publicNetworkSourceUri(url.trim());
+      final bytes = await _fetchBytes(uri);
       return parseRulesBytes(bytes);
     } on FormatException catch (error) {
       return _failure(error.message);
@@ -186,97 +222,52 @@ class NetworkSourceImporter {
     if (int.tryParse(plugin.api) == null || int.parse(plugin.api) < 1) {
       return '规则 API 版本必须是正整数';
     }
-    if (!_httpUrl(plugin.baseUrl)) return 'baseURL 必须是有效的 HTTP/HTTPS URL';
+    if (!_publicUrl(plugin.baseUrl)) return 'baseURL 必须是有效的公网 HTTP/HTTPS URL';
     final searchUrl = plugin.usesApiSearch
         ? plugin.searchApiConfig.request.url
         : plugin.searchURL;
-    if (!_httpUrl(searchUrl)) {
+    if (!_publicUrl(searchUrl)) {
       return plugin.usesApiSearch
-          ? 'API 搜索地址 searchApiConfig.request.url 必须是有效的 HTTP/HTTPS URL'
-          : 'searchURL 必须是有效的 HTTP/HTTPS URL';
+          ? 'API 搜索地址 searchApiConfig.request.url 必须是有效的公网 HTTP/HTTPS URL'
+          : 'searchURL 必须是有效的公网 HTTP/HTTPS URL';
+    }
+    if (plugin.usesApiSearch &&
+        plugin.searchURL.isNotEmpty &&
+        !_publicUrl(plugin.searchURL)) {
+      return 'searchURL 必须是有效的公网 HTTP/HTTPS URL';
     }
     return null;
   }
 
-  static bool _httpUrl(String value) {
-    if (value.trim().isEmpty || RegExp(r'\s').hasMatch(value)) return false;
+  static bool _publicUrl(String value) {
     try {
-      final uri = Uri.parse(value);
-      return (uri.scheme == 'http' || uri.scheme == 'https') &&
-          uri.hasAuthority &&
-          uri.host.isNotEmpty &&
-          uri.userInfo.isEmpty &&
-          uri.port > 0 &&
-          uri.port <= 65535;
+      publicNetworkSourceUri(value);
+      return true;
     } on FormatException {
       return false;
     }
   }
 
-  static Uri _publicUri(String value) {
-    if (!_httpUrl(value.trim())) {
-      throw const FormatException('规则地址必须是有效的 HTTP/HTTPS URL，且不能包含账号密码');
+  Future<Uint8List> _fetchBytes(Uri uri) async {
+    final bytes = await (httpFetcher?.call(uri) ?? _fetchPublic(uri)).timeout(
+      downloadTimeout,
+    );
+    if (bytes.length > maxDownloadBytes) {
+      throw const FormatException('规则下载超过 5 MiB 大小上限');
     }
-    final uri = Uri.parse(value.trim());
-    final host = uri.host
-        .toLowerCase()
-        .replaceAll(RegExp(r'^\[|\]$'), '')
-        .replaceFirst(RegExp(r'\.$'), '');
-    final address = InternetAddress.tryParse(host);
-    if (host == 'localhost' ||
-        host.endsWith('.localhost') ||
-        host.endsWith('.local') ||
-        host.endsWith('.internal') ||
-        host.endsWith('.lan') ||
-        host.contains('%') ||
-        (address != null && !_isPublic(address)) ||
-        (address == null && RegExp(r'^[0-9.]+$').hasMatch(host))) {
-      throw const FormatException('不允许从 localhost 或内网、私有 IP 地址导入规则');
-    }
-    return uri;
+    return bytes;
   }
 
-  static bool _isPublic(InternetAddress address) {
-    final b = address.rawAddress;
-    if (b.length == 16) {
-      if (b.take(10).every((v) => v == 0) && b[10] == 255 && b[11] == 255) {
-        return _isPublic(
-          InternetAddress.fromRawAddress(Uint8List.fromList(b.sublist(12))),
-        );
-      }
-      // Only global unicast, excluding tunnelling and documentation ranges.
-      return b[0] & 0xe0 == 0x20 &&
-          !(b[0] == 0x20 && b[1] == 0x02) &&
-          !(b[0] == 0x20 &&
-              b[1] == 0x01 &&
-              (b[2] < 2 || (b[2] == 0x0d && b[3] == 0xb8)));
-    }
-    return !(b[0] == 0 ||
-        b[0] == 10 ||
-        b[0] == 127 ||
-        b[0] >= 224 ||
-        (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||
-        (b[0] == 169 && b[1] == 254) ||
-        (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
-        (b[0] == 192 &&
-            (b[1] == 168 || (b[1] == 0 && (b[2] == 0 || b[2] == 2)))) ||
-        (b[0] == 198 &&
-            (b[1] == 18 || b[1] == 19 || (b[1] == 51 && b[2] == 100))) ||
-        (b[0] == 203 && b[1] == 0 && b[2] == 113));
-  }
-
-  static Future<Uint8List> _fetchPublic(Uri initial) async {
+  Future<Uint8List> _fetchPublic(Uri initial) async {
     final client = HttpClient()..connectionTimeout = downloadTimeout;
     client.findProxy = (_) => 'DIRECT';
     client.connectionFactory = (uri, proxyHost, proxyPort) async {
-      _publicUri(uri.toString());
+      publicNetworkSourceUri(uri.toString());
       final host = uri.host.replaceAll(RegExp(r'^\[|\]$'), '');
       final literal = InternetAddress.tryParse(host);
-      final addresses = literal == null
-          ? await InternetAddress.lookup(host)
-          : [literal];
+      final addresses = literal == null ? await dnsLookup(host) : [literal];
       if (addresses.isEmpty ||
-          addresses.any((address) => !_isPublic(address))) {
+          addresses.any((address) => !isPublicNetworkSourceAddress(address))) {
         throw const FormatException('规则域名解析到内网或非公共 IP 地址，已阻止下载');
       }
       return Socket.startConnect(addresses.first, uri.port);
@@ -284,14 +275,14 @@ class NetworkSourceImporter {
     Future<Uint8List> download() async {
       var uri = initial;
       for (var redirects = 0; redirects <= 5; redirects++) {
-        _publicUri(uri.toString());
+        publicNetworkSourceUri(uri.toString());
         final request = await client.getUrl(uri);
         request.followRedirects = false;
         final response = await request.close();
         if ({301, 302, 303, 307, 308}.contains(response.statusCode)) {
           final location = response.headers.value(HttpHeaders.locationHeader);
           if (location == null) throw const FormatException('规则下载重定向缺少地址');
-          uri = _publicUri(uri.resolve(location).toString());
+          uri = publicNetworkSourceUri(uri.resolve(location).toString());
           // Do not drain an unbounded redirect body; close with the client.
           continue;
         }

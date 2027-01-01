@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -173,7 +175,12 @@ void main() {
         'playback': {...playback(source), 'isPlaying': true, 'currentTime': 12},
       })!;
       auth.room.value = room;
-      final link = RoomInterface(auth, room, room.files);
+      final link = RoomInterface(
+        auth,
+        room,
+        room.files,
+        dnsLookup: (_) async => [InternetAddress('8.8.8.8')],
+      );
       addTearDown(link.dispose);
       final params = await link.resolve(bangumiId: 1);
       expect(params.videoUrl, source.networkUrl);
@@ -211,5 +218,69 @@ void main() {
     expect(cover.watch(source).value, '');
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+  for (final ips in [
+    <String>[],
+    ['127.0.0.1'],
+    ['10.0.0.1'],
+    ['169.254.169.254'],
+    ['0.0.0.0'],
+    ['::1'],
+    ['fc00::1'],
+    ['fe80::1'],
+    ['::'],
+    ['::ffff:192.168.1.1'],
+    ['8.8.8.8', '192.168.1.1'],
+  ]) {
+    test('网络播放 DNS 拒绝非全公网结果 $ips', () async {
+      final auth = NetworkTestAuth();
+      final source = PartySource.network(
+        url: 'https://media.example/video.mp4',
+        title: '合成',
+      );
+      final room = Room.parse({
+        ...auth.room.value!.data,
+        'playback': playback(source),
+      })!;
+      auth.room.value = room;
+      final link = RoomInterface(
+        auth,
+        room,
+        room.files,
+        dnsLookup: (_) async => ips.map(InternetAddress.new).toList(),
+      );
+      addTearDown(link.dispose);
+      var delivered = false;
+      await expectLater(
+        link.resolve(bangumiId: 1, onResolvedFile: (_) => delivered = true),
+        throwsFormatException,
+      );
+      expect(delivered, isFalse);
+    });
+  }
+
+  test('网络播放 DNS 等待期间房间变化阻止迟到 URL', () async {
+    final auth = NetworkTestAuth();
+    final source = PartySource.network(
+      url: 'https://media.example/video.mp4',
+      title: '合成',
+    );
+    final room = Room.parse({
+      ...auth.room.value!.data,
+      'playback': playback(source),
+    })!;
+    auth.room.value = room;
+    final pending = Completer<List<InternetAddress>>();
+    final link = RoomInterface(
+      auth,
+      room,
+      room.files,
+      dnsLookup: (_) => pending.future,
+    );
+    addTearDown(link.dispose);
+    final work = link.resolve(bangumiId: 1);
+    auth.room.value = Room.parse({...room.data, 'generation': 2});
+    pending.complete([InternetAddress('8.8.8.8')]);
+    await expectLater(work, throwsStateError);
   });
 }

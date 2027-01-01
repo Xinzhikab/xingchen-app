@@ -503,6 +503,30 @@ class _SourceTabState extends State<SourceTab> {
     }
   }
 
+  void _networkRecoveryChanged() {
+    if (auth.recovering.value || auth.room.value == null) return;
+    final active = auth.room.value!;
+    final scope = auth.cacheScope(active);
+    _bindNetworkSources();
+    // bindRoom may restore a cached snapshot without fetching. Recovery must
+    // still reconcile with the server, even when no room snapshot was sent.
+    unawaited(
+      _networkReady
+          .then((_) {
+            if (mounted &&
+                !auth.recovering.value &&
+                networkStore.isBoundTo(
+                  scope,
+                  active.id,
+                  active.data['generation'],
+                )) {
+              _refreshNetworkGroups();
+            }
+          })
+          .catchError((Object _) {}),
+    );
+  }
+
   void _refreshNetworkGroups() {
     if (!mounted || !networkStore.isRoomBound) return;
     unawaited(
@@ -678,6 +702,7 @@ class _SourceTabState extends State<SourceTab> {
       _bindNetworkSources();
       auth.signedIn.addListener(_bindNetworkSources);
       auth.room.addListener(_bindNetworkSources);
+      auth.recovering.addListener(_networkRecoveryChanged);
       auth.networkGroupsRevision.addListener(_refreshNetworkGroups);
     }
     favoritesOnly = widget.activity == "我的收藏";
@@ -1169,6 +1194,7 @@ class _SourceTabState extends State<SourceTab> {
     if (!widget.library) {
       auth.signedIn.removeListener(_bindNetworkSources);
       auth.room.removeListener(_bindNetworkSources);
+      auth.recovering.removeListener(_networkRecoveryChanged);
       auth.networkGroupsRevision.removeListener(_refreshNetworkGroups);
     }
     catalog._watchHistory.removeListener(_progressChanged);
@@ -2350,7 +2376,7 @@ class _SourceTabState extends State<SourceTab> {
                   addSourceButton((anchor) async {
                     final choice = await showSourceMenu(
                       anchor,
-                      network: true,
+                      network: auth.canManageDrive,
                       live: true,
                       party: true,
                       drive: manager,

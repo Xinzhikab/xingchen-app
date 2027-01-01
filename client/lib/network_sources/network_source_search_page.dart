@@ -433,6 +433,7 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
         episodeIndex: episode,
         episodeName: episodeName,
         episodeUrl: selectedRoad.data[episode],
+        cancelToken: cancel,
       );
       if (!roomCurrent()) return;
       final latest = auth.room.value!;

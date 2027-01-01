@@ -509,4 +509,178 @@ void main() {
       expect(client.closed, isTrue);
     }
   });
+  test('文本按 UTF-8 字节和 200 条规则双重限额', () {
+    for (final text in [
+      ' ' * (NetworkSourceImporter.maxDownloadBytes + 1),
+      '星' * (NetworkSourceImporter.maxDownloadBytes ~/ 3 + 1),
+      base64.encode(Uint8List(NetworkSourceImporter.maxDownloadBytes + 1)),
+    ]) {
+      expect(importer.parseRulesText(text).errors.single, contains('大小上限'));
+    }
+    expect(
+      importer
+          .parseRulesText(jsonEncode(List.generate(200, (i) => ruleJson('$i'))))
+          .plugins,
+      hasLength(200),
+    );
+    expect(
+      importer
+          .parseRulesText(jsonEncode(List.generate(201, (i) => ruleJson('$i'))))
+          .errors
+          .single,
+      contains('200'),
+    );
+  });
+
+  test('规则 baseURL、searchURL 与 API 搜索拒绝私网地址', () {
+    for (final url in [
+      'http://localhost/a',
+      'http://192.168.1.1/a',
+      'http://[::1]/a',
+    ]) {
+      for (final rule in [
+        {...ruleJson('基址'), 'baseURL': url},
+        {...ruleJson('搜索'), 'searchURL': url},
+        {
+          ...ruleJson('API'),
+          'searchMode': 'api',
+          'searchURL': '',
+          'searchApiConfig': {
+            'request': {'url': url},
+          },
+        },
+        {
+          ...ruleJson('API备用'),
+          'searchMode': 'api',
+          'searchURL': url,
+          'searchApiConfig': {
+            'request': {'url': 'https://api.example/search'},
+          },
+        },
+      ]) {
+        expect(importer.parseRulesText(jsonEncode(rule)).plugins, isEmpty);
+        expect(importer.parseRulesText(jsonEncode(rule)).errors, isNotEmpty);
+      }
+    }
+  });
+
+  test('仓库目录和单规则默认走同一受限传输，支持官方与自定义 URL', () async {
+    final requested = <Uri>[];
+    final custom = NetworkSourceImporter(
+      httpFetcher: (uri) async {
+        requested.add(uri);
+        return bytes(
+          jsonEncode(
+            uri.path.endsWith('index.json')
+                ? [
+                    {
+                      'name': '合成',
+                      'version': '1',
+                      'useNativePlayer': true,
+                      'author': 'test',
+                    },
+                  ]
+                : ruleJson('合成'),
+          ),
+        );
+      },
+    );
+    expect((await custom.fetchRepositoryCatalog('')).single.name, '合成');
+    expect(
+      (await custom.downloadFromRepository('', ['合成'])).plugins.single.name,
+      '合成',
+    );
+    await custom.fetchRepositoryCatalog('https://repo.example/rules');
+    await custom.downloadFromRepository('https://repo.example/rules', ['合成']);
+    expect(requested, [
+      RulesRepositoryConfig.catalogUri(''),
+      RulesRepositoryConfig.ruleUri('', '合成'),
+      Uri.parse('https://repo.example/rules/index.json'),
+      RulesRepositoryConfig.ruleUri('https://repo.example/rules', '合成'),
+    ]);
+  });
+
+  test('仓库路径请求前阻止私网，不能经注入回调绕过', () async {
+    var calls = 0;
+    final custom = NetworkSourceImporter(
+      catalogLoader: (_) async {
+        calls++;
+        return [];
+      },
+      pluginLoader: (_, name) async {
+        calls++;
+        return Plugin.fromJson(ruleJson(name));
+      },
+    );
+    for (final url in [
+      'http://localhost/rules',
+      'http://10.0.0.1/rules',
+      'http://[::1]/rules',
+    ]) {
+      expect(() => custom.fetchRepositoryCatalog(url), throwsFormatException);
+      expect(
+        (await custom.downloadFromRepository(url, ['合成'])).errors,
+        isNotEmpty,
+      );
+    }
+    expect(calls, 0);
+  });
+
+  test('仓库目录与规则逐跳阻止私网、声明和流式 5 MiB 超限', () async {
+    for (final catalog in [true, false]) {
+      for (final response in [
+        MemoryResponse(
+          statusCode: 302,
+          location: 'http://169.254.169.254/secret',
+        ),
+        MemoryResponse(
+          contentLength: NetworkSourceImporter.maxDownloadBytes + 1,
+        ),
+        MemoryResponse(
+          chunks: [
+            Uint8List(NetworkSourceImporter.maxDownloadBytes),
+            [0],
+          ],
+        ),
+      ]) {
+        final client = MemoryClient()..responses.add(response);
+        await HttpOverrides.runZoned(() async {
+          if (catalog) {
+            await expectLater(
+              importer.fetchRepositoryCatalog('https://repo.example/'),
+              throwsFormatException,
+            );
+          } else {
+            final result = await importer.downloadFromRepository(
+              'https://repo.example/',
+              ['合成'],
+            );
+            expect(result.errors, isNotEmpty);
+            expect(result.plugins, isEmpty);
+          }
+        }, createHttpClient: (_) => client);
+        expect(client.requested, hasLength(1));
+        expect(client.closed, isTrue);
+      }
+    }
+  });
+
+  test('仓库默认连接工厂拒绝混合 DNS 地址而不打开 socket', () async {
+    final custom = NetworkSourceImporter(
+      dnsLookup: (_) async => [
+        InternetAddress('8.8.8.8'),
+        InternetAddress('10.0.0.1'),
+      ],
+    );
+    final client = MemoryClient()
+      ..responses.add(MemoryResponse(chunks: [bytes('[]')]));
+    await HttpOverrides.runZoned(
+      () => custom.fetchRepositoryCatalog('https://repo.example/'),
+      createHttpClient: (_) => client,
+    );
+    await expectLater(
+      client.connect!(Uri.parse('https://repo.example/index.json'), null, null),
+      throwsFormatException,
+    );
+  });
 }

@@ -39,6 +39,7 @@ Future<NetworkResolvedStream> resolve(
   Plugin? plugin,
   String episodeUrl = '/play/2',
   Duration timeout = const Duration(seconds: 20),
+  RuleCancelToken? cancelToken,
 }) => resolver.resolveStream(
   plugin ?? rule('播放规则'),
   title: '影片',
@@ -49,11 +50,15 @@ Future<NetworkResolvedStream> resolve(
   episodeName: '第三集',
   episodeUrl: episodeUrl,
   timeout: timeout,
+  cancelToken: cancelToken,
 );
 
 class MemoryLease extends Fake implements VideoSourceResolverLease {
   MemoryLease(this.work);
   final Future<VideoSource> Function() work;
+  bool cancelled = false;
+  @override
+  void cancel() => cancelled = true;
   String? url;
   bool? legacy;
   Duration? requestedTimeout;
@@ -72,7 +77,8 @@ class MemoryLease extends Fake implements VideoSourceResolverLease {
 }
 
 class MemoryPool extends Fake implements VideoSourceResolverPool {
-  MemoryPool(this.lease);
+  MemoryPool(this.lease, {this.disposal});
+  final Future<void> Function()? disposal;
   final MemoryLease? lease;
   final events = <String>[];
   @override
@@ -83,13 +89,14 @@ class MemoryPool extends Fake implements VideoSourceResolverPool {
 
   @override
   void release(VideoSourceResolverLease lease) {
-    expect(lease, same(this.lease));
+    if (!identical(lease, this.lease)) throw StateError('unexpected lease');
     events.add('release');
   }
 
   @override
   Future<void> dispose() async {
     events.add('dispose');
+    await disposal?.call();
   }
 }
 
@@ -349,7 +356,7 @@ void main() {
   test('流解析规范化剧集 URL，保留完整选集元数据和请求头', () async {
     final plugin = rule('播放规则');
     final resolver = NetworkSourceResolver(
-      streamResolver: (received, url, {required timeout}) async {
+      streamResolver: (received, url, {required timeout, cancelToken}) async {
         expect(received, same(plugin));
         expect(url, 'https://rules.example/play/2');
         expect(timeout, const Duration(seconds: 20));
@@ -373,7 +380,7 @@ void main() {
 
   test('注入解析器的错误、空结果、超时与非法参数', () async {
     final failure = NetworkSourceResolver(
-      streamResolver: (_, url, {required timeout}) async =>
+      streamResolver: (_, url, {required timeout, cancelToken}) async =>
           throw const VideoSourceNotFoundException(),
     );
     await expectLater(
@@ -381,7 +388,7 @@ void main() {
       throwsA(isA<VideoSourceNotFoundException>()),
     );
     final empty = NetworkSourceResolver(
-      streamResolver: (_, url, {required timeout}) async =>
+      streamResolver: (_, url, {required timeout, cancelToken}) async =>
           const VideoSource(url: '', offset: 0, type: VideoSourceType.online),
     );
     await expectLater(
@@ -390,7 +397,8 @@ void main() {
     );
     final pending = Completer<VideoSource>();
     final delayed = NetworkSourceResolver(
-      streamResolver: (_, url, {required timeout}) => pending.future,
+      streamResolver: (_, url, {required timeout, cancelToken}) =>
+          pending.future,
     );
     await expectLater(
       resolve(delayed, timeout: const Duration(milliseconds: 2)),
@@ -447,4 +455,56 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(pool.events, ['acquire', 'release', 'dispose']);
   });
+  test('流解析预取消不启动解析器，运行中取消传递并忽略迟到结果', () async {
+    var calls = 0;
+    final token = RuleCancelToken();
+    final pending = Completer<VideoSource>();
+    final resolver = NetworkSourceResolver(
+      streamResolver: (_, url, {required timeout, cancelToken}) {
+        calls++;
+        expect(cancelToken, same(token));
+        return pending.future;
+      },
+    );
+    await expectLater(
+      resolve(resolver, cancelToken: RuleCancelToken()..cancel()),
+      throwsA(anything),
+    );
+    expect(calls, 0);
+    final work = resolve(resolver, cancelToken: token);
+    token.cancel();
+    await expectLater(work, throwsA(same(token.cancelError)));
+    pending.complete(video);
+    expect(calls, 1);
+  });
+
+  for (final cancel in [true, false]) {
+    testWidgets('原生 dispose 挂起时${cancel ? '取消' : '超时'}最多清理两秒', (tester) async {
+      final pending = Completer<VideoSource>();
+      final disposal = Completer<void>();
+      final lease = MemoryLease(() => pending.future);
+      final pool = MemoryPool(lease, disposal: () => disposal.future);
+      final token = RuleCancelToken();
+      final work = resolve(
+        NetworkSourceResolver(poolFactory: () => pool),
+        cancelToken: token,
+        timeout: const Duration(milliseconds: 20),
+      );
+      if (cancel) token.cancel();
+      final assertion = expectLater(
+        work,
+        cancel
+            ? throwsA(same(token.cancelError))
+            : throwsA(isA<VideoSourceTimeoutException>()),
+      );
+      await tester.pump(const Duration(milliseconds: 21));
+      expect(lease.cancelled, isTrue);
+      await tester.pump(const Duration(seconds: 2));
+      await assertion;
+      expect(pool.events, ['acquire', 'release', 'dispose']);
+      disposal.complete();
+      pending.complete(video);
+      await tester.pump();
+    });
+  }
 }

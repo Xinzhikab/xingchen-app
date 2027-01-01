@@ -11,6 +11,7 @@ import '../live/live_site.dart';
 import '../bilibili/bili_service.dart';
 import '../bilibili/bili_models.dart';
 import '../party_source.dart';
+import '../network_sources/network_source_url.dart';
 import 'pages/player/controller/player_models.dart';
 import 'modules/roads/road_module.dart';
 
@@ -24,11 +25,17 @@ class RoomInterface extends ChangeNotifier {
       uri.host.isNotEmpty &&
       uri.userInfo.isEmpty;
 
-  RoomInterface(this.service, this.snapshot, Iterable<Map> files, {this.sites})
-    : files = List.unmodifiable(files),
-      scope = service.cacheScope(snapshot),
-      _origin = service.adminPage?.origin;
+  RoomInterface(
+    this.service,
+    this.snapshot,
+    Iterable<Map> files, {
+    this.sites,
+    this.dnsLookup = InternetAddress.lookup,
+  }) : files = List.unmodifiable(files),
+       scope = service.cacheScope(snapshot),
+       _origin = service.adminPage?.origin;
   final LiveSiteRegistry? sites;
+  final NetworkSourceDnsLookup dnsLookup;
   final AuthService service;
   final Room snapshot;
   final List<Map> files;
@@ -349,6 +356,18 @@ class RoomInterface extends ChangeNotifier {
     final response = party == null
         ? await _resolveStreamWithRetry()
         : await _resolveParty(party);
+    if (party?.isNetwork == true) {
+      final uri = publicNetworkSourceUri(response['url'] as String);
+      final host = uri.host.replaceAll(RegExp(r'^\[|\]$'), '');
+      final literal = InternetAddress.tryParse(host);
+      final addresses = literal == null
+          ? await dnsLookup(host).timeout(const Duration(seconds: 15))
+          : [literal];
+      if (addresses.isEmpty ||
+          addresses.any((address) => !isPublicNetworkSourceAddress(address))) {
+        throw const FormatException('网络片源域名解析到内网或非公共 IP 地址');
+      }
+    }
     final r = current();
     final origin = service.adminPage;
     final path = response['url'];

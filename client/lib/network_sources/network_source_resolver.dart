@@ -27,6 +27,7 @@ typedef NetworkStreamResolver = Future<VideoSource> Function(
   Plugin plugin,
   String episodeUrl, {
   required Duration timeout,
+  RuleCancelToken? cancelToken,
 });
 
 class NetworkSourceResolver {
@@ -138,14 +139,24 @@ class NetworkSourceResolver {
     required String episodeName,
     required String episodeUrl,
     Duration timeout = const Duration(seconds: 20),
+    RuleCancelToken? cancelToken,
   }) async {
+    if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
     if (timeout <= Duration.zero) throw ArgumentError.value(timeout, 'timeout');
     final fullUrl = plugin.buildFullUrl(episodeUrl);
     if (fullUrl.isEmpty) throw const FormatException('剧集页 URL 不能为空');
     final resolver = streamResolver;
     final source = resolver == null
-        ? await _resolveWithPool(plugin, fullUrl, timeout)
-        : await resolver(plugin, fullUrl, timeout: timeout).timeout(
+        ? await _resolveWithPool(plugin, fullUrl, timeout, cancelToken)
+        : await _withCancel(
+            resolver(
+              plugin,
+              fullUrl,
+              timeout: timeout,
+              cancelToken: cancelToken,
+            ),
+            cancelToken,
+          ).timeout(
             timeout,
             onTimeout: () => throw VideoSourceTimeoutException(timeout),
           );
@@ -167,6 +178,7 @@ class NetworkSourceResolver {
     Plugin plugin,
     String url,
     Duration timeout,
+    RuleCancelToken? cancelToken,
   ) async {
     // Each request owns its pool, so overlapping episode changes cannot reuse
     // a busy worker and every success/failure/timeout disposes its webview.
@@ -175,21 +187,30 @@ class NetworkSourceResolver {
     try {
       lease = pool.tryAcquire('network-source');
       if (lease == null) throw StateError('视频解析器不可用');
-      return await lease
-          .resolve(
-            url,
-            useLegacyParser: plugin.useLegacyParser,
-            timeout: timeout,
-          )
-          .timeout(
-            timeout,
-            onTimeout: () => throw VideoSourceTimeoutException(timeout),
-          );
+      return await _withCancel(
+        lease.resolve(
+          url,
+          useLegacyParser: plugin.useLegacyParser,
+          timeout: timeout,
+        ),
+        cancelToken,
+      ).timeout(
+        timeout,
+        onTimeout: () => throw VideoSourceTimeoutException(timeout),
+      );
+    } catch (_) {
+      lease?.cancel();
+      rethrow;
     } finally {
       try {
         if (lease != null) pool.release(lease);
       } finally {
-        await pool.dispose();
+        // A wedged native WebView must not hold timeout/cancellation open.
+        try {
+          await pool.dispose().timeout(const Duration(seconds: 2));
+        } catch (_) {
+          // Cleanup is best effort; preserve the resolution outcome.
+        }
       }
     }
   }

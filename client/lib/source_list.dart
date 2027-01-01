@@ -181,7 +181,7 @@ Future<String?> showSourceMenu(
             networkGroups ? '网络片源分组' : '网络',
             sourceIcon('Kazumi'),
             networkGroups
-                ? (network ? '新建本机分组 · 导入 Kazumi 规则' : '需房主或管理员权限')
+                ? (network ? '房间共享分组 · 导入 Kazumi 规则' : '仅房主或管理员可管理')
                 : network
                 ? '前往片库搜索'
                 : '当前房间未开放网络片源',

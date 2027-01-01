@@ -1,6 +1,10 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+typedef NetworkSourceDnsLookup = Future<List<InternetAddress>> Function(
+  String host,
+);
+
 /// Syntactic public HTTP(S) validation. Import downloads additionally resolve
 /// DNS and pin the validated address before opening a connection.
 Uri publicNetworkSourceUri(String value) {

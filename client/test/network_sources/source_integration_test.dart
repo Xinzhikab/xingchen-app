@@ -49,7 +49,7 @@ void main() {
     expect(find.text('待导入'), findsOneWidget);
     await networkTap(tester, find.byTooltip('添加片源'));
     expect(find.text('网络片源分组'), findsOneWidget);
-    expect(find.text('新建本机分组 · 导入 Kazumi 规则'), findsOneWidget);
+    expect(find.text('房间共享分组 · 导入 Kazumi 规则'), findsOneWidget);
     await networkTap(tester, find.text('网络片源分组'));
     await tester.enterText(
       find.byKey(const Key('network-group-name')),
@@ -113,8 +113,9 @@ void main() {
     final tile = tester.widget<ListTile>(
       find.widgetWithText(ListTile, '网络片源分组'),
     );
-    expect(tile.enabled, isTrue);
-    expect(find.text('新建本机分组 · 导入 Kazumi 规则'), findsOneWidget);
+    expect(tile.enabled, isFalse);
+    expect(find.text('仅房主或管理员可管理'), findsOneWidget);
+    expect(tile.onTap, isNull);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     await networkTap(tester, find.text('我的影视'));
@@ -181,6 +182,61 @@ void main() {
     await tester.pumpAndSettle();
     expect(server.calls.length, before + 2);
   });
+
+  for (final lostBinding in [false, true]) {
+    testWidgets('恢复没有房间新快照时${lostBinding ? '重建' : '保留'}绑定并刷新分组', (
+      tester,
+    ) async {
+      final auth = NetworkTestAuth();
+      final server = NetworkRoomServer(fixture.store);
+      auth.networkHandler = server.request;
+      final client = NetworkUiFixture();
+      await tester.runAsync(client.setUp);
+      addTearDown(client.tearDown);
+      await tester.pumpWidget(
+        networkTestApp(
+          Scaffold(
+            body: SourceTab(
+              service: auth,
+              networkSourceController: client.store,
+              library: false,
+              room: auth.room.value,
+              preview: null,
+              openLibrary: () {},
+              openSources: () {},
+              openRoom: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
+      await tester.pumpAndSettle();
+      final before = server.calls.length;
+      final active = auth.room.value;
+      auth.recovering.value = true;
+      fixture.store.renameGroup(fixture.group.id, '恢复后的共享分组');
+      await tester.pump();
+      await tester.runAsync(() async {
+        if (lostBinding) await client.store.bind(auth.accountScope);
+        auth.recovering.value = false;
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      });
+      await tester.pumpAndSettle();
+      expect(auth.room.value, same(active));
+      expect(client.store.isRoomBound, isTrue);
+      expect(find.text('恢复后的共享分组'), findsOneWidget);
+      expect(server.calls.length, greaterThan(before));
+      final refreshed = server.calls.length;
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('刷新网络片源分组'));
+        await Future<void>.delayed(Duration.zero);
+      });
+      await tester.pumpAndSettle();
+      expect(server.calls.length, refreshed + 1);
+    });
+  }
 
   testWidgets('RoomDrive 原 network 调用方保留旧入口，新回调进入分组创建', (tester) async {
     var created = 0;

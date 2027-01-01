@@ -573,7 +573,8 @@ class AuthService {
         return;
       }
       if (raw['roomId']?.toString().toUpperCase() != active.id ||
-          (raw['generation'] != null && raw['generation'] != _generation)) {
+          raw['roomGeneration'] == null ||
+          raw['roomGeneration'] != active.data['generation']) {
         return;
       }
       NetworkSourceController.instance.markRoomRefreshPending(
@@ -851,12 +852,15 @@ class AuthService {
     }
   }
 
+  String? _collectionsScope;
+
   void _bindCollections(String? scope) {
-    final network = NetworkSourceController.instance;
-    // Advance the device-local binding on every account transition. A room
-    // source page can replace it with a room-bound binding immediately after
-    // this call, while an unmounted page still gets account isolation.
-    unawaited(network.bind(scope));
+    // Room binding uses a more specific cache scope; compare account scopes
+    // here so a same-account reconnect preserves that room binding.
+    if (scope == null || scope != _collectionsScope) {
+      _collectionsScope = scope;
+      unawaited(NetworkSourceController.instance.bind(scope));
+    }
     unawaited(LiveFollowStore.instance.load(scope));
     unawaited(BiliFavoriteStore.instance.load(scope));
   }

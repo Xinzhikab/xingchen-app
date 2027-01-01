@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
+import 'package:xingchen/network_sources/network_source_store.dart';
 
 class _Socket extends io.Socket {
   _Socket(String url, Map<String, dynamic> options)
@@ -208,27 +209,66 @@ void main() {
   });
 
   test('只接收当前房间与代次的 network-groups-updated 事件', () {
+    auth.room.value = Room.parse({...auth.room.value!.data, 'generation': 42});
     final before = auth.networkGroupsRevision.value;
     socket.emitReserved('network-groups-updated', {
       'roomId': 'OTHER',
+      'roomGeneration': 42,
+    });
+    socket.emitReserved('network-groups-updated', {
+      'roomId': 'R',
+      'roomGeneration': 41,
+    });
+    socket.emitReserved('network-groups-updated', {'roomId': 'R'});
+    socket.emitReserved('network-groups-updated', {
+      'roomId': 'R',
       'generation': 7,
     });
     socket.emitReserved('network-groups-updated', {
       'roomId': 'R',
-      'generation': 6,
+      'roomGeneration': '42',
     });
     expect(auth.networkGroupsRevision.value, before);
     socket.emitReserved('network-groups-updated', {
       'roomId': 'R',
-      'generation': 7,
+      'roomGeneration': 42,
     });
     expect(auth.networkGroupsRevision.value, before + 1);
     auth.recovering.value = true;
     socket.emitReserved('network-groups-updated', {
       'roomId': 'R',
-      'generation': 7,
+      'roomGeneration': 42,
     });
     expect(auth.networkGroupsRevision.value, before + 1);
     auth.recovering.value = false;
+  });
+  test('同账号恢复回包没有房间快照时保留房间绑定，登出清除', () async {
+    final active = auth.room.value!;
+    final store = NetworkSourceController.instance;
+    await store.bindRoom(
+      cacheScope: auth.cacheScope(active),
+      roomId: active.id,
+      roomGeneration: active.data['generation'],
+      request: (_, {write = false}) async => {'groups': []},
+      canManage: () => true,
+    );
+    expect(store.isRoomBound, isTrue);
+    socket.emitReserved('disconnect', 'synthetic');
+    await Future<void>.delayed(Duration.zero);
+    expect(auth.recovering.value, isTrue);
+    await auth.retryNow();
+    expect(auth.recovering.value, isFalse);
+    expect(auth.room.value, same(active));
+    expect(
+      store.isBoundTo(
+        auth.cacheScope(active),
+        active.id,
+        active.data['generation'],
+      ),
+      isTrue,
+    );
+    await auth.logout();
+    expect(store.isRoomBound, isFalse);
+    expect(store.accountScope, isNull);
   });
 }
