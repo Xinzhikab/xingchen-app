@@ -65,6 +65,8 @@ Object? _mediaId(Object? value) {
 final _storedDigest = RegExp(r'^~sha256:[0-9a-f]{64}$');
 Object? _storedId(Object? value) => switch (value) {
   int() => value,
+  // Older network metadata can retain the raw ID. Normalize it like new IDs.
+  String() when _isNetworkFileId(value) => _mediaId(value),
   String()
       when value.isNotEmpty &&
           (_isPlainId(value) || _storedDigest.hasMatch(value)) =>
@@ -93,11 +95,15 @@ bool _ownsCache(String account, String cache) {
 
 String? _watchSourceKind(Object? value) => switch (value) {
   'bili' => 'bili',
+  'network' => 'network',
   'live' => 'live',
   'drive' => 'drive',
   'web' => 'web',
   _ => null,
 };
+
+bool _isNetworkFileId(Object? value) =>
+    value is String && value.startsWith('remote:net://');
 
 String? _providerKind(Object? value) => switch (value) {
   'bilibili' => 'bili',
@@ -182,6 +188,8 @@ class WatchMedia {
           _watchSourceKind(sourceKind) ??
           (file['isLive'] == true
               ? 'live'
+              : _isNetworkFileId(file['id'])
+              ? 'network'
               : _watchSourceKind(file['sourceKind']) ??
                     _providerKind(file['provider'])),
       coverUrl:
@@ -297,7 +305,9 @@ class WatchHistoryEntry {
         episodeTitle: watchDisplayTitle(map['episodeTitle'], fallback: ''),
         episodeNumber: map['episode'] is int ? map['episode'] as int : null,
         coverKey: (_storedId(map['coverKey']) ?? work ?? id).toString(),
-        sourceKind: _watchSourceKind(map['sourceKind']),
+        sourceKind:
+            _watchSourceKind(map['sourceKind']) ??
+            (_isNetworkFileId(map['fileId']) ? 'network' : null),
         coverUrl: _watchCoverUrl(map['coverUrl']),
       );
       final duration = map['durationMs'] as int;
