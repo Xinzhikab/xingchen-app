@@ -1,14 +1,13 @@
 {
-  "version": "1.1.44",
-  "buildNumber": 160,
-  "tag": "client-release-20270101-v1.1.44",
-  "apkName": "xingchen-v1.1.44-arm64-v8a.apk",
+  "version": "1.1.45",
+  "buildNumber": 161,
+  "tag": "client-release-20270101-v1.1.45",
+  "apkName": "xingchen-v1.1.45-arm64-v8a.apk",
   "apkSize": 58286978,
-  "sha256": "d0f0db4f5417aa57a6f3f7fb0bba1da7ebe141c90e2c2a8b70d0ac719adec3f9",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.44/xingchen-v1.1.44-arm64-v8a.apk",
+  "sha256": "0f185dd6ff08b0b5a6b59c32069976d4fa001a478f6934b97223dbd03cc6199e",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.45/xingchen-v1.1.45-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修复网络片源分组搜片全部失败：解决未进入播放页前 GStorage / Hive 尚未初始化导致 DioFactory.pluginDio 读取代理配置抛出 LateInitializationError 的问题；为 GStorage.getSetting 补齐未初始化安全回退，并在网络片源搜片、查选集与流解析入口自动完成单飞幂等初始化，同步核验 WebView 视频流解析依赖。",
-    "优化网络片源搜片体验与诊断日志：有命中结果的片源自动置顶显示，失败条目展示明确原因（超时、网络错误、验证码等）并同步记录脱敏诊断日志，方便后续排障。"
+    "星辰客户端 v1.1.45 正式版"
   ]
 }
