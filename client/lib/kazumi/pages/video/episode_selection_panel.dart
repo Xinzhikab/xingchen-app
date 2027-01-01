@@ -626,9 +626,10 @@ class _PinnedToolbarDelegate extends SliverPersistentHeaderDelegate {
   ) {
     final colors = Theme.of(context).colorScheme;
     return SizedBox.expand(
+      key: const ValueKey('episode-pinned-toolbar'),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: colors.surface,
+          color: Colors.transparent,
           border: overlapsContent
               ? Border(
                   bottom: BorderSide(

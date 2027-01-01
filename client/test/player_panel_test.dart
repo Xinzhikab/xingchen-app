@@ -12,7 +12,7 @@ void main() {
       t.view.physicalSize = const Size(320, 360);
       addTearDown(t.view.reset);
       final key = GlobalKey<EpisodeSelectionPanelState>();
-      final names = List.generate(count, (i) => '剧集编号 ' + (i + 1).toString());
+      final names = List.generate(count, (i) => '剧集编号 ${i + 1}');
       (int, int)? selected;
       await t.pumpWidget(
         MaterialApp(
@@ -101,4 +101,43 @@ void main() {
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('选集固定工具栏未滚动时保持透明背景', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(390, 700);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EpisodeSelectionPanel(
+            title: '旅程',
+            roads: [
+              Road(
+                name: '第一季',
+                data: List.generate(40, (i) => '第${i + 1}集'),
+                identifier: List.generate(40, (i) => '第${i + 1}集'),
+              ),
+            ],
+            selectedRoad: 0,
+            selectedEpisode: 1,
+            downloads: const {},
+            onEpisodeSelected: (_, _) {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final toolbar = find.byKey(const ValueKey('episode-pinned-toolbar'));
+    final decoration =
+        t
+                .widget<DecoratedBox>(
+                  find.descendant(
+                    of: toolbar,
+                    matching: find.byType(DecoratedBox),
+                  ),
+                )
+                .decoration
+            as BoxDecoration;
+    expect(decoration.color, Colors.transparent);
+  });
 }

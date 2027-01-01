@@ -20,8 +20,6 @@ import 'package:xingchen/kazumi/pages/history/history_controller.dart';
 import 'package:xingchen/kazumi/pages/player/episode_comments_sheet.dart';
 import 'package:xingchen/kazumi/pages/player/room_chat_panel.dart';
 import 'package:xingchen/room.dart';
-import 'package:xingchen/theme_pack/theme_pack_manifest.dart';
-import 'package:xingchen/theme_pack/theme_pack_widgets.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/kazumi/pages/player/player_controller.dart';
 import 'package:xingchen/kazumi/pages/player/player_item.dart';
@@ -362,6 +360,7 @@ class _VideoPageState extends State<VideoPage>
             fullscreen: videoPageController.isFullscreen,
             isPip: isPip,
             child: Scaffold(
+              resizeToAvoidBottomInset: true,
               body: VideoPageLayout(
                 fullscreen: videoPageController.isFullscreen,
                 isPip: isPip,
@@ -647,18 +646,10 @@ Widget buildVideoTabSurface({required Widget child, bool portrait = false}) =>
       builder: (context) {
         final colors = Theme.of(context).colorScheme;
         return ColoredBox(
-          color: colors.surface,
-          child: !portrait
-              ? child
-              : ClipRect(
-                  child: ThemePackBackground(
-                    slot: ThemeAssetSlot.playerBg,
-                    child: ColoredBox(
-                      color: colors.surface.withValues(alpha: .60),
-                      child: child,
-                    ),
-                  ),
-                ),
+          color: portrait
+              ? colors.surface.withValues(alpha: .60)
+              : colors.surface,
+          child: child,
         );
       },
     );

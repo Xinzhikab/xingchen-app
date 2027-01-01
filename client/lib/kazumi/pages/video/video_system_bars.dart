@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/kazumi/navigation.dart';
 import 'package:xingchen/kazumi/services/platform/display_mode_service.dart';
 
@@ -116,5 +117,28 @@ class _VideoSystemBarsState extends State<VideoSystemBars>
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) {
+    final portrait =
+        !widget.fullscreen &&
+        !widget.isPip &&
+        MediaQuery.orientationOf(context) == Orientation.portrait;
+    if (!portrait) return widget.child;
+
+    final brightness = Theme.of(context).brightness;
+    final lightTheme = brightness == Brightness.light;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: lightTheme
+            ? Brightness.dark
+            : Brightness.light,
+        statusBarBrightness: lightTheme ? Brightness.light : Brightness.dark,
+        systemStatusBarContrastEnforced: false,
+        systemNavigationBarColor: Colors.transparent,
+        systemNavigationBarDividerColor: Colors.transparent,
+        systemNavigationBarContrastEnforced: false,
+      ),
+      child: widget.child,
+    );
+  }
 }

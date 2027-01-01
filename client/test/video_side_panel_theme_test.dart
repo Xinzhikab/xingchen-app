@@ -5,13 +5,14 @@ import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/kazumi/pages/player/room_chat_panel.dart';
 import 'package:xingchen/kazumi/pages/video/video_page.dart';
 import 'package:xingchen/kazumi/pages/video/video_side_panel.dart';
+import 'package:xingchen/kazumi/pages/video/video_system_bars.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
 import 'package:xingchen/theme_pack/theme_pack_manifest.dart';
 import 'package:xingchen/theme_pack/theme_pack_widgets.dart';
 
 void main() {
-  testWidgets('播放背景只覆盖竖屏的 16:9 视频下方，横屏、全屏和画中画无主题层', (t) async {
+  testWidgets('播放背景贯通竖屏安全区，横屏、全屏和画中画无主题层', (t) async {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     const screen = ColoredBox(color: Colors.black);
@@ -37,12 +38,13 @@ void main() {
           ),
         ),
       );
+      final fillsWindow = fullscreen || pip || size.width > size.height;
       expect(
         find.ancestor(
           of: find.byWidget(screen),
           matching: find.byType(ThemePackBackground),
         ),
-        findsNothing,
+        fillsWindow ? findsNothing : findsOneWidget,
       );
     }
 
@@ -50,14 +52,74 @@ void main() {
     await layout(phone);
     final bg = find.byType(ThemePackBackground);
     expect(t.widget<ThemePackBackground>(bg).slot, ThemeAssetSlot.playerBg);
-    expect(t.getRect(bg).top, 360 * 9 / 16);
+    expect(t.getRect(bg).top, 0);
     expect(t.getRect(bg).bottom, 800);
+    expect(find.byType(ThemePackImage), findsNothing);
     await layout(phone, fullscreen: true);
     expect(bg, findsNothing);
     await layout(phone, pip: true);
     expect(bg, findsNothing);
     await layout(const Size(800, 360));
     expect(bg, findsNothing);
+  });
+
+  testWidgets('竖屏系统栏透明且随明暗主题切换图标对比度', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 800);
+    addTearDown(t.view.reset);
+
+    Future<SystemUiOverlayStyle> show(ThemeData theme) async {
+      await t.pumpWidget(
+        MaterialApp(
+          key: ValueKey(theme.brightness),
+          theme: theme,
+          home: const VideoSystemBars(
+            fullscreen: false,
+            isPip: false,
+            child: SizedBox.expand(),
+          ),
+        ),
+      );
+      final region = t.widget<AnnotatedRegion<SystemUiOverlayStyle>>(
+        find.byType(AnnotatedRegion<SystemUiOverlayStyle>),
+      );
+      return region.value;
+    }
+
+    final light = await show(ThemeData.light());
+    expect(light.statusBarColor, Colors.transparent);
+    expect(light.systemStatusBarContrastEnforced, isFalse);
+    expect(light.statusBarIconBrightness, Brightness.dark);
+    expect(light.statusBarBrightness, Brightness.light);
+
+    final dark = await show(ThemeData.dark());
+    expect(dark.statusBarColor, Colors.transparent);
+    expect(dark.systemStatusBarContrastEnforced, isFalse);
+    expect(dark.statusBarIconBrightness, Brightness.light);
+    expect(dark.statusBarBrightness, Brightness.dark);
+
+    await t.pumpWidget(
+      const MaterialApp(
+        home: VideoSystemBars(
+          fullscreen: true,
+          isPip: false,
+          child: SizedBox.expand(),
+        ),
+      ),
+    );
+    expect(find.byType(AnnotatedRegion<SystemUiOverlayStyle>), findsNothing);
+
+    t.view.physicalSize = const Size(800, 360);
+    await t.pumpWidget(
+      const MaterialApp(
+        home: VideoSystemBars(
+          fullscreen: false,
+          isPip: false,
+          child: SizedBox.expand(),
+        ),
+      ),
+    );
+    expect(find.byType(AnnotatedRegion<SystemUiOverlayStyle>), findsNothing);
   });
   testWidgets('浅色主题横屏全屏侧边栏的聊天室背景使用局部深色表面', (tester) async {
     tester.view.devicePixelRatio = 1;
