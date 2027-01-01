@@ -11,6 +11,6 @@
 - [x] `updates/latest.json` 为 `1.1.49 / 165`；APK 58,614,994 字节；SHA-256 `d9013a389ac6fe47071550d55808f060bc06aacab084c39f04064575536e6bee`。
 - [x] iOS [Actions](https://github.com/Xinzhikab/xingchen-app/actions/runs/53138701725) 已触发，仅查询不等待。
 - [x] 构建散列缓存保留最新 2 个；剩余磁盘 6,304,010,240 字节（5.87 GiB）。
-- [ ] 待主会话热同步 NAS 主备更新源 `latest-update.json` 至 `1.1.49 / 165`，不得重启容器；本会话未调用 NAS SSH 或 `suggest_workflow`。
+- [x] 主会话已热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.49 / 165`，原 inode 写盘，未重启容器），并合入 `README.md` 网络片源制作指南。
 - [ ] 实体机回归：两处爱心、收藏搜索/分类/直达、切号/登出、取消换集、连续切集及多人联播。
 - [ ] `v1.1.50` 执行逢十正式版自我进化复盘。
