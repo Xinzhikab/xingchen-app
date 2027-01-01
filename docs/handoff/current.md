@@ -10,5 +10,5 @@
 - [x] 仓库外真实 HttpClient + connectionFactory + SecureSocket.secure 验证原站 HTTP 200，原域名 SNI/证书有效，解析 6 条；临时脚本和 notes 均已删除。
 - [x] updates/latest.json：1.1.51 / 167，4 条非空 notes；APK 58,614,990 字节，SHA-256 `baa235dd436446335d32e05b396814ff7658dee253efc42f92e806df967a75b6`。
 - [x] 构建散列缓存仅保留最新 2 个；未修改主题商店、用户主题或根目录旧应用，未执行 NAS SSH 或 suggest_workflow。
-- [ ] 顶层热同步 NAS 主备 latest-update.json 至 1.1.51 / 167，保持原 inode/属主/权限且不重启容器。
+- [x] 顶层已热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.51 / 167`，原 inode `6886676` / `xin:Users` / `644`，未重启容器；主备 `/api/app-update/latest` 均已返回 `1.1.51 / 167`）。
 - [ ] 实体机回归：5G/双栈 HTTPS 导入、镜像故障切换及取消重试。
