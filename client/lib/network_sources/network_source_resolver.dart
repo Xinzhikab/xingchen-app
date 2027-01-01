@@ -12,6 +12,7 @@ import 'package:xingchen/kazumi/services/video_source/video_source_service.dart'
 
 import 'network_source_models.dart';
 import 'network_source_diagnostics.dart';
+import 'network_source_url.dart';
 
 export 'package:xingchen/kazumi/modules/roads/road_module.dart' show Road;
 export 'package:xingchen/kazumi/services/plugin/rule_engine_models.dart'
@@ -178,7 +179,22 @@ class NetworkSourceResolver {
     if (fullUrl.isEmpty) throw const FormatException('剧集页 URL 不能为空');
     final resolver = streamResolver;
     try {
-      final source = resolver == null
+      final direct =
+          resolver == null &&
+          RegExp(
+            r'\.(m3u8|mp4|mkv|flv)$',
+            caseSensitive: false,
+          ).hasMatch(Uri.parse(fullUrl).path);
+      if (direct && Uri.tryParse(episodeUrl)?.userInfo.isNotEmpty == true) {
+        throw const FormatException('不允许带凭据的媒体地址');
+      }
+      final source = direct
+          ? VideoSource(
+              url: publicNetworkSourceUri(fullUrl).toString(),
+              offset: 0,
+              type: VideoSourceType.online,
+            )
+          : resolver == null
           ? await _resolveWithPool(plugin, fullUrl, timeout, cancelToken)
           : await _withCancel(
               resolver(

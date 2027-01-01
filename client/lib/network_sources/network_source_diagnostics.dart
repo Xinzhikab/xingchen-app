@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 
 import '../auth_service.dart' show NetworkLogController, NetworkLogLevel;
 import '../diagnostic_error.dart';
+import '../video_log.dart';
 import '../kazumi/request/core/network_exception.dart';
 import '../kazumi/services/plugin/rule_engine_models.dart';
 import '../kazumi/services/video_source/video_source_service.dart';
@@ -95,18 +96,28 @@ bool networkSourceCancelled(Object error) =>
     (error is DioException && error.type == DioExceptionType.cancel) ||
     (error is NetworkException && error.type == NetworkExceptionType.cancel);
 
-void logNetworkSourceFailure(String phase, String ruleName, Object error) {
-  if (networkSourceCancelled(error)) return;
+String _safeRuleName(String ruleName) {
   // A rule name is user supplied too. Suppress URL/credential-shaped names.
   final unsafe = RegExp(
     r'[?&=:/\\%]|cookie|token|bearer|password|secret',
     caseSensitive: false,
   ).hasMatch(ruleName);
-  final name = unsafe
+  return unsafe
       ? '[规则名已隐藏]'
       : String.fromCharCodes(
           ruleName.replaceAll(RegExp(r'\s+'), ' ').runes.take(64),
         );
+}
+
+void logNetworkSourceStage(String phase, String ruleName) {
+  final message = '网络片源 $phase · 规则「${_safeRuleName(ruleName)}」';
+  VideoLog.instance.add(message);
+  NetworkLogController.instance.add(message);
+}
+
+void logNetworkSourceFailure(String phase, String ruleName, Object error) {
+  if (networkSourceCancelled(error)) return;
+  final name = _safeRuleName(ruleName);
   final failure = networkSourceFailure(error);
   NetworkLogController.instance.add(
     '网络片源 $phase · 规则「$name」 · ${failure.code} · ${failure.type}',

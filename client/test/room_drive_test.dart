@@ -1,3 +1,5 @@
+import 'support/library_network_binding.dart';
+
 import 'package:xingchen/drive_cache.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -10,7 +12,9 @@ import 'package:xingchen/room.dart';
 import 'package:xingchen/room_drive.dart';
 import 'package:xingchen/sources.dart';
 
-class _LocalAccount extends Fake implements AuthService {
+class _LocalAccount extends Fake
+    with LibraryNetworkBinding
+    implements AuthService {
   @override
   String get accountScope => 'viewer';
   @override

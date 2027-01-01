@@ -11,6 +11,9 @@ import 'package:xingchen/network_sources/network_source_resolver.dart';
 import 'package:xingchen/network_sources/network_source_search_page.dart';
 import 'package:xingchen/room.dart';
 
+import 'package:xingchen/playback.dart' show playParty;
+import 'package:xingchen/video_log.dart';
+
 import 'ui_test_support.dart';
 
 void main() {
@@ -225,6 +228,59 @@ void main() {
     expect(auth.room.value!.party!.isNetwork, isTrue);
     expect(auth.requests.single['event'], 'play-remote');
     expect(auth.requests.single['referer'], 'https://rules.example/');
+  });
+
+  testWidgets('解析与房间同步分阶段提示，确认后打开且诊断日志不泄露地址', (tester) async {
+    fixture.store.upsertRule(fixture.group.id, uiRule('合成阶段规则'));
+    final auth = NetworkTestAuth();
+    final parsing = Completer<VideoSource>();
+    final syncing = Completer<void>();
+    var opened = 0;
+    VideoLog.instance.clear();
+    final resolver = NetworkSourceResolver(
+      roadsLoader: (_, url, {cancelToken}) async => roads(),
+      streamResolver: (_, url, {required timeout, cancelToken}) =>
+          parsing.future,
+    );
+    await tester.pumpWidget(
+      networkTestApp(
+        NetworkSourceEpisodesPage(
+          hit: hit(),
+          controller: fixture.store,
+          resolver: resolver,
+          auth: auth,
+          room: auth.room.value,
+          partyPlayer: (auth, room, source) async {
+            await syncing.future;
+            await playParty(auth, room, source);
+          },
+          openPlayer: () => opened++,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第一集'));
+    await tester.pump();
+    expect(find.text('正在解析视频地址…'), findsOneWidget);
+    parsing.complete(
+      const VideoSource(
+        url: 'https://media.example/movie.m3u8?key=synthetic-private',
+        offset: 0,
+        type: VideoSourceType.online,
+      ),
+    );
+    await tester.pump();
+    expect(find.text('正在同步房间播放…'), findsOneWidget);
+    expect(opened, 0);
+    syncing.complete();
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+    final log = VideoLog.instance.entries.map((e) => e.message).join('\n');
+    for (final phase in ['开始解析分集', '解析完成', '发起房间播放', '房间确认成功', '打开播放页']) {
+      expect(log, contains(phase));
+    }
+    expect(log, isNot(contains('synthetic-private')));
+    expect(log, isNot(contains('https://')));
   });
 
   testWidgets('解析途中房间选集变化，不覆盖新影片', (tester) async {

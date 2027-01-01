@@ -346,6 +346,7 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
   String error = '';
   int road = 0;
   int? resolving;
+  String resolvingStage = '正在解析视频地址…';
   bool loading = false;
   bool get current =>
       mounted &&
@@ -438,8 +439,10 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
         : '第 ${episode + 1} 集';
     setState(() {
       resolving = episode;
+      resolvingStage = '正在解析视频地址…';
       error = '';
     });
+    logNetworkSourceStage('开始解析分集', widget.hit.ruleName);
     try {
       final stream = await widget.resolver.resolveStream(
         widget.hit.plugin,
@@ -453,6 +456,7 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
         cancelToken: cancel,
       );
       if (!roomCurrent()) return;
+      logNetworkSourceStage('解析完成', widget.hit.ruleName);
       final latest = auth.room.value!;
       if (!auth.canControl(latest)) {
         setState(() => error = '播放权限已变化，请联系房主');
@@ -470,16 +474,25 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
             .firstOrNull
             ?.value,
       );
+      setState(() => resolvingStage = '正在同步房间播放…');
+      logNetworkSourceStage('发起房间播放', widget.hit.ruleName);
       await (widget.partyPlayer ?? playParty)(auth, latest, target);
       if (!roomCurrent() ||
           auth.room.value?.party?.descriptor != target.descriptor) {
         return;
       }
+      logNetworkSourceStage('房间确认成功', widget.hit.ruleName);
+      logNetworkSourceStage('打开播放页', widget.hit.ruleName);
       widget.openPlayer?.call();
     } on FormatException {
+      if (current) logNetworkSourceStage('解析或同步失败 · 地址校验', widget.hit.ruleName);
       if (current) setState(() => error = '播放地址或标题不安全，请更换片源');
     } catch (cause) {
       if (current) {
+        logNetworkSourceStage(
+          '解析或同步失败 · ${networkSourceFailure(cause).code}',
+          widget.hit.ruleName,
+        );
         setState(
           () => error = '解析或发起播放失败 · ${networkSourceFailure(cause).message}',
         );
@@ -581,14 +594,14 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
                   ),
                 ],
                 if (resolving != null)
-                  const Padding(
+                  Padding(
                     padding: EdgeInsets.all(16),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        LoadingIndicator(size: 32),
-                        SizedBox(width: 8),
-                        Flexible(child: Text('正在解析并等待房间确认')),
+                        const LoadingIndicator(size: 32),
+                        const SizedBox(width: 8),
+                        Flexible(child: Text(resolvingStage)),
                       ],
                     ),
                   ),

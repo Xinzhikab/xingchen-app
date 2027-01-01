@@ -134,6 +134,63 @@ class BridgePlugin extends Fake implements Plugin {
 }
 
 void main() {
+  for (final extension in ['m3u8', 'mp4', 'mkv', 'flv']) {
+    test('明确 $extension 直链即时返回，不创建 WebView 或存储', () async {
+      var pools = 0;
+      final resolver = NetworkSourceResolver(
+        poolFactory: () {
+          pools++;
+          throw StateError('must not construct');
+        },
+      );
+      final result = await resolve(
+        resolver,
+        episodeUrl: 'https://media.example/video.$extension?key=synthetic',
+      );
+      expect(
+        result.url,
+        'https://media.example/video.$extension?key=synthetic',
+      );
+      expect(
+        result.headers['Referer'] ?? result.headers['referer'],
+        'https://refer.example',
+      );
+      expect(pools, 0);
+    });
+  }
+  test('直链仍拒绝私网、凭据且遵守取消，注入解析器保持原行为', () async {
+    final resolver = NetworkSourceResolver(
+      poolFactory: () => throw StateError('must not construct'),
+    );
+    for (final url in [
+      'https://127.0.0.1/video.mp4',
+      'https://user:pass@media.example/video.m3u8',
+    ]) {
+      await expectLater(
+        resolve(resolver, episodeUrl: url),
+        throwsFormatException,
+      );
+    }
+    final cancel = RuleCancelToken()..cancel();
+    await expectLater(
+      resolve(
+        resolver,
+        episodeUrl: 'https://media.example/video.mp4',
+        cancelToken: cancel,
+      ),
+      throwsA(anything),
+    );
+    var calls = 0;
+    final injected = NetworkSourceResolver(
+      streamResolver: (plugin, url, {required timeout, cancelToken}) async {
+        calls++;
+        return video;
+      },
+    );
+    await resolve(injected, episodeUrl: 'https://media.example/input.mp4');
+    expect(calls, 1);
+  });
+
   test('多源并发受限、逐条实时回调且最终按规则顺序返回', () async {
     final sourceGroup = group(6);
     final pending = List.generate(6, (_) => Completer<PluginSearchResponse>());

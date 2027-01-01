@@ -3,6 +3,8 @@ import 'network_sources/network_source_widgets.dart'
 import 'network_sources/network_source_group_page.dart';
 import 'network_sources/network_source_store.dart';
 import 'network_sources/network_source_models.dart';
+import 'network_sources/network_source_resolver.dart';
+import 'network_sources/network_source_search_page.dart';
 
 import 'dart:convert';
 
@@ -419,6 +421,7 @@ class SourceTab extends StatefulWidget {
   SourceTab({
     this.libraryCache,
     this.networkSourceController,
+    this.networkSourceResolver,
     this.service,
     this.openPlayer,
     this.activity,
@@ -440,6 +443,7 @@ class SourceTab extends StatefulWidget {
        );
   final LibraryMetadataCache? libraryCache;
   final NetworkSourceController? networkSourceController;
+  final NetworkSourceResolver? networkSourceResolver;
   final AuthService? service;
   final VoidCallback? openPlayer;
   final String? activity;
@@ -469,6 +473,42 @@ class _SourceTabState extends State<SourceTab> {
   late final auth = widget.service ?? AuthService.instance;
   late final networkStore =
       widget.networkSourceController ?? NetworkSourceController.instance;
+  late final networkResolver =
+      widget.networkSourceResolver ?? NetworkSourceResolver();
+  RuleCancelToken? _networkSearchCancel;
+  String _networkSnapshot = '';
+  String get _networkConfiguration => jsonEncode([
+    auth.accountScope,
+    widget.room == null ? null : auth.cacheScope(widget.room!),
+    widget.room?.data['generation'],
+    networkStore.accountGeneration,
+    networkStore.groups.map((group) => group.toJson()).toList(),
+  ]);
+
+  void _cancelNetworkSearch() {
+    _networkSearchCancel?.cancel();
+    debounce?.cancel();
+    request++;
+  }
+
+  void _networkSourcesChanged() {
+    if (!mounted) return;
+    final snapshot = _networkConfiguration;
+    if (_networkSnapshot == snapshot) return;
+    _networkSnapshot = snapshot;
+    _cancelNetworkSearch();
+    results = [];
+    busy = false;
+    error = '';
+    final seq = request;
+    // A bind can notify synchronously during initState/didUpdateWidget.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || request != seq) return;
+      search(query);
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   Future<void> _networkReady = Future.value();
   void _bindNetworkSources() {
     if (widget.preview != null) return;
@@ -478,8 +518,10 @@ class _SourceTabState extends State<SourceTab> {
       if (networkStore.accountScope != null) {
         _networkReady = networkStore.bind(null);
       }
+      _networkSourcesChanged();
       return;
     }
+    _networkSourcesChanged();
     if (!networkStore.isBoundTo(scope, active.id, active.data['generation'])) {
       _networkReady = networkStore.bindRoom(
         cacheScope: scope,
@@ -618,7 +660,19 @@ class _SourceTabState extends State<SourceTab> {
   bool get demo => sourcePreviewBuild && widget.room == null;
   bool get network => demo
       ? owner && room.rules.isNotEmpty
-      : auth.canSearchAnime || auth.canManageDrive;
+      : auth.canSearchAnime || auth.canManageDrive || _hasRoomNetworkRules;
+  bool get _hasRoomNetworkRules {
+    final snapshot = widget.room;
+    final scope = snapshot == null ? null : auth.cacheScope(snapshot);
+    return scope != null &&
+        networkStore.isBoundTo(
+          scope,
+          snapshot!.id,
+          snapshot.data['generation'],
+        ) &&
+        networkStore.groups.any((group) => group.enabledCount > 0);
+  }
+
   bool browsing = false;
   static const blue = Color(0xff3163ce);
   Color get _muted => Theme.of(context).colorScheme.onSurfaceVariant;
@@ -698,13 +752,12 @@ class _SourceTabState extends State<SourceTab> {
   @override
   void initState() {
     super.initState();
-    if (!widget.library) {
-      _bindNetworkSources();
-      auth.signedIn.addListener(_bindNetworkSources);
-      auth.room.addListener(_bindNetworkSources);
-      auth.recovering.addListener(_networkRecoveryChanged);
-      auth.networkGroupsRevision.addListener(_refreshNetworkGroups);
-    }
+    _bindNetworkSources();
+    networkStore.addListener(_networkSourcesChanged);
+    auth.signedIn.addListener(_bindNetworkSources);
+    auth.room.addListener(_bindNetworkSources);
+    auth.recovering.addListener(_networkRecoveryChanged);
+    auth.networkGroupsRevision.addListener(_refreshNetworkGroups);
     favoritesOnly = widget.activity == "我的收藏";
     catalog._watchHistory.addListener(_progressChanged);
     catalog.addListener(_warmupChanged);
@@ -716,7 +769,7 @@ class _SourceTabState extends State<SourceTab> {
   @override
   void didUpdateWidget(SourceTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!widget.library) _bindNetworkSources();
+    _bindNetworkSources();
     if (!widget.library || widget.room == null) return;
     if (auth.cacheScope(widget.room!) != catalog._scope ||
         catalog._index?.matches(widget.room!) != true) {
@@ -1191,75 +1244,197 @@ class _SourceTabState extends State<SourceTab> {
 
   @override
   void dispose() {
-    if (!widget.library) {
-      auth.signedIn.removeListener(_bindNetworkSources);
-      auth.room.removeListener(_bindNetworkSources);
-      auth.recovering.removeListener(_networkRecoveryChanged);
-      auth.networkGroupsRevision.removeListener(_refreshNetworkGroups);
-    }
+    auth.signedIn.removeListener(_bindNetworkSources);
+    auth.room.removeListener(_bindNetworkSources);
+    auth.recovering.removeListener(_networkRecoveryChanged);
+    auth.networkGroupsRevision.removeListener(_refreshNetworkGroups);
+    networkStore.removeListener(_networkSourcesChanged);
     catalog._watchHistory.removeListener(_progressChanged);
     catalog.removeListener(_warmupChanged);
     _localUpdate?.cancel();
-    debounce?.cancel();
-    request++;
+    _cancelNetworkSearch();
     searchText.dispose();
     super.dispose();
   }
 
-  Future<List<Map>> online(String text) async {
-    final list = <Map>[];
-    if (auth.canManageDrive) {
+  Future<void> online(String text, int seq, RuleCancelToken token) async {
+    final snapshot = widget.room!;
+    final account = auth.accountScope;
+    final scope = auth.cacheScope(snapshot);
+    bool current() =>
+        mounted &&
+        request == seq &&
+        !token.isCancelled &&
+        scope != null &&
+        account == auth.accountScope &&
+        auth.cacheScope(snapshot) == scope &&
+        widget.room?.id == snapshot.id &&
+        widget.room?.data['generation'] == snapshot.data['generation'];
+    await _networkReady;
+    if (!current()) return;
+    final generation = networkStore.accountGeneration;
+    bool valid() => current() && generation == networkStore.accountGeneration;
+    final groups = _hasRoomNetworkRules
+        ? networkStore.groups
+        : <NetworkSourceGroup>[];
+    final grouped = <Map>[];
+    final legacy = <Map>[];
+    final hitKeys = <(String, String, String)>{};
+    var succeeded = false;
+    var failed = false;
+    String title(Map row) => _name(row).trim().toLowerCase();
+    void publish() {
+      if (!valid()) return;
+      final titles = grouped.map(title).toSet();
+      final seen = <(String, String, String)>{};
+      setState(() {
+        results = [
+          ...grouped,
+          for (final row in legacy)
+            if (!titles.contains(title(row)) &&
+                seen.add((title(row), '${row['source']}', '${row['id']}')))
+              row,
+        ];
+      });
+    }
+
+    Future<void> oldSearch(Future<List<Map>> Function() fetch) async {
       try {
-        list.addAll(await ruleResults(auth, widget.room!, text));
+        final rows = await fetch();
+        if (!valid()) return;
+        succeeded = true;
+        legacy.addAll(rows);
+        publish();
       } catch (_) {
-        if (!auth.canSearchAnime) rethrow;
+        failed = true;
       }
     }
-    if (auth.canSearchAnime) {
-      try {
-        list.addAll(
-          ((await auth.anime(query: text))['items'] as List).whereType<Map>(),
-        );
-      } catch (_) {
-        if (list.isEmpty) rethrow;
-      }
+
+    await Future.wait([
+      for (final group in groups)
+        networkResolver
+            .searchGroup(
+              group,
+              text,
+              cancelToken: token,
+              onRuleDone: (state) {
+                if (!valid()) return;
+                succeeded = succeeded || state.error == null;
+                failed = failed || state.error != null;
+                for (final hit in state.hits) {
+                  if (!hitKeys.add((hit.groupId, hit.ruleId, hit.detailUrl))) {
+                    continue;
+                  }
+                  grouped.add({
+                    'title': hit.title,
+                    'source': '${group.name} · ${hit.ruleName}',
+                    'networkHit': hit,
+                  });
+                }
+                if (state.hits.isNotEmpty) publish();
+              },
+            )
+            .then<void>((_) {})
+            .catchError((Object _) {
+              failed = true;
+            }),
+      if (auth.canManageDrive)
+        oldSearch(() => ruleResults(auth, snapshot, text)),
+      if (auth.canSearchAnime)
+        oldSearch(
+          () async => ((await auth.anime(query: text))['items'] as List)
+              .whereType<Map>()
+              .toList(),
+        ),
+    ]);
+    if (valid() && grouped.isEmpty && legacy.isEmpty && failed && !succeeded) {
+      throw StateError('查询失败');
     }
-    return list;
   }
 
   void search(String value) {
-    final seq = ++request;
-    debounce?.cancel();
+    _cancelNetworkSearch();
+    final seq = request;
+    final text = value.trim();
+    final token = _networkSearchCancel = RuleCancelToken();
     setState(() {
-      query = value.trim();
+      query = text;
       results = [];
       error = '';
-      busy = query.isNotEmpty && !favoritesOnly && network;
+      // Wait for the cold room bind even before a member's rules arrive.
+      busy =
+          text.isNotEmpty &&
+          !favoritesOnly &&
+          (demo
+              ? network
+              : widget.room != null && auth.cacheScope(widget.room!) != null);
     });
     if (!busy) return;
     debounce = Timer(const Duration(milliseconds: 450), () async {
+      bool current() => mounted && request == seq && !token.isCancelled;
       try {
-        final list = demo
-            ? examples.where((e) => e['title']!.contains(query)).toList()
-            : await online(query);
-        if (mounted && request == seq) {
-          setState(() {
-            results = list.whereType<Map>().toList();
-            busy = false;
-          });
+        if (demo) {
+          final list = examples
+              .where((e) => e['title']!.contains(text))
+              .toList();
+          if (current()) setState(() => results = list);
+        } else {
+          await online(text, seq, token);
         }
       } catch (_) {
-        if (mounted && seq == request) {
-          setState(() {
-            busy = false;
-            error = '查询失败，点此重试';
-          });
+        if (current() && results.isEmpty) {
+          setState(() => error = '查询失败，点此重试');
         }
+      } finally {
+        if (current()) setState(() => busy = false);
       }
     });
   }
 
+  void _openNetworkHit(NetworkSearchHit hit) {
+    final snapshot = widget.room;
+    if (snapshot == null ||
+        !results.any((row) => identical(row['networkHit'], hit))) {
+      return;
+    }
+    final account = auth.accountScope;
+    final scope = auth.cacheScope(snapshot);
+    final generation = networkStore.accountGeneration;
+    bool current() =>
+        mounted &&
+        account != null &&
+        scope != null &&
+        auth.accountScope == account &&
+        auth.cacheScope(snapshot) == scope &&
+        generation == networkStore.accountGeneration &&
+        networkStore.isBoundTo(scope, snapshot.id, snapshot.data['generation']);
+    if (!current()) return;
+    final navigator = Navigator.of(context);
+    final sourceRoute = ModalRoute.of(context);
+    navigator.push<void>(
+      MaterialPageRoute(
+        builder: (_) => NetworkSourceEpisodesPage(
+          hit: hit,
+          controller: networkStore,
+          resolver: networkResolver,
+          auth: auth,
+          room: snapshot,
+          isAccountCurrent: current,
+          openPlayer: () {
+            if (!current()) return;
+            navigator.popUntil((route) => route == sourceRoute);
+            (widget.openPlayer ?? widget.openRoom)();
+          },
+        ),
+      ),
+    );
+  }
+
   Future<void> episodes(Map item) async {
+    if (item['networkHit'] case final NetworkSearchHit hit) {
+      _openNetworkHit(hit);
+      return;
+    }
     if (item['ruleId'] != null) {
       await chooseStream(
         context,
@@ -1269,7 +1444,8 @@ class _SourceTabState extends State<SourceTab> {
       );
       return;
     }
-    final seq = ++request;
+    _cancelNetworkSearch();
+    final seq = request;
     setState(() {
       busy = true;
       error = '';
@@ -1720,18 +1896,17 @@ class _SourceTabState extends State<SourceTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (network &&
-                  query.isNotEmpty &&
-                  !favoritesOnly &&
-                  (category == 0 || category == 3)) ...[
+              if (network && query.isNotEmpty && !favoritesOnly) ...[
                 label(demo ? '网络 · ${room.rules.join(' / ')} 示例' : '网络片源'),
-                if (busy)
-                  const LinearProgressIndicator()
-                else if (error.isNotEmpty)
-                  TextButton(onPressed: () => search(query), child: Text(error))
-                else if (results.isEmpty)
-                  const Text('未找到相关番剧')
-                else
+                if (busy) const LinearProgressIndicator(),
+                if (error.isNotEmpty)
+                  TextButton(
+                    onPressed: () => search(query),
+                    child: Text(error),
+                  ),
+                if (!busy && error.isEmpty && results.isEmpty)
+                  const Text('未找到相关影片'),
+                if (results.isNotEmpty)
                   box([
                     for (final item in results)
                       ListTile(

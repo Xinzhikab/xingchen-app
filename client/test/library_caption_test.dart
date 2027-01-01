@@ -1,3 +1,5 @@
+import 'support/library_network_binding.dart';
+
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,7 +9,7 @@ import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/sources.dart';
 
-class _Service extends Fake implements AuthService {
+class _Service extends Fake with LibraryNetworkBinding implements AuthService {
   @override
   String accountScope = 'user';
   @override

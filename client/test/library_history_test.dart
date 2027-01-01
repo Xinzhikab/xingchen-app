@@ -1,3 +1,5 @@
+import 'support/library_network_binding.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -9,7 +11,9 @@ import 'package:xingchen/room.dart';
 import 'package:xingchen/sources.dart';
 import 'package:xingchen/watch_history.dart';
 
-class _Membership extends Fake implements AuthService {
+class _Membership extends Fake
+    with LibraryNetworkBinding
+    implements AuthService {
   static const origin = 'https://room.invalid';
   String user = 'alice';
   @override

@@ -1,3 +1,5 @@
+import 'support/library_network_binding.dart';
+
 import 'package:xingchen/kazumi/info/info_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,7 +9,7 @@ import 'package:xingchen/playback_sheet.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/sources.dart';
 
-class _Offline extends Fake implements AuthService {
+class _Offline extends Fake with LibraryNetworkBinding implements AuthService {
   @override
   String accountScope = 'alice';
   @override
