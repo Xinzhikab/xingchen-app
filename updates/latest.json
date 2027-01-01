@@ -1,20 +1,16 @@
 {
-  "version": "1.1.50",
-  "buildNumber": 166,
-  "tag": "client-release-20270101-v1.1.50",
-  "apkName": "xingchen-v1.1.50-arm64-v8a.apk",
+  "version": "1.1.51",
+  "buildNumber": 167,
+  "tag": "client-release-20270101-v1.1.51",
+  "apkName": "xingchen-v1.1.51-arm64-v8a.apk",
   "apkSize": 58614990,
-  "sha256": "4fe95495cf8bc6d4ee55cc42ad40b4eb249dcde09f0f5325a4e1b5a528692179",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.50/xingchen-v1.1.50-arm64-v8a.apk",
+  "sha256": "baa235dd436446335d32e05b396814ff7658dee253efc42f92e806df967a75b6",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.51/xingchen-v1.1.51-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "修复部分 5G、双栈和受限网络下规则源一直无法导入的问题，连接失败可依次尝试其他已校验地址，并为 GitHub Raw 提供安全镜像回退。",
-    "支持 GitHub 仓库、tree、blob、raw 网页链接；裸仓目录在 main 分支不存在时自动尝试 master。",
-    "兼容第三方规则目录缺省字段、数字版本号和字符串时间戳，支持完整规则集合、Markdown 代码围栏及规则 URL 首尾空白；误导入 index.json 时给出操作提示。",
-    "修复 Android 本地 JSON 文件灰显无法选择、空规则导入只显示零成功、长目录遮挡报错与确认按钮的问题。",
-    "房间批量导入自动分片，单条规则过大时提前提示；权限暂时撤销后恢复可继续操作，账号和房间变化会停止后续写入。",
-    "保留公网地址、DNS、VPN FakeIP 与逐跳重定向校验；带查询参数、片段或用户信息的链接禁止向第三方镜像回退。",
-    "导入进度、中文错误及限量预览优先展示，确认导入按钮位于规则预览列表上方。",
-    "增加仅记录导入方式、阶段、错误码及脱敏类型的诊断日志，便于定位问题，日志不包含规则正文、完整 URL 或凭据。"
+    "修复 HTTPS 规则仓库和直链导入误发明文请求、返回 HTTP 400 的问题，连接经安全校验的地址后正确建立 TLS，并使用原始域名校验证书。",
+    "TLS 握手失败或超时后尝试其他已校验地址，取消或关闭时清理连接及迟到响应。",
+    "GitHub Raw 传输失败时优先尝试 gh-proxy.org、jsDelivr，再尝试 ghfast.top，官方仓库继续保留 GitCode 备用。",
+    "镜像节点返回 HTTP 错误时继续尝试下一镜像；保留原站 HTTP 错误不回退、凭据隔离、DNS/FakeIP、SSRF、逐跳重定向和 5 MiB 限制。"
   ]
 }
