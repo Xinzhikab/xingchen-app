@@ -23,10 +23,13 @@ Uint8List bytes(String text) => Uint8List.fromList(utf8.encode(text));
 class MemoryClient extends Fake implements HttpClient {
   final responses = <MemoryResponse>[];
   final requested = <Uri>[];
+  final connectedSockets = <Socket>[];
   bool closed = false;
   final failures = <int, Object>{};
   final requestHeaders = <MemoryHeaders>[];
   bool validateConnections = false;
+  Future<void> Function()? beforeConnect;
+  void Function(ConnectionTask<Socket>)? connectionStarted;
   Future<ConnectionTask<Socket>> Function(Uri, String?, int?)? connect;
 
   @override
@@ -42,8 +45,10 @@ class MemoryClient extends Fake implements HttpClient {
     requested.add(url);
     if (failures[requested.length] case final Object error) throw error;
     if (validateConnections) {
+      await beforeConnect?.call();
       final task = await connect!(url, null, null);
-      await task.socket;
+      connectionStarted?.call(task);
+      connectedSockets.add(await task.socket);
     }
     final request = MemoryRequest(responses.removeAt(0));
     requestHeaders.add(request.headers);
@@ -63,6 +68,11 @@ class MemorySocket extends Fake implements Socket {
     destroyed = true;
   }
 }
+
+class MemorySecureSocket extends MemorySocket implements SecureSocket {}
+
+Future<SecureSocket> memoryTls(Socket socket, {required String host}) async =>
+    MemorySecureSocket();
 
 class MemoryRequest extends Fake implements HttpClientRequest {
   MemoryRequest(this.response);
@@ -119,6 +129,27 @@ class MemoryResponse extends Stream<List<int>> implements HttpClientResponse {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
+
+Future<NetworkRuleParseResult> importWithSockets(
+  NetworkSourceImporter importer,
+  MemoryClient client,
+  Socket Function(InternetAddress, int) connect, {
+  String url = 'https://repo.example/rule.json',
+}) => IOOverrides.runZoned(
+  () => HttpOverrides.runZoned(
+    () => importer.importFromUrl(url),
+    createHttpClient: (_) => client,
+  ),
+  socketStartConnect: (host, port, {sourceAddress, sourcePort = 0}) async =>
+      ConnectionTask.fromSocket(
+        Future<Socket>.value(connect(host as InternetAddress, port)),
+        () {},
+      ),
+);
+
+MemoryClient connectedClient() => MemoryClient()
+  ..validateConnections = true
+  ..responses.add(MemoryResponse(chunks: [bytes(jsonEncode(ruleJson('TLS')))]));
 
 void main() {
   test('目录字段可选、数字版本和字符串时间戳兼容，名称必须有效', () {
@@ -295,34 +326,44 @@ void main() {
     );
   });
 
-  test('Raw 传输异常按顺序安全镜像回退，官方可回退 GitCode，包含常规请求头', () async {
+  test('Raw 传输失败按新顺序回退且跳过镜像 HTTP 502，官方保留 GitCode', () async {
     for (final official in [false, true]) {
       final url = official
           ? '${ApiEndpoints.pluginShop}index.json'
-          : 'https://raw.githubusercontent.com/owner/repo/main/index.json';
+          : 'https://raw.githubusercontent.com/owner/repo/main/sub/index.json';
       final client = MemoryClient()
         ..failures.addAll({
           1: const SocketException('synthetic'),
-          2: const HandshakeException('synthetic'),
-          if (official) 3: TimeoutException('synthetic'),
+          3: const HandshakeException('synthetic'),
+          if (official) 4: TimeoutException('synthetic'),
         })
-        ..responses.add(MemoryResponse(chunks: [bytes('[{"name":"合成"}]')]));
-      final custom = NetworkSourceImporter();
+        ..responses.addAll([
+          MemoryResponse(statusCode: 502),
+          MemoryResponse(chunks: [bytes('[{"name":"合成"}]')]),
+        ]);
       await HttpOverrides.runZoned(() async {
-        expect((await custom.fetchRepositoryCatalog(url)).single.name, '合成');
+        expect(
+          (await NetworkSourceImporter().fetchRepositoryCatalog(url))
+              .single
+              .name,
+          '合成',
+        );
       }, createHttpClient: (_) => client);
       expect(client.requested.map((u) => u.toString()), [
         url,
-        'https://ghfast.top/$url',
         'https://gh-proxy.org/$url',
+        official
+            ? 'https://cdn.jsdelivr.net/gh/Predidit/KazumiRules@main/index.json'
+            : 'https://cdn.jsdelivr.net/gh/owner/repo@main/sub/index.json',
+        'https://ghfast.top/$url',
         if (official) '${ApiEndpoints.gitcodeMirror}index.json',
       ]);
       expect(
-        client.requestHeaders.single.values[HttpHeaders.userAgentHeader],
+        client.requestHeaders.last.values[HttpHeaders.userAgentHeader],
         'XingChen/1.1',
       );
       expect(
-        client.requestHeaders.single.values[HttpHeaders.acceptHeader],
+        client.requestHeaders.last.values[HttpHeaders.acceptHeader],
         'application/json, text/plain, */*',
       );
     }
@@ -384,6 +425,7 @@ void main() {
         _ => MemoryResponse(),
       });
       final custom = NetworkSourceImporter(
+        secureSocketUpgrader: memoryTls,
         dnsLookup: (_) async => [InternetAddress('192.168.1.2')],
       );
       final result = await HttpOverrides.runZoned(
@@ -420,6 +462,172 @@ void main() {
     expect(client.requested, hasLength(1));
   });
 
+  for (final scheme in ['https', 'http']) {
+    test('$scheme 连接工厂仅 HTTPS 升级 TLS 且使用域名 SNI', () async {
+      final raw = MemorySocket();
+      final secure = MemorySecureSocket();
+      var upgrades = 0;
+      final client = connectedClient();
+      final custom = NetworkSourceImporter(
+        dnsLookup: (host) async {
+          expect(host, 'repo.example');
+          return [InternetAddress('8.8.8.8')];
+        },
+        secureSocketUpgrader: (socket, {required host}) async {
+          upgrades++;
+          expect(socket, same(raw));
+          expect(host, 'repo.example');
+          expect(InternetAddress.tryParse(host), isNull);
+          return secure;
+        },
+      );
+      final result = await importWithSockets(custom, client, (address, port) {
+        expect(address.address, '8.8.8.8');
+        expect(port, scheme == 'https' ? 443 : 80);
+        return raw;
+      }, url: '$scheme://repo.example/rule.json');
+      expect(result.plugins.single.name, 'TLS');
+      expect(upgrades, scheme == 'https' ? 1 : 0);
+      expect(
+        client.connectedSockets.single,
+        same(scheme == 'https' ? secure : raw),
+      );
+      expect(raw.destroyed, isFalse);
+      expect(secure.destroyed, isFalse);
+    });
+  }
+
+  test('TLS 握手失败立即销毁 rawSocket 再尝试下一个已校验 IP', () async {
+    final sockets = [MemorySocket(), MemorySocket()];
+    final attempts = <String>[];
+    var upgrades = 0;
+    final custom = NetworkSourceImporter(
+      dnsLookup: (_) async => [
+        InternetAddress('8.8.8.8'),
+        InternetAddress('1.1.1.1'),
+      ],
+      secureSocketUpgrader: (socket, {required host}) async {
+        expect(host, 'repo.example');
+        expect(socket, same(sockets[upgrades]));
+        if (upgrades++ == 0) throw const HandshakeException('synthetic');
+        expect(sockets.first.destroyed, isTrue);
+        return MemorySecureSocket();
+      },
+    );
+    final result = await importWithSockets(custom, connectedClient(), (ip, _) {
+      attempts.add(ip.address);
+      if (attempts.length == 2) expect(sockets.first.destroyed, isTrue);
+      return sockets[attempts.length - 1];
+    });
+    expect(attempts, ['8.8.8.8', '1.1.1.1']);
+    expect(upgrades, 2);
+    expect(result.plugins.single.name, 'TLS');
+    expect(sockets.last.destroyed, isFalse);
+  });
+
+  for (final end in ['timeout', 'cancel', 'close']) {
+    testWidgets('TLS $end 清理底层连接与迟到 SecureSocket', (tester) async {
+      final raw = MemorySocket();
+      final lateSecure = MemorySecureSocket();
+      final pending = Completer<SecureSocket>();
+      var upgrades = 0;
+      var attempts = 0;
+      ConnectionTask<Socket>? task;
+      final client = connectedClient()
+        ..connectionStarted = (value) {
+          task = value;
+        }
+        ..beforeConnect = end == 'close'
+            ? () => Future<void>.delayed(const Duration(seconds: 13))
+            : null;
+      final custom = NetworkSourceImporter(
+        dnsLookup: (_) async => [
+          InternetAddress('8.8.8.8'),
+          if (end == 'timeout') InternetAddress('1.1.1.1'),
+        ],
+        secureSocketUpgrader: (socket, {required host}) {
+          expectSync(host, 'repo.example');
+          if (upgrades++ == 0) return pending.future;
+          expectSync(raw.destroyed, isTrue);
+          return Future.value(MemorySecureSocket());
+        },
+      );
+      final work = importWithSockets(custom, client, (_, _) {
+        attempts++;
+        return attempts == 1 ? raw : MemorySocket();
+      });
+      await tester.pump();
+      if (end == 'close') await tester.pump(const Duration(seconds: 13));
+      expect(
+        upgrades,
+        1,
+        reason:
+            'attempts=$attempts requested=${client.requested} closed=${client.closed}',
+      );
+      if (end == 'cancel') {
+        task!.cancel();
+        expect(raw.destroyed, isTrue);
+      }
+      await tester.pump(Duration(seconds: end == 'close' ? 3 : 6));
+      expect(raw.destroyed, isTrue);
+      final result = await work;
+      expect(result.plugins, end == 'timeout' ? hasLength(1) : isEmpty);
+      expect(attempts, end == 'timeout' ? 2 : 1);
+      pending.complete(lateSecure);
+      await tester.pump();
+      expect(lateSecure.destroyed, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  test('jsDelivr 路径必须完整且无空段，ref 含 @ 时跳过', () async {
+    for (final path in [
+      'o/r/main',
+      'o/r/main//a.json',
+      'o/r/dev%40ref/a.json',
+    ]) {
+      final url = 'https://raw.githubusercontent.com/$path';
+      final client = MemoryClient()
+        ..failures.addAll({
+          1: const SocketException('synthetic'),
+          2: const SocketException('synthetic'),
+        })
+        ..responses.add(
+          MemoryResponse(chunks: [bytes(jsonEncode(ruleJson('备用')))]),
+        );
+      final result = await HttpOverrides.runZoned(
+        () => NetworkSourceImporter().importFromUrl(url),
+        createHttpClient: (_) => client,
+      );
+      expect(result.plugins.single.name, '备用');
+      expect(client.requested.map((uri) => uri.toString()), [
+        url,
+        'https://gh-proxy.org/$url',
+        'https://ghfast.top/$url',
+      ]);
+    }
+  });
+
+  test('原站传输失败后镜像超限或私网重定向仍立即中止', () async {
+    for (final response in [
+      MemoryResponse(contentLength: NetworkSourceImporter.maxDownloadBytes + 1),
+      MemoryResponse(statusCode: 302, location: 'http://127.0.0.1/a'),
+    ]) {
+      final client = MemoryClient()
+        ..failures[1] = const SocketException('synthetic')
+        ..responses.add(response);
+      final result = await HttpOverrides.runZoned(
+        () => NetworkSourceImporter().importFromUrl(
+          'https://raw.githubusercontent.com/o/r/main/a.json',
+        ),
+        createHttpClient: (_) => client,
+      );
+      expect(result.errors, isNotEmpty);
+      expect(client.requested, hasLength(2));
+      expect(client.requested.last.host, 'gh-proxy.org');
+    }
+  });
+
   test('多 IP 等待首个连接失败后尝试第二个，混入私网先整体拒绝', () async {
     for (final private in [false, true]) {
       final attempted = <String>[];
@@ -429,6 +637,7 @@ void main() {
           MemoryResponse(chunks: [bytes(jsonEncode(ruleJson('合成')))]),
         );
       final custom = NetworkSourceImporter(
+        secureSocketUpgrader: memoryTls,
         dnsLookup: (_) async => [
           InternetAddress('8.8.8.8'),
           InternetAddress(private ? '10.0.0.1' : '1.1.1.1'),
@@ -470,6 +679,7 @@ void main() {
         MemoryResponse(chunks: [bytes(jsonEncode(ruleJson('合成')))]),
       );
     final custom = NetworkSourceImporter(
+      secureSocketUpgrader: memoryTls,
       dnsLookup: (_) async => [
         InternetAddress('8.8.8.8'),
         InternetAddress('1.1.1.1'),
@@ -527,6 +737,7 @@ void main() {
           '::ffff:198.19.1.2',
         ].contains(ip);
         final custom = NetworkSourceImporter(
+          secureSocketUpgrader: memoryTls,
           dnsLookup: (host) async {
             expect(host, 'repo.example');
             return [InternetAddress(ip)];
@@ -1171,6 +1382,7 @@ void main() {
 
   test('仓库默认连接工厂拒绝混合 DNS 地址而不打开 socket', () async {
     final custom = NetworkSourceImporter(
+      secureSocketUpgrader: memoryTls,
       dnsLookup: (_) async => [
         InternetAddress('8.8.8.8'),
         InternetAddress('10.0.0.1'),

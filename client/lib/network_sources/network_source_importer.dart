@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'package:xingchen/kazumi/modules/plugin/plugin_http_module.dart';
 import 'package:xingchen/kazumi/plugins/plugins.dart';
 import 'package:xingchen/kazumi/plugins/plugins_controller.dart'
@@ -22,6 +24,12 @@ export 'package:xingchen/kazumi/plugins/plugins_controller.dart'
 /// A trusted transport override for offline tests. Production transport checks
 /// DNS, pins the validated address and validates every redirect before sending.
 typedef NetworkRuleHttpFetcher = Future<Uint8List> Function(Uri uri);
+
+/// Test seam for exercising the real connection factory without a TLS server.
+typedef NetworkRuleSecureSocketUpgrader = Future<SecureSocket> Function(
+  Socket socket, {
+  required String host,
+});
 
 class NetworkRuleParseResult {
   NetworkRuleParseResult({
@@ -48,6 +56,7 @@ class NetworkSourceImporter {
     PluginLoader? pluginLoader,
     this.httpFetcher,
     this.dnsLookup = InternetAddress.lookup,
+    this.secureSocketUpgrader = SecureSocket.secure,
   }) : _catalogLoader = catalogLoader,
        _pluginLoader = pluginLoader;
 
@@ -58,6 +67,8 @@ class NetworkSourceImporter {
   final PluginLoader? _pluginLoader;
   final NetworkSourceDnsLookup dnsLookup;
   final NetworkRuleHttpFetcher? httpFetcher;
+  @visibleForTesting
+  final NetworkRuleSecureSocketUpgrader secureSocketUpgrader;
 
   String? _resolvedRoot;
   String? _resolvedRepository;
@@ -448,9 +459,23 @@ class NetworkSourceImporter {
         rethrow;
       }
       final original = uri.toString();
+      final parts = uri.pathSegments;
       final mirrors = [
-        '${ApiEndpoints.ghfastMirror}$original',
         '${ApiEndpoints.ghProxyMirror}$original',
+        if (parts.length >= 4 &&
+            parts.every((part) => part.isNotEmpty) &&
+            !parts[2].contains('@'))
+          Uri(
+            scheme: 'https',
+            host: 'cdn.jsdelivr.net',
+            pathSegments: [
+              'gh',
+              parts[0],
+              '${parts[1]}@${parts[2]}',
+              ...parts.skip(3),
+            ],
+          ).toString(),
+        '${ApiEndpoints.ghfastMirror}$original',
         if (original.startsWith(ApiEndpoints.pluginShop))
           '${ApiEndpoints.gitcodeMirror}${original.substring(ApiEndpoints.pluginShop.length)}',
       ];
@@ -461,7 +486,9 @@ class NetworkSourceImporter {
             timeout: const Duration(seconds: 6),
           );
         } catch (mirrorError) {
-          if (!_transportFailure(mirrorError) || i == mirrors.length - 1) {
+          if ((!_transportFailure(mirrorError) &&
+                  mirrorError is! _RuleHttpStatus) ||
+              i == mirrors.length - 1) {
             rethrow;
           }
         }
@@ -476,6 +503,7 @@ class NetworkSourceImporter {
   }) async {
     final client = HttpClient()..connectionTimeout = timeout;
     var closed = false;
+    final pendingConnections = <void Function()>{};
     client.findProxy = (_) => 'DIRECT';
     client.connectionFactory = (uri, proxyHost, proxyPort) async {
       publicNetworkSourceUri(uri.toString());
@@ -499,6 +527,14 @@ class NetworkSourceImporter {
       ];
       ConnectionTask<Socket>? active;
       var cancelled = false;
+      Socket? connectingSocket;
+      void cancel() {
+        cancelled = true;
+        connectingSocket?.destroy();
+        active?.cancel();
+      }
+
+      pendingConnections.add(cancel);
       Future<Socket> connect() async {
         for (var i = 0; i < ordered.length; i++) {
           if (cancelled || closed) throw const SocketException('规则下载已取消');
@@ -519,9 +555,34 @@ class NetworkSourceImporter {
               active!.cancel();
               throw const SocketException('规则下载已取消');
             }
-            return await socket.timeout(const Duration(seconds: 3));
+            final rawSocket = await socket.timeout(const Duration(seconds: 3));
+            connectingSocket = rawSocket;
+            if (uri.scheme == 'https') {
+              // A custom connectionFactory owns TLS as well as TCP. Keep the
+              // original host for SNI and certificate verification, not the IP.
+              final handshake = secureSocketUpgrader(rawSocket, host: host)
+                  .then((secureSocket) {
+                    if (abandoned || cancelled || closed) {
+                      secureSocket.destroy();
+                      throw const SocketException('规则下载已取消');
+                    }
+                    return secureSocket;
+                  });
+              connectingSocket = await handshake.timeout(
+                const Duration(seconds: 5),
+              );
+            }
+            if (cancelled || closed) {
+              throw const SocketException('规则下载已取消');
+            }
+            final connected = connectingSocket!;
+            connectingSocket = null;
+            pendingConnections.remove(cancel);
+            return connected;
           } catch (_) {
             abandoned = true;
+            connectingSocket?.destroy();
+            connectingSocket = null;
             active?.cancel();
             if (i == ordered.length - 1 || cancelled || closed) rethrow;
           }
@@ -529,10 +590,10 @@ class NetworkSourceImporter {
         throw const SocketException('网络连接失败');
       }
 
-      return ConnectionTask.fromSocket(connect(), () {
-        cancelled = true;
-        active?.cancel();
+      final connection = connect().whenComplete(() {
+        pendingConnections.remove(cancel);
       });
+      return ConnectionTask.fromSocket(connection, cancel);
     };
     Future<Uint8List> download() async {
       var uri = initial;
@@ -575,6 +636,9 @@ class NetworkSourceImporter {
       return await download().timeout(timeout);
     } finally {
       closed = true;
+      for (final cancel in pendingConnections.toList()) {
+        cancel();
+      }
       client.close(force: true);
     }
   }
