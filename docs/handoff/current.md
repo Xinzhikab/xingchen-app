@@ -10,6 +10,6 @@
 - [x] `updates/latest.json` 为 `1.1.48 / 164`；APK 58,614,762 字节；SHA-256 `7d70749f94cedc8b30d4ac5004ee42abeb9ae4355147e161e94cd3167be128d1`。
 - [x] iOS 标签 Actions [53135002455](https://github.com/Xinzhikab/xingchen-app/actions/runs/53135002455) 已触发，仅查询不等待。
 - [x] Flutter 构建缓存保留最新 2 个；检查时剩余磁盘 6,544,068,608 字节（6.09 GiB）。
-- [ ] 待主会话热同步 NAS 主备更新源 `latest-update.json` 至 `1.1.48 / 164`，不重启容器；本会话未调用 NAS SSH 或 `suggest_workflow`。
+- [x] 主会话已热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.48 / 164`，原 inode 写盘，未重启容器）。
 - [ ] 实体机回归：VPN FakeIP 播放与规则导入、连续切集/换线、多人联播、切号/切房取消。
 - [ ] `v1.1.50` 执行逢十正式版自我进化复盘。
