@@ -49,6 +49,18 @@
       "size": 2647117,
       "sha256": "74a41852e104bc9131da7c4909fb668ecf7d98cadee0e1d1d099e287c582180f",
       "preview": "packages/yier_bubu-74a41852e104-preview-30f31d34.png"
+    },
+    {
+      "id": "asuka",
+      "name": "明日香 · EVA 红黑",
+      "author": "晨鑫",
+      "version": "1.0.1",
+      "mode": "adaptive",
+      "description": "明日香与 EVA 红黑，陪你一起看。",
+      "url": "packages/asuka-d88634f5f8f9.zip",
+      "size": 2778304,
+      "sha256": "d88634f5f8f9d3f2e5d06e4282768cdeec661209cdf7d8d1449021c924fd7b8b",
+      "preview": "packages/asuka-d88634f5f8f9-preview-a969aad6.png"
     }
   ]
 }
