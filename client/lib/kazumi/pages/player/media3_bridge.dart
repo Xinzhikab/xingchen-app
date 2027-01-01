@@ -8,6 +8,8 @@ import 'package:xingchen/video_log.dart';
 import 'package:xingchen/watch_album.dart';
 
 import 'controller/player_models.dart';
+import 'subtitle/subtitle_models.dart';
+import 'subtitle/subtitle_parser.dart';
 
 typedef Media3Event = Map<Object?, Object?>;
 
@@ -136,6 +138,7 @@ class Media3Bridge {
     required this.onFailure,
     required this.speed,
     this.audioUrl,
+    this.subtitleStyle = const SubtitleStyleSettings(),
     bool? isLive,
     Map<String, String>? headers,
     this.external = false,
@@ -152,6 +155,7 @@ class Media3Bridge {
   static int _nextOwner = 0;
   static int newOwner() => ++_nextOwner;
 
+  SubtitleStyleSettings subtitleStyle;
   final int ownerId;
   final int generation;
   final PlaybackInitParams params;
@@ -283,6 +287,9 @@ class Media3Bridge {
       'speed': speed,
       'volume': _volume,
       'fit': fit,
+      'subtitleFontScale': subtitleStyle.fontScale,
+      'subtitleBottomPadding': subtitleStyle.bottomPaddingFraction,
+      'subtitleBackgroundOpacity': subtitleStyle.background.opacity,
     });
     if (suspended) await _invoke('suspend');
   }
@@ -345,6 +352,10 @@ class Media3Bridge {
       if (epoch is int) _surfaceEpoch = epoch;
       _surfaceValid = data['valid'] == true;
       firstFrame = false;
+    }
+    if (type == 'subtitleTracks') {
+      runInAction(() => onEvent(data));
+      return;
     }
     if (suspended) return;
     if (type == 'flacFallback') {
@@ -587,6 +598,39 @@ class Media3Bridge {
         nativeStopped: incompatible,
       );
       return null;
+    }
+  }
+
+  Future<void> selectSubtitleTrack({
+    required bool enabled,
+    int? groupIndex,
+    int? trackIndex,
+  }) => _subtitleCommand('selectSubtitleTrack', {
+    'enabled': enabled,
+    'groupIndex': ?groupIndex,
+    'trackIndex': ?trackIndex,
+  });
+
+  Future<void> setSubtitleStyle(SubtitleStyleSettings style) {
+    subtitleStyle = style;
+    return _subtitleCommand('setSubtitleStyle', {
+      'fontScale': style.fontScale,
+      'bottomPaddingFraction': style.bottomPaddingFraction,
+      'backgroundOpacity': style.background.opacity,
+    });
+  }
+
+  Future<void> _subtitleCommand(
+    String method,
+    Map<String, Object?> fields,
+  ) async {
+    if (!_opened || !active) return;
+    try {
+      await methods.invokeMethod<void>(method, {...identity, ...fields});
+    } on MissingPluginException {
+      throw const SubtitleException('当前播放内核暂不支持字幕设置');
+    } on PlatformException {
+      throw const SubtitleException('字幕设置失败，请重试');
     }
   }
 

@@ -28,6 +28,7 @@ import 'package:xingchen/kazumi/utils/async_session.dart';
 import 'package:xingchen/kazumi/utils/device.dart';
 
 import 'package:xingchen/watch_album.dart';
+import 'package:xingchen/kazumi/pages/player/subtitle/subtitle_models.dart';
 
 export 'package:xingchen/kazumi/pages/player/controller/player_models.dart';
 
@@ -74,6 +75,13 @@ class PlayerController implements Disposable {
     videoUrl: () => videoUrl,
     isLocalPlayback: () => isLocalPlayback,
   );
+  List<PlayerSubtitleTrack> get subtitleTracks => playback.subtitleTracks;
+  String? get activeSubtitleTrackId => playback.activeSubtitleTrackId;
+  List<SubtitleCue> get externalSubtitleCues => playback.externalSubtitleCues;
+  String? get externalSubtitleName => playback.externalSubtitleName;
+  int get subtitleDelayMs => playback.subtitleDelayMs;
+  SubtitleStyleSettings get subtitleStyle => playback.subtitleStyle;
+
   late final PlayerSyncPlayController syncplay = PlayerSyncPlayController(
     bangumiId: () => bangumiId,
     currentEpisode: () => currentEpisode,
@@ -515,6 +523,7 @@ class PlayerController implements Disposable {
     if (_shutdownFuture != null) {
       return;
     }
+    playback.subtitles.reset();
     screenshots.dispose();
     final shutdown = _shutdownResources();
     _shutdownFuture = shutdown;

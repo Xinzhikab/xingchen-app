@@ -28,6 +28,7 @@ import 'package:flutter_modular/flutter_modular.dart';
 import 'package:xingchen/kazumi/pages/video/video_controller.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:canvas_danmaku/canvas_danmaku.dart';
+import 'package:xingchen/kazumi/pages/player/subtitle/player_subtitle_overlay.dart';
 import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
 import 'package:xingchen/kazumi/pages/player/video_details_sheet.dart';
 import 'package:screen_brightness_platform_interface/screen_brightness_platform_interface.dart';
@@ -1558,6 +1559,15 @@ class _PlayerItemState extends State<PlayerItem>
                     key: _videoSurfaceKey,
                     child: PlayerItemSurface(
                       playerController: playerController,
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: PlayerSubtitleOverlay.observed(
+                      subtitles: playerController.playback.subtitles,
+                      positionMs: () => playerController
+                          .playback
+                          .currentPosition
+                          .inMilliseconds,
                     ),
                   ),
                   // Cover the HC creation window until this surface renders.

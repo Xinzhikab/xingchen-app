@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:xingchen/kazumi/pages/player/subtitle/player_subtitle_sheet.dart';
 import 'package:flutter/gestures.dart';
 import 'package:xingchen/ui/liquid_glass/player_glass.dart';
 import 'package:xingchen/kazumi/pages/player/player_sheet.dart';
@@ -119,6 +120,8 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
 
   static const double _danmakuIconSize = 24.0;
 
+  KazumiDialogHandle<void>? _subtitlePanel;
+  bool _showingSubtitles = false;
   KazumiDialogHandle<void>? _danmakuSettingsPanel;
   KazumiDialogHandle<void>? _autoNextPanel;
   bool _showingAutoNext = false;
@@ -130,6 +133,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     super.didUpdateWidget(oldWidget);
     if ((widget.onToggleSidePanel == null) !=
         (oldWidget.onToggleSidePanel == null)) {
+      _subtitlePanel?.dismiss();
       _autoNextPanel?.dismiss();
       _forwardPanel?.dismiss();
     }
@@ -141,6 +145,12 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
 
   @override
   void dispose() {
+    final subtitlePanel = _subtitlePanel;
+    if (subtitlePanel != null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => subtitlePanel.dismiss(),
+      );
+    }
     _autoNextPanel?.dismiss();
     _forwardPanel?.dismiss();
     final panel = _danmakuSettingsPanel;
@@ -605,6 +615,26 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     }
   }
 
+  Future<void> _showSubtitles() async {
+    if (_showingSubtitles) return;
+    _showingSubtitles = true;
+    final hold = widget.acquirePlayerPanelHold();
+    final handle = _subtitlePanel = KazumiDialogHandle<void>();
+    try {
+      await showPlayerSubtitleSheet(
+        context: context,
+        controller: playerController.playback.subtitles,
+        useSidePanel: widget.onToggleSidePanel != null,
+        disableAnimations: widget.disableAnimations,
+        handle: handle,
+      );
+    } finally {
+      hold.release();
+      if (identical(_subtitlePanel, handle)) _subtitlePanel = null;
+      _showingSubtitles = false;
+    }
+  }
+
   Future<void> _showDanmakuSettings() async {
     if (_showingDanmakuSettings) return;
     _showingDanmakuSettings = true;
@@ -925,6 +955,23 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                     color: Colors.white,
                   ),
                 ),
+              if (!compact ||
+                  widget.fillsWindow ||
+                  MediaQuery.orientationOf(context) == Orientation.landscape)
+                IconButton(
+                  style: playerControlStyle,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 40,
+                    height: 40,
+                  ),
+                  tooltip: '字幕',
+                  onPressed: _showSubtitles,
+                  icon: Icon(
+                    playerController.activeSubtitleTrackId == null
+                        ? Icons.subtitles_outlined
+                        : Icons.subtitles_rounded,
+                  ),
+                ),
               if (compact) _buildDanmakuToggleButton(context),
               if (playerController.roomFavorite case final favorite?)
                 favorite
@@ -943,6 +990,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                   icon: const Icon(Icons.more_vert),
                 ),
                 menuChildren: [
+                  KazumiMenuItem(onPressed: _showSubtitles, label: '字幕'),
                   if (videoPageController.roomLink case final link?
                       when !link.isLive)
                     ListenableBuilder(

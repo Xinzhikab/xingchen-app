@@ -29,6 +29,8 @@ import 'package:xingchen/kazumi/utils/device.dart';
 import 'package:xingchen/kazumi/utils/media.dart';
 
 import '../media3_bridge.dart';
+import '../subtitle/subtitle_models.dart';
+import '../subtitle/player_subtitle_controller.dart';
 import 'player_models.dart';
 
 part 'player_playback_controller.g.dart';
@@ -364,6 +366,53 @@ abstract class _PlayerPlaybackController with Store {
     currentPlayer: () => mediaPlayer,
   );
 
+  late final PlayerSubtitleController subtitles = PlayerSubtitleController(
+    supportsNativeDelay: () => !usingMedia3 && mediaPlayer != null,
+    selectNative: (track) async {
+      final native = media3;
+      if (native != null) {
+        await native.selectSubtitleTrack(
+          enabled: track != null,
+          groupIndex: track?.groupIndex,
+          trackIndex: track?.trackIndex,
+        );
+      } else {
+        final player = mediaPlayer;
+        if (player == null) return;
+        final id = track?.mpvTrackId;
+        final selected = id == null
+            ? SubtitleTrack.no()
+            : player.state.tracks.subtitle.where((e) => e.id == id).firstOrNull;
+        if (selected != null) await player.setSubtitleTrack(selected);
+      }
+    },
+    applyNativeStyle: (style, delay) async {
+      final native = media3;
+      if (native != null) {
+        await native.setSubtitleStyle(style);
+      } else {
+        final player = mediaPlayer;
+        final platform = player?.platform;
+        if (platform is! NativePlayer) return;
+        // MPV positive sub-delay displays later; the overlay uses position+offset.
+        for (final entry in {
+          'sub-delay': '${-delay / 1000}',
+          'sub-scale': '${style.fontScale}',
+          'sub-pos': '${(1 - style.bottomPaddingFraction) * 100}',
+        }.entries) {
+          if (!identical(player, mediaPlayer) || usingMedia3) return;
+          await platform.setProperty(entry.key, entry.value);
+        }
+      }
+    },
+  );
+  List<PlayerSubtitleTrack> get subtitleTracks => subtitles.subtitleTracks;
+  String? get activeSubtitleTrackId => subtitles.activeSubtitleTrackId;
+  List<SubtitleCue> get externalSubtitleCues => subtitles.externalSubtitleCues;
+  String? get externalSubtitleName => subtitles.externalSubtitleName;
+  int get subtitleDelayMs => subtitles.subtitleDelayMs;
+  SubtitleStyleSettings get subtitleStyle => subtitles.subtitleStyle;
+
   _OwnedPlayer? _ownedPlayer;
   Player? get mediaPlayer => _ownedPlayer?.player;
   VideoController? videoController;
@@ -421,6 +470,8 @@ abstract class _PlayerPlaybackController with Store {
     Map<String, String>? headers,
     bool? external,
   }) => runInAction(() {
+    subtitles.reset();
+    unawaited(subtitles.initialize());
     unawaited(detachMedia3());
     unawaited(debug.cancel());
     debug.playerWidth = debug.playerHeight = 0;
@@ -442,6 +493,7 @@ abstract class _PlayerPlaybackController with Store {
       headers: headers,
       external: external ?? params.external,
       speed: playerSpeed,
+      subtitleStyle: subtitleStyle,
       onFailure: (reason) {
         if (!identical(session, media3)) return;
         playing = isBuffering = false;
@@ -450,6 +502,41 @@ abstract class _PlayerPlaybackController with Store {
       onEvent: (event) {
         if (!identical(session, media3)) return;
         final type = event['type'];
+        if (type == 'subtitleTracks') {
+          final raw = event['tracks'];
+          final tracks = <PlayerSubtitleTrack>[];
+          if (raw is List) {
+            for (final item in raw) {
+              if (item is! Map ||
+                  item['id'] is! String ||
+                  item['groupIndex'] is! int ||
+                  item['trackIndex'] is! int) {
+                continue;
+              }
+              tracks.add(
+                PlayerSubtitleTrack(
+                  id: item['id'] as String,
+                  label: item['label'] is String ? item['label'] as String : '',
+                  language: item['language'] is String
+                      ? item['language'] as String
+                      : '',
+                  mimeType: item['mimeType'] is String
+                      ? item['mimeType'] as String
+                      : '',
+                  groupIndex: item['groupIndex'] as int,
+                  trackIndex: item['trackIndex'] as int,
+                  selected: item['selected'] == true,
+                  supported: item['supported'] == true,
+                ),
+              );
+            }
+          }
+          subtitles.updateNativeTracks(
+            tracks,
+            disabled: event['disabled'] == true,
+          );
+          return;
+        }
         if (type == 'decoder') {
           final kind = event['kind'] == 'video' ? '视频' : '音频';
           VideoLog.instance.add(
@@ -652,6 +739,7 @@ abstract class _PlayerPlaybackController with Store {
 
   @action
   void resetForInit() {
+    subtitles.reset();
     media3?.firstFrame = false;
     _mpvFrameReady.value = false;
     debug.playerWidth = debug.playerHeight = 0;
@@ -822,6 +910,9 @@ abstract class _PlayerPlaybackController with Store {
     required bool Function() canInstall,
     void Function(String reason)? onError,
   }) async {
+    if (!canInstall()) return null;
+    subtitles.reset();
+    unawaited(subtitles.initialize());
     final offset = params.offset;
     final forceSoftwareDecode = params.forceSoftwareDecode;
     final videoSourceFormat = params.videoSourceFormat;
@@ -871,6 +962,9 @@ abstract class _PlayerPlaybackController with Store {
       });
       player.stream.position.listen((position) {
         if (current()) {
+          if (!previewingSeek) {
+            runInAction(() => currentPosition = position);
+          }
           _positions.add(position);
         }
       });
@@ -967,6 +1061,29 @@ abstract class _PlayerPlaybackController with Store {
 
       final showPlayerError = GStorage.getSetting(SettingsKeys.showPlayerError);
       final opening = Stopwatch();
+      void updateSubtitles() {
+        if (!current()) return;
+        final selected = player.state.track.subtitle.id;
+        subtitles.updateNativeTracks([
+          for (final track in player.state.tracks.subtitle)
+            if (track.id != 'auto' && track.id != 'no')
+              PlayerSubtitleTrack(
+                id: 'mpv:${track.id}',
+                label: track.title ?? '',
+                language: track.language ?? '',
+                mimeType: track.codec ?? '',
+                mpvTrackId: track.id,
+                source: track.uri || track.data
+                    ? SubtitleSource.external
+                    : SubtitleSource.embedded,
+                selected: track.id == selected,
+              ),
+        ], disabled: selected == 'no');
+      }
+
+      player.stream.tracks.listen((_) => updateSubtitles());
+      player.stream.track.listen((_) => updateSubtitles());
+      unawaited(subtitles.syncNativeStyle());
       var loggedTracks = false;
       if (Platform.isAndroid && params.audioUrl == null) {
         final fallback = candidate.audioFallback = MpvAudioFallback(
@@ -1293,6 +1410,7 @@ abstract class _PlayerPlaybackController with Store {
   }
 
   Future<void> stop() async {
+    subtitles.reset();
     cachePolicy.stopWatching();
     _prefetchSuspendWanted = backgroundPaused;
     final ownedPlayer = _ownedPlayer;

@@ -37,6 +37,9 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
           );
         }
 
+        final subtitleStyle = playerController.playback.subtitleStyle;
+        final externalSubtitleActive =
+            playerController.playback.subtitles.externalActive;
         final aspectRatioMode = playerController.panel.aspectRatioMode;
         final video = native != null
             ? Media3VideoSurface(
@@ -44,34 +47,47 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
                 bridge: native,
                 fit: aspectRatioMode.fit,
               )
-            : Video(
-                key: ObjectKey(playerController.playback.videoController),
-                controller: playerController.playback.videoController!,
-                controls: NoVideoControls,
-                pauseUponEnteringBackgroundMode: false,
-                fit: aspectRatioMode.fit,
-                subtitleViewConfiguration: SubtitleViewConfiguration(
-                  style: TextStyle(
-                    color: Colors.pink,
-                    fontSize: 48.0,
-                    background: Paint()..color = Colors.transparent,
-                    decoration: TextDecoration.none,
-                    fontWeight: FontWeight.bold,
-                    shadows: const [
-                      Shadow(
-                        offset: Offset(1.0, 1.0),
-                        blurRadius: 3.0,
-                        color: Color.fromARGB(255, 255, 255, 255),
+            : LayoutBuilder(
+                builder: (context, constraints) => Video(
+                  key: ObjectKey(playerController.playback.videoController),
+                  controller: playerController.playback.videoController!,
+                  controls: NoVideoControls,
+                  pauseUponEnteringBackgroundMode: false,
+                  fit: aspectRatioMode.fit,
+                  subtitleViewConfiguration: SubtitleViewConfiguration(
+                    visible: !externalSubtitleActive,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize:
+                          (constraints.maxWidth * .035).clamp(14.0, 32.0) *
+                          subtitleStyle.fontScale,
+                      backgroundColor: Colors.black.withValues(
+                        alpha: subtitleStyle.background.opacity,
                       ),
-                      Shadow(
-                        offset: Offset(-1.0, -1.0),
-                        blurRadius: 3.0,
-                        color: Color.fromARGB(125, 255, 255, 255),
-                      ),
-                    ],
+                      decoration: TextDecoration.none,
+                      fontWeight: FontWeight.bold,
+                      shadows: const [
+                        Shadow(
+                          offset: Offset(1.0, 1.0),
+                          blurRadius: 3.0,
+                          color: Colors.black,
+                        ),
+                        Shadow(
+                          offset: Offset(-1.0, -1.0),
+                          blurRadius: 3.0,
+                          color: Colors.black,
+                        ),
+                      ],
+                    ),
+                    textAlign: TextAlign.center,
+                    padding: EdgeInsets.fromLTRB(
+                      12,
+                      0,
+                      12,
+                      constraints.maxHeight *
+                          subtitleStyle.bottomPaddingFraction,
+                    ),
                   ),
-                  textAlign: TextAlign.center,
-                  padding: const EdgeInsets.all(24.0),
                 ),
               );
 
