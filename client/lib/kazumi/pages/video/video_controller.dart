@@ -147,6 +147,8 @@ abstract class _VideoPageController with Store implements Disposable {
     if (episode > 0 && episode <= roadList[road].data.length) {
       return VideoEpisodeSelection(episode: episode, road: road);
     }
+    // Network roads are alternate sources, not consecutive seasons.
+    if (roomLink?.snapshot.party?.isNetwork == true) return null;
     // In rooms each Road is a consecutive season or collection section.
     if (roomOpen == null) return null;
     for (road += delta; road >= 0 && road < roadList.length; road += delta) {

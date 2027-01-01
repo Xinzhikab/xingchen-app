@@ -12,6 +12,9 @@ import 'network_source_diagnostics.dart';
 import 'network_source_resolver.dart';
 import 'network_source_store.dart';
 import 'network_source_widgets.dart';
+import 'network_source_verify_page.dart';
+import 'network_playback_session.dart';
+import 'network_playback_activation.dart';
 
 typedef NetworkPartyPlayer = Future<void> Function(
   AuthService auth,
@@ -32,6 +35,7 @@ class NetworkSourceSearchPage extends StatefulWidget {
     this.openPlayer,
     this.isAccountCurrent,
     this.partyPlayer,
+    this.verifyPageBuilder,
   });
   final String groupId;
   final NetworkSourceController? controller;
@@ -43,6 +47,8 @@ class NetworkSourceSearchPage extends StatefulWidget {
   final VoidCallback? openPlayer;
   final bool Function()? isAccountCurrent;
   final NetworkPartyPlayer? partyPlayer;
+  final Widget Function(NetworkSourceRule rule, String keyword)?
+  verifyPageBuilder;
   @override
   State<NetworkSourceSearchPage> createState() =>
       _NetworkSourceSearchPageState();
@@ -65,6 +71,7 @@ class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
   final states = <String, NetworkRuleSearchState>{};
   List<String> pending = [];
   bool searching = false, searched = false;
+  String? verifying;
   bool get current => mounted && session.current;
   @override
   void initState() {
@@ -99,7 +106,7 @@ class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
     super.dispose();
   }
 
-  Future<void> _search() async {
+  Future<void> _search({String? retryRuleId}) async {
     if (!current) return;
     cancel?.cancel();
     final keyword = input.text.trim();
@@ -107,11 +114,19 @@ class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
     final token = cancel = RuleCancelToken();
     final run = ++request;
     final rules = group.enabledRules
-        .where((r) => onlyRuleId == null || r.id == onlyRuleId)
+        .where(
+          (r) =>
+              (retryRuleId ?? onlyRuleId) == null ||
+              r.id == (retryRuleId ?? onlyRuleId),
+        )
         .toList();
     setState(() {
-      states.clear();
-      pending = rules.map((r) => r.id).toList();
+      if (retryRuleId == null) {
+        states.clear();
+        pending = rules.map((r) => r.id).toList();
+      } else {
+        states.remove(retryRuleId);
+      }
       searching = keyword.isNotEmpty && rules.isNotEmpty;
       searched = keyword.isNotEmpty;
     });
@@ -120,7 +135,7 @@ class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
       await resolver.searchGroup(
         group,
         keyword,
-        onlyRuleId: onlyRuleId,
+        onlyRuleId: retryRuleId ?? onlyRuleId,
         cancelToken: token,
         onRuleDone: (state) {
           if (!current || request != run || token.isCancelled) return;
@@ -129,6 +144,63 @@ class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
       );
     } finally {
       if (current && request == run) setState(() => searching = false);
+    }
+  }
+
+  bool _needsVerification(NetworkRuleSearchState? state) =>
+      state?.captchaRequired == true ||
+      (state?.error != null &&
+          networkSourceFailure(state!.error!).message.startsWith('HTTP 403'));
+
+  Future<void> _verify(NetworkSourceRule rule) async {
+    if (!current || verifying != null) return;
+    final keyword = input.text.trim();
+    try {
+      buildVerifySearchUri(rule.plugin, keyword);
+    } on FormatException {
+      networkSourceMessage(context, '该规则未提供有效的公网验证地址');
+      return;
+    }
+    // Verification supersedes pending searches; late callbacks cannot overwrite it.
+    cancel?.cancel();
+    final run = ++request;
+    setState(() {
+      searching = false;
+      verifying = rule.id;
+    });
+    try {
+      final result = await Navigator.push<NetworkVerifyResult>(
+        context,
+        MaterialPageRoute(
+          builder: (_) =>
+              widget.verifyPageBuilder?.call(rule, keyword) ??
+              NetworkSourceVerifyPage(plugin: rule.plugin, keyword: keyword),
+        ),
+      );
+      if (!current || !mounted || request != run || result?.verified != true) {
+        return;
+      }
+      final response = result!.harvestedResponse;
+      if (response != null && response.data.isNotEmpty) {
+        setState(
+          () => states[rule.id] = NetworkRuleSearchState(
+            ruleId: rule.id,
+            ruleName: rule.name,
+            hits: [
+              for (final item in response.data)
+                NetworkSearchHit.fromSearchItem(
+                  groupId: widget.groupId,
+                  rule: rule,
+                  item: item,
+                ),
+            ],
+          ),
+        );
+      } else {
+        await _search(retryRuleId: rule.id);
+      }
+    } finally {
+      if (mounted) setState(() => verifying = null);
     }
   }
 
@@ -263,6 +335,18 @@ class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
                               ? const LoadingIndicator(size: 24)
                               : null,
                         ),
+                        if (_needsVerification(states[rule.id]))
+                          Align(
+                            alignment: AlignmentDirectional.centerEnd,
+                            child: TextButton.icon(
+                              key: ValueKey('network-verify-${rule.id}'),
+                              onPressed: verifying == null
+                                  ? () => _verify(rule)
+                                  : null,
+                              icon: const Icon(Icons.verified_user_outlined),
+                              label: const Text('手动验证'),
+                            ),
+                          ),
                         for (final hit
                             in states[rule.id]?.hits ?? <NetworkSearchHit>[])
                           ListTile(
@@ -476,9 +560,28 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
       );
       setState(() => resolvingStage = '正在同步房间播放…');
       logNetworkSourceStage('发起房间播放', widget.hit.ruleName);
-      await (widget.partyPlayer ?? playParty)(auth, latest, target);
+      await activateNetworkPlayback(
+        auth: auth,
+        room: latest,
+        target: target,
+        session: NetworkPlaybackSession(
+          scope: roomScope!,
+          roomId: active.id,
+          roomGeneration: active.data['generation'],
+          descriptor: target.descriptor,
+          plugin: widget.hit.plugin,
+          title: widget.hit.title,
+          detailUrl: widget.hit.detailUrl,
+          roads: roads!,
+          roadIndex: roadIndex,
+          episodeIndex: episode,
+        ),
+        isCurrent: roomCurrent,
+        player: widget.partyPlayer ?? playParty,
+      );
       if (!roomCurrent() ||
-          auth.room.value?.party?.descriptor != target.descriptor) {
+          auth.room.value?.party?.descriptor != target.descriptor ||
+          !auth.canControl(auth.room.value!)) {
         return;
       }
       logNetworkSourceStage('房间确认成功', widget.hit.ruleName);

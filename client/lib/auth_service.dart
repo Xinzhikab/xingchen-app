@@ -1,4 +1,5 @@
 import 'network_sources/network_source_store.dart';
+import 'network_sources/network_playback_session.dart';
 
 import 'dart:async';
 import 'dart:io';
@@ -140,7 +141,9 @@ class AuthService {
       _socketFactory = io.io,
       _keepAlive = BackgroundKeepAlive.platform(),
       _now = DateTime.now,
-      biliAuth = BiliAuth();
+      biliAuth = BiliAuth() {
+    _watchNetworkPlayback();
+  }
   @visibleForTesting
   AuthService.forTest(
     this._vault, {
@@ -151,7 +154,22 @@ class AuthService {
   }) : _socketFactory = socketFactory ?? io.io,
        _keepAlive = keepAlive ?? BackgroundKeepAlive(null),
        _now = now ?? DateTime.now,
-       biliAuth = biliAuth ?? BiliAuth();
+       biliAuth = biliAuth ?? BiliAuth() {
+    _watchNetworkPlayback();
+  }
+
+  void _watchNetworkPlayback() {
+    String? id;
+    Object? generation;
+    room.addListener(() {
+      final next = room.value;
+      if (next?.id != id || next?.data['generation'] != generation) {
+        NetworkPlaybackRegistry.instance.clear();
+      }
+      id = next?.id;
+      generation = next?.data['generation'];
+    });
+  }
 
   final io.Socket Function(String, Map<String, dynamic>) _socketFactory;
   final BackgroundKeepAlive _keepAlive;
@@ -876,6 +894,7 @@ class AuthService {
   }
 
   Future<void> _endSession({bool signOut = false}) {
+    NetworkPlaybackRegistry.instance.clear();
     _roomStreams.clear();
     partyChoice = null;
     PartyCovers.shared.clear();
@@ -926,6 +945,7 @@ class AuthService {
     final user = _map(response['user']);
     final username = user['username'] ?? response['username'];
     if (username is String && username != _sourceUser) {
+      NetworkPlaybackRegistry.instance.clear();
       final previous = _sourceUser;
       _roomStreams.clear();
       _sourceUser = username;

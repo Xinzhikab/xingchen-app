@@ -9,6 +9,10 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/network_sources/network_source_store.dart';
+import 'package:xingchen/network_sources/network_playback_session.dart';
+import 'package:xingchen/party_source.dart';
+
+import 'ui_test_support.dart' show uiRule;
 
 class _Socket extends io.Socket {
   _Socket(String url, Map<String, dynamic> options)
@@ -30,7 +34,7 @@ class _Socket extends io.Socket {
     ack?.call({
       'success': true,
       if (event == 'user-login') ...{
-        'username': 'fixture-user',
+        'username': data['username'] ?? 'fixture-user',
         'token': 'fixture-session',
         'generation': 7,
         'roomId': 'R',
@@ -142,6 +146,78 @@ void main() {
   tearDown(() async {
     await auth.logout();
   });
+
+  void recordContext() {
+    final room = auth.room.value!;
+    NetworkPlaybackRegistry.instance.record(
+      NetworkPlaybackSession(
+        scope: auth.cacheScope(room)!,
+        roomId: room.id,
+        roomGeneration: room.data['generation'],
+        descriptor: PartySource.network(
+          url: 'https://media.example/1.mp4',
+          title: '合成影片',
+        ).descriptor,
+        plugin: uiRule('合成源'),
+        title: '合成影片',
+        detailUrl: 'https://rules.example/detail',
+        roads: const [],
+        roadIndex: 0,
+        episodeIndex: 0,
+      ),
+    );
+  }
+
+  for (final change in ['room', 'generation', 'logout', 'account']) {
+    test('$change 清空本机网络选集上下文，同代次播放更新保留', () async {
+      final room = auth.room.value!;
+      recordContext();
+      NetworkPlaybackSession? lookup() =>
+          NetworkPlaybackRegistry.instance.lookup(
+            scope: auth.cacheScope(room),
+            roomId: room.id,
+            roomGeneration: room.data['generation'],
+            descriptor: PartySource.network(
+              url: 'https://media.example/1.mp4',
+              title: '合成影片',
+            ).descriptor,
+          );
+      final saved = lookup();
+      expect(saved, isNotNull);
+      auth.room.value = Room.parse({
+        ...room.data,
+        'playback': {...room.playback, 'position': 7},
+      });
+      expect(lookup(), same(saved));
+      switch (change) {
+        case 'room':
+          auth.room.value = Room.parse({...room.data, 'id': 'OTHER'});
+        case 'generation':
+          auth.room.value = Room.parse({...room.data, 'generation': 8});
+        case 'logout':
+          await auth.logout();
+        case 'account':
+          await auth.login(
+            serverUrl: 'https://room.example',
+            username: 'other-user',
+            password: 'synthetic',
+            roomId: 'R',
+          );
+          expect(auth.username, 'other-user');
+      }
+      // Query with the old exact key: a lookup miss caused only by a new key
+      // would not prove that the retained snapshot was actually erased.
+      expect(
+        NetworkPlaybackRegistry.instance.lookup(
+          scope: saved!.scope,
+          roomId: saved.roomId,
+          roomGeneration: saved.roomGeneration,
+          descriptor: saved.descriptor,
+        ),
+        isNull,
+      );
+    });
+  }
 
   test('network-groups 请求复用鉴权并自动附带 roomId 和 generation', () async {
     final client = _Client();

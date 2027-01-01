@@ -12,8 +12,10 @@ import '../bilibili/bili_service.dart';
 import '../bilibili/bili_models.dart';
 import '../party_source.dart';
 import '../network_sources/network_source_url.dart';
+import '../network_sources/network_playback_session.dart';
+import '../network_sources/network_playback_activation.dart';
+import '../network_sources/network_source_resolver.dart';
 import 'pages/player/controller/player_models.dart';
-import 'modules/roads/road_module.dart';
 
 typedef RoomEpisodePosition = ({int road, int episode});
 
@@ -31,11 +33,14 @@ class RoomInterface extends ChangeNotifier {
     Iterable<Map> files, {
     this.sites,
     this.dnsLookup = InternetAddress.lookup,
+    NetworkSourceResolver? networkResolver,
   }) : files = List.unmodifiable(files),
+       networkResolver = networkResolver ?? NetworkSourceResolver(),
        scope = service.cacheScope(snapshot),
        _origin = service.adminPage?.origin;
   final LiveSiteRegistry? sites;
   final NetworkSourceDnsLookup dnsLookup;
+  final NetworkSourceResolver networkResolver;
   final AuthService service;
   final Room snapshot;
   final List<Map> files;
@@ -92,7 +97,31 @@ class RoomInterface extends ChangeNotifier {
   }
 
   late final _fileGroups = _groupFiles();
-  late final fileRoads = List<Road>.unmodifiable([
+  NetworkPlaybackSession? get networkSession {
+    final r = selectedRoom;
+    if (r == null || r.party?.isNetwork != true || !service.canControl(r)) {
+      return null;
+    }
+    return NetworkPlaybackRegistry.instance.lookup(
+      scope: scope,
+      roomId: r.id,
+      roomGeneration: r.data['generation'],
+      descriptor: r.party?.descriptor,
+    );
+  }
+
+  List<Road> get fileRoads => snapshot.party?.isNetwork == true
+      ? networkSession?.roads ??
+            [
+              Road(
+                name: snapshot.title,
+                data: [snapshot.party!.descriptor],
+                identifier: [snapshot.title],
+              ),
+            ]
+      : _fileRoads;
+
+  late final _fileRoads = List<Road>.unmodifiable([
     for (final group in _fileGroups)
       Road(
         name: _fileGroups.length == 1
@@ -106,7 +135,17 @@ class RoomInterface extends ChangeNotifier {
       ),
   ]);
 
-  late final RoomEpisodePosition filePosition =
+  RoomEpisodePosition get filePosition {
+    if (snapshot.party?.isNetwork == true) {
+      final session = networkSession;
+      return session == null
+          ? (road: 0, episode: 1)
+          : (road: session.roadIndex, episode: session.episodeIndex + 1);
+    }
+    return _filePosition;
+  }
+
+  late final RoomEpisodePosition _filePosition =
       _findPosition(
         _fileGroups.length,
         (road) => _fileGroups[road].files.indexWhere(snapshot.isCurrent),
@@ -115,10 +154,12 @@ class RoomInterface extends ChangeNotifier {
 
   RoomEpisodePosition get currentEpisode => _videoPosition ?? filePosition;
   bool _switchingVideo = false;
+  RuleCancelToken? _networkCancel;
   @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _networkCancel?.cancel();
     _video?.close();
     super.dispose();
   }
@@ -154,7 +195,11 @@ class RoomInterface extends ChangeNotifier {
 
   Future<({List<Road> roads, RoomEpisodePosition position})?>
   loadVideoEpisodes() async {
-    final video = current().party?.video;
+    final room = current();
+    if (room.party?.isNetwork == true) {
+      return (roads: fileRoads, position: filePosition);
+    }
+    final video = room.party?.video;
     if (video == null) return null;
     final client = await _biliClient();
     final detail = await (videoDetail = client.detail(bvid: video.bvid));
@@ -218,6 +263,10 @@ class RoomInterface extends ChangeNotifier {
     Future<void> Function(AuthService, Room, PartySource) playParty,
   ) async {
     final r = current();
+    if (r.party?.isNetwork == true) {
+      await _selectNetworkEpisode(episode, roadIndex, playParty);
+      return;
+    }
     if (!service.canControl(r)) throw const SourceFailure('FORBIDDEN');
     if (roadIndex < 0 || roadIndex >= _videoSections.length) {
       throw RangeError('选集无效');
@@ -258,6 +307,73 @@ class RoomInterface extends ChangeNotifier {
       rethrow;
     } finally {
       _switchingVideo = false;
+    }
+  }
+
+  Future<void> _selectNetworkEpisode(
+    int episode,
+    int roadIndex,
+    Future<void> Function(AuthService, Room, PartySource) playParty,
+  ) async {
+    current(control: true);
+    final session = networkSession;
+    if (session == null) throw StateError('本机没有该片源的选集信息');
+    if (_networkCancel != null ||
+        (road: roadIndex, episode: episode) == currentEpisode) {
+      return;
+    }
+    final token = _networkCancel = RuleCancelToken();
+    void cancelIfStale() {
+      final room = selectedRoom;
+      if (room == null ||
+          service.recovering.value ||
+          !service.canControl(room) ||
+          !identical(networkSession, session)) {
+        token.cancel();
+      }
+    }
+
+    service.room.addListener(cancelIfStale);
+    service.recovering.addListener(cancelIfStale);
+    try {
+      final next = await NetworkPlaybackRegistry.instance
+          .resolveEpisodeWithSession(
+            session,
+            roadIndex: roadIndex,
+            episodeIndex: episode - 1,
+            resolver: networkResolver,
+            cancelToken: token,
+          );
+      cancelIfStale();
+      if (token.isCancelled) return;
+      final latest = current(control: true);
+      // Once broadcasting starts, its confirmed selection is expected to change.
+      service.room.removeListener(cancelIfStale);
+      service.recovering.removeListener(cancelIfStale);
+      await activateNetworkPlayback(
+        auth: service,
+        room: latest,
+        target: next.source,
+        session: next.session,
+        isCurrent: () =>
+            !_disposed &&
+            !token.isCancelled &&
+            identical(
+              NetworkPlaybackRegistry.instance.lookup(
+                scope: session.scope,
+                roomId: session.roomId,
+                roomGeneration: session.roomGeneration,
+                descriptor: session.descriptor,
+              ),
+              session,
+            ),
+        player: playParty,
+      );
+    } finally {
+      service.room.removeListener(cancelIfStale);
+      service.recovering.removeListener(cancelIfStale);
+      token.cancel();
+      if (identical(_networkCancel, token)) _networkCancel = null;
     }
   }
 

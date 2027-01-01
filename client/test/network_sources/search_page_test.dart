@@ -9,6 +9,8 @@ import 'package:xingchen/kazumi/services/video_source/video_source_service.dart'
 import 'package:xingchen/network_sources/network_source_models.dart';
 import 'package:xingchen/network_sources/network_source_resolver.dart';
 import 'package:xingchen/network_sources/network_source_search_page.dart';
+import 'package:xingchen/network_sources/network_source_verify_page.dart';
+import 'package:xingchen/network_sources/network_playback_session.dart';
 import 'package:xingchen/room.dart';
 
 import 'package:xingchen/playback.dart' show playParty;
@@ -19,7 +21,10 @@ import 'ui_test_support.dart';
 void main() {
   final fixture = NetworkUiFixture();
   setUp(fixture.setUp);
-  tearDown(fixture.tearDown);
+  tearDown(() async {
+    NetworkPlaybackRegistry.instance.clear();
+    await fixture.tearDown();
+  });
 
   NetworkSearchHit hit() {
     final rule = fixture.group.rules.first;
@@ -42,6 +47,195 @@ void main() {
     offset: 0,
     type: VideoSourceType.online,
   );
+
+  for (final captcha in [true, false]) {
+    for (final harvested in [true, false]) {
+      testWidgets('手动验证 captcha=$captcha harvested=$harvested 仅更新目标规则', (
+        tester,
+      ) async {
+        tester.view.physicalSize = harvested
+            ? const Size(900, 1800)
+            : const Size(1200, 700);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        fixture.store.importRules(fixture.group.id, [
+          uiRule('受阻源'),
+          uiRule('正常源'),
+        ]);
+        final calls = <String, int>{};
+        final resolver = NetworkSourceResolver(
+          searcher: (plugin, keyword, {cancelToken}) async {
+            calls[plugin.name] = (calls[plugin.name] ?? 0) + 1;
+            if (plugin.name == '受阻源' && calls[plugin.name] == 1) {
+              if (captcha) throw const CaptchaRequiredException('受阻源');
+              throw DioException(
+                requestOptions: RequestOptions(),
+                response: Response(
+                  requestOptions: RequestOptions(),
+                  statusCode: 403,
+                ),
+              );
+            }
+            return PluginSearchResponse(
+              pluginName: plugin.name,
+              data: [
+                SearchItem(
+                  name: '${plugin.name}结果',
+                  src: 'https://rules.example/detail',
+                ),
+              ],
+            );
+          },
+        );
+        await tester.pumpWidget(
+          networkTestApp(
+            NetworkSourceSearchPage(
+              groupId: fixture.group.id,
+              controller: fixture.store,
+              resolver: resolver,
+              initialKeyword: '  影片  ',
+              verifyPageBuilder: (rule, keyword) {
+                expect(rule.name, '受阻源');
+                expect(keyword, '影片');
+                return Builder(
+                  builder: (context) => Scaffold(
+                    body: TextButton(
+                      onPressed: () => Navigator.pop(
+                        context,
+                        NetworkVerifyResult(
+                          verified: true,
+                          harvestedResponse: harvested
+                              ? PluginSearchResponse(
+                                  pluginName: rule.name,
+                                  data: [
+                                    SearchItem(
+                                      name: '网页命中结果',
+                                      src: 'https://rules.example/detail',
+                                    ),
+                                  ],
+                                )
+                              : null,
+                        ),
+                      ),
+                      child: const Text('完成合成验证'),
+                    ),
+                  ),
+                );
+              },
+            ),
+            brightness: captcha ? Brightness.dark : Brightness.light,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('手动验证'), findsOneWidget);
+        await networkTap(tester, find.text('手动验证'));
+        await networkTap(tester, find.text('完成合成验证'));
+        expect(find.text(harvested ? '网页命中结果' : '受阻源结果'), findsOneWidget);
+        expect(find.text('正常源结果'), findsOneWidget);
+        expect(calls, {'受阻源': harvested ? 1 : 2, '正常源': 1});
+        expect(find.text('手动验证'), findsNothing);
+        final first = fixture.group.rules.first;
+        final second = fixture.group.rules.last;
+        expect(
+          tester
+              .getTopLeft(find.byKey(ValueKey('network-rule-${first.id}')))
+              .dy,
+          lessThan(
+            tester
+                .getTopLeft(find.byKey(ValueKey('network-rule-${second.id}')))
+                .dy,
+          ),
+        );
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  for (final stale in ['rule', 'account', 'cancel']) {
+    testWidgets('验证返回后 $stale 作废，不采纳网页结果或重试', (tester) async {
+      fixture.store.upsertRule(fixture.group.id, uiRule('受阻源'));
+      var calls = 0, accountCurrent = true;
+      final resolver = NetworkSourceResolver(
+        searcher: (_, keyword, {cancelToken}) async {
+          calls++;
+          throw const CaptchaRequiredException('受阻源');
+        },
+      );
+      await tester.pumpWidget(
+        networkTestApp(
+          NetworkSourceSearchPage(
+            groupId: fixture.group.id,
+            controller: fixture.store,
+            resolver: resolver,
+            initialKeyword: '影片',
+            isAccountCurrent: () => accountCurrent,
+            verifyPageBuilder: (_, _) => Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () => Navigator.pop(
+                    context,
+                    NetworkVerifyResult(
+                      verified: stale != 'cancel',
+                      harvestedResponse: PluginSearchResponse(
+                        pluginName: '受阻源',
+                        data: [
+                          SearchItem(
+                            name: '迟到网页结果',
+                            src: 'https://rules.example/detail',
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  child: const Text('返回验证'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await networkTap(tester, find.text('手动验证'));
+      if (stale == 'rule') {
+        fixture.store.upsertRule(fixture.group.id, uiRule('新规则'));
+      }
+      if (stale == 'account') accountCurrent = false;
+      await networkTap(tester, find.text('返回验证'));
+      expect(find.text('迟到网页结果'), findsNothing);
+      expect(calls, 1);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('非法公网验证地址清晰提示且不打开网页', (tester) async {
+    fixture.store.upsertRule(
+      fixture.group.id,
+      Plugin.fromJson({...uiRuleJson('受阻源'), 'baseURL': 'http://127.0.0.1'}),
+    );
+    var opened = 0;
+    await tester.pumpWidget(
+      networkTestApp(
+        NetworkSourceSearchPage(
+          groupId: fixture.group.id,
+          controller: fixture.store,
+          initialKeyword: '影片',
+          resolver: NetworkSourceResolver(
+            searcher: (_, keyword, {cancelToken}) async =>
+                throw const CaptchaRequiredException('受阻源'),
+          ),
+          verifyPageBuilder: (_, _) {
+            opened++;
+            return const SizedBox();
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await networkTap(tester, find.text('手动验证'));
+    expect(find.text('该规则未提供有效的公网验证地址'), findsOneWidget);
+    expect(opened, 0);
+    expect(tester.takeException(), isNull);
+  });
 
   for (final brightness in Brightness.values) {
     testWidgets('命中置顶，其次搜索中、零结果、失败，错误文案清晰 $brightness', (tester) async {
@@ -228,6 +422,17 @@ void main() {
     expect(auth.room.value!.party!.isNetwork, isTrue);
     expect(auth.requests.single['event'], 'play-remote');
     expect(auth.requests.single['referer'], 'https://rules.example/');
+    final room = auth.room.value!;
+    final session = NetworkPlaybackRegistry.instance.lookup(
+      scope: auth.cacheScope(room),
+      roomId: room.id,
+      roomGeneration: room.data['generation'],
+      descriptor: room.party!.descriptor,
+    );
+    expect(session, isNotNull);
+    expect(session!.roadIndex, 0);
+    expect(session.episodeIndex, 1);
+    expect(session.roads.length, 2);
   });
 
   testWidgets('解析与房间同步分阶段提示，确认后打开且诊断日志不泄露地址', (tester) async {
@@ -253,6 +458,17 @@ void main() {
           partyPlayer: (auth, room, source) async {
             await syncing.future;
             await playParty(auth, room, source);
+            // The context is visible before the command returns to the caller.
+            final confirmed = auth.room.value!;
+            expect(
+              NetworkPlaybackRegistry.instance.lookup(
+                scope: auth.cacheScope(confirmed),
+                roomId: confirmed.id,
+                roomGeneration: confirmed.data['generation'],
+                descriptor: source.descriptor,
+              ),
+              isNotNull,
+            );
           },
           openPlayer: () => opened++,
         ),

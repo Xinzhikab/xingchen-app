@@ -1188,7 +1188,7 @@ class _SessionState extends State<_Session> {
     page.roomOpen = (episode, road) async {
       if ((road: road, episode: episode) != link.currentEpisode) {
         _flushHistory();
-        if (r.party?.video != null) {
+        if (r.party?.video != null || r.party?.isNetwork == true) {
           await link.selectVideoEpisode(episode, road, playParty);
         } else {
           await link.select(
@@ -1477,7 +1477,7 @@ class _SessionState extends State<_Session> {
             playerController: player,
           ),
         );
-        if (r.party?.video != null) {
+        if (r.party?.video != null || r.party?.isNetwork == true) {
           unawaited(() async {
             try {
               final list = await link.loadVideoEpisodes();
