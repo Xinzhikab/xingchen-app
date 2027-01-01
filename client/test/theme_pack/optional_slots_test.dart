@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/main.dart';
+import 'package:xingchen/kazumi/pages/video/video_page.dart';
 import 'package:xingchen/kazumi/navigation.dart' as kazumi;
 import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:xingchen/theme_pack/theme_pack_controller.dart';
@@ -449,6 +450,24 @@ void main() {
       expect(image.image, isNot(isA<ResizeImage>()));
       expect(image.gaplessPlayback, isTrue);
       expect(image.fit, BoxFit.contain);
+      await t.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'video initial resolution and player startup hide the stock loader',
+    (t) async {
+      final c = controller({'player_loading': 'spinner.gif'});
+      for (final resolving in [true, false]) {
+        await t.pumpWidget(shell(c, VideoInitialLoading(resolving: resolving)));
+        expect(find.byType(ThemePackPlayerLoading), findsOneWidget);
+        expect(find.byType(LoadingIndicator), findsNothing);
+        expect(find.byType(Image), findsOneWidget);
+        expect(
+          find.text(resolving ? '视频资源解析中' : '视频资源解析成功, 播放器加载中'),
+          findsOneWidget,
+        );
+      }
       await t.pumpWidget(const SizedBox.shrink());
     },
   );

@@ -756,7 +756,10 @@ class _RoomDriveState extends State<RoomDrive> {
             child: ListView(
               key: ValueKey((step, path.lastOrNull?['ref'])),
               padding: EdgeInsets.only(
-                bottom: 48 + MediaQuery.paddingOf(context).bottom,
+                bottom:
+                    48 +
+                    MediaQuery.paddingOf(context).bottom +
+                    MediaQuery.viewInsetsOf(context).bottom,
               ),
               children: step == _Step.list || step == _Step.browse
                   ? contents()

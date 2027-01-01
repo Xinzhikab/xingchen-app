@@ -83,6 +83,40 @@ void main() {
     'canBrowse': true,
     'scanEveryHours': 6,
   };
+  testWidgets('网盘列表键盘留白可滚动且不缩小列表', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(400, 800);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: RoomDrive(
+            roomId: 'KEYBOARD',
+            owner: false,
+            request: (_) async => {'drives': []},
+            otherSources: [
+              for (var i = 0; i < 30; i++) ListTile(title: Text('片源$i')),
+            ],
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final list = find.byType(ListView);
+    final before = t.getRect(list);
+    final padding = t.widget<ListView>(list).padding! as EdgeInsets;
+    t.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await t.pumpAndSettle();
+    expect(t.getRect(list), before);
+    expect(
+      (t.widget<ListView>(list).padding! as EdgeInsets).bottom,
+      padding.bottom + 320,
+    );
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('窄屏统一列表只显示真实片源，隐藏房间号并保留片源管理', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(320, 640);

@@ -126,6 +126,52 @@ void main() {
     ),
   );
 
+  testWidgets('键盘仅增加片库滚动留白，最后一行可滚到键盘上方', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(400, 800);
+    addTearDown(t.view.reset);
+    final room = _room([
+      for (var i = 0; i < 60; i++)
+        {'id': 'file$i', 'work': 'work$i', 'title': '影片$i'},
+    ]);
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          resizeToAvoidBottomInset: false,
+          body: SourceTab(
+            libraryCache: cache,
+            service: service,
+            library: true,
+            preview: null,
+            room: room,
+            openLibrary: () {},
+            openSources: () {},
+            openRoom: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final scroll = find.byType(Scrollable).last;
+    final position = t.state<ScrollableState>(scroll).position;
+    final viewport = t.getRect(scroll);
+    position.jumpTo(position.maxScrollExtent);
+    await t.pumpAndSettle();
+    final bottom = position.maxScrollExtent;
+    final last = find.text('影片0');
+    expect(last, findsOneWidget);
+    final before = t.getRect(last);
+    t.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await t.pumpAndSettle();
+    expect(t.getRect(scroll), viewport);
+    position.jumpTo(position.maxScrollExtent);
+    await t.pumpAndSettle();
+    expect(position.maxScrollExtent - bottom, closeTo(320, .01));
+    expect(t.getRect(last).bottom, closeTo(before.bottom - 320, .01));
+    expect(t.getRect(last).bottom, lessThanOrEqualTo(480));
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('167 部切回只刷新历史，新增作品按键读取，账号切换重建缓存', (t) async {
     final files = _files();
     await t.pumpWidget(page(_room(files)));

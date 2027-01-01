@@ -216,6 +216,10 @@ void main() {
       'chat_bg',
       'splash_bg',
     ];
+    final temp = Directory.systemTemp.createTempSync('keyboard-background-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    File('${temp.path}/preview.png')
+        .writeAsBytesSync(slotBitmaps['static.png']!);
     store.pack = InstalledThemePack(
       ThemePackManifest.fromJson({
         ...fields,
@@ -223,7 +227,7 @@ void main() {
           for (final slot in [...slots, 'home_header_bg']) slot: 'preview.png',
         },
       }),
-      Directory('../themes/TEMPLATE'),
+      temp,
       ['preview.png'],
       'example',
     );
@@ -257,9 +261,17 @@ void main() {
           ),
         );
         final before = t.getRect(images.last);
-        expect(before, const Rect.fromLTWH(0, 160, 360, 640));
+        final fullScreen = slot != 'player_bg' && slot != 'chat_bg';
+        expect(before, Rect.fromLTWH(0, 160, 360, fullScreen ? 800 : 640));
+        expect(
+          find.ancestor(
+            of: images.last,
+            matching: find.byType(RepaintBoundary),
+          ),
+          findsWidgets,
+        );
         final provider = t.widget<Image>(images.last).image as ResizeImage;
-        expect(provider.height, 1280);
+        expect(provider.height, fullScreen ? 1600 : 1280);
         for (final inset in [320.0, 600.0, 0.0]) {
           t.view.viewInsets = FakeViewPadding(bottom: inset);
           await t.pump();
@@ -273,6 +285,76 @@ void main() {
         }
       }
     }
+  });
+
+  testWidgets('全屏背景在父容器缩高且键盘 inset 未被消费时保持整屏裁剪', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(360, 800);
+    addTearDown(t.view.reset);
+    final temp = Directory.systemTemp.createTempSync('full-screen-background-');
+    addTearDown(() => temp.deleteSync(recursive: true));
+    File('${temp.path}/preview.png')
+        .writeAsBytesSync(slotBitmaps['static.png']!);
+    const slots = [
+      'home_bg',
+      'other_bg',
+      'library_bg',
+      'source_bg',
+      'mine_bg',
+      'settings_bg',
+      'splash_bg',
+    ];
+    store.pack = InstalledThemePack(
+      ThemePackManifest.fromJson({
+        ...fields,
+        'assets': {for (final slot in slots) slot: 'preview.png'},
+      }),
+      temp,
+      ['preview.png'],
+      'synthetic',
+    );
+    await c.importLocalZip('synthetic.zip');
+    for (final slot in slots) {
+      ResizeImage? provider;
+      Rect? rect;
+      for (final inset in [0.0, 160.0, 320.0, 0.0]) {
+        await t.pumpWidget(
+          ThemePackScope(
+            controller: c,
+            child: MaterialApp(
+              home: MediaQuery(
+                data: MediaQueryData(
+                  size: const Size(360, 800),
+                  viewInsets: EdgeInsets.only(bottom: inset),
+                ),
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: 360,
+                    height: 800 - inset,
+                    child: ThemePackBackground(
+                      slot: slot,
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final image = find.byType(Image);
+        provider ??= t.widget<Image>(image).image as ResizeImage;
+        rect ??= t.getRect(image);
+        expect(
+          t.getRect(image),
+          const Rect.fromLTWH(0, 0, 360, 800),
+          reason: slot,
+        );
+        expect(t.getRect(image), rect);
+        expect(t.widget<Image>(image).image, provider);
+      }
+    }
+    await t.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('槽位图片随选中状态回落并按像素密度限制背景解码', (t) async {

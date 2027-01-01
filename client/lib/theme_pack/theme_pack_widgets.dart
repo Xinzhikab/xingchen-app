@@ -250,6 +250,9 @@ class ThemePackBackground extends StatelessWidget {
   final bool enabled;
 
   Widget _background(Widget layer) {
+    layer = RepaintBoundary(child: layer);
+    final fullScreen =
+        slot != ThemeAssetSlot.playerBg && slot != ThemeAssetSlot.chatBg;
     if (!const {
       ThemeAssetSlot.homeBg,
       ThemeAssetSlot.otherBg,
@@ -279,7 +282,12 @@ class ThemePackBackground extends StatelessWidget {
                 top: 0,
                 left: 0,
                 right: 0,
-                height: box.maxHeight + consumedInset,
+                height: fullScreen
+                    ? math.max(
+                        box.maxHeight + consumedInset,
+                        MediaQuery.sizeOf(context).height,
+                      )
+                    : box.maxHeight + consumedInset,
                 child: layer,
               ),
             ],

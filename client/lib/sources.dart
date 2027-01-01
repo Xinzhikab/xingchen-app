@@ -1702,7 +1702,9 @@ class _SourceTabState extends State<SourceTab> {
         Expanded(
           child: ListView(
             key: ValueKey((review, d.path)),
-            padding: EdgeInsets.zero,
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(context).bottom,
+            ),
             children: [
               box([
                 if (review)
@@ -1785,6 +1787,9 @@ class _SourceTabState extends State<SourceTab> {
 
     if (widget.activity == '观看历史') {
       return ListView(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.viewInsetsOf(context).bottom,
+        ),
         children: [
           if (compact) ...[
             _tabHeader(compact: true),
@@ -2038,7 +2043,12 @@ class _SourceTabState extends State<SourceTab> {
                       ),
                   ]),
               ],
-              SizedBox(height: 40 + MediaQuery.paddingOf(context).bottom),
+              SizedBox(
+                height:
+                    40 +
+                    MediaQuery.paddingOf(context).bottom +
+                    MediaQuery.viewInsetsOf(context).bottom,
+              ),
             ],
           ),
         ),
@@ -2060,7 +2070,10 @@ class _SourceTabState extends State<SourceTab> {
 
   Widget noRoomState() => LayoutBuilder(
     builder: (context, viewport) {
-      final bottom = 24 + MediaQuery.paddingOf(context).bottom;
+      final bottom =
+          24 +
+          MediaQuery.paddingOf(context).bottom +
+          MediaQuery.viewInsetsOf(context).bottom;
       return SingleChildScrollView(
         padding: EdgeInsets.only(bottom: bottom),
         child: ConstrainedBox(
@@ -2703,6 +2716,9 @@ class _SourceTabState extends State<SourceTab> {
             const SizedBox(height: 12),
             Expanded(
               child: ListView(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.viewInsetsOf(context).bottom,
+                ),
                 children: [
                   sourceList(
                     rows,
@@ -2728,6 +2744,7 @@ class _SourceTabState extends State<SourceTab> {
       (e) => e.value.selected.isNotEmpty,
     );
     return ListView(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       children: [
         sourceList(
           [

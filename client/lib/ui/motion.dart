@@ -169,13 +169,24 @@ class _GlassMotionTransitionState extends State<_GlassMotionTransition> {
   }
 
   @override
-  Widget build(BuildContext context) => FadeTransition(
-    opacity: _ClampedOpacity(_progress),
-    child: ScaleTransition(
-      scale: _progress.drive(Tween(begin: .94, end: 1.0)),
-      alignment: widget.alignment,
-      child: widget.child,
-    ),
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: widget.animation,
+    child: RepaintBoundary(child: widget.child),
+    builder: (context, child) {
+      // The physical spring has settled by the final fifth of the route.
+      // Hold the endpoint so tiny tail oscillations cannot repaint the glass.
+      final Animation<double> progress = widget.animation.value >= .8
+          ? const AlwaysStoppedAnimation(1)
+          : _progress;
+      return FadeTransition(
+        opacity: _ClampedOpacity(progress),
+        child: ScaleTransition(
+          scale: progress.drive(Tween(begin: .94, end: 1.0)),
+          alignment: widget.alignment,
+          child: child,
+        ),
+      );
+    },
   );
 }
 
@@ -235,13 +246,18 @@ class _StaggeredEntranceState extends State<StaggeredEntrance>
       opacity: _progress,
       child: AnimatedBuilder(
         animation: _progress,
-        child: widget.child,
-        builder: (context, child) => Transform.translate(
-          offset: Offset(0, 10 * (1 - _progress.value)),
-          child: Transform.scale(
-            scale: .985 + .015 * _progress.value,
-            child: child,
-          ),
+        child: RepaintBoundary(child: widget.child),
+        builder: (context, child) => Transform(
+          alignment: Alignment.center,
+          transform: Matrix4.identity()
+            ..translateByDouble(0, 10 * (1 - _progress.value), 0, 1)
+            ..scaleByDouble(
+              .985 + .015 * _progress.value,
+              .985 + .015 * _progress.value,
+              1,
+              1,
+            ),
+          child: child,
         ),
       ),
     );
@@ -381,23 +397,31 @@ class XingchenPageTransitionsBuilder extends PageTransitionsBuilder {
     final primary = animation.drive(CurveTween(curve: curve));
     final secondary = secondaryAnimation.drive(CurveTween(curve: curve));
     final transition = SlideTransition(
-      position: secondary.drive(
-        Tween(begin: Offset.zero, end: const Offset(-.03, 0)),
+      position: _PageSlide(
+        first: primary.drive(
+          Tween(begin: const Offset(.08, 0), end: Offset.zero),
+        ),
+        next: secondary.drive(
+          Tween(begin: Offset.zero, end: const Offset(-.03, 0)),
+        ),
       ),
       child: FadeTransition(
-        opacity: primary,
-        child: SlideTransition(
-          position: primary.drive(
-            Tween(begin: const Offset(.08, 0), end: Offset.zero),
-          ),
-          child: child,
+        opacity: animation.drive(
+          CurveTween(curve: Interval(0, .45, curve: curve)),
         ),
+        child: RepaintBoundary(child: child),
       ),
     );
     return platform == TargetPlatform.android
         ? _AndroidBackGesture(route: route, child: transition)
         : transition;
   }
+}
+
+class _PageSlide extends CompoundAnimation<Offset> {
+  _PageSlide({required super.first, required super.next});
+  @override
+  Offset get value => first.value + next.value;
 }
 
 // Forward Android's predictive-back channel to the public route API. The route

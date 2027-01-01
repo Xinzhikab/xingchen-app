@@ -46,7 +46,7 @@ void main() {
         of: dock,
         matching: find.byType(GlassSurface),
       );
-      expect(t.widget<GlassSurface>(dockGlass).blurSigma, 26);
+      expect(t.widget<GlassSurface>(dockGlass).blurSigma, 16);
       expect(t.widget<GlassSurface>(dockGlass).radius, 32);
       final roomScroll = find.byType(SingleChildScrollView);
       expect(
@@ -132,7 +132,7 @@ void main() {
         );
         expect(
           t.widget<BackdropFilter>(blur).filter,
-          ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+          ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
         );
         expect(t.widget<BackdropFilter>(blur).enabled, isFalse);
         for (final label in ['网盘', '网络', '直播']) {
@@ -696,7 +696,7 @@ void main() {
     );
     expect(
       t.widget<BackdropFilter>(dialogBlur).filter,
-      ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+      ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
     );
     await t.tap(find.text('确认'));
     await t.pumpAndSettle();

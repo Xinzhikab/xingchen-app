@@ -61,17 +61,17 @@ void main() {
     addTearDown(t.view.reset);
     await t.pumpWidget(
       MaterialApp(
-        home: MediaQuery(
-          data: MediaQueryData.fromView(t.view)
-              .copyWith(disableAnimations: reduce),
-          child: MainPage(auth: auth),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: reduce),
+          child: child!,
         ),
+        home: MainPage(auth: auth),
       ),
     );
     await t.pumpAndSettle();
   }
 
-  testWidgets('四个主页面按索引双向淡入滑移，240ms 后移除退场页', (t) async {
+  testWidgets('四个主页面按索引双向淡入滑移，200ms 后移除退场页', (t) async {
     await mount(t);
     var from = 0;
     for (final (to, title) in const [
@@ -87,10 +87,10 @@ void main() {
       final outgoing = _pages[from];
       expect(_opacity(t, incoming), 0);
       expect(t.getTopLeft(incoming).dx, closeTo(direction * .035 * width, .01));
-      await t.pump(const Duration(milliseconds: 120));
+      await t.pump(const Duration(milliseconds: 100));
       final enter = XingchenMotion.fluidCurve.transform(.5);
-      final exit = XingchenMotion.fluidCurve.transform(.5);
-      expect(_opacity(t, incoming), closeTo(enter, .001));
+      final exit = XingchenMotion.exitCurve.transform(.5);
+      expect(_opacity(t, incoming), 1);
       expect(_opacity(t, outgoing), closeTo(exit, .001));
       expect(
         t.getTopLeft(incoming).dx,
@@ -100,12 +100,36 @@ void main() {
         t.getTopLeft(outgoing).dx,
         closeTo(-direction * .02 * width * (1 - exit), .01),
       );
-      await t.pump(const Duration(milliseconds: 120));
+      await t.pump(const Duration(milliseconds: 100));
       expect(t.getTopLeft(incoming).dx, 0);
       expect(_opacity(t, incoming), 1);
       await t.pumpAndSettle();
       _onlyPage(t, to);
       from = to;
+    }
+  });
+
+  testWidgets('片库片源输入法不缩高主体或顶起底栏，首页不叠加卡片淡入', (t) async {
+    await mount(t);
+    expect(find.byType(StaggeredEntrance), findsNothing);
+    for (final title in ['片库', '片源']) {
+      await _select(t, title);
+      await t.pumpAndSettle();
+      final scaffold = find
+          .descendant(
+            of: find.byType(MainPage),
+            matching: find.byType(Scaffold),
+          )
+          .first;
+      expect(t.widget<Scaffold>(scaffold).resizeToAvoidBottomInset, isFalse);
+      final dock = t.getRect(_dock);
+      final body = t.getRect(find.byType(SourceTab));
+      t.view.viewInsets = const FakeViewPadding(bottom: 320);
+      await t.pump();
+      expect(t.getRect(_dock), dock);
+      expect(t.getRect(find.byType(SourceTab)), body);
+      t.view.resetViewInsets();
+      await t.pump();
     }
   });
 

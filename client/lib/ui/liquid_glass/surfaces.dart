@@ -13,7 +13,7 @@ class GlassSurface extends StatelessWidget {
     required this.child,
     this.radius = 24,
     this.useBackdropBlur = true,
-    this.blurSigma = 24,
+    this.blurSigma = 14,
     this.background,
     this.backgroundOpacity,
     this.borderColor,
@@ -80,7 +80,7 @@ class GlassSurface extends StatelessWidget {
                         : .24,
                   )),
       ),
-      child: child,
+      child: RepaintBoundary(child: child),
     );
     final body = background == null && backgroundOpacity == null
         ? DecoratedBox(decoration: decoration, child: foreground)

@@ -421,24 +421,8 @@ class _VideoPageState extends State<VideoPage>
                           icon: Icons.videocam_off_outlined,
                         );
                       }
-                      return Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            LoadingIndicator(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .tertiaryContainer,
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              videoPageController.loading
-                                  ? '视频资源解析中'
-                                  : '视频资源解析成功, 播放器加载中',
-                              style: const TextStyle(color: Colors.white),
-                            ),
-                          ],
-                        ),
+                      return VideoInitialLoading(
+                        resolving: videoPageController.loading,
                       );
                     },
                   ),
@@ -668,3 +652,29 @@ Widget buildVideoTabSurface({required Widget child, bool portrait = false}) =>
         );
       },
     );
+
+/// Initial source resolution uses the same themed loader as buffering.
+class VideoInitialLoading extends StatelessWidget {
+  const VideoInitialLoading({super.key, required this.resolving});
+
+  final bool resolving;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        ThemePackPlayerLoading(
+          fallback: LoadingIndicator(
+            color: Theme.of(context).colorScheme.tertiaryContainer,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          resolving ? '视频资源解析中' : '视频资源解析成功, 播放器加载中',
+          style: const TextStyle(color: Colors.white),
+        ),
+      ],
+    ),
+  );
+}

@@ -825,9 +825,12 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
 
     final direction = (index - _previousIndex).sign.toDouble();
     return AnimatedSwitcher(
-      duration: XingchenMotion.duration(context, XingchenMotion.standard),
+      duration: XingchenMotion.duration(
+        context,
+        const Duration(milliseconds: 200),
+      ),
       switchInCurve: XingchenMotion.fluidCurve,
-      switchOutCurve: XingchenMotion.fluidCurve,
+      switchOutCurve: XingchenMotion.exitCurve,
       transitionBuilder: (page, animation) => _TabTransition(
         animation: animation,
         direction: direction,
@@ -849,8 +852,9 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
         Positioned.fill(
           child: Scaffold(
             extendBody: true,
-            // Dialog routes handle keyboard insets independently of the home grid.
-            resizeToAvoidBottomInset: index == 1 || index == 2,
+            // Lists consume keyboard insets as scrollable space; keep the wallpaper
+            // and floating dock anchored to the window throughout IME animation.
+            resizeToAvoidBottomInset: false,
             backgroundColor: Theme.of(context).colorScheme.surface,
             // Never retain a native video surface in an outgoing tab.
             body: _inRoom
@@ -890,6 +894,9 @@ class _TabTransitionState extends State<_TabTransition> {
     begin: Offset(.035 * widget.direction, 0),
     end: Offset.zero,
   ).animate(widget.animation);
+  late Animation<double> _opacity = widget.animation.drive(
+    CurveTween(curve: const Interval(0, .45)),
+  );
   bool _exiting = false;
 
   @override
@@ -898,6 +905,10 @@ class _TabTransitionState extends State<_TabTransition> {
     final animation = widget.animation;
     if (_exiting || animation.status != AnimationStatus.reverse) return;
     _exiting = true;
+    _opacity = Tween(
+      begin: 0.0,
+      end: _opacity.value,
+    ).animate(animation.drive(CurveTween(curve: Interval(0, animation.value))));
     // On rapid taps, start the exit at the current offset and keep its
     // direction even if another tab is selected before the fade finishes.
     _position = Tween(
@@ -912,8 +923,11 @@ class _TabTransitionState extends State<_TabTransition> {
     child: ExcludeSemantics(
       excluding: _exiting,
       child: FadeTransition(
-        opacity: widget.animation,
-        child: SlideTransition(position: _position, child: widget.child),
+        opacity: _opacity,
+        child: SlideTransition(
+          position: _position,
+          child: RepaintBoundary(child: widget.child),
+        ),
       ),
     ),
   );
@@ -1731,8 +1745,7 @@ class _NowPlayingCard extends StatelessWidget {
         ],
       ),
     );
-    return StaggeredEntrance(
-      index: 0,
+    return RepaintBoundary(
       child: TactilePress(
         child: Material(
           color: Colors.transparent,
@@ -1897,8 +1910,7 @@ class _QuickActionGrid extends StatelessWidget {
                 for (var column = 0; column < 2; column++) ...[
                   if (column > 0) const SizedBox(width: 12),
                   Expanded(
-                    child: StaggeredEntrance(
-                      index: row * 2 + column + 1,
+                    child: RepaintBoundary(
                       child: row == 0 && column == 1
                           ? _WatchAlbumQuickAction(
                               item: items[1],

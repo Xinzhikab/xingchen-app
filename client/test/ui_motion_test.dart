@@ -151,6 +151,17 @@ void main() {
           .opacity
           .value;
       expect(opacity('first'), 0);
+      expect(
+        find.ancestor(of: find.text('first'), matching: find.byType(Transform)),
+        findsOneWidget,
+      );
+      expect(
+        find.ancestor(
+          of: find.text('first'),
+          matching: find.byType(RepaintBoundary),
+        ),
+        findsWidgets,
+      );
       await t.pump(const Duration(milliseconds: 34));
       expect(opacity('first'), greaterThan(0));
       expect(opacity('second'), 0);
@@ -168,6 +179,46 @@ void main() {
       await t.pumpAndSettle();
       expect(t.binding.transientCallbackCount, 0);
       expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'glass transform and opacity hold their endpoint during the route tail',
+    (t) async {
+      final animation = AnimationController(
+        vsync: t,
+        duration: XingchenMotion.emphasized,
+      );
+      addTearDown(animation.dispose);
+      await t.pumpWidget(
+        _app(
+          Builder(
+            builder: (context) => XingchenMotion.fadeScale(
+              context,
+              animation,
+              const SizedBox(key: _content, width: 80, height: 80),
+            ),
+          ),
+        ),
+      );
+      for (final value in [.8, .9, 1.0, .9, .8]) {
+        animation.value = value;
+        await t.pump();
+        final fade = find
+            .ancestor(
+              of: find.byKey(_content),
+              matching: find.byType(FadeTransition),
+            )
+            .first;
+        final scale = find
+            .ancestor(
+              of: find.byKey(_content),
+              matching: find.byType(ScaleTransition),
+            )
+            .first;
+        expect(t.widget<FadeTransition>(fade).opacity.value, 1);
+        expect(t.widget<ScaleTransition>(scale).scale.value, 1);
+      }
     },
   );
 
@@ -303,7 +354,7 @@ void main() {
               matching: find.byType(SlideTransition),
             ),
           )
-          .take(2)
+          .take(1)
           .toList();
       if (reduce) {
         expect(slides(), isEmpty);
@@ -316,13 +367,20 @@ void main() {
         );
         return;
       }
-      expect(slides().first.position.value, const Offset(.08, 0));
+      expect(slides(), hasLength(1));
+      expect(slides().single.position.value, const Offset(.08, 0));
       primary.value = .5;
       secondary.value = .5;
       await t.pump();
       final entering = slides().map((s) => s.position.value).toList();
-      expect(entering.first.dx, inExclusiveRange(0, .08));
-      expect(entering.last.dx, inExclusiveRange(-.03, 0));
+      expect(
+        entering.single.dx,
+        closeTo(
+          .08 * (1 - XingchenMotion.fluidCurve.transform(.5)) -
+              .03 * XingchenMotion.fluidCurve.transform(.5),
+          .0001,
+        ),
+      );
       final fade = t.widget<FadeTransition>(
         find
             .ancestor(
@@ -331,12 +389,11 @@ void main() {
             )
             .first,
       );
-      expect(fade.opacity.value, inExclusiveRange(0, 1));
+      expect(fade.opacity.value, 1);
       primary.value = 1;
       secondary.value = 1;
       await t.pump();
-      expect(slides().first.position.value, Offset.zero);
-      expect(slides().last.position.value, const Offset(-.03, 0));
+      expect(slides().single.position.value, const Offset(-.03, 0));
       primary.reverse();
       primary.value = .5;
       secondary.value = .5;
@@ -974,15 +1031,15 @@ void main() {
           valueListenable: show,
           builder: (_, visible, _) => visible
               ? const Center(
-                  child: TactilePress(
-                    child: SizedBox(width: 120, height: 60),
-                  ),
+                  child: TactilePress(child: SizedBox(width: 120, height: 60)),
                 )
               : const SizedBox.shrink(),
         ),
       ),
     );
-    final gesture = await t.startGesture(t.getCenter(find.byType(TactilePress)));
+    final gesture = await t.startGesture(
+      t.getCenter(find.byType(TactilePress)),
+    );
     await t.pump();
     show.value = false;
     await t.pumpAndSettle();
