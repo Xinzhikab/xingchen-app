@@ -1938,6 +1938,7 @@ class _SourceTabState extends State<SourceTab> {
                   films.isEmpty &&
                   networkFavorites.isEmpty)
                 box([
+                  const ThemePackEmptyIllustration(fallback: SizedBox.shrink()),
                   ListTile(
                     title: Text(
                       query.isNotEmpty || category != 0
@@ -1949,6 +1950,7 @@ class _SourceTabState extends State<SourceTab> {
                 ])
               else if (films.isEmpty && networkFavorites.isEmpty)
                 box([
+                  const ThemePackEmptyIllustration(fallback: SizedBox.shrink()),
                   ListTile(
                     title: Text(
                       favoritesOnly

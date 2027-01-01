@@ -148,10 +148,12 @@ class _WatchAlbumPageState extends State<WatchAlbumPage> {
                               padding: const EdgeInsets.all(24),
                               child: Column(
                                 children: [
-                                  Icon(
-                                    Icons.photo_library_outlined,
-                                    size: 40,
-                                    color: theme.colorScheme.primary,
+                                  ThemePackEmptyIllustration(
+                                    fallback: Icon(
+                                      Icons.photo_library_outlined,
+                                      size: 40,
+                                      color: theme.colorScheme.primary,
+                                    ),
                                   ),
                                   const SizedBox(height: 12),
                                   Text(

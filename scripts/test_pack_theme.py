@@ -49,6 +49,59 @@ class ThemePackagingTest(unittest.TestCase):
                 self.assertIn('只允许静态位图', self.pack(valid=False))
                 path.unlink()
 
+    def test_new_slots_and_animations(self):
+        original = json.loads(self.manifest.read_text())
+        slots = ('player_loading', 'chat_bg', 'empty_state', 'splash_bg')
+        self.assertTrue(set(slots) <= original['assets'].keys())
+        for ext in ('gif', 'webp', 'png'):
+            path = self.src / f'loading.{ext}'
+            Image.new('RGBA', (4, 4), 'red').save(path, save_all=True,
+                append_images=[Image.new('RGBA', (4, 4), 'blue')], duration=100, loop=0)
+            for layer in (None, 'light', 'dark'):
+                with self.subTest(ext=ext, layer=layer):
+                    manifest = json.loads(json.dumps(original))
+                    assets = manifest['assets'] if layer is None else manifest['assets'][layer]
+                    assets['player_loading'] = path.name
+                    self.manifest.write_text(json.dumps(manifest))
+                    self.pack('-o', self.root / 'valid.zip', '--force')
+                    for slot in slots[1:]:
+                        assets[slot] = path.name
+                        self.manifest.write_text(json.dumps(manifest))
+                        self.pack(valid=False)
+                        del assets[slot]
+            path.unlink()
+
+    def test_animated_preview_unreferenced_and_implicit_variants(self):
+        original = json.loads(self.manifest.read_text())
+        path = self.src / 'assets/light/spinner.png'
+        Image.new('RGBA', (2, 2), 'red').save(path, save_all=True,
+            append_images=[Image.new('RGBA', (2, 2), 'blue')])
+        self.pack(valid=False)  # Unreferenced animations never receive permission.
+        Image.new('RGBA', (2, 2), 'red').save(self.src / 'assets/spinner.png')
+        original['assets']['player_loading'] = 'assets/spinner.png'
+        self.manifest.write_text(json.dumps(original))
+        self.pack('-o', self.root / 'valid.zip')
+        original['assets']['chat_bg'] = 'assets/spinner.png'
+        self.manifest.write_text(json.dumps(original))
+        self.pack(valid=False)
+        original['assets'].pop('chat_bg')
+        original['preview'] = 'assets/light/spinner.png'
+        self.manifest.write_text(json.dumps(original))
+        self.pack(valid=False)
+
+    def test_animation_limits_and_corruption(self):
+        original = json.loads(self.manifest.read_text())
+        original['assets']['player_loading'] = 'loading.gif'
+        self.manifest.write_text(json.dumps(original))
+        path = self.src / 'loading.gif'
+        Image.new('RGB', (4097, 1)).save(path)
+        self.assertIn('位图尺寸超限', self.pack(valid=False))
+        frames = [Image.new('RGB', (1, 1), (i % 256, i // 256, 0)) for i in range(301)]
+        frames[0].save(path, save_all=True, append_images=frames[1:])
+        self.pack(valid=False)
+        path.write_bytes(b'GIF89a broken')
+        self.pack(valid=False)
+
     def test_preflight_all_outputs(self):
         archive = self.root / 'design.zip'
         drawing = self.root / 'design.png'
@@ -95,7 +148,7 @@ class ThemePackagingTest(unittest.TestCase):
         slots = {'home_tile_bg'} | {f'home_tile_{tile}_{kind}' for tile in tiles
                                    for kind in ('bg', 'icon')}
         self.assertEqual({k for k in assets if k.startswith('home_tile_')}, slots)
-        self.assertEqual(len(assets.keys() - {'light', 'dark'}), 31)
+        self.assertEqual(len(assets.keys() - {'light', 'dark'}), 35)
         Image.new('RGBA', (96, 72)).save(self.src / 'icon.webp')
         for tile in tiles:
             assets['light'][f'home_tile_{tile}_icon'] = 'assets/tile.png'

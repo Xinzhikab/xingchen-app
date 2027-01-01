@@ -146,6 +146,10 @@ class _ThemePackPageState extends State<ThemePackPage> {
                                   'source_bg',
                                   'settings_bg',
                                   'player_bg',
+                                  'player_loading',
+                                  'chat_bg',
+                                  'empty_state',
+                                  'splash_bg',
                                 }.contains(slot),
                                 _ => slot.startsWith(group.value),
                               },
@@ -164,6 +168,9 @@ class _ThemePackPageState extends State<ThemePackPage> {
               ),
             const SizedBox(height: 16),
             const Text('包含共用背景覆盖的页面。未覆盖的槽位沿用系统样式。'),
+            const Text(
+              '视频加载 player_loading：360×360，支持动图；聊天室 chat_bg：1080×2400；空态 empty_state：480×480；启动页 splash_bg：1080×2400。四个可选槽位不回退共用背景。',
+            ),
           ],
         ),
       ),
@@ -354,13 +361,15 @@ class _ThemePackPageState extends State<ThemePackPage> {
       padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 24),
       child: Column(
         children: [
-          CircleAvatar(
-            radius: 32,
-            backgroundColor: theme.colorScheme.secondaryContainer,
-            child: Icon(
-              icon,
-              size: 32,
-              color: theme.colorScheme.onSecondaryContainer,
+          ThemePackEmptyIllustration(
+            fallback: CircleAvatar(
+              radius: 32,
+              backgroundColor: theme.colorScheme.secondaryContainer,
+              child: Icon(
+                icon,
+                size: 32,
+                color: theme.colorScheme.onSecondaryContainer,
+              ),
             ),
           ),
           const SizedBox(height: 16),

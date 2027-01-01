@@ -1,3 +1,4 @@
+import 'package:xingchen/theme_pack/theme_pack_widgets.dart';
 import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
@@ -27,8 +28,10 @@ class _PlayerItemSurfaceState extends State<PlayerItemSurface> {
           return Container(
             color: Colors.black,
             child: Center(
-              child: LoadingIndicator(
-                color: Theme.of(context).colorScheme.tertiaryContainer,
+              child: ThemePackPlayerLoading(
+                fallback: LoadingIndicator(
+                  color: Theme.of(context).colorScheme.tertiaryContainer,
+                ),
               ),
             ),
           );

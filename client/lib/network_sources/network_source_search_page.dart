@@ -375,7 +375,7 @@ class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
                     !searching &&
                     states.isNotEmpty &&
                     states.values.every((s) => s.hits.isEmpty))
-                  const NetworkSourceNotice('暂未找到影片，可更换关键词或片源重试'),
+                  const NetworkSourceNotice('暂未找到影片，可更换关键词或片源重试', empty: true),
               ],
             ),
     );
@@ -672,7 +672,7 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
                 if (!loading && roads == null)
                   TextButton(onPressed: _load, child: const Text('重试加载线路')),
                 if (roads?.isEmpty == true)
-                  const NetworkSourceNotice('该影片暂无可用线路'),
+                  const NetworkSourceNotice('该影片暂无可用线路', empty: true),
                 if (selected != null) ...[
                   const SizedBox(height: 16),
                   DropdownButtonFormField<int>(
@@ -700,7 +700,7 @@ class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
                   const Text('选择一集 · 同房一起看'),
                   const SizedBox(height: 16),
                   if (selected.data.isEmpty)
-                    const NetworkSourceNotice('该线路暂无分集'),
+                    const NetworkSourceNotice('该线路暂无分集', empty: true),
                   LayoutBuilder(
                     builder: (context, constraints) {
                       final columns = (constraints.maxWidth / 128)

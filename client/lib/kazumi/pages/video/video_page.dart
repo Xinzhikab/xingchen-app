@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:canvas_danmaku/models/danmaku_content_item.dart';
+import 'package:xingchen/theme_pack/theme_pack_manifest.dart';
+import 'package:xingchen/theme_pack/theme_pack_widgets.dart';
 import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:mobx/mobx.dart' as mobx;
@@ -624,9 +626,12 @@ class _VideoPageState extends State<VideoPage>
                         selection: videoPageController.selectedEpisode,
                         videoPageController: videoPageController,
                       )
-                    : RoomChatPanel(
-                        room: widget.room!,
-                        auth: AuthService.instance,
+                    : ThemePackBackground(
+                        slot: ThemeAssetSlot.chatBg,
+                        child: RoomChatPanel(
+                          room: widget.room!,
+                          auth: AuthService.instance,
+                        ),
                       ),
                 _buildEpisodePanel(
                   onClose == null ? _episodePanelKey : _sideEpisodePanelKey,

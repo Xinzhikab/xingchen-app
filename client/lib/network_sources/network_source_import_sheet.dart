@@ -533,7 +533,8 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
                       ),
                     ],
                   ),
-                  if (visible!.isEmpty) const NetworkSourceNotice('没有匹配的规则'),
+                  if (visible!.isEmpty)
+                    const NetworkSourceNotice('没有匹配的规则', empty: true),
                   for (final item in visible)
                     Row(
                       children: [

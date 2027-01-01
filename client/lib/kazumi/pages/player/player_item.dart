@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xingchen/theme_pack/theme_pack_widgets.dart';
 import 'package:xingchen/watch_album_page.dart';
 import 'package:xingchen/ui/liquid_glass/player_glass.dart';
 import 'package:xingchen/kazumi/pages/player/player_item_panel.dart';
@@ -1570,10 +1571,12 @@ class _PlayerItemState extends State<PlayerItem>
                           playerController.playback.showBuffering ||
                               videoPageController.loading
                           ? Center(
-                              child: LoadingIndicator(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .tertiaryContainer,
+                              child: ThemePackPlayerLoading(
+                                fallback: LoadingIndicator(
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .tertiaryContainer,
+                                ),
                               ),
                             )
                           : const SizedBox.shrink(),

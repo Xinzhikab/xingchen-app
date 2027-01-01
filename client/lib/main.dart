@@ -135,6 +135,7 @@ class SwApp extends StatefulWidget {
 
 class _SwAppState extends State<SwApp> {
   late ThemePackController _controller;
+  bool? _startupSplash;
 
   void _initialize() {
     _controller = widget.themePackController ?? ThemePackController();
@@ -287,6 +288,29 @@ class _SwAppState extends State<SwApp> {
                 .resolve(Brightness.dark)
                 .applyToThemeData(_dark),
             themeMode: controller.themeModeOverride ?? mode,
+            builder: (context, child) {
+              final file = ThemePackScope.resolve(context)
+                  .asset(ThemeAssetSlot.splashBg);
+              if (controller.ready) _startupSplash ??= file != null;
+              if (_startupSplash == true && file == null) {
+                _startupSplash = false;
+              }
+              // Keep the Navigator in the same slot while restoration adds the overlay.
+              return Stack(
+                fit: StackFit.passthrough,
+                children: [
+                  child!,
+                  if (_startupSplash == true)
+                    Positioned.fill(
+                      child: ThemePackSplashOverlay(
+                        onDismissed: () =>
+                            setState(() => _startupSplash = false),
+                        child: const SizedBox.shrink(),
+                      ),
+                    ),
+                ],
+              );
+            },
             home: home,
           );
         },

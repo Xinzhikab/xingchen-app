@@ -8,6 +8,7 @@ import 'kazumi/pages/collect/collect_controller.dart';
 import 'kazumi/repositories/collect_crud_repository.dart';
 
 import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:xingchen/theme_pack/theme_pack_widgets.dart';
 import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 
 import 'room.dart';
@@ -442,8 +443,10 @@ class _RoomVideoState extends State<RoomVideo> {
         }
         if (!s.hasData) {
           return Center(
-            child: LoadingIndicator(
-              color: Theme.of(context).colorScheme.tertiaryContainer,
+            child: ThemePackPlayerLoading(
+              fallback: LoadingIndicator(
+                color: Theme.of(context).colorScheme.tertiaryContainer,
+              ),
             ),
           );
         }

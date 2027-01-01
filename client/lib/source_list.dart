@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'ui/liquid_glass/controls.dart';
+import 'theme_pack/theme_pack_widgets.dart';
 
 const _blue = Color(0xff3163ce);
 Widget box(List<Widget> rows) => Material(
@@ -94,6 +95,8 @@ Widget sourceList(List<Widget> rows, String role, {String? emptyHint}) =>
         ),
         const SizedBox(height: 12),
         box([
+          if (rows.isEmpty && emptyHint != null)
+            const ThemePackEmptyIllustration(fallback: SizedBox.shrink()),
           if (rows.isEmpty && emptyHint != null)
             ListTile(title: const Text('还没有片源'), subtitle: Text(emptyHint)),
           for (final (index, row) in rows.indexed) ...[

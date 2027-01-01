@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../auth_service.dart';
+import '../theme_pack/theme_pack_widgets.dart';
 import '../room.dart';
 import '../ui/liquid_glass/controls.dart';
 import 'network_source_import_sheet.dart';
@@ -511,7 +512,12 @@ class _NetworkSourceGroupPageState extends State<NetworkSourceGroupPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Icon(Icons.video_library_outlined, size: 40),
+                          const ThemePackEmptyIllustration(
+                            fallback: Icon(
+                              Icons.video_library_outlined,
+                              size: 40,
+                            ),
+                          ),
                           const SizedBox(height: 16),
                           Text(
                             '分组里还没有规则',

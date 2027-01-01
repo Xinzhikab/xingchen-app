@@ -18,7 +18,7 @@ from PIL import Image
 
 THEMES = Path(__file__).resolve().parents[1] / 'themes'
 MIB = 1024 * 1024
-FORMATS = {'.png': 'PNG', '.webp': 'WEBP', '.jpg': 'JPEG', '.jpeg': 'JPEG', '.svg': 'SVG'}
+FORMATS = {'.png': 'PNG', '.webp': 'WEBP', '.jpg': 'JPEG', '.jpeg': 'JPEG', '.svg': 'SVG', '.gif': 'GIF'}
 COLORS = set('''seed primary secondary surface card onSurface onSurfaceMuted divider
 navTextActive navTextInactive navIndicator homeTabActive homeTabInactive homeTabIndicator
 profileCardText profileCardMuted chipBg chipText searchBg sheetBg'''.split())
@@ -30,7 +30,7 @@ HOME_TILE_ICONS = {f'home_tile_{tile}_icon' for tile in HOME_TILES}
 SLOTS = set('''nav_bg nav_indicator nav_room_on nav_room_off nav_library_on nav_library_off
 nav_source_on nav_source_off nav_mine_on nav_mine_off home_bg home_header_bg home_tab_bg
 room_card_bg profile_card_bg avatar_frame other_bg library_bg source_bg mine_bg settings_bg player_bg
-home_tile_bg'''.split()) | HOME_TILE_ICONS | {f'home_tile_{tile}_bg' for tile in HOME_TILES}
+home_tile_bg player_loading chat_bg empty_state splash_bg'''.split()) | HOME_TILE_ICONS | {f'home_tile_{tile}_bg' for tile in HOME_TILES}
 
 
 def require(condition, message):
@@ -44,7 +44,7 @@ def check_path(name):
                 for part in name.split('/')), f'路径不安全 {name}')
 
 
-def check_static(name, data, fmt):
+def check_static(name, data, fmt, allow_animated=False):
     # Walk chunk boundaries, including single-frame animation containers.
     if fmt not in ('PNG', 'WEBP'):
         return
@@ -67,11 +67,11 @@ def check_static(name, data, fmt):
                 require(size == 10 and pos == 20 and pos + size <= len(data), f'WebP 头错误 {name}')
                 animated = data[pos] & 2
             pos += size + (size & 1)
-        require(not animated, f'只允许静态位图 {name}')
+        require(allow_animated or not animated, f'只允许静态位图 {name}')
     require(pos == len(data), f'图片块长度错误 {name}')
 
 
-def check_image(name, data):
+def check_image(name, data, allow_animated=False):
     fmt = FORMATS.get(Path(name).suffix.lower())
     require(fmt, f'不支持的图片格式 {name}')
     if fmt == 'SVG':
@@ -85,16 +85,23 @@ def check_image(name, data):
                 if key.split('}')[-1] == 'href':
                     require(value.startswith('#'), f'SVG 不允许外链 {name}')
         return
-    check_static(name, data, fmt)
+    require(fmt != 'GIF' or allow_animated, f'GIF 仅允许 player_loading {name}')
+    check_static(name, data, fmt, allow_animated)
     with Image.open(io.BytesIO(data)) as image:
         require(image.format == fmt, f'后缀与实际图片格式不符 {name}')
         width, height = image.size
         require(0 < width <= 4096 and 0 < height <= 4096 and width * height <= 16_777_216,
                 f'位图尺寸超限，宽高各不超过 4096，总像素不超过 16,777,216 {name}')
-        require(getattr(image, 'n_frames', 1) == 1, f'只允许静态位图 {name}')
+        frames = getattr(image, 'n_frames', 1)
+        require(frames <= (300 if allow_animated else 1), f'帧数超限或只允许静态位图 {name}')
         image.verify()
     with Image.open(io.BytesIO(data)) as image:
-        image.load()
+        for frame in range(getattr(image, 'n_frames', 1)):
+            image.seek(frame)
+            width, height = image.size
+            require(0 < width <= 4096 and 0 < height <= 4096 and width * height <= 16_777_216,
+                    f'位图尺寸超限 {name}')
+            image.load()
 
 
 def validate(manifest, files):
@@ -106,9 +113,10 @@ def validate(manifest, files):
     require(isinstance(manifest.get('description', ''), str), 'description 应为文本')
     require(manifest['mode'] in ('adaptive', 'light', 'dark'), 'mode 无效')
 
-    def asset(path):
+    def asset(path, allow_animated=False):
         check_path(path)
         require(path in files and Path(path).suffix.lower() in FORMATS, f'引用图片不存在 {path}')
+        require(allow_animated or Path(path).suffix.lower() != '.gif', f'GIF 仅允许 player_loading {path}')
 
     if 'preview' in manifest:
         asset(manifest['preview'])
@@ -122,7 +130,7 @@ def validate(manifest, files):
                     continue
                 if section == 'assets':
                     require(key in SLOTS, f'未知槽位 {key}')
-                    asset(value)
+                    asset(value, allow_animated=key == 'player_loading')
                     if key in HOME_TILE_ICONS:
                         require(Path(value).suffix.lower() in ('.png', '.webp', '.svg'),
                                 f'首页卡片图标仅支持 PNG、WebP 或 SVG {key}')
@@ -159,12 +167,28 @@ def collect(source):
         data = child.read_bytes()
         if is_json:
             json.loads(data.decode('utf-8'), parse_constant=lambda x: require(False, f'非法数值 {x}'))
-        else:
-            check_image(name, data)
         files[name] = data
     require('theme.json' in files, '缺少根目录 theme.json')
     manifest = json.loads(files['theme.json'])
     validate(manifest, files)
+    loading, other = set(), set()
+    assets = manifest.get('assets', {})
+    for layer in (assets, assets.get('light', {}), assets.get('dark', {})):
+        for key, path in layer.items():
+            if key in ('light', 'dark'):
+                continue
+            target = loading if key == 'player_loading' else other
+            target.add(path)
+            if layer is assets:
+                parent, sep, base = path.rpartition('/')
+                for mode in ('light', 'dark'):
+                    target.add(f'{parent}{sep}{mode}/{base}')
+                    target.add(f'{mode}/{path}')
+    if 'preview' in manifest:
+        other.add(manifest['preview'])
+    for name, data in files.items():
+        if Path(name).suffix.lower() != '.json':
+            check_image(name, data, allow_animated=name in loading - other)
     return manifest, files
 
 

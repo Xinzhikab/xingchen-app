@@ -90,9 +90,9 @@ void main() {
       files['assets/bg.webp'],
     );
   });
-  test('协议 v1 支持 31 个槽位，首页四卡仅底图共享回退', () {
+  test('协议 v1 支持 35 个槽位，首页四卡仅底图共享回退', () {
     const tiles = ['members', 'album', 'live', 'calendar'];
-    expect(themePackSlots, hasLength(31));
+    expect(themePackSlots, hasLength(35));
     final manifest = ThemePackManifest.fromJson({
       ...fields,
       'assets': {

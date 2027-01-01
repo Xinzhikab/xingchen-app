@@ -213,6 +213,8 @@ void main() {
       'mine_bg',
       'settings_bg',
       'player_bg',
+      'chat_bg',
+      'splash_bg',
     ];
     store.pack = InstalledThemePack(
       ThemePackManifest.fromJson({

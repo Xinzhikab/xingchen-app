@@ -27,6 +27,10 @@ abstract final class ThemeAssetSlot {
 
   /// 22 号可选槽位：播放页背景，缺失时兜底 [otherBg]。
   static const playerBg = 'player_bg';
+  static const playerLoading = 'player_loading';
+  static const chatBg = 'chat_bg';
+  static const emptyState = 'empty_state';
+  static const splashBg = 'splash_bg';
 
   static const homeTileBg = 'home_tile_bg';
   static const homeTileMembersBg = 'home_tile_members_bg';
@@ -74,6 +78,10 @@ const themePackSlots = {
   ThemeAssetSlot.mineBg,
   ThemeAssetSlot.settingsBg,
   ThemeAssetSlot.playerBg,
+  ThemeAssetSlot.playerLoading,
+  ThemeAssetSlot.chatBg,
+  ThemeAssetSlot.emptyState,
+  ThemeAssetSlot.splashBg,
   ThemeAssetSlot.homeTileBg,
   ..._homeTileBackgrounds,
   ..._homeTileIcons,
@@ -158,6 +166,7 @@ String checkThemePath(
   Object? path, {
   bool directory = false,
   bool json = false,
+  bool allowAnimated = false,
 }) {
   if (path is! String ||
       path.length > 240 ||
@@ -176,6 +185,7 @@ String checkThemePath(
         r'[.](png|jpe?g|webp|svg)$',
         caseSensitive: false,
       ).hasMatch(path) &&
+      !(allowAnimated && path.toLowerCase().endsWith('.gif')) &&
       !(json && path.toLowerCase().endsWith('.json'))) {
     throw const FormatException('不支持的文件类型');
   }
@@ -209,6 +219,31 @@ Map<String, T> _layer<T>(
       if (e.key != 'light' && e.key != 'dark') e.key: parse(e.key, e.value),
     for (final e in overrides.entries) e.key: parse(e.key, e.value),
   });
+}
+
+/// File-level permission: shared, preview and unreferenced images stay static.
+Set<String> themeAnimationOnlyPaths(Map<String, dynamic> json) {
+  final loading = <String>{}, other = <String>{};
+  final assets = json['assets'] as Map<String, dynamic>? ?? {};
+  for (final layer in [assets, assets['light'] ?? {}, assets['dark'] ?? {}]) {
+    for (final e in (layer as Map).entries) {
+      if (e.key == 'light' || e.key == 'dark') continue;
+      final path = e.value as String;
+      final target = e.key == ThemeAssetSlot.playerLoading ? loading : other;
+      target.add(path);
+      if (identical(layer, assets)) {
+        final slash = path.lastIndexOf('/');
+        for (final mode in ['light', 'dark']) {
+          target.add(
+            '${path.substring(0, slash + 1)}$mode/${path.substring(slash + 1)}',
+          );
+          target.add('$mode/$path');
+        }
+      }
+    }
+  }
+  if (json['preview'] case final String preview) other.add(preview);
+  return Set.unmodifiable(loading.difference(other));
 }
 
 class ThemePackManifest {
@@ -249,7 +284,10 @@ class ThemePackManifest {
       );
       _paths[b] = _layer(json['assets'], b.name, (k, v) {
         if (!themePackSlots.contains(k)) throw FormatException('未知图片槽位 $k');
-        final path = checkThemePath(v);
+        final path = checkThemePath(
+          v,
+          allowAnimated: k == ThemeAssetSlot.playerLoading,
+        );
         if (_homeTileIcons.contains(k) &&
             !RegExp(
               r'[.](png|webp|svg)$',
@@ -260,6 +298,7 @@ class ThemePackManifest {
         return path;
       });
     }
+    animationOnlyPaths = themeAnimationOnlyPaths(json);
     final assets = json['assets'] as Map<String, dynamic>?;
     if (assets != null) {
       for (final slot in themePackSlots) {
@@ -267,6 +306,7 @@ class ThemePackManifest {
       }
     }
   }
+  late final Set<String> animationOnlyPaths;
   final String id, name, author, version, description;
   final String? preview;
   final ThemePackMode mode;

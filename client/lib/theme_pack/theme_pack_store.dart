@@ -388,6 +388,7 @@ InstalledThemePack _extract((String, Uint8List) args) {
       dir ? h.filename.substring(0, h.filename.length - 1) : h.filename,
       directory: dir,
       json: true,
+      allowAnimated: true,
     );
     final type = (h.externalFileAttributes >> 16) & 0xf000;
     if (!names.add(name.toLowerCase()) ||
@@ -431,6 +432,16 @@ InstalledThemePack _extract((String, Uint8List) args) {
 InstalledThemePack _inspect(String path) {
   final dir = Directory(path);
   if (FileSystemEntity.isLinkSync(path)) throw const FormatException('主题目录异常');
+  final manifestFile = File(p.join(path, 'theme.json'));
+  if (FileSystemEntity.isLinkSync(manifestFile.path) ||
+      manifestFile.lengthSync() > _mib) {
+    throw const FormatException('无效的 theme.json');
+  }
+  final json = jsonDecode(manifestFile.readAsStringSync());
+  if (json is! Map<String, dynamic>) {
+    throw const FormatException('无效的 theme.json');
+  }
+  final manifest = ThemePackManifest.fromJson(json);
   final hashes = <String, String>{};
   var total = 0;
   final files = dir.listSync(recursive: true, followLinks: false)
@@ -441,6 +452,7 @@ InstalledThemePack _inspect(String path) {
     final name = checkThemePath(
       p.relative(file.path, from: path).replaceAll(Platform.pathSeparator, '/'),
       json: true,
+      allowAnimated: true,
     );
     final size = file.lengthSync();
     total += size;
@@ -448,22 +460,24 @@ InstalledThemePack _inspect(String path) {
     final bytes = file.readAsBytesSync();
     // Both staging and cold-start recovery pass here before any image decode.
     final ext = p.extension(name).toLowerCase();
-    if (ext != '.svg' && ext != '.json') _checkBitmap(ext, bytes);
+    if (ext != '.svg' && ext != '.json') {
+      _checkBitmap(
+        ext,
+        bytes,
+        allowAnimated: manifest.animationOnlyPaths.contains(name),
+      );
+    }
     hashes[name] = _digest(bytes);
   }
-  final json = jsonDecode(File(p.join(path, 'theme.json')).readAsStringSync());
-  if (json is! Map<String, dynamic>) {
-    throw const FormatException('无效的 theme.json');
-  }
   return InstalledThemePack(
-    ThemePackManifest.fromJson(json),
+    manifest,
     dir,
     hashes.keys,
     _digest(utf8.encode(jsonEncode(hashes))),
   );
 }
 
-void _checkBitmap(String ext, Uint8List bytes) {
+void _checkBitmap(String ext, Uint8List bytes, {bool allowAnimated = false}) {
   final data = ByteData.sublistView(bytes);
   final end = bytes.length;
   const invalid = FormatException('主题位图格式无效');
@@ -478,6 +492,21 @@ void _checkBitmap(String ext, Uint8List bytes) {
     }
   }
 
+  if (ext == '.gif') {
+    if (!allowAnimated) throw animated;
+    if (end < 13 ||
+        !const [
+          'GIF87a',
+          'GIF89a',
+        ].contains(ascii.decode(bytes.sublist(0, 6), allowInvalid: true))) {
+      throw invalid;
+    }
+    dimensions(
+      data.getUint16(6, Endian.little),
+      data.getUint16(8, Endian.little),
+    );
+    return;
+  }
   if (ext == '.png') {
     if (end < 33 ||
         data.getUint32(0) != 0x89504e47 ||
@@ -493,7 +522,15 @@ void _checkBitmap(String ext, Uint8List bytes) {
       final tag = data.getUint32(pos + 4);
       pos += length + 12;
       if (pos > end || tag == 0x49484452) throw invalid;
-      if (tag == 0x6163544c) throw animated; // acTL
+      if (tag == 0x6163544c) {
+        // acTL
+        if (!allowAnimated) throw animated;
+        if (length != 8 ||
+            data.getUint32(pos - length - 4) < 1 ||
+            data.getUint32(pos - length - 4) > 300) {
+          throw invalid;
+        }
+      }
       if (tag == 0x49444154) image = true; // IDAT
       if (tag == 0x49454e44 && length == 0 && image && pos == end) {
         return; // IEND
@@ -536,6 +573,7 @@ void _checkBitmap(String ext, Uint8List bytes) {
       data.getUint16(pos, Endian.little) | (bytes[pos + 2] << 16);
   var pos = 12;
   (int, int)? canvas, image;
+  var animation = false, animationHeader = false, frames = 0;
   while (pos + 8 <= end) {
     final tag = data.getUint32(pos);
     final length = data.getUint32(pos + 4, Endian.little);
@@ -544,11 +582,17 @@ void _checkBitmap(String ext, Uint8List bytes) {
     if (pos > end) throw invalid;
     switch (tag) {
       case 0x414e494d: // ANIM
+        if (!allowAnimated) throw animated;
+        if (length != 6) throw invalid;
+        animationHeader = true;
       case 0x414e4d46: // ANMF
-        throw animated;
+        if (!allowAnimated) throw animated;
+        if (length < 16 || ++frames > 300) throw invalid;
+        dimensions(le24(start + 6) + 1, le24(start + 9) + 1);
       case 0x56503858: // VP8X
         if (length != 10 || start != 20) throw invalid;
-        if (bytes[start] & 2 != 0) throw animated;
+        animation = bytes[start] & 2 != 0;
+        if (animation && !allowAnimated) throw animated;
         canvas = (le24(start + 4) + 1, le24(start + 7) + 1);
         dimensions(canvas.$1, canvas.$2);
       case 0x56503820: // VP8
@@ -565,6 +609,17 @@ void _checkBitmap(String ext, Uint8List bytes) {
         image = ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1);
     }
   }
+  if (animation) {
+    if (pos != end ||
+        canvas == null ||
+        !animationHeader ||
+        frames == 0 ||
+        image != null) {
+      throw invalid;
+    }
+    return;
+  }
+  if (frames != 0 || animationHeader) throw invalid;
   if (pos != end || image == null || (canvas != null && image != canvas)) {
     throw invalid;
   }

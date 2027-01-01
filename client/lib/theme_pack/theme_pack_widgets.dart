@@ -83,6 +83,161 @@ class ThemePackImage extends StatelessWidget {
   );
 }
 
+/// Uses the original codec so GIF, animated WebP and APNG keep every frame.
+class ThemePackPlayerLoading extends StatelessWidget {
+  const ThemePackPlayerLoading({
+    super.key,
+    required this.fallback,
+    this.size = 96,
+  });
+  final Widget fallback;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final file = ThemePackScope.resolve(context)
+        .asset(ThemeAssetSlot.playerLoading);
+    if (file == null) return fallback;
+    return SizedBox.square(
+      dimension: size,
+      child: file.path.toLowerCase().endsWith('.svg')
+          ? SvgPicture.file(
+              file,
+              fit: BoxFit.contain,
+              excludeFromSemantics: true,
+              errorBuilder: (_, _, _) => fallback,
+            )
+          : Image(
+              image: _PackImage(file),
+              gaplessPlayback: true,
+              fit: BoxFit.contain,
+              excludeFromSemantics: true,
+              errorBuilder: (_, _, _) => fallback,
+            ),
+    );
+  }
+}
+
+class ThemePackEmptyIllustration extends StatelessWidget {
+  const ThemePackEmptyIllustration({
+    super.key,
+    required this.fallback,
+    this.size = 120,
+  });
+  final Widget fallback;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final file = ThemePackScope.resolve(context)
+        .asset(ThemeAssetSlot.emptyState);
+    if (file == null) return fallback;
+    return SizedBox.square(
+      dimension: size,
+      child: ThemePackImage(
+        file: file,
+        fit: ThemePackFit.contain,
+        fallback: fallback,
+      ),
+    );
+  }
+}
+
+/// Only mounted by the app for the restored cold-start pack, never on theme changes.
+class ThemePackSplashOverlay extends StatefulWidget {
+  const ThemePackSplashOverlay({
+    super.key,
+    required this.child,
+    this.onDismissed,
+  });
+  final Widget child;
+  final VoidCallback? onDismissed;
+  @override
+  State<ThemePackSplashOverlay> createState() => _ThemePackSplashOverlayState();
+}
+
+class _ThemePackSplashOverlayState extends State<ThemePackSplashOverlay>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+  bool _finished = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_finished) return;
+    if (ThemePackScope.resolve(context).asset(ThemeAssetSlot.splashBg) ==
+        null) {
+      return;
+    }
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    if (_controller == null) {
+      _controller =
+          AnimationController(
+              vsync: this,
+              duration: Duration(milliseconds: reduced ? 1 : 1180),
+            )
+            ..addStatusListener((status) {
+              if (status == AnimationStatus.completed && mounted) {
+                setState(() => _finished = true);
+                widget.onDismissed?.call();
+              }
+            })
+            ..forward();
+    } else if (reduced) {
+      _controller!.animateTo(1, duration: const Duration(milliseconds: 1));
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    if (_finished ||
+        controller == null ||
+        ThemePackScope.resolve(context).asset(ThemeAssetSlot.splashBg) ==
+            null) {
+      return widget.child;
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.child,
+        Positioned.fill(
+          child: FadeTransition(
+            opacity: Tween<double>(begin: 1, end: 0)
+                .chain(
+                  CurveTween(
+                    curve: const Interval(900 / 1180, 1, curve: Curves.easeOut),
+                  ),
+                )
+                .animate(controller),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => controller.value = 1,
+              child: Semantics(
+                label: '启动页，点击跳过',
+                button: true,
+                child: ColoredBox(
+                  color: Theme.of(context).colorScheme.surface,
+                  child: const ThemePackBackground(
+                    slot: ThemeAssetSlot.splashBg,
+                    child: SizedBox.expand(),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class ThemePackBackground extends StatelessWidget {
   const ThemePackBackground({
     super.key,
@@ -103,6 +258,8 @@ class ThemePackBackground extends StatelessWidget {
       ThemeAssetSlot.mineBg,
       ThemeAssetSlot.settingsBg,
       ThemeAssetSlot.playerBg,
+      ThemeAssetSlot.chatBg,
+      ThemeAssetSlot.splashBg,
     }.contains(slot)) {
       return layer;
     }

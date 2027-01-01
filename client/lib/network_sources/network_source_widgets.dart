@@ -80,21 +80,38 @@ class NetworkSourcePanel extends StatelessWidget {
 }
 
 class NetworkSourceNotice extends StatelessWidget {
-  const NetworkSourceNotice(this.message, {super.key, this.error = false});
+  const NetworkSourceNotice(
+    this.message, {
+    super.key,
+    this.error = false,
+    this.empty = false,
+  });
   final String message;
   final bool error;
+  final bool empty;
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
-    child: Text(
+  Widget build(BuildContext context) {
+    final text = Text(
       message,
       style: TextStyle(
         color: error
             ? Theme.of(context).colorScheme.error
             : Theme.of(context).colorScheme.onSurfaceVariant,
       ),
-    ),
-  );
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: empty
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const ThemePackEmptyIllustration(fallback: SizedBox.shrink()),
+                text,
+              ],
+            )
+          : text,
+    );
+  }
 }
 
 const networkSourceUnavailable = Center(

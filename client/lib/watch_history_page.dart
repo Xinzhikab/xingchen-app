@@ -246,14 +246,16 @@ class _HistoryNotice extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 80,
-            height: 80,
-            decoration: BoxDecoration(
-              color: colors.secondaryContainer,
-              borderRadius: BorderRadius.circular(28),
+          ThemePackEmptyIllustration(
+            fallback: Container(
+              width: 80,
+              height: 80,
+              decoration: BoxDecoration(
+                color: colors.secondaryContainer,
+                borderRadius: BorderRadius.circular(28),
+              ),
+              child: Icon(icon, size: 38, color: colors.onSecondaryContainer),
             ),
-            child: Icon(icon, size: 38, color: colors.onSecondaryContainer),
           ),
           const SizedBox(height: 20),
           Text(
