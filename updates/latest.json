@@ -1,14 +1,14 @@
 {
-  "version": "1.1.46",
-  "buildNumber": 162,
-  "tag": "client-release-20270101-v1.1.46",
-  "apkName": "xingchen-v1.1.46-arm64-v8a.apk",
+  "version": "1.1.47",
+  "buildNumber": 163,
+  "tag": "client-release-20270101-v1.1.47",
+  "apkName": "xingchen-v1.1.47-arm64-v8a.apk",
   "apkSize": 58614762,
-  "sha256": "52e5ea7bb784cf8387e8a814f26a8b3fbde9f8c50ba86bac36a32973107296c3",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.46/xingchen-v1.1.46-arm64-v8a.apk",
+  "sha256": "38ddfa43a59dea9e896502a365cfd7960c8147af8ce80464d0f30d8e34f8b226",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.47/xingchen-v1.1.47-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "网络片源手动验证网页（支持验证码与 WAF 站点）：当搜片遇到需要人机验证（如 mutefun）或 HTTP 403 防火墙拦截的片源时，可在对应片源卡片点击「手动验证」打开应用内网页亲自完成验证；验证通过后自动保存本机当前会话 Cookie 与 UA 并复用/重试搜片（凭据仅存本机内存，不上传服务端）。",
-    "网络片源播放页内直接切集与换线路：通过网络片源分组发起同房「一起看」进入播放页后，「选集」面板直接展示该影片的全部线路与分集；房主与管理员无需退出播放页即可在播放器内一键切换下一集或换线路并同步全房。"
+    "修复 API 规则单集/电影无 $ 分隔符导致「查选集失败」：兼容 cyfz 等站点在单部电影或直链线路中直接返回纯 URL（不含 正片$ 前缀）的 vod_play_url 格式，不再误跳过导致整条线路为空。",
+    "加固 Android WebView 视频流嗅探与脱敏日志：关闭 mediaPlaybackRequiresUserGesture 限制避免 autoplay 播放器被浏览器拦截不发流请求，扩展 .mp4 / .flv 等直接媒体流拦截，并将 WebView 加载与嗅探关键阶段（仅域名与状态，脱敏无敏感参数）写入诊断日志方便排障。"
   ]
 }
