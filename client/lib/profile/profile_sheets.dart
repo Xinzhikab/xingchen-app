@@ -10,6 +10,7 @@ import '../kazumi/bean/dialog/adaptive_bottom_sheet.dart';
 import '../profile_store.dart';
 import '../profile_sync_service.dart';
 import '../ui/liquid_glass/surfaces.dart';
+import '../ui/liquid_glass/controls.dart';
 import 'profile_components.dart';
 
 Future<void> showProfileSheet({
@@ -20,31 +21,40 @@ Future<void> showProfileSheet({
   isScrollControlled: true,
   useSafeArea: true,
   backgroundColor: Colors.transparent,
+  elevation: 0,
+  showDragHandle: false,
+  clipBehavior: Clip.none,
+  shape: const RoundedRectangleBorder(),
   constraints: const BoxConstraints(maxWidth: 560),
-  builder: (context) => Padding(
-    padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-    child: GlassSurface(
-      radius: 24,
-      child: Material(
-        color: Colors.transparent,
-        child: SafeArea(
-          top: false,
+  builder: (context) => SafeArea(
+    top: false,
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(
+        12,
+        0,
+        12,
+        12 + MediaQuery.viewInsetsOf(context).bottom,
+      ),
+      child: GlassSurface(
+        radius: 24,
+        child: GlassPanelTint(
           child: SingleChildScrollView(
             key: const ValueKey('profile.sheet.scroll'),
             keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
                 Center(
                   child: Container(
-                    width: 32,
+                    width: 36,
                     height: 4,
-                    margin: const EdgeInsets.symmetric(vertical: 6),
+                    margin: const EdgeInsets.symmetric(vertical: 12),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.outline,
-                      borderRadius: BorderRadius.circular(8),
+                      color: Theme.of(context).colorScheme.onSurface
+                          .withValues(alpha: .28),
+                      borderRadius: BorderRadius.circular(2),
                     ),
                   ),
                 ),

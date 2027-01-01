@@ -5,9 +5,10 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
-import 'source_list.dart';
 import 'drive_cache.dart';
 import 'folder_import.dart';
+import 'source_list.dart';
+import 'ui/liquid_glass/controls.dart';
 
 typedef DriveData = Map<String, dynamic>;
 typedef DriveRequest = Future<DriveData> Function(DriveData fields);
@@ -406,11 +407,8 @@ class _RoomDriveState extends State<RoomDrive> {
   );
 
   Future<T?> menu<T>(String title, List<Widget> Function(BuildContext) rows) =>
-      showModalBottomSheet<T>(
+      showGlassSheet<T>(
         context: context,
-        showDragHandle: true,
-        useSafeArea: true,
-        isScrollControlled: true,
         builder: (c) => SafeArea(
           child: ListView(
             shrinkWrap: true,

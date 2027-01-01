@@ -1,11 +1,15 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
-import 'package:flutter/services.dart';
 
+import '../theme_pack/theme_pack_manifest.dart';
+import '../theme_pack/theme_pack_scope.dart';
+import '../theme_pack/theme_pack_widgets.dart';
+import '../ui/liquid_glass/controls.dart';
 import 'bili_account.dart';
+import 'bili_auth.dart';
 import 'bili_favorite_page.dart';
 import 'bili_favorite_store.dart';
-import 'bili_auth.dart';
 import 'bili_models.dart';
 import 'bili_service.dart';
 
@@ -238,90 +242,104 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
       onPopInvokedWithResult: (popped, _) {
         if (!popped && video != null) setState(_reset);
       },
-      child: Scaffold(
-        backgroundColor: colors.surface,
-        appBar: AppBar(
-          backgroundColor: colors.surface,
-          scrolledUnderElevation: 0,
-          leading: video == null
-              ? null
-              : BackButton(onPressed: () => setState(_reset)),
-          title: Text(video == null ? 'B站视频一起看' : '选集与画质'),
-          actions: [
-            IconButton(
-              tooltip: 'B 站收藏',
-              icon: const Icon(Icons.favorite_outline_rounded),
-              onPressed: _favorites,
+      child: ColoredBox(
+        color: Theme.of(context).colorScheme.surface,
+        child: ThemePackBackground(
+          slot: ThemeAssetSlot.otherBg,
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              leading: video == null
+                  ? null
+                  : BackButton(onPressed: () => setState(_reset)),
+              title: Text(video == null ? 'B站视频一起看' : '选集与画质'),
+              actions: [
+                IconButton(
+                  tooltip: 'B 站收藏',
+                  icon: const Icon(Icons.favorite_outline_rounded),
+                  onPressed: _favorites,
+                ),
+              ],
             ),
-          ],
-        ),
-        body: SafeArea(
-          top: false,
-          child: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: ListView(
-                key: ValueKey(video?.bvid),
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                keyboardDismissBehavior:
-                    ScrollViewKeyboardDismissBehavior.onDrag,
-                children: [
-                  if (widget.auth case final auth?) BiliAccount(auth),
-                  if (!widget.canSelect)
-                    const Padding(
-                      padding: EdgeInsets.only(bottom: 12),
-                      child: Text('可在本机管理 B 站账号，房间选片由房主发起。'),
-                    ),
-                  if (video == null) _searchBar(colors) else ..._choices(video),
-                  if (_busy)
-                    const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Center(child: LoadingIndicator(size: 40)),
-                    ),
-                  if (_error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 20),
-                      child: Column(
-                        children: [
-                          Text(_error!, style: TextStyle(color: colors.error)),
-                          if (_retry != null)
-                            TextButton.icon(
-                              onPressed: _retry,
-                              icon: const Icon(Icons.refresh_rounded),
-                              label: const Text('重试'),
-                            ),
-                        ],
-                      ),
-                    ),
-                  if (video == null && !_busy && _error == null)
-                    ..._searchResults(colors),
-                ],
-              ),
-            ),
-          ),
-        ),
-        bottomNavigationBar: video == null || !widget.canSelect
-            ? null
-            : SafeArea(
-                top: false,
-                minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                child: Center(
-                  heightFactor: 1,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 728),
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: 52,
-                      child: FilledButton.icon(
-                        onPressed: _source == null ? null : _select,
-                        icon: const Icon(Icons.people_alt_outlined),
-                        label: const Text('一起看'),
-                      ),
-                    ),
+            body: SafeArea(
+              top: false,
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 760),
+                  child: ListView(
+                    key: ValueKey(video?.bvid),
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                    keyboardDismissBehavior:
+                        ScrollViewKeyboardDismissBehavior.onDrag,
+                    children: [
+                      if (widget.auth case final auth?) BiliAccount(auth),
+                      if (!widget.canSelect)
+                        const Padding(
+                          padding: EdgeInsets.only(bottom: 12),
+                          child: Text('可在本机管理 B 站账号，房间选片由房主发起。'),
+                        ),
+                      if (video == null)
+                        _searchBar(colors)
+                      else
+                        ..._choices(video),
+                      if (_busy)
+                        const Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Center(child: LoadingIndicator(size: 40)),
+                        ),
+                      if (_error != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 20),
+                          child: Column(
+                            children: [
+                              Text(
+                                _error!,
+                                style: TextStyle(color: colors.error),
+                              ),
+                              if (_retry != null)
+                                TextButton.icon(
+                                  onPressed: _retry,
+                                  icon: const Icon(Icons.refresh_rounded),
+                                  label: const Text('重试'),
+                                ),
+                            ],
+                          ),
+                        ),
+                      if (video == null && !_busy && _error == null)
+                        ..._searchResults(colors),
+                    ],
                   ),
                 ),
               ),
+            ),
+            bottomNavigationBar: video == null || !widget.canSelect
+                ? null
+                : SafeArea(
+                    top: false,
+                    minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    child: Center(
+                      heightFactor: 1,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 728),
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: 52,
+                          child: FilledButton.icon(
+                            onPressed: _source == null ? null : _select,
+                            icon: const Icon(Icons.people_alt_outlined),
+                            label: const Text('一起看'),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+          ),
+        ),
       ),
     );
   }
@@ -383,10 +401,8 @@ class _BiliWatchPageState extends State<BiliWatchPage> {
   Future<void> _showEpisodes() async {
     final episodes = _episodes;
     final selected = episodes.indexOf(_episode!);
-    final episode = await showModalBottomSheet<BiliEpisode>(
+    final episode = await showGlassSheet<BiliEpisode>(
       context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
       builder: (_) => _EpisodeSheet(episodes: episodes, selected: selected),
     );
     if (!mounted || episode == null || _episodes != episodes) return;
@@ -662,6 +678,7 @@ class _VideoCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final pack = ThemePackScope.resolve(context).data;
     final count = playCount;
     final fallback = ColoredBox(
       color: colors.surfaceContainerHighest,
@@ -669,9 +686,17 @@ class _VideoCard extends StatelessWidget {
     );
     return Card(
       elevation: 0,
-      color: colors.surfaceContainerLow,
+      color: pack.cardFill(colors.surfaceContainerLow),
       clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      shape: RoundedRectangleBorder(
+        borderRadius: pack.radiusForCard(20),
+        side: pack.cardSide(
+          BorderSide(
+            color: colors.outlineVariant.withValues(alpha: .65),
+            width: .5,
+          ),
+        ),
+      ),
       margin: const EdgeInsets.only(bottom: 12),
       child: InkWell(
         onTap: onTap,

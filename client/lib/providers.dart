@@ -1,18 +1,19 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
-import 'diagnostic_error.dart';
-import 'remote_diagnostics.dart';
-import 'video_log.dart';
-import 'room.dart';
-import 'folder_import.dart';
-import 'playback.dart';
-import 'party_source.dart';
-import 'party_covers.dart';
-import 'live/live_hub_page.dart';
-import 'bilibili/bili_watch_page.dart';
-import 'bilibili/bili_service.dart';
 import 'bilibili/bili_models.dart' show BiliSelectionResult;
+import 'bilibili/bili_service.dart';
+import 'bilibili/bili_watch_page.dart';
+import 'diagnostic_error.dart';
+import 'folder_import.dart';
+import 'live/live_hub_page.dart';
+import 'party_covers.dart';
+import 'party_source.dart';
+import 'playback.dart';
+import 'remote_diagnostics.dart';
+import 'room.dart';
+import 'ui/liquid_glass/controls.dart';
+import 'video_log.dart';
 
 List<Map> availableProviders(List providers, String action) => providers
     .whereType<Map>()
@@ -185,9 +186,8 @@ Future<void> browseMount(
         'perPage': 50,
       });
       if (!context.mounted) return;
-      final choice = await showModalBottomSheet<Map>(
+      final choice = await showGlassSheet<Map>(
         context: context,
-        useSafeArea: true,
         builder: (c) => SafeArea(
           child: ListView(
             shrinkWrap: true,

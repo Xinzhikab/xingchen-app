@@ -1,8 +1,10 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../theme_pack/theme_pack_scope.dart';
+import '../ui/liquid_glass/controls.dart';
 import 'bili_auth.dart';
 import 'bili_qr.dart';
 
@@ -16,17 +18,28 @@ class BiliAccount extends StatelessWidget {
     builder: (context, _) {
       final name = auth.nickname;
       final colors = Theme.of(context).colorScheme;
+      final pack = ThemePackScope.resolve(context).data;
       final dark = colors.brightness == Brightness.dark;
       const pink = Color(0xfff286ad);
       final login = auth.available && name == null
-          ? () =>
-                showDialog<void>(context: context, builder: (_) => _Login(auth))
+          ? () => showGlassDialog<void>(
+              context: context,
+              builder: (_) => _Login(auth),
+            )
           : null;
       return Card(
         elevation: 0,
-        color: colors.surfaceContainerLow,
+        color: pack.cardFill(colors.surfaceContainerLow),
         clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(
+          borderRadius: pack.radiusForCard(20),
+          side: pack.cardSide(
+            BorderSide(
+              color: colors.outlineVariant.withValues(alpha: .65),
+              width: .5,
+            ),
+          ),
+        ),
         margin: const EdgeInsets.only(bottom: 12),
         child: ListTile(
           dense: true,

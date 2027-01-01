@@ -277,14 +277,8 @@ class _SettingsPageState extends State<SettingsPage> {
     try {
       var items = _sortFeedback(await auth.listFeedback());
       if (!mounted) return;
-      await showModalBottomSheet<void>(
+      await showGlassSheet<void>(
         context: context,
-        isScrollControlled: true,
-        showDragHandle: true,
-        backgroundColor: Theme.of(context).colorScheme.surface,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
         builder: (sheetContext) {
           var filter = '全部';
           return StatefulBuilder(
@@ -413,8 +407,22 @@ class _SettingsPageState extends State<SettingsPage> {
                                   final statusColor = replied
                                       ? scheme.primary
                                       : scheme.tertiary;
-                                  return Card(
-                                    margin: EdgeInsets.zero,
+                                  final pack = ThemePackScope.resolve(context)
+                                      .data;
+                                  return Material(
+                                    color: pack.cardFill(
+                                      scheme.surfaceContainerLow,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: pack.radiusForCard(20),
+                                      side: pack.cardSide(
+                                        BorderSide(
+                                          color: scheme.outlineVariant
+                                              .withValues(alpha: .65),
+                                          width: .5,
+                                        ),
+                                      ),
+                                    ),
                                     clipBehavior: Clip.antiAlias,
                                     child: ExpansionTile(
                                       tilePadding: const EdgeInsets.symmetric(
@@ -515,7 +523,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final description = TextEditingController();
     final steps = TextEditingController();
     try {
-      final submitted = await showDialog<bool>(
+      final submitted = await showGlassDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('提交问题'),
@@ -666,15 +674,21 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
-    appBar: AppBar(
-      title: const Text('设置'),
-      backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
-    ),
-    body: ThemePackBackground(
+  Widget build(BuildContext context) => ColoredBox(
+    color: Theme.of(context).colorScheme.surface,
+    child: ThemePackBackground(
       slot: ThemeAssetSlot.settingsBg,
-      child: _settings(),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          title: const Text('设置'),
+        ),
+        body: _settings(),
+      ),
     ),
   );
 
@@ -941,11 +955,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ),
               trailing: const Icon(Icons.chevron_right),
-              onTap: () => showModalBottomSheet<void>(
+              onTap: () => showGlassSheet<void>(
                 context: context,
-                showDragHandle: true,
-                isScrollControlled: true,
-                useSafeArea: true,
                 builder: (context) => StatefulBuilder(
                   builder: (context, setModalState) => SafeArea(
                     child: SingleChildScrollView(
@@ -1037,11 +1048,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 }),
               ),
               onTap: () async {
-                final selected = await showModalBottomSheet<ThemeMode>(
+                final selected = await showGlassSheet<ThemeMode>(
                   context: context,
-                  showDragHandle: true,
-                  isScrollControlled: true,
-                  useSafeArea: true,
                   builder: (context) => SafeArea(
                     child: SingleChildScrollView(
                       child: Column(

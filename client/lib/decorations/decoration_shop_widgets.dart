@@ -7,6 +7,8 @@ import '../kazumi/bean/widget/connected_button_group.dart';
 import '../kazumi/bean/widget/loading_indicator.dart';
 import '../profile/profile_components.dart';
 import '../profile_store.dart';
+import '../ui/liquid_glass/controls.dart';
+import '../ui/liquid_glass/surfaces.dart';
 import 'decoration_controller.dart';
 import 'decoration_models.dart';
 import 'decoration_widgets.dart';
@@ -120,17 +122,53 @@ Future<void> _sheet(BuildContext context, Widget child) {
   original.clearError();
   return showModalBottomSheet<void>(
     context: context,
-    showDragHandle: true,
+    showDragHandle: false,
+    backgroundColor: Colors.transparent,
+    elevation: 0,
+    clipBehavior: Clip.none,
+    shape: const RoundedRectangleBorder(),
     useSafeArea: true,
     isScrollControlled: true,
     constraints: const BoxConstraints(maxWidth: 560),
     builder: (context) => SafeArea(
       top: false,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-        child: identical(original, DecorationScope.maybeOf(context))
-            ? child
-            : const Text('账号连接已变化，请重新打开'),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          12,
+          0,
+          12,
+          12 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: GlassSurface(
+          child: GlassPanelTint(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(vertical: 12),
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.onSurface
+                          .withValues(alpha: .28),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                    child: identical(original, DecorationScope.maybeOf(context))
+                        ? child
+                        : const Text('账号连接已变化，请重新打开'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     ),
   );

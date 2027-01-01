@@ -76,79 +76,89 @@ class WatchHistoryPage extends StatelessWidget {
             final items = snapshot.data ?? const <WatchHistoryEntry>[];
             final theme = Theme.of(context);
             final colors = theme.colorScheme;
-            return Scaffold(
-              appBar: AppBar(
-                centerTitle: false,
-                elevation: 0,
-                scrolledUnderElevation: 0,
-                toolbarHeight: 68,
-                title: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '观影历史',
-                        style: theme.textTheme.titleLarge?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
+            return ColoredBox(
+              color: Theme.of(context).colorScheme.surface,
+              child: ThemePackBackground(
+                slot: ThemeAssetSlot.otherBg,
+                child: Scaffold(
+                  backgroundColor: Colors.transparent,
+                  appBar: AppBar(
+                    backgroundColor: Colors.transparent,
+                    surfaceTintColor: Colors.transparent,
+                    elevation: 0,
+                    scrolledUnderElevation: 0,
+                    centerTitle: false,
+                    toolbarHeight: 68,
+                    title: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '观影历史',
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (snapshot.hasData)
+                            Text(
+                              '共 ${items.length} 条记录',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: colors.onSurfaceVariant,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                        ],
                       ),
-                      if (snapshot.hasData)
-                        Text(
-                          '共 ${items.length} 条记录',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: colors.onSurfaceVariant,
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                    actions: [
+                      if (account != null && items.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsetsDirectional.only(end: 12),
+                          child: IconButton.filledTonal(
+                            tooltip: '清空历史',
+                            style: IconButton.styleFrom(
+                              backgroundColor: colors.surfaceContainerHigh,
+                              foregroundColor: colors.onSurfaceVariant,
+                            ),
+                            onPressed: () => _clear(context, account),
+                            icon: const Icon(Icons.delete_sweep_outlined),
                           ),
                         ),
                     ],
                   ),
-                ),
-                actions: [
-                  if (account != null && items.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsetsDirectional.only(end: 12),
-                      child: IconButton.filledTonal(
-                        tooltip: '清空历史',
-                        style: IconButton.styleFrom(
-                          backgroundColor: colors.surfaceContainerHigh,
-                          foregroundColor: colors.onSurfaceVariant,
-                        ),
-                        onPressed: () => _clear(context, account),
-                        icon: const Icon(Icons.delete_sweep_outlined),
+                  body: SafeArea(
+                    top: false,
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 720),
+                        child: account == null
+                            ? const _HistoryNotice(
+                                Icons.person_outline_rounded,
+                                '登录后可查看观影历史',
+                                '每个账号在本机单独保存观影进度',
+                              )
+                            : snapshot.hasError
+                            ? const _HistoryNotice(
+                                Icons.error_outline_rounded,
+                                '暂时无法读取观影历史',
+                                '请稍后重新打开此页',
+                              )
+                            : !snapshot.hasData
+                            ? const LoadingIndicator(
+                                semanticsLabel: '正在读取观影历史…',
+                              )
+                            : items.isEmpty
+                            ? const _HistoryNotice(
+                                Icons.history_rounded,
+                                '还没有观影记录',
+                                '在放映室观看影片后，进度会显示在这里',
+                              )
+                            : _timeline(context, account, items),
                       ),
-                    ),
-                ],
-              ),
-              body: ThemePackBackground(
-                slot: ThemeAssetSlot.otherBg,
-                child: SafeArea(
-                  top: false,
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 720),
-                      child: account == null
-                          ? const _HistoryNotice(
-                              Icons.person_outline_rounded,
-                              '登录后可查看观影历史',
-                              '每个账号在本机单独保存观影进度',
-                            )
-                          : snapshot.hasError
-                          ? const _HistoryNotice(
-                              Icons.error_outline_rounded,
-                              '暂时无法读取观影历史',
-                              '请稍后重新打开此页',
-                            )
-                          : !snapshot.hasData
-                          ? const LoadingIndicator(semanticsLabel: '正在读取观影历史…')
-                          : items.isEmpty
-                          ? const _HistoryNotice(
-                              Icons.history_rounded,
-                              '还没有观影记录',
-                              '在放映室观看影片后，进度会显示在这里',
-                            )
-                          : _timeline(context, account, items),
                     ),
                   ),
                 ),
@@ -351,7 +361,7 @@ class _HistoryCard extends StatelessWidget {
     return Material(
       color: pack.cardFill(colors.surfaceContainerLow),
       shape: RoundedRectangleBorder(
-        borderRadius: pack.radiusForCard(22),
+        borderRadius: pack.radiusForCard(20),
         side: pack.cardBorder ?? BorderSide.none,
       ),
       clipBehavior: Clip.antiAlias,

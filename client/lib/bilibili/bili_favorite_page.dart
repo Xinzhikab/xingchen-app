@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 import '../collection_cover.dart';
 import '../kazumi/bean/widget/loading_indicator.dart';
 import '../theme_pack/theme_pack_manifest.dart';
+import '../theme_pack/theme_pack_scope.dart';
 import '../theme_pack/theme_pack_widgets.dart';
 import 'bili_favorite_store.dart';
 
@@ -29,54 +30,64 @@ class BiliFavoritePage extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('B 站收藏')),
-    body: ThemePackBackground(
+  Widget build(BuildContext context) => ColoredBox(
+    color: Theme.of(context).colorScheme.surface,
+    child: ThemePackBackground(
       slot: ThemeAssetSlot.otherBg,
-      child: SafeArea(
-        top: false,
-        child: Align(
-          alignment: Alignment.topCenter,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 760),
-            child: ListenableBuilder(
-              listenable: _store,
-              builder: (context, _) {
-                if (!_current) {
-                  return const Center(child: Text('账号已切换，请重新打开页面'));
-                }
-                if (_store.loading) {
-                  return const Center(child: LoadingIndicator());
-                }
-                if (!_store.available) {
-                  return const Center(child: Text('暂时无法读取收藏列表'));
-                }
-                final entries = _store.entries;
-                if (entries.isEmpty) {
-                  return const Center(
-                    child: Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.favorite_outline_rounded, size: 40),
-                          SizedBox(height: 16),
-                          Text(
-                            '在播放 B 站视频时点击顶部爱心即可收藏',
-                            textAlign: TextAlign.center,
-                          ),
-                        ],
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          backgroundColor: Colors.transparent,
+          surfaceTintColor: Colors.transparent,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          title: const Text('B 站收藏'),
+        ),
+        body: SafeArea(
+          top: false,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 760),
+              child: ListenableBuilder(
+                listenable: _store,
+                builder: (context, _) {
+                  if (!_current) {
+                    return const Center(child: Text('账号已切换，请重新打开页面'));
+                  }
+                  if (_store.loading) {
+                    return const Center(child: LoadingIndicator());
+                  }
+                  if (!_store.available) {
+                    return const Center(child: Text('暂时无法读取收藏列表'));
+                  }
+                  final entries = _store.entries;
+                  if (entries.isEmpty) {
+                    return const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.favorite_outline_rounded, size: 40),
+                            SizedBox(height: 16),
+                            Text(
+                              '在播放 B 站视频时点击顶部爱心即可收藏',
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+                    );
+                  }
+                  return ListView.separated(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: entries.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 12),
+                    itemBuilder: (context, i) => _card(context, entries[i]),
                   );
-                }
-                return ListView.separated(
-                  padding: const EdgeInsets.all(16),
-                  itemCount: entries.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 12),
-                  itemBuilder: (context, i) => _card(context, entries[i]),
-                );
-              },
+                },
+              ),
             ),
           ),
         ),
@@ -87,10 +98,19 @@ class BiliFavoritePage extends StatelessWidget {
   Widget _card(BuildContext context, BiliFavoriteEntry entry) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final pack = ThemePackScope.resolve(context).data;
     return Material(
       key: ValueKey(entry.bvid),
-      color: colors.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(24),
+      color: pack.cardFill(colors.surfaceContainerLow),
+      shape: RoundedRectangleBorder(
+        borderRadius: pack.radiusForCard(20),
+        side: pack.cardSide(
+          BorderSide(
+            color: colors.outlineVariant.withValues(alpha: .65),
+            width: .5,
+          ),
+        ),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(

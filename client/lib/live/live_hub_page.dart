@@ -3,14 +3,15 @@ import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 
 import '../bilibili/bili_account.dart';
 import '../bilibili/bili_auth.dart';
-import '../remote_diagnostics.dart';
 import '../party_covers.dart';
+import '../remote_diagnostics.dart';
+import '../ui/liquid_glass/controls.dart';
 import '../video_log.dart';
 import 'douyin_live_site.dart';
-import 'live_link_parser.dart';
-import 'live_site.dart';
 import 'live_follow_page.dart';
 import 'live_follow_store.dart';
+import 'live_link_parser.dart';
+import 'live_site.dart';
 
 export 'live_models.dart' show LivePlaybackRequest;
 
@@ -240,11 +241,8 @@ class _LiveHubPageState extends State<LiveHubPage> {
     LiveSite site,
     String id,
     String cover,
-  ) => showModalBottomSheet<LivePlaybackRequest>(
+  ) => showGlassSheet<LivePlaybackRequest>(
     context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Theme.of(context).colorScheme.surface,
     builder: (_) =>
         _PlaySheet(site: site, id: id, cover: cover, session: _session),
   );

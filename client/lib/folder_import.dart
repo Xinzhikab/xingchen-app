@@ -3,6 +3,8 @@ import 'dart:collection';
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
+import 'theme_pack/theme_pack_manifest.dart';
+import 'theme_pack/theme_pack_widgets.dart';
 
 typedef RowData = Map<String, dynamic>;
 typedef FolderRead = Future<({List<RowData> items, bool more})> Function(
@@ -238,136 +240,152 @@ class _FolderImportPageState extends State<FolderImportPage> {
       onPopInvokedWithResult: (popped, _) {
         if (popped) stopped = true;
       },
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text(
-            scanning
-                ? '自动匹配'
-                : importing
-                ? '正在导入'
-                : finished
-                ? '导入结果'
-                : '核对导入',
-          ),
-          automaticallyImplyLeading: !importing || !valid,
-        ),
-        body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (!valid)
-                  const Text('房间或权限已变化，请返回片源重新打开。')
-                else if (failure != null)
-                  Text(failure!)
-                else if (scanning) ...[
-                  const LinearProgressIndicator(),
-                  const SizedBox(height: 16),
-                  if (works > 0)
-                    Text('正在匹配作品 $identified / $works')
-                  else
-                    Text('正在扫描 ${widget.title} 和子目录，已读取 ${plan.folders} 个文件夹'),
-                  TextButton(
-                    onPressed: () {
-                      stopped = true;
-                      Navigator.pop(context);
-                    },
-                    child: const Text('取消扫描'),
-                  ),
-                ] else ...[
-                  Text(
-                    widget.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  if (importing) ...[
-                    LinearProgressIndicator(value: processed / total),
-                    Text('已处理 $processed / $total'),
-                  ],
-                  Text('共 ${plan.folders} 个文件夹 · 跳过 ${plan.skipped} 个文件'),
-                  if (finished)
-                    Text(
-                      '已导入 $success 项 · 失败 ${plan.matches.where((m) => m.error != null).length} 项 · 未处理 ${remaining.where((m) => m.error == null).length} 项',
-                    ),
-                  if (plan.matches.isEmpty)
-                    Text(
-                      widget.managed
-                          ? '没有可新增的影片。请检查是否已入库，或使用 [M][123] 片名.mp4、[TV][123] 剧名/S01E01.mkv 等命名。'
-                          : '没有可导入的视频。如为绑定网盘，请从网盘列表进入。',
-                    )
-                  else if (!finished && !importing)
-                    Text(
-                      widget.managed
-                          ? '按作品编号和季集自动匹配。同目录同集的版本一并导入，优先沿用已选版本。'
-                          : '已筛选视频并识别 S01E01 格式的季集。普通挂载按文件导入。',
-                    ),
-                  if (count > 0 && !importing)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: () => setState(() {
-                          for (final m in remaining) {
-                            m.selected = n != count;
-                          }
-                        }),
-                        child: Text(n == count ? '取消全选' : '全选'),
+      child: ColoredBox(
+        color: Theme.of(context).colorScheme.surface,
+        child: ThemePackBackground(
+          slot: ThemeAssetSlot.otherBg,
+          child: Scaffold(
+            backgroundColor: Colors.transparent,
+            appBar: AppBar(
+              backgroundColor: Colors.transparent,
+              surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              title: Text(
+                scanning
+                    ? '自动匹配'
+                    : importing
+                    ? '正在导入'
+                    : finished
+                    ? '导入结果'
+                    : '核对导入',
+              ),
+              automaticallyImplyLeading: !importing || !valid,
+            ),
+            body: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!valid)
+                      const Text('房间或权限已变化，请返回片源重新打开。')
+                    else if (failure != null)
+                      Text(failure!)
+                    else if (scanning) ...[
+                      const LinearProgressIndicator(),
+                      const SizedBox(height: 16),
+                      if (works > 0)
+                        Text('正在匹配作品 $identified / $works')
+                      else
+                        Text(
+                          '正在扫描 ${widget.title} 和子目录，已读取 ${plan.folders} 个文件夹',
+                        ),
+                      TextButton(
+                        onPressed: () {
+                          stopped = true;
+                          Navigator.pop(context);
+                        },
+                        child: const Text('取消扫描'),
                       ),
-                    ),
-                  Expanded(
-                    child: ListView.builder(
-                      itemCount: plan.matches.length,
-                      itemBuilder: (_, i) {
-                        final m = plan.matches[i];
-                        final title = titles[m.file['group']];
-                        return CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          value: m.selected,
-                          onChanged: importing || m.done
+                    ] else ...[
+                      Text(
+                        widget.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      if (importing) ...[
+                        LinearProgressIndicator(value: processed / total),
+                        Text('已处理 $processed / $total'),
+                      ],
+                      Text('共 ${plan.folders} 个文件夹 · 跳过 ${plan.skipped} 个文件'),
+                      if (finished)
+                        Text(
+                          '已导入 $success 项 · 失败 ${plan.matches.where((m) => m.error != null).length} 项 · 未处理 ${remaining.where((m) => m.error == null).length} 项',
+                        ),
+                      if (plan.matches.isEmpty)
+                        Text(
+                          widget.managed
+                              ? '没有可新增的影片。请检查是否已入库，或使用 [M][123] 片名.mp4、[TV][123] 剧名/S01E01.mkv 等命名。'
+                              : '没有可导入的视频。如为绑定网盘，请从网盘列表进入。',
+                        )
+                      else if (!finished && !importing)
+                        Text(
+                          widget.managed
+                              ? '按作品编号和季集自动匹配。同目录同集的版本一并导入，优先沿用已选版本。'
+                              : '已筛选视频并识别 S01E01 格式的季集。普通挂载按文件导入。',
+                        ),
+                      if (count > 0 && !importing)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: () => setState(() {
+                              for (final m in remaining) {
+                                m.selected = n != count;
+                              }
+                            }),
+                            child: Text(n == count ? '取消全选' : '全选'),
+                          ),
+                        ),
+                      Expanded(
+                        child: ListView.builder(
+                          itemCount: plan.matches.length,
+                          itemBuilder: (_, i) {
+                            final m = plan.matches[i];
+                            final title = titles[m.file['group']];
+                            return CheckboxListTile(
+                              contentPadding: EdgeInsets.zero,
+                              value: m.selected,
+                              onChanged: importing || m.done
+                                  ? null
+                                  : (v) =>
+                                        setState(() => m.selected = v == true),
+                              title: Text(
+                                title ?? m.file['name'],
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              subtitle: Text(
+                                [
+                                  if (title != null) m.file['name'],
+                                  if (widget.managed &&
+                                      title == null &&
+                                      !m.done)
+                                    '导入时按编号匹配',
+                                  m.path,
+                                  if (m.label.isNotEmpty) m.label,
+                                  if (m.done) '已导入 ${m.imported} 个版本',
+                                  ?m.error,
+                                ].join(' · '),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                      if (importing)
+                        OutlinedButton(
+                          onPressed: stopped
                               ? null
-                              : (v) => setState(() => m.selected = v == true),
-                          title: Text(
-                            title ?? m.file['name'],
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+                              : () => setState(() => stopped = true),
+                          child: Text(stopped ? '正在完成当前项…' : '停止后续导入'),
+                        )
+                      else ...[
+                        if (count > 0)
+                          FilledButton(
+                            onPressed: n == 0 ? null : submit,
+                            child: Text('确认导入（$n 项）'),
                           ),
-                          subtitle: Text(
-                            [
-                              if (title != null) m.file['name'],
-                              if (widget.managed && title == null && !m.done)
-                                '导入时按编号匹配',
-                              m.path,
-                              if (m.label.isNotEmpty) m.label,
-                              if (m.done) '已导入 ${m.imported} 个版本',
-                              ?m.error,
-                            ].join(' · '),
+                        if (success > 0)
+                          OutlinedButton(
+                            onPressed: () => Navigator.pop(context, true),
+                            child: const Text('查看房间片库'),
                           ),
-                        );
-                      },
-                    ),
-                  ),
-                  if (importing)
-                    OutlinedButton(
-                      onPressed: stopped
-                          ? null
-                          : () => setState(() => stopped = true),
-                      child: Text(stopped ? '正在完成当前项…' : '停止后续导入'),
-                    )
-                  else ...[
-                    if (count > 0)
-                      FilledButton(
-                        onPressed: n == 0 ? null : submit,
-                        child: Text('确认导入（$n 项）'),
-                      ),
-                    if (success > 0)
-                      OutlinedButton(
-                        onPressed: () => Navigator.pop(context, true),
-                        child: const Text('查看房间片库'),
-                      ),
+                      ],
+                    ],
                   ],
-                ],
-              ],
+                ),
+              ),
             ),
           ),
         ),

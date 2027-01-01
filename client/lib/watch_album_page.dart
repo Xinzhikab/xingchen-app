@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'theme_pack/theme_pack_manifest.dart';
 import 'theme_pack/theme_pack_scope.dart';
 import 'theme_pack/theme_pack_widgets.dart';
+import 'ui/liquid_glass/controls.dart';
 import 'ui/liquid_glass/surfaces.dart';
 import 'watch_album.dart';
 import 'watch_history.dart';
@@ -87,93 +88,101 @@ class _WatchAlbumPageState extends State<WatchAlbumPage> {
         builder: (context, snapshot) {
           final photos = snapshot.data ?? const <WatchAlbumPhoto>[];
           final theme = Theme.of(context);
-          return Scaffold(
-            appBar: AppBar(
-              centerTitle: false,
-              toolbarHeight: 68,
-              scrolledUnderElevation: 0,
-              title: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('观影相册'),
-                    if (snapshot.hasData)
-                      Text(
-                        '${photos.length} 张照片',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
+          return ColoredBox(
+            color: Theme.of(context).colorScheme.surface,
+            child: ThemePackBackground(
+              slot: ThemeAssetSlot.otherBg,
+              child: Scaffold(
+                backgroundColor: Colors.transparent,
+                appBar: AppBar(
+                  backgroundColor: Colors.transparent,
+                  surfaceTintColor: Colors.transparent,
+                  elevation: 0,
+                  scrolledUnderElevation: 0,
+                  centerTitle: false,
+                  toolbarHeight: 68,
+                  title: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('观影相册'),
+                        if (snapshot.hasData)
+                          Text(
+                            '${photos.length} 张照片',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  actions: [
+                    if (account != null && photos.isNotEmpty)
+                      IconButton(
+                        tooltip: '清空相册',
+                        icon: const Icon(Icons.delete_sweep_outlined),
+                        onPressed: _clearing ? null : () => _clear(account),
+                      ),
+                    if (photos.isNotEmpty)
+                      PopupMenuButton<bool>(
+                        tooltip: '照片排序',
+                        icon: const Icon(Icons.sort_rounded),
+                        initialValue: _oldestFirst,
+                        onSelected: (oldest) =>
+                            setState(() => _oldestFirst = oldest),
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(value: false, child: Text('最近拍摄')),
+                          PopupMenuItem(value: true, child: Text('最早拍摄')),
+                        ],
                       ),
                   ],
                 ),
-              ),
-              actions: [
-                if (account != null && photos.isNotEmpty)
-                  IconButton(
-                    tooltip: '清空相册',
-                    icon: const Icon(Icons.delete_sweep_outlined),
-                    onPressed: _clearing ? null : () => _clear(account),
-                  ),
-                if (photos.isNotEmpty)
-                  PopupMenuButton<bool>(
-                    tooltip: '照片排序',
-                    icon: const Icon(Icons.sort_rounded),
-                    initialValue: _oldestFirst,
-                    onSelected: (oldest) =>
-                        setState(() => _oldestFirst = oldest),
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: false, child: Text('最近拍摄')),
-                      PopupMenuItem(value: true, child: Text('最早拍摄')),
-                    ],
-                  ),
-              ],
-            ),
-            body: ThemePackBackground(
-              slot: ThemeAssetSlot.otherBg,
-              child: SafeArea(
-                top: false,
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 840),
-                    child: photos.isEmpty
-                        ? SingleChildScrollView(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              children: [
-                                Icon(
-                                  Icons.photo_library_outlined,
-                                  size: 40,
-                                  color: theme.colorScheme.primary,
-                                ),
-                                const SizedBox(height: 12),
-                                Text(
-                                  snapshot.hasError
-                                      ? '暂时无法读取观影相册'
-                                      : snapshot.connectionState ==
-                                            ConnectionState.waiting
-                                      ? '正在读取观影相册…'
-                                      : '在放映室播放时点击截图，即可记录精彩瞬间',
-                                  textAlign: TextAlign.center,
-                                ),
-                              ],
-                            ),
-                          )
-                        : _AlbumGallery(
-                            photos: photos,
-                            oldestFirst: _oldestFirst,
-                            onOpen: (photo) => Navigator.of(context).push<void>(
-                              MaterialPageRoute(
-                                builder: (_) => _WatchAlbumViewer(
-                                  account: account!,
-                                  store: widget.store,
-                                  id: photo.id,
-                                  accountChanges: widget.accountChanges,
-                                  isAccountCurrent: () => _current,
-                                ),
+                body: SafeArea(
+                  top: false,
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 840),
+                      child: photos.isEmpty
+                          ? SingleChildScrollView(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                children: [
+                                  Icon(
+                                    Icons.photo_library_outlined,
+                                    size: 40,
+                                    color: theme.colorScheme.primary,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  Text(
+                                    snapshot.hasError
+                                        ? '暂时无法读取观影相册'
+                                        : snapshot.connectionState ==
+                                              ConnectionState.waiting
+                                        ? '正在读取观影相册…'
+                                        : '在放映室播放时点击截图，即可记录精彩瞬间',
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ],
                               ),
+                            )
+                          : _AlbumGallery(
+                              photos: photos,
+                              oldestFirst: _oldestFirst,
+                              onOpen: (photo) =>
+                                  Navigator.of(context).push<void>(
+                                    MaterialPageRoute(
+                                      builder: (_) => _WatchAlbumViewer(
+                                        account: account!,
+                                        store: widget.store,
+                                        id: photo.id,
+                                        accountChanges: widget.accountChanges,
+                                        isAccountCurrent: () => _current,
+                                      ),
+                                    ),
+                                  ),
                             ),
-                          ),
+                    ),
                   ),
                 ),
               ),
@@ -515,7 +524,7 @@ class _WatchAlbumViewerState extends State<_WatchAlbumViewer> {
 
   Future<void> _edit(WatchAlbumPhoto photo) async {
     var caption = photo.caption;
-    final next = await showDialog<String>(
+    final next = await showGlassDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         scrollable: true,
@@ -574,7 +583,10 @@ class _WatchAlbumViewerState extends State<_WatchAlbumViewer> {
           backgroundColor: Colors.black,
           appBar: AppBar(
             title: Text(photo?.title ?? '观影照片'),
-            backgroundColor: Colors.black,
+            backgroundColor: Colors.transparent,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            scrolledUnderElevation: 0,
             foregroundColor: Colors.white,
             actions: [
               if (photo != null) ...[

@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 import '../collection_cover.dart';
 import '../kazumi/bean/widget/loading_indicator.dart';
 import '../theme_pack/theme_pack_manifest.dart';
+import '../theme_pack/theme_pack_scope.dart';
 import '../theme_pack/theme_pack_widgets.dart';
 import 'live_follow_store.dart';
 import 'live_site.dart';
@@ -159,59 +160,67 @@ class _LiveFollowPageState extends State<LiveFollowPage> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _store,
-    builder: (context, _) => Scaffold(
-      appBar: AppBar(
-        title: const Text('全平台关注'),
-        actions: [
-          if (_busy && _current)
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: LoadingIndicator(size: 24, semanticsLabel: '刷新开播状态'),
-            )
-          else
-            IconButton(
-              tooltip: '刷新开播状态',
-              icon: const Icon(Icons.refresh_rounded),
-              onPressed: _current ? _refresh : null,
-            ),
-        ],
-      ),
-      body: ThemePackBackground(
+    builder: (context, _) => ColoredBox(
+      color: Theme.of(context).colorScheme.surface,
+      child: ThemePackBackground(
         slot: ThemeAssetSlot.otherBg,
-        child: SafeArea(
-          top: false,
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.fromLTRB(16, 8, 8, 12),
-                    child: Row(
-                      children: [
-                        for (final site in <LivePlatform?>[
-                          null,
-                          ...LivePlatform.values,
-                        ])
-                          Padding(
-                            padding: const EdgeInsets.only(right: 8),
-                            child: ChoiceChip(
-                              label: Text(site?.label ?? '全部'),
-                              selected: site == _platform,
-                              shape: const StadiumBorder(),
-                              side: BorderSide.none,
-                              showCheckmark: false,
-                              onSelected: (_) =>
-                                  setState(() => _platform = site),
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          appBar: AppBar(
+            backgroundColor: Colors.transparent,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            title: const Text('全平台关注'),
+            actions: [
+              if (_busy && _current)
+                const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: LoadingIndicator(size: 24, semanticsLabel: '刷新开播状态'),
+                )
+              else
+                IconButton(
+                  tooltip: '刷新开播状态',
+                  icon: const Icon(Icons.refresh_rounded),
+                  onPressed: _current ? _refresh : null,
+                ),
+            ],
+          ),
+          body: SafeArea(
+            top: false,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.fromLTRB(16, 8, 8, 12),
+                      child: Row(
+                        children: [
+                          for (final site in <LivePlatform?>[
+                            null,
+                            ...LivePlatform.values,
+                          ])
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: ChoiceChip(
+                                label: Text(site?.label ?? '全部'),
+                                selected: site == _platform,
+                                shape: const StadiumBorder(),
+                                side: BorderSide.none,
+                                showCheckmark: false,
+                                onSelected: (_) =>
+                                    setState(() => _platform = site),
+                              ),
                             ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  Expanded(child: _list()),
-                ],
+                    Expanded(child: _list()),
+                  ],
+                ),
               ),
             ),
           ),
@@ -239,6 +248,7 @@ class _FollowCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
+    final pack = ThemePackScope.resolve(context).data;
     final live = status?.live == true;
     final online = status?.online;
     final label = live
@@ -249,8 +259,16 @@ class _FollowCard extends StatelessWidget {
         ? '状态未知'
         : '未开播';
     return Material(
-      color: colors.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(22),
+      color: pack.cardFill(colors.surfaceContainerLow),
+      shape: RoundedRectangleBorder(
+        borderRadius: pack.radiusForCard(20),
+        side: pack.cardSide(
+          BorderSide(
+            color: colors.outlineVariant.withValues(alpha: .65),
+            width: .5,
+          ),
+        ),
+      ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: open,
