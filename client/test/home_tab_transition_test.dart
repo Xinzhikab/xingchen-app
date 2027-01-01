@@ -8,6 +8,7 @@ import 'package:xingchen/profile_page.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/sources.dart';
 import 'package:xingchen/ui/liquid_glass/dock.dart';
+import 'package:xingchen/ui/motion.dart';
 
 class _TabAuth extends AuthService {
   _TabAuth() : super.forTest(const MethodChannel('test/home-tabs')) {
@@ -70,7 +71,7 @@ void main() {
     await t.pumpAndSettle();
   }
 
-  testWidgets('四个主页面按索引双向淡入滑移，220ms 后移除退场页', (t) async {
+  testWidgets('四个主页面按索引双向淡入滑移，240ms 后移除退场页', (t) async {
     await mount(t);
     var from = 0;
     for (final (to, title) in const [
@@ -86,9 +87,9 @@ void main() {
       final outgoing = _pages[from];
       expect(_opacity(t, incoming), 0);
       expect(t.getTopLeft(incoming).dx, closeTo(direction * .035 * width, .01));
-      await t.pump(const Duration(milliseconds: 110));
-      final enter = Curves.easeOutCubic.transform(.5);
-      final exit = Curves.easeInCubic.transform(.5);
+      await t.pump(const Duration(milliseconds: 120));
+      final enter = XingchenMotion.fluidCurve.transform(.5);
+      final exit = XingchenMotion.fluidCurve.transform(.5);
       expect(_opacity(t, incoming), closeTo(enter, .001));
       expect(_opacity(t, outgoing), closeTo(exit, .001));
       expect(
@@ -99,7 +100,7 @@ void main() {
         t.getTopLeft(outgoing).dx,
         closeTo(-direction * .02 * width * (1 - exit), .01),
       );
-      await t.pump(const Duration(milliseconds: 110));
+      await t.pump(const Duration(milliseconds: 120));
       expect(t.getTopLeft(incoming).dx, 0);
       expect(_opacity(t, incoming), 1);
       await t.pumpAndSettle();

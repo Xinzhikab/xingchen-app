@@ -3,6 +3,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../motion.dart';
 import 'surfaces.dart';
 
 const _glassShape = RoundedRectangleBorder(
@@ -44,6 +45,15 @@ Future<T?> showGlassSheet<T>({
   backgroundColor: Colors.transparent,
   elevation: 0,
   showDragHandle: false,
+  sheetAnimationStyle: AnimationStyle(
+    duration: XingchenMotion.duration(context, XingchenMotion.emphasized),
+    reverseDuration: XingchenMotion.duration(
+      context,
+      XingchenMotion.emphasized,
+    ),
+    curve: GlassMorphSpring.expand.curve,
+    reverseCurve: GlassMorphSpring.returnSpring.curve,
+  ),
   clipBehavior: Clip.none,
   shape: const RoundedRectangleBorder(),
   builder: (context) => SafeArea(
@@ -87,14 +97,53 @@ Future<T?> showGlassDialog<T>({
   required WidgetBuilder builder,
   bool barrierDismissible = true,
   bool hasGlassSurface = false,
-}) => showDialog<T>(
-  context: context,
-  barrierDismissible: barrierDismissible,
-  barrierColor: const Color(0x66071328),
-  builder: hasGlassSurface
-      ? builder
-      : (context) => GlassDialogFrame(child: Builder(builder: builder)),
-);
+}) {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final themes = InheritedTheme.capture(from: context, to: navigator.context);
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    barrierColor: const Color(0x66071328),
+    transitionDuration: XingchenMotion.duration(
+      context,
+      XingchenMotion.emphasized,
+    ),
+    transitionBuilder: (context, animation, _, child) =>
+        XingchenMotion.fadeScale(context, animation, child),
+    pageBuilder: (context, _, _) => themes.wrap(
+      _GlassDialogFocusScope(
+        child: SafeArea(
+          child: hasGlassSurface
+              ? Builder(builder: builder)
+              : GlassDialogFrame(child: Builder(builder: builder)),
+        ),
+      ),
+    ),
+  );
+}
+
+class _GlassDialogFocusScope extends StatefulWidget {
+  const _GlassDialogFocusScope({required this.child});
+  final Widget child;
+  @override
+  State<_GlassDialogFocusScope> createState() => _GlassDialogFocusScopeState();
+}
+
+class _GlassDialogFocusScopeState extends State<_GlassDialogFocusScope> {
+  final _node = FocusScopeNode(
+    traversalEdgeBehavior: TraversalEdgeBehavior.closedLoop,
+  );
+  @override
+  void dispose() {
+    _node.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      FocusScope(node: _node, child: widget.child);
+}
 
 /// Also usable inside a managed DialogRoute (e.g. the admin session).
 /// An embedded AlertDialog provides content and actions only.
@@ -173,9 +222,29 @@ Future<T?> showGlassPopupMenu<T>({
     barrierDismissible: true,
     barrierLabel: MaterialLocalizations.of(context).menuDismissLabel,
     barrierColor: Colors.black26,
-    transitionDuration: MediaQuery.disableAnimationsOf(context)
-        ? Duration.zero
-        : const Duration(milliseconds: 140),
+    transitionDuration: XingchenMotion.duration(
+      context,
+      XingchenMotion.emphasized,
+    ),
+    transitionBuilder: (context, animation, _, child) {
+      final size = MediaQuery.sizeOf(context);
+      final safe = MediaQuery.paddingOf(context);
+      final top =
+          safe.top + (corner.dy - safe.top + 4).clamp(0, size.height * .30);
+      final right =
+          safe.right + (size.width - corner.dx - safe.right).clamp(12, 32);
+      return XingchenMotion.fadeScale(
+        context,
+        animation,
+        child,
+        openSpring: GlassMorphSpring.popupOpen,
+        closeSpring: GlassMorphSpring.popupClose,
+        alignment: Alignment(
+          1 - 2 * right / size.width,
+          2 * top / size.height - 1,
+        ),
+      );
+    },
     pageBuilder: (context, _, _) {
       final size = MediaQuery.sizeOf(context);
       final safe = MediaQuery.paddingOf(context);
@@ -193,6 +262,7 @@ Future<T?> showGlassPopupMenu<T>({
               child: SizedBox(
                 width: width,
                 child: GlassPopup(
+                  animateEntrance: false,
                   child: GlassPanelTint(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.symmetric(vertical: 12),

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../theme_pack/theme_pack_manifest.dart';
 import '../../theme_pack/theme_pack_scope.dart';
 import '../../theme_pack/theme_pack_widgets.dart';
+import '../motion.dart';
 import 'shaders.dart';
 import 'surfaces.dart';
 
@@ -47,7 +48,7 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final reduce = MediaQuery.disableAnimationsOf(context);
-    final duration = reduce ? Duration.zero : const Duration(milliseconds: 240);
+    final duration = XingchenMotion.duration(context, XingchenMotion.standard);
     final count = widget.pages.length;
     final highContrast = MediaQuery.highContrastOf(context);
     final dark = colors.brightness == Brightness.dark;
@@ -103,13 +104,14 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
                       TweenAnimationBuilder<double>(
                         tween: Tween(end: _touch ?? widget.selected.toDouble()),
                         duration: _dragging ? Duration.zero : duration,
-                        curve: Curves.easeOutCubic,
+                        curve: GlassMorphSpring.dockSlide.curve,
                         builder: (_, value, _) => TweenAnimationBuilder<double>(
                           tween: Tween(end: _touch == null || reduce ? 0 : 1),
-                          duration: reduce
-                              ? Duration.zero
-                              : const Duration(milliseconds: 135),
-                          curve: Curves.easeOutCubic,
+                          duration: XingchenMotion.duration(
+                            context,
+                            XingchenMotion.quick,
+                          ),
+                          curve: XingchenMotion.fluidCurve,
                           builder: (_, press, _) => Stack(
                             children: [
                               Positioned(
@@ -205,6 +207,7 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
                                             ? 1.06
                                             : 1,
                                         duration: duration,
+                                        curve: XingchenMotion.fluidCurve,
                                         child: ThemePackNavIcon(
                                           slotOn: _icons[i].$1,
                                           slotOff: _icons[i].$2,
@@ -221,17 +224,22 @@ class _OriginLiquidDockState extends State<OriginLiquidDock> {
                                       Flexible(
                                         child: FittedBox(
                                           fit: BoxFit.scaleDown,
-                                          child: Text(
-                                            page.title,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: widget.selected == i
-                                                  ? FontWeight.w600
-                                                  : FontWeight.w500,
-                                              color: widget.selected == i
-                                                  ? activeColor
-                                                  : inactiveColor,
-                                            ),
+                                          child: AnimatedDefaultTextStyle(
+                                            duration: duration,
+                                            curve: XingchenMotion.fluidCurve,
+                                            style: DefaultTextStyle.of(context)
+                                                .style
+                                                .copyWith(
+                                                  fontSize: 12,
+                                                  fontWeight:
+                                                      widget.selected == i
+                                                      ? FontWeight.w600
+                                                      : FontWeight.w500,
+                                                  color: widget.selected == i
+                                                      ? activeColor
+                                                      : inactiveColor,
+                                                ),
+                                            child: Text(page.title),
                                           ),
                                         ),
                                       ),

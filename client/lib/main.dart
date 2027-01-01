@@ -23,6 +23,7 @@ import 'theme_pack/theme_pack_controller.dart';
 import 'theme_pack/theme_pack_manifest.dart';
 import 'theme_pack/theme_pack_scope.dart';
 import 'theme_pack/theme_pack_widgets.dart';
+import 'ui/motion.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'ui/liquid_glass/dock.dart';
 import 'ui/liquid_glass/shaders.dart';
@@ -162,55 +163,108 @@ class _SwAppState extends State<SwApp> {
   }
 
   static const primary = Color(0xFF356AE6);
-  static final _light = ThemeData(
-    snackBarTheme: _snackBarTheme(const Color(0xEB1C2742)),
-    dialogTheme: _dialogTheme,
-    bottomSheetTheme: _sheetTheme,
-    useMaterial3: true,
-    colorScheme: ColorScheme.fromSeed(seedColor: primary),
-    scaffoldBackgroundColor: const Color(0xFFF7F8FC),
-    inputDecorationTheme: InputDecorationTheme(
-      filled: true,
-      fillColor: Colors.white,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide.none,
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0xFFE6E8EF)),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: primary, width: 1.5),
-      ),
-      errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0xFFBA1A1A)),
-      ),
-      focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: const BorderSide(color: Color(0xFFBA1A1A), width: 1.5),
-      ),
-    ),
-    navigationBarTheme: const NavigationBarThemeData(
-      height: 68,
-      labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
-    ),
-  );
-  static final _dark = ThemeData(
-    snackBarTheme: _snackBarTheme(const Color(0xEB182238)),
-    dialogTheme: _dialogTheme,
-    bottomSheetTheme: _sheetTheme,
-    useMaterial3: true,
-    colorScheme: ColorScheme.fromSeed(
+  static ThemeData _baseTheme(Brightness brightness) {
+    final colors = ColorScheme.fromSeed(
       seedColor: primary,
-      brightness: Brightness.dark,
-    ),
-    inputDecorationTheme: const InputDecorationTheme(filled: true),
-    navigationBarTheme: const NavigationBarThemeData(height: 68),
-  );
+      brightness: brightness,
+    );
+    final dark = brightness == Brightness.dark;
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: BorderSide(color: colors.outlineVariant),
+    );
+    const buttonShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(Radius.circular(14)),
+    );
+    return ThemeData(
+      useMaterial3: true,
+      colorScheme: colors,
+      scaffoldBackgroundColor: dark ? null : const Color(0xFFF7F8FC),
+      snackBarTheme: _snackBarTheme(
+        dark ? const Color(0xEB182238) : const Color(0xEB1C2742),
+      ),
+      dialogTheme: _dialogTheme,
+      bottomSheetTheme: _sheetTheme,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: XingchenPageTransitionsBuilder(),
+          TargetPlatform.iOS: XingchenPageTransitionsBuilder(),
+          TargetPlatform.linux: XingchenPageTransitionsBuilder(),
+          TargetPlatform.macOS: XingchenPageTransitionsBuilder(),
+          TargetPlatform.windows: XingchenPageTransitionsBuilder(),
+        },
+      ),
+      appBarTheme: AppBarTheme(
+        backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        titleTextStyle: TextStyle(
+          color: colors.onSurface,
+          fontSize: 20,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: dark ? colors.surfaceContainerLow : Colors.white,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 14,
+        ),
+        border: border,
+        enabledBorder: border,
+        disabledBorder: border.copyWith(
+          borderSide: BorderSide(
+            color: colors.outlineVariant.withValues(alpha: .5),
+          ),
+        ),
+        focusedBorder: border.copyWith(
+          borderSide: BorderSide(color: colors.primary, width: 1.5),
+        ),
+        errorBorder: border.copyWith(
+          borderSide: BorderSide(color: colors.error),
+        ),
+        focusedErrorBorder: border.copyWith(
+          borderSide: BorderSide(color: colors.error, width: 1.5),
+        ),
+      ),
+      cardTheme: const CardThemeData(
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(20)),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        side: BorderSide(color: colors.outlineVariant),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(12)),
+        ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(64, 48),
+          shape: buttonShape,
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(64, 48),
+          shape: buttonShape,
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          side: BorderSide(color: colors.outlineVariant),
+        ),
+      ),
+      navigationBarTheme: const NavigationBarThemeData(
+        height: 68,
+        labelTextStyle: WidgetStatePropertyAll(TextStyle(fontSize: 12)),
+      ),
+    );
+  }
+
+  static final _light = _baseTheme(Brightness.light);
+  static final _dark = _baseTheme(Brightness.dark);
 
   @override
   Widget build(BuildContext context) => ThemePackScope(
@@ -748,9 +802,9 @@ class _MainPageState extends State<MainPage> with WidgetsBindingObserver {
 
     final direction = (index - _previousIndex).sign.toDouble();
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 220),
-      switchInCurve: Curves.easeOutCubic,
-      switchOutCurve: Curves.easeInCubic,
+      duration: XingchenMotion.duration(context, XingchenMotion.standard),
+      switchInCurve: XingchenMotion.fluidCurve,
+      switchOutCurve: XingchenMotion.fluidCurve,
       transitionBuilder: (page, animation) => _TabTransition(
         animation: animation,
         direction: direction,
@@ -1654,87 +1708,92 @@ class _NowPlayingCard extends StatelessWidget {
         ],
       ),
     );
-    return Material(
-      color: Colors.transparent,
-      borderRadius: border == null ? radius : null,
-      shape: border == null
-          ? null
-          : RoundedRectangleBorder(borderRadius: radius, side: border),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: radius,
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: Opacity(opacity: pack.cardOpacity, child: backdrop),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ValueListenableBuilder<bool>(
-                    valueListenable: AuthService.instance.recovering,
-                    builder: (context, offline, _) => Row(
-                      children: [
-                        Container(
-                          key: const ValueKey('room.card.statusDot'),
-                          width: 9,
-                          height: 9,
-                          decoration: BoxDecoration(
-                            color: offline
-                                ? const Color(0xFF9CA3AF)
-                                : lightCard
-                                ? pack.colors['primary'] ?? cs.primary
-                                : hasRoom
-                                ? const Color(0xFF70F6CA)
-                                : isAuthenticated
-                                ? const Color(0xFFFF5252)
-                                : const Color(0xFFFFC857),
-                            shape: BoxShape.circle,
-                          ),
+    return StaggeredEntrance(
+      index: 0,
+      child: TactilePress(
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: border == null ? radius : null,
+          shape: border == null
+              ? null
+              : RoundedRectangleBorder(borderRadius: radius, side: border),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: radius,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Opacity(opacity: pack.cardOpacity, child: backdrop),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ValueListenableBuilder<bool>(
+                        valueListenable: AuthService.instance.recovering,
+                        builder: (context, offline, _) => Row(
+                          children: [
+                            Container(
+                              key: const ValueKey('room.card.statusDot'),
+                              width: 9,
+                              height: 9,
+                              decoration: BoxDecoration(
+                                color: offline
+                                    ? const Color(0xFF9CA3AF)
+                                    : lightCard
+                                    ? pack.colors['primary'] ?? cs.primary
+                                    : hasRoom
+                                    ? const Color(0xFF70F6CA)
+                                    : isAuthenticated
+                                    ? const Color(0xFFFF5252)
+                                    : const Color(0xFFFFC857),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              offline ? '正在重连…' : room?.status ?? '未加入房间',
+                              style: TextStyle(color: ink, fontSize: 13),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 8),
+                      ),
+                      const Spacer(),
+                      Text(
+                        room?.title ?? '准备开始观影',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: ink,
+                          fontSize: 26,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      if (hasRoom) ...[
+                        const SizedBox(height: 6),
                         Text(
-                          offline ? '正在重连…' : room?.status ?? '未加入房间',
-                          style: TextStyle(color: ink, fontSize: 13),
+                          room?.name != null && room!.title != room!.name
+                              ? room!.name!
+                              : '点击查看房间',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: muted),
+                        ),
+                      ] else ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          isAuthenticated ? '点击左上角加入房间' : '点击卡片登录',
+                          style: TextStyle(color: muted, fontSize: 14),
                         ),
                       ],
-                    ),
+                    ],
                   ),
-                  const Spacer(),
-                  Text(
-                    room?.title ?? '准备开始观影',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: ink,
-                      fontSize: 26,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  if (hasRoom) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      room?.name != null && room!.title != room!.name
-                          ? room!.name!
-                          : '点击查看房间',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: muted),
-                    ),
-                  ] else ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      isAuthenticated ? '点击左上角加入房间' : '点击卡片登录',
-                      style: TextStyle(color: muted, fontSize: 14),
-                    ),
-                  ],
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -1815,34 +1874,38 @@ class _QuickActionGrid extends StatelessWidget {
                 for (var column = 0; column < 2; column++) ...[
                   if (column > 0) const SizedBox(width: 12),
                   Expanded(
-                    child: row == 0 && column == 1
-                        ? _WatchAlbumQuickAction(
-                            item: items[1],
-                            auth: watchAuth,
-                            open: () =>
-                                _WatchNavigation(watchAuth).openAlbum(context),
-                          )
-                        : _QuickActionCard(
-                            onTap: row == 0 && column == 0
-                                ? () => members(context)
-                                : row == 1 && column == 0
-                                ? () => room != null && !previewLive
-                                      ? openPartyPicker(
-                                          context,
-                                          room!,
-                                          onPlay,
-                                          live: true,
-                                          serviceOverride: watchAuth,
-                                        )
-                                      : showLive(
-                                          context,
-                                          room,
-                                          preview: previewLive,
-                                          openPlayer: onPlay,
-                                        )
-                                : null,
-                            item: items[row * 2 + column],
-                          ),
+                    child: StaggeredEntrance(
+                      index: row * 2 + column + 1,
+                      child: row == 0 && column == 1
+                          ? _WatchAlbumQuickAction(
+                              item: items[1],
+                              auth: watchAuth,
+                              open: () =>
+                                  _WatchNavigation(watchAuth)
+                                      .openAlbum(context),
+                            )
+                          : _QuickActionCard(
+                              onTap: row == 0 && column == 0
+                                  ? () => members(context)
+                                  : row == 1 && column == 0
+                                  ? () => room != null && !previewLive
+                                        ? openPartyPicker(
+                                            context,
+                                            room!,
+                                            onPlay,
+                                            live: true,
+                                            serviceOverride: watchAuth,
+                                          )
+                                        : showLive(
+                                            context,
+                                            room,
+                                            preview: previewLive,
+                                            openPlayer: onPlay,
+                                          )
+                                  : null,
+                              item: items[row * 2 + column],
+                            ),
+                    ),
                   ),
                 ],
               ],
@@ -2074,56 +2137,59 @@ class _QuickActionCard extends StatelessWidget {
     );
     final shade = dark ? const Color(0xFF101318) : Colors.white;
     final fill = data.cardFill(colors.surfaceContainerLow);
-    return Material(
-      color: bgFile == null ? fill : Colors.transparent,
-      shape: RoundedRectangleBorder(
-        borderRadius: radius,
-        side: data.cardSide(
-          BorderSide(
-            color: colors.outlineVariant.withValues(
-              alpha: highContrast ? 1 : .60,
+    return TactilePress(
+      enabled: onTap != null,
+      child: Material(
+        color: bgFile == null ? fill : Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: data.cardSide(
+            BorderSide(
+              color: colors.outlineVariant.withValues(
+                alpha: highContrast ? 1 : .60,
+              ),
+              width: .75,
             ),
-            width: .75,
           ),
         ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: bgFile == null
-          ? content
-          : Stack(
-              fit: StackFit.expand,
-              children: [
-                DecoratedBox(
-                  position: DecorationPosition.foreground,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: const Alignment(-.55, -1),
-                      end: Alignment.bottomLeft,
-                      stops: const [0, .26, .65, 1],
-                      colors: [
-                        shade.withValues(alpha: .02),
-                        shade.withValues(alpha: .12),
-                        shade.withValues(alpha: highContrast ? .9 : .72),
-                        shade.withValues(alpha: highContrast ? 1 : .88),
-                      ],
+        clipBehavior: Clip.antiAlias,
+        child: bgFile == null
+            ? content
+            : Stack(
+                fit: StackFit.expand,
+                children: [
+                  DecoratedBox(
+                    position: DecorationPosition.foreground,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: const Alignment(-.55, -1),
+                        end: Alignment.bottomLeft,
+                        stops: const [0, .26, .65, 1],
+                        colors: [
+                          shade.withValues(alpha: .02),
+                          shade.withValues(alpha: .12),
+                          shade.withValues(alpha: highContrast ? .9 : .72),
+                          shade.withValues(alpha: highContrast ? 1 : .88),
+                        ],
+                      ),
                     ),
-                  ),
-                  child: Opacity(
-                    opacity: pack.cardOpacity,
-                    child: ThemePackImage(
-                      file: bgFile,
-                      fit: ThemePackFit.cover,
-                      fallback: ColoredBox(
-                        color:
-                            data.colors['card'] ?? colors.surfaceContainerLow,
+                    child: Opacity(
+                      opacity: pack.cardOpacity,
+                      child: ThemePackImage(
+                        file: bgFile,
+                        fit: ThemePackFit.cover,
+                        fallback: ColoredBox(
+                          color:
+                              data.colors['card'] ?? colors.surfaceContainerLow,
+                        ),
                       ),
                     ),
                   ),
-                ),
-                // Keep the ink response above the artwork.
-                Material(type: MaterialType.transparency, child: content),
-              ],
-            ),
+                  // Keep the ink response above the artwork.
+                  Material(type: MaterialType.transparency, child: content),
+                ],
+              ),
+      ),
     );
   }
 }

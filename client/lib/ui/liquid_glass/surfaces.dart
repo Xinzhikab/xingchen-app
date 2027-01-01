@@ -2,9 +2,9 @@
 // Menu and dialog motion adapted from ghn-ui.
 import 'dart:ui' as ui;
 
-import 'package:flutter/physics.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../motion.dart';
 import 'shaders.dart';
 
 class GlassSurface extends StatelessWidget {
@@ -207,45 +207,40 @@ class _GlassRim extends CustomPainter {
       old.bottom != bottom;
 }
 
-const _glassTransition = Duration(milliseconds: 320);
-final _glassSpring = SpringSimulation(
-  const SpringDescription(mass: 1, stiffness: 290, damping: 32),
-  0,
-  1,
-  0,
-);
-
-double _springProgress(double t) =>
-    t >= 1 ? 1 : _glassSpring.x(t * .42).clamp(0.0, 1.0);
-
 class GlassPopup extends StatelessWidget {
   const GlassPopup({
     super.key,
     required this.child,
     this.fromBottom = false,
     this.useBackdropBlur = true,
+    this.animateEntrance = true,
   });
 
   final Widget child;
+  final bool animateEntrance;
   final bool fromBottom;
   final bool useBackdropBlur;
 
   @override
   Widget build(BuildContext context) {
-    final reduce = MediaQuery.disableAnimationsOf(context);
+    final surface = GlassSurface(
+      useBackdropBlur: useBackdropBlur,
+      child: Material(type: MaterialType.transparency, child: child),
+    );
+    if (!animateEntrance || MediaQuery.disableAnimationsOf(context)) {
+      return surface;
+    }
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: reduce ? Duration.zero : _glassTransition,
-      child: Material(type: MaterialType.transparency, child: child),
+      duration: XingchenMotion.duration(context, XingchenMotion.emphasized),
+      curve: GlassMorphSpring.expand.curve,
+      child: surface,
       builder: (_, value, content) => Transform.scale(
-        scale: .95 + .05 * _springProgress(value),
+        scale: .94 + .06 * value,
         alignment: fromBottom ? Alignment.bottomRight : Alignment.topRight,
-        child: GlassSurface(
-          useBackdropBlur: useBackdropBlur,
-          child: Opacity(
-            opacity: Curves.easeOut.transform(value),
-            child: content,
-          ),
+        child: Opacity(
+          opacity: GlassMorphSpring.opacity(value),
+          child: content,
         ),
       ),
     );
@@ -260,17 +255,17 @@ Future<bool?> showGlassConfirmation(
   String cancel = '取消',
   bool destructive = false,
 }) {
-  final reduce = MediaQuery.disableAnimationsOf(context);
   return showGeneralDialog<bool>(
     context: context,
     barrierDismissible: true,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     barrierColor: Colors.black38,
-    transitionDuration: reduce ? Duration.zero : _glassTransition,
-    transitionBuilder: (_, animation, _, child) => Transform.scale(
-      scale: reduce ? 1 : .94 + .06 * _springProgress(animation.value),
-      child: child,
+    transitionDuration: XingchenMotion.duration(
+      context,
+      XingchenMotion.emphasized,
     ),
+    transitionBuilder: (context, animation, _, child) =>
+        XingchenMotion.fadeScale(context, animation, child),
     pageBuilder: (context, _, _) {
       final colors = Theme.of(context).colorScheme;
       return SafeArea(

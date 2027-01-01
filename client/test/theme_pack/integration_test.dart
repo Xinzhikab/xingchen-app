@@ -172,8 +172,14 @@ void main() {
     expect(glass.radius, 21);
     expect(glass.backgroundOpacity, .8);
     expect(glass.borderColor, const Color(0xFF334455));
-    expect(t.widget<Text>(_tab('房间')).style!.color, const Color(0xFFFFEEDD));
-    expect(t.widget<Text>(_tab('片库')).style!.color, const Color(0xFFCCCCDD));
+    expect(
+      DefaultTextStyle.of(t.element(_tab('房间'))).style.color,
+      const Color(0xFFFFEEDD),
+    );
+    expect(
+      DefaultTextStyle.of(t.element(_tab('片库'))).style.color,
+      const Color(0xFFCCCCDD),
+    );
     for (final slot in ['home_bg', 'room_card_bg']) {
       expect(_image(slot), findsOneWidget);
     }

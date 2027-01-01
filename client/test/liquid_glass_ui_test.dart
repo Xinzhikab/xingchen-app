@@ -95,8 +95,8 @@ void main() {
       await t.pumpAndSettle();
       expect(t.widget<OriginLiquidDock>(dock).selected, 2);
       expect(find.byType(GlassFilter), findsNothing);
-      final active = t.widget<Text>(tab('片源')).style!;
-      final inactive = t.widget<Text>(tab('房间')).style!;
+      final active = DefaultTextStyle.of(t.element(tab('片源'))).style;
+      final inactive = DefaultTextStyle.of(t.element(tab('房间'))).style;
       final palette = Theme.of(t.element(dock)).colorScheme;
       expect(active.color, palette.primary);
       expect(active.fontWeight, FontWeight.w600);
