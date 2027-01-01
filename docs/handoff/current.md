@@ -10,5 +10,5 @@
 - [x] updates/latest.json：1.1.55 / 171，3 条非空 notes，mirrors=[]；APK 58,680,526 字节，SHA-256 `47748e0ca5c3238d8ab345cbe18504404a2788668d470c850bbcf99f7c723e3d`。
 - [x] 临时 notes、Python 字节码已删除；Flutter 构建散列缓存仅保留最新 2 个目录；旧交接原样归档，PROJECT 保留最近 6 条里程碑。
 - [x] 未改旧应用、主题清单或用户主题包，未执行 NAS SSH 或 suggest_workflow。
-- [ ] **v1.1.55 NAS 热同步待顶层执行**：主备更新源同步 1.1.55 / 171，保留 inode/属主/权限，不重启容器，并核验更新接口。
+- [x] 顶层已热同步并核验主备 NAS 更新源 `latest-update.json`（`1.1.55 / 171`，原 inode `6886676` / `xin:Users` / `644`，未重启容器；主备 `/api/app-update/latest` 均已返回 `1.1.55 / 171`）。
 - [ ] 实体机外部验收：键盘背景稳定、120Hz 液态玻璃/转场、深浅色与横竖屏、视频主题加载/首帧黑底/缓冲保帧；无 ADB 不阻塞软件流。
