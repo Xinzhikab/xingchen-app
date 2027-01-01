@@ -100,10 +100,12 @@ void main() {
 
   testWidgets('观察字幕切换后覆盖层立即关闭/恢复', (t) async {
     final c = _controller();
-    await c.importBytes(
-      utf8.encode(_srt),
-      name: 'sub.srt',
-      expectedEpoch: c.epoch,
+    await t.runAsync(
+      () => c.importBytes(
+        utf8.encode(_srt),
+        name: 'sub.srt',
+        expectedEpoch: c.epoch,
+      ),
     );
     final external = c.activeSubtitleTrackId;
     await t.pumpWidget(
@@ -195,7 +197,10 @@ void main() {
         await t.ensureVisible(find.text('导入本地字幕'));
         await t.runAsync(() async {
           await t.tap(find.text('导入本地字幕'));
-          await Future<void>.delayed(const Duration(milliseconds: 20));
+          final deadline = DateTime.now().add(const Duration(seconds: 5));
+          while (!c.externalActive && DateTime.now().isBefore(deadline)) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
         });
         await t.pumpAndSettle();
         expect(picker.requestedType, FileType.any);

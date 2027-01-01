@@ -1,11 +1,19 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:mobx/mobx.dart';
 import 'package:xingchen/video_log.dart';
 
 import 'subtitle_models.dart';
 import 'subtitle_parser.dart';
 import 'subtitle_preferences.dart';
+
+// Only byte lists, strings and numeric cue fields cross the isolate boundary.
+List<List<Object>> _parseSubtitleBytes(List<Object> input) =>
+    SubtitleParser.parseBytes(
+      input[0] as List<int>,
+      extension: input[1] as String,
+    ).map((cue) => <Object>[cue.startMs, cue.endMs, cue.text]).toList();
 
 /// Session-local subtitle selection. Every asynchronous import captures [epoch].
 class PlayerSubtitleController {
@@ -145,11 +153,21 @@ class PlayerSubtitleController {
     required String name,
     required int expectedEpoch,
   }) async {
-    final cues = SubtitleParser.parseBytes(
-      bytes,
-      extension: SubtitleParser.extensionOf(name),
-    );
     if (epoch != expectedEpoch) return false;
+    final parsed = await compute(_parseSubtitleBytes, <Object>[
+      bytes,
+      SubtitleParser.extensionOf(name),
+    ], debugLabel: 'subtitle.parse');
+    if (epoch != expectedEpoch) return false;
+    final cues = List<SubtitleCue>.unmodifiable(
+      parsed.map(
+        (cue) => SubtitleCue(
+          startMs: cue[0] as int,
+          endMs: cue[1] as int,
+          text: cue[2] as String,
+        ),
+      ),
+    );
     // Strip directory components from picker-supplied names. Never log this name.
     final safeName = name.split(RegExp(r'[/\\]')).last;
     final id = 'external:${++_nextExternal}';

@@ -12,6 +12,7 @@ class SubtitleException implements Exception {
 }
 
 class SubtitleParser {
+  static const maxCueLength = 4096;
   static const maxBytes = 10 * 1024 * 1024;
   static const extensions = {'srt', 'vtt', 'ass', 'ssa'};
   static const unsupported = '仅支持 SRT / ASS / SSA / VTT 字幕文件';
@@ -115,7 +116,7 @@ class SubtitleParser {
         if (lines[i].contains('-->')) break;
         body.add(lines[i++]);
       }
-      final value = _html(body.join('\n')).trim();
+      final value = _limitCue(_html(body.join('\n')));
       if (start != null && end != null && end > start && value.isNotEmpty) {
         result.add(SubtitleCue(startMs: start, endMs: end, text: value));
       }
@@ -123,8 +124,7 @@ class SubtitleParser {
     return result;
   }
 
-  static String _html(String text) => text
-      .replaceAll(RegExp(r'<[^>]*>'), '')
+  static String _html(String text) => _stripTags(text, ass: false)
       .replaceAll('&nbsp;', ' ')
       .replaceAll('&lt;', '<')
       .replaceAll('&gt;', '>')
@@ -164,7 +164,7 @@ class SubtitleParser {
           ...values.skip(textAt + extra + 1),
         ];
         final start = _time(fields[startAt]), end = _time(fields[endAt]);
-        final value = _assText(fields[textAt]).trim();
+        final value = _limitCue(_assText(fields[textAt]));
         if (start != null && end != null && end > start && value.isNotEmpty) {
           result.add(SubtitleCue(startMs: start, endMs: end, text: value));
         }
@@ -173,22 +173,68 @@ class SubtitleParser {
     return result;
   }
 
-  static String _assText(String text) {
-    var drawing = false;
-    var cursor = 0;
+  static String _assText(String text) => _stripTags(
+    text,
+    ass: true,
+  ).replaceAll(RegExp(r'\\[Nn]'), '\n').replaceAll(r'\h', ' ');
+
+  static String _limitCue(String text) {
+    text = text.trim();
+    if (text.length <= maxCueLength) return text;
+    // Never split a UTF-16 surrogate pair at the rendering boundary.
+    final last = text.codeUnitAt(maxCueLength - 1);
+    final end = last >= 0xd800 && last <= 0xdbff
+        ? maxCueLength - 1
+        : maxCueLength;
+    return text.substring(0, end);
+  }
+
+  /// Each code unit is visited once, including an unterminated tag's tail.
+  /// An unclosed opener remains literal, matching the previous cleanup rules.
+  static String _stripTags(String text, {required bool ass}) {
+    final open = ass ? 0x7b : 0x3c, close = ass ? 0x7d : 0x3e;
     final result = StringBuffer();
-    for (final tag in RegExp(r'\{[^}]*\}').allMatches(text)) {
-      if (!drawing) result.write(text.substring(cursor, tag.start));
-      for (final command in RegExp(r'\\p(\d+)\b').allMatches(tag[0]!)) {
-        drawing = int.parse(command[1]!) > 0;
+    var cursor = 0, tagStart = -1;
+    var drawing = false, nextDrawing = false;
+    for (var i = 0; i < text.length; i++) {
+      final unit = text.codeUnitAt(i);
+      if (tagStart < 0) {
+        if (unit == open) {
+          tagStart = i;
+          nextDrawing = drawing;
+        }
+      } else if (unit == close) {
+        if (!drawing) result.write(text.substring(cursor, tagStart));
+        drawing = nextDrawing;
+        cursor = i + 1;
+        tagStart = -1;
+      } else if (ass &&
+          unit == 0x5c &&
+          i + 1 < text.length &&
+          text.codeUnitAt(i + 1) == 0x70) {
+        // Parse \\p<digits> without integer overflow or rescanning digits.
+        var end = i + 2;
+        var nonZero = false;
+        while (end < text.length) {
+          final digit = text.codeUnitAt(end);
+          if (digit < 0x30 || digit > 0x39) break;
+          nonZero = nonZero || digit != 0x30;
+          end++;
+        }
+        if (end > i + 2) {
+          final next = end < text.length ? text.codeUnitAt(end) : 0;
+          final word =
+              (next >= 0x30 && next <= 0x39) ||
+              (next >= 0x41 && next <= 0x5a) ||
+              (next >= 0x61 && next <= 0x7a) ||
+              next == 0x5f;
+          if (!word) nextDrawing = nonZero;
+          i = end - 1;
+        }
       }
-      cursor = tag.end;
     }
     if (!drawing) result.write(text.substring(cursor));
-    return result
-        .toString()
-        .replaceAll(RegExp(r'\\[Nn]'), '\n')
-        .replaceAll(r'\h', ' ');
+    return result.toString();
   }
 }
 

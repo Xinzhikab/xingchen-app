@@ -58,6 +58,58 @@ Dialogue: 0,{\p1}m 0 0{\p0}正常文本,0:00:05.00,0:00:04.00,Default
       expect(cues.single.text, '你好,世界');
     }
   });
+  test('20,000 个未闭合 SRT/VTT 标签线性完成并限制正文', () {
+    for (final ext in ['srt', 'vtt']) {
+      final watch = Stopwatch()..start();
+      final cue = parse(
+        '1\n00:00:01,000 --> 00:00:02,000\n${'<' * 20000}尾部',
+        ext,
+      ).single;
+      expect(cue.text, '<' * SubtitleParser.maxCueLength);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+    }
+  });
+  test('20,000 个未闭合 ASS/SSA 标签线性完成并限制正文', () {
+    for (final ext in ['ass', 'ssa']) {
+      final watch = Stopwatch()..start();
+      final cue = parse(
+        '[Events]\nFormat: Start, End, Text\n'
+        'Dialogue: 0:00:01.00,0:00:02.00,${'{' * 20000}尾部',
+        ext,
+      ).single;
+      expect(cue.text, '{' * SubtitleParser.maxCueLength);
+      expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
+    }
+  });
+  test('标签闭合、未闭合尾部与 ASS 绘图命令边界保持清理语义', () {
+    expect(
+      parse(
+        '1\n00:00:01,000 --> 00:00:02,000\nA<<i>B</i>C<尾部',
+        'srt',
+      ).single.text,
+      'ABC<尾部',
+    );
+    final ass = parse(
+      '[Events]\nFormat: Start, End, Text\n'
+          r'Dialogue: 0:00:01.00,0:00:02.00,A{\p1}m 0 0{\p0}B{\p1x}C{\p1_}D{\i1}E{\p1',
+      'ass',
+    );
+    expect(ass.single.text, r'ABCDE{\p1');
+    final hugeCommand = parse(
+      '[Events]\nFormat: Start, End, Text\n'
+          'Dialogue: 0:00:01.00,0:00:02.00,{\\p${'9' * 20000}}drawing{\\p0}正常',
+      'ass',
+    );
+    expect(hugeCommand.single.text, '正常');
+  });
+  test('单条正文上限作用于标签清理后且不拆分代理对', () {
+    final cue = parse(
+      '1\n00:00:01,000 --> 00:00:02,000\n'
+          '<i>${'a' * (SubtitleParser.maxCueLength - 1)}😀尾</i>',
+      'srt',
+    ).single;
+    expect(cue.text, 'a' * (SubtitleParser.maxCueLength - 1));
+  });
   test('UTF-16 LE/BE 含 BOM，畸形字节容错', () {
     for (final le in [true, false]) {
       final bytes = <int>[

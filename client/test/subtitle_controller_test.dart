@@ -107,6 +107,47 @@ void main() {
     );
     expect(c.subtitleTracks, isEmpty);
   });
+  test('后台解析返回前切集或关闭，旧代次绝不写入', () async {
+    final selections = <PlayerSubtitleTrack?>[];
+    final c = PlayerSubtitleController(
+      selectNative: (track) async => selections.add(track),
+      applyNativeStyle: (_, _) async {},
+      supportsNativeDelay: () => false,
+    );
+    final importing = c.importBytes(
+      utf8.encode(_srt),
+      name: 'pending.srt',
+      expectedEpoch: c.epoch,
+    );
+    c.reset();
+    expect(await importing, false);
+    expect(c.subtitleTracks, isEmpty);
+    expect(c.activeSubtitleTrackId, null);
+    expect(c.externalSubtitleCues, isEmpty);
+    expect(selections, isEmpty);
+  });
+  test('后台解析失败保留安全异常，不泄露输入', () async {
+    final c = PlayerSubtitleController(
+      selectNative: (_) async {},
+      applyNativeStyle: (_, _) async {},
+      supportsNativeDelay: () => false,
+    );
+    await expectLater(
+      c.importBytes(
+        utf8.encode('private content'),
+        name: '/private/sub.srt',
+        expectedEpoch: c.epoch,
+      ),
+      throwsA(
+        isA<SubtitleException>().having(
+          (e) => e.message,
+          '安全文案',
+          SubtitleParser.invalid,
+        ),
+      ),
+    );
+    expect(c.subtitleTracks, isEmpty);
+  });
   test('异步切轨失败不会恢复上一集字幕', () async {
     final pending = Completer<void>();
     final c = PlayerSubtitleController(
