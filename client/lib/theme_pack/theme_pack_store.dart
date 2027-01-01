@@ -501,11 +501,65 @@ void _checkBitmap(String ext, Uint8List bytes, {bool allowAnimated = false}) {
         ].contains(ascii.decode(bytes.sublist(0, 6), allowInvalid: true))) {
       throw invalid;
     }
-    dimensions(
-      data.getUint16(6, Endian.little),
-      data.getUint16(8, Endian.little),
-    );
-    return;
+    final canvasW = data.getUint16(6, Endian.little);
+    final canvasH = data.getUint16(8, Endian.little);
+    dimensions(canvasW, canvasH);
+    var pos = 13, frames = 0;
+    void skip(int length) {
+      if (length > end - pos) throw invalid;
+      pos += length;
+    }
+
+    int readByte() {
+      if (pos >= end) throw invalid;
+      return bytes[pos++];
+    }
+
+    void colorTable(int packed) {
+      if (packed & 0x80 != 0) skip(3 * (1 << ((packed & 7) + 1)));
+    }
+
+    void subBlocks() {
+      for (var length = readByte(); length != 0; length = readByte()) {
+        skip(length);
+      }
+    }
+
+    colorTable(bytes[10]);
+    while (pos < end) {
+      switch (readByte()) {
+        case 0x21: // Extension (including unknown labels).
+          readByte();
+          subBlocks();
+        case 0x2c: // Image Descriptor.
+          final start = pos;
+          skip(9);
+          final left = data.getUint16(start, Endian.little);
+          final top = data.getUint16(start + 2, Endian.little);
+          final frameW = data.getUint16(start + 4, Endian.little);
+          final frameH = data.getUint16(start + 6, Endian.little);
+          if (frameW < 1 ||
+              frameH < 1 ||
+              left + frameW > canvasW ||
+              top + frameH > canvasH) {
+            throw invalid;
+          }
+          colorTable(bytes[start + 8]);
+          final codeSize = readByte();
+          if (codeSize < 2 || codeSize > 12) throw invalid;
+          subBlocks();
+          if (++frames > 300) throw invalid;
+        case 0x3b: // Trailer; tolerate only zero padding.
+          if (frames == 0) throw invalid;
+          while (pos < end) {
+            if (readByte() != 0) throw invalid;
+          }
+          return;
+        default:
+          throw invalid;
+      }
+    }
+    throw invalid;
   }
   if (ext == '.png') {
     if (end < 33 ||

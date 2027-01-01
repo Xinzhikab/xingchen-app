@@ -291,6 +291,10 @@ class _SwAppState extends State<SwApp> {
             builder: (context, child) {
               final file = ThemePackScope.resolve(context)
                   .asset(ThemeAssetSlot.splashBg);
+              if (kazumi.rootNavigatorKey.currentState?.canPop() == true) {
+                // Late theme restoration must never cover an opened page or popup.
+                _startupSplash = false;
+              }
               if (controller.ready) _startupSplash ??= file != null;
               if (_startupSplash == true && file == null) {
                 _startupSplash = false;

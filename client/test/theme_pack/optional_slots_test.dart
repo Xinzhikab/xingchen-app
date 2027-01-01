@@ -1,12 +1,15 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/main.dart';
+import 'package:xingchen/kazumi/navigation.dart' as kazumi;
 import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 import 'package:xingchen/theme_pack/theme_pack_controller.dart';
 import 'package:xingchen/theme_pack/theme_pack_manifest.dart';
@@ -22,6 +25,30 @@ const slots = [
   ThemeAssetSlot.emptyState,
   ThemeAssetSlot.splashBg,
 ];
+
+// Synthetic 1x1 GIF with a global palette and independently decodable frames.
+final _gifHeader = <int>[
+  ...ascii.encode('GIF89a'),
+  1,
+  0,
+  1,
+  0,
+  0x80,
+  0,
+  0,
+  0,
+  0,
+  0,
+  255,
+  255,
+  255,
+];
+const _gifFrame = <int>[0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0];
+Uint8List _gif(int frames) => Uint8List.fromList([
+  ..._gifHeader,
+  for (var i = 0; i < frames; i++) ..._gifFrame,
+  0x3b,
+]);
 
 class _Controller extends ThemePackController {
   _Controller(this.pack);
@@ -45,6 +72,150 @@ void main() {
     store = ThemePackStore(root: Directory('${temp.path}/installed'));
   });
   tearDown(() async => temp.delete(recursive: true));
+
+  Uint8List animationZip(String ext, List<int> bytes) => makeZip(
+    values: {
+      'assets': {'player_loading': 'animation.$ext'},
+    },
+    extra: [ArchiveFile.bytes('animation.$ext', bytes)],
+  );
+
+  Future<ThemePackController> recoverMatchingBytes(
+    InstalledThemePack pack,
+    String ext,
+    List<int> bytes,
+  ) async {
+    await pack.files['animation.$ext']!.writeAsBytes(bytes);
+    final names = pack.files.keys.toList()..sort();
+    final hashes = {
+      for (final name in names)
+        name: sha256.convert(await pack.files[name]!.readAsBytes()).toString(),
+    };
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      ThemePackStore.indexKey,
+      jsonEncode({
+        pack.id: sha256.convert(utf8.encode(jsonEncode(hashes))).toString(),
+      }),
+    );
+    await store.setActive(pack.id);
+    final restored = ThemePackController(
+      store: ThemePackStore(root: Directory('${temp.path}/installed')),
+    );
+    addTearDown(restored.dispose);
+    await restored.initialize();
+    return restored;
+  }
+
+  for (final frames in [1, 2, 300]) {
+    test(
+      'GIF $frames frames imports and restores with matching bytes',
+      () async {
+        final bytes = _gif(frames);
+        final pack = await store.importFromZipBytes(animationZip('gif', bytes));
+        final restored = await recoverMatchingBytes(pack, 'gif', bytes);
+        expect(restored.activePack?.id, pack.id);
+        expect(restored.installed, hasLength(1));
+      },
+    );
+  }
+
+  final invalidGifs = <String, List<int>>{
+    '301 frames': _gif(301),
+    '13 byte shell': _gifHeader.sublist(0, 13),
+    'zero frames with trailer': [..._gifHeader, 0x3b],
+    'frame outside canvas': _gif(1)..[20] = 1,
+    'zero frame width': _gif(1)..[24] = 0,
+    'truncated sub-block': [..._gifHeader, ..._gifFrame.sublist(0, 13)],
+    'unterminated sub-block': [..._gifHeader, ..._gifFrame.sublist(0, 14)],
+    'truncated descriptor': [..._gifHeader, 0x2c, 0],
+    'truncated global palette': _gifHeader.sublist(0, 18),
+    'truncated local palette': [
+      ..._gifHeader,
+      ..._gifFrame.sublist(0, 9),
+      0x80,
+    ],
+    'truncated extension label': [..._gifHeader, 0x21],
+    'truncated extension data': [..._gifHeader, 0x21, 0xfe, 2, 1],
+    'invalid LZW code size': _gif(1)..[29] = 1,
+    'missing trailer': [..._gifHeader, ..._gifFrame],
+    'illegal block': [..._gifHeader, 0x01, 0x3b],
+    'nonzero trailer residue': [..._gif(1), 0x01],
+  };
+  for (final entry in invalidGifs.entries) {
+    test('GIF rejects ${entry.key} on import and cold recovery', () async {
+      await expectLater(
+        store.importFromZipBytes(animationZip('gif', entry.value)),
+        throwsFormatException,
+      );
+      final pack = await store.importFromZipBytes(animationZip('gif', _gif(1)));
+      // Match the fingerprint as if an older client accepted this file.
+      final restored = await recoverMatchingBytes(pack, 'gif', entry.value);
+      expect(restored.activePack, isNull);
+      expect(restored.installed, isEmpty);
+      expect(await store.activeId, isNull);
+    });
+  }
+
+  test(
+    'GIF accepts GIF87a, extension sub-blocks and zero trailer padding',
+    () async {
+      final bytes = Uint8List.fromList([
+        ..._gifHeader,
+        0x21,
+        0xfe,
+        2,
+        1,
+        2,
+        1,
+        3,
+        0,
+        ..._gifFrame,
+        0x3b,
+        0,
+        0,
+      ])..setRange(0, 6, ascii.encode('GIF87a'));
+      final pack = await store.importFromZipBytes(animationZip('gif', bytes));
+      expect(
+        (await recoverMatchingBytes(pack, 'gif', bytes)).activePack,
+        isNotNull,
+      );
+    },
+  );
+
+  for (final ext in ['png', 'webp']) {
+    test('$ext rejects 301 animation frames on import and recovery', () async {
+      final original = slotBitmaps[ext]!;
+      late Uint8List bad;
+      if (ext == 'png') {
+        bad = Uint8List.fromList(original);
+        ByteData.sublistView(bad).setUint32(41, 301); // acTL num_frames.
+      } else {
+        final data = ByteData.sublistView(original);
+        var pos = 12;
+        while (data.getUint32(pos) != 0x414e4d46) {
+          final length = data.getUint32(pos + 4, Endian.little);
+          pos += 8 + length + (length & 1);
+        }
+        final length = data.getUint32(pos + 4, Endian.little);
+        final frame = original.sublist(pos, pos + 8 + length + (length & 1));
+        bad = Uint8List.fromList([
+          ...original.sublist(0, pos),
+          for (var i = 0; i < 301; i++) ...frame,
+        ]);
+        ByteData.sublistView(bad).setUint32(4, bad.length - 8, Endian.little);
+      }
+      await expectLater(
+        store.importFromZipBytes(animationZip(ext, bad)),
+        throwsFormatException,
+      );
+      final pack = await store.importFromZipBytes(animationZip(ext, original));
+      final restored = await recoverMatchingBytes(pack, ext, bad);
+      expect(restored.activePack, isNull);
+      expect(restored.installed, isEmpty);
+      expect(await store.activeId, isNull);
+    });
+  }
 
   test(
     '35 slots, exact fallback boundary, variants and GIF path whitelist',
@@ -465,4 +636,39 @@ void main() {
     expect(find.byType(ThemePackSplashOverlay), findsNothing);
     expect(t.state(find.byType(MainPage)), same(main));
   });
+
+  for (final popup in [false, true]) {
+    testWidgets('late splash skips an open ${popup ? 'dialog' : 'page'}', (
+      t,
+    ) async {
+      final c = controller({'splash_bg': 'splash.svg'})..restored = false;
+      await t.pumpWidget(SwApp(themePackController: c));
+      final navigator = kazumi.rootNavigatorKey.currentState!;
+      if (popup) {
+        showDialog<void>(
+          context: navigator.context,
+          builder: (_) => const AlertDialog(content: Text('already open')),
+        );
+      } else {
+        navigator.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Text('already open')),
+          ),
+        );
+      }
+      await t.pumpAndSettle();
+      expect(navigator.canPop(), isTrue);
+      c.restored = true;
+      c.signal();
+      await t.pump();
+      expect(find.byType(ThemePackSplashOverlay), findsNothing);
+      expect(find.text('already open').hitTestable(), findsOneWidget);
+      navigator.pop();
+      await t.pumpAndSettle();
+      c.signal();
+      await t.pumpAndSettle();
+      expect(find.byType(ThemePackSplashOverlay), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
 }
