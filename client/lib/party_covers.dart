@@ -15,8 +15,9 @@ String publicCover(String raw) {
   if (uri == null ||
       uri.userInfo.isNotEmpty ||
       uri.hasPort ||
-      !const {'http', 'https'}.contains(uri.scheme))
+      !const {'http', 'https'}.contains(uri.scheme)) {
     return '';
+  }
   if (uri.host.endsWith('.hdslb.com')) return biliCover(raw);
   final douyu = uri.host.endsWith('.douyucdn.cn');
   final path = douyu
@@ -28,8 +29,9 @@ String publicCover(String raw) {
       !RegExp(
         r'^/[\w./@~-]+\.(?:jpg|jpeg|png|webp|avif|image)$',
         caseSensitive: false,
-      ).hasMatch(path))
+      ).hasMatch(path)) {
     return '';
+  }
   return 'https://${uri.host}${uri.path}';
 }
 
@@ -42,12 +44,13 @@ Map<String, String>? publicCoverHeaders(String url) =>
     : null;
 
 class PartyCovers {
-  PartyCovers({Future<String> Function(PartySource)? load}) : _load = load;
+  PartyCovers({this._load});
   static final shared = PartyCovers();
   final Future<String> Function(PartySource)? _load;
   final _entries = <String, ValueNotifier<String>>{};
 
   static Future<String> _fetch(PartySource source, BiliAuth? auth) async {
+    if (source.isNetwork) return '';
     if (source.video case final video?) {
       if (auth == null) return '';
       final generation = auth.accountGeneration;
@@ -104,8 +107,9 @@ class PartyCovers {
       final url = publicCover(
         await (_load?.call(source) ?? _fetch(source, auth)),
       );
-      if (entry.value.isEmpty && _entries.containsValue(entry))
+      if (entry.value.isEmpty && _entries.containsValue(entry)) {
         entry.value = url;
+      }
     } catch (_) {
       // Leave the default background in place for unavailable artwork.
     }

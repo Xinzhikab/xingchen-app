@@ -1,0 +1,234 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:socket_io_client/socket_io_client.dart' as io;
+import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/room.dart';
+
+class _Socket extends io.Socket {
+  _Socket(String url, Map<String, dynamic> options)
+    : super(io.io(url, options).io, '/', options);
+  @override
+  io.Socket connect() {
+    connected = true;
+    emitReserved('connect');
+    return this;
+  }
+
+  @override
+  void emitWithAck(
+    String event,
+    dynamic data, {
+    Function? ack,
+    bool binary = false,
+  }) {
+    ack?.call({
+      'success': true,
+      if (event == 'user-login') ...{
+        'username': 'fixture-user',
+        'token': 'fixture-session',
+        'generation': 7,
+        'roomId': 'R',
+        'roomState': {
+          'id': 'R',
+          'ownerUsername': 'fixture-user',
+          'capabilities': {'drivePairing': true},
+        },
+      },
+    });
+  }
+
+  @override
+  void emit(String event, [dynamic data]) {}
+  @override
+  void dispose() {
+    connected = false;
+    clearListeners();
+  }
+}
+
+class _Headers extends Fake implements HttpHeaders {
+  final values = <String, String>{};
+  @override
+  set contentType(ContentType? type) {}
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    values[name.toLowerCase()] = value.toString();
+  }
+}
+
+class _Request extends Fake implements HttpClientRequest {
+  @override
+  final _Headers headers = _Headers();
+  final body = StringBuffer();
+  @override
+  set followRedirects(bool value) {}
+  @override
+  void write(Object? object) {
+    body.write(object);
+  }
+
+  @override
+  Future<HttpClientResponse> close() async => _Response();
+}
+
+class _Response extends Stream<List<int>> implements HttpClientResponse {
+  @override
+  int get statusCode => 200;
+  @override
+  StreamSubscription<List<int>> listen(
+    void Function(List<int>)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) => Stream.value(utf8.encode('{"success":true,"groups":[]}')).listen(
+    onData,
+    onError: onError,
+    onDone: onDone,
+    cancelOnError: cancelOnError,
+  );
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Client extends Fake implements HttpClient {
+  final calls = <(Uri, _Request)>[];
+  @override
+  set connectionTimeout(Duration? timeout) {}
+  @override
+  Future<HttpClientRequest> postUrl(Uri uri) async {
+    final request = _Request();
+    calls.add((uri, request));
+    return request;
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late AuthService auth;
+  late _Socket socket;
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('test/network-contract'),
+      (_) async => null,
+    );
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('xingchen/bili'),
+      (_) async => null,
+    );
+    auth = AuthService.forTest(
+      const MethodChannel('test/network-contract'),
+      socketFactory: (url, options) => socket = _Socket(url, options),
+    );
+    final result = await auth.login(
+      serverUrl: 'https://room.example',
+      username: 'fixture-user',
+      password: 'synthetic',
+      roomId: 'R',
+    );
+    expect(result.success, isTrue);
+  });
+  tearDown(() async {
+    await auth.logout();
+  });
+
+  test('network-groups 请求复用鉴权并自动附带 roomId 和 generation', () async {
+    final client = _Client();
+    final room = auth.room.value!;
+    final result = await HttpOverrides.runZoned(
+      () => auth.networkGroupsRequest(room, {'op': 'list'}),
+      createHttpClient: (_) => client,
+    );
+    expect(result['groups'], isEmpty);
+    final (uri, request) = client.calls.single;
+    expect(uri.path, '/api/source-v2/network-groups');
+    expect(jsonDecode(request.body.toString()), {
+      'op': 'list',
+      'roomId': 'R',
+      'generation': 7,
+    });
+    expect(request.headers.values.containsKey('authorization'), isTrue);
+    await HttpOverrides.runZoned(
+      () => auth.networkGroupsRequest(room, {
+        'op': 'createGroup',
+        'name': '共享组',
+      }, write: true),
+      createHttpClient: (_) => client,
+    );
+    expect(client.calls.length, 2);
+  });
+
+  test('成员可读不可写，重连与旧房间请求均拒绝且不发送 HTTP', () async {
+    final client = _Client();
+    final old = auth.room.value!;
+    auth.room.value = Room.parse({...old.data, 'ownerUsername': 'other'});
+    await expectLater(
+      HttpOverrides.runZoned(
+        () => auth.networkGroupsRequest(auth.room.value!, {
+          'op': 'createGroup',
+          'name': 'X',
+        }, write: true),
+        createHttpClient: (_) => client,
+      ),
+      throwsA(isA<SourceFailure>().having((e) => e.code, 'code', 'FORBIDDEN')),
+    );
+    expect(client.calls, isEmpty);
+    await HttpOverrides.runZoned(
+      () => auth.networkGroupsRequest(auth.room.value!, {'op': 'list'}),
+      createHttpClient: (_) => client,
+    );
+    expect(client.calls, hasLength(1));
+    auth.recovering.value = true;
+    await expectLater(
+      HttpOverrides.runZoned(
+        () => auth.networkGroupsRequest(auth.room.value!, {'op': 'list'}),
+        createHttpClient: (_) => client,
+      ),
+      throwsA(isA<SourceFailure>()),
+    );
+    auth.recovering.value = false;
+    final stale = Room.parse({'id': 'OTHER', 'generation': 7})!;
+    await expectLater(
+      auth.networkGroupsRequest(stale, {'op': 'list'}),
+      throwsA(
+        isA<SourceFailure>().having((e) => e.code, 'code', 'NOT_CONNECTED'),
+      ),
+    );
+    expect(client.calls, hasLength(1));
+  });
+
+  test('只接收当前房间与代次的 network-groups-updated 事件', () {
+    final before = auth.networkGroupsRevision.value;
+    socket.emitReserved('network-groups-updated', {
+      'roomId': 'OTHER',
+      'generation': 7,
+    });
+    socket.emitReserved('network-groups-updated', {
+      'roomId': 'R',
+      'generation': 6,
+    });
+    expect(auth.networkGroupsRevision.value, before);
+    socket.emitReserved('network-groups-updated', {
+      'roomId': 'R',
+      'generation': 7,
+    });
+    expect(auth.networkGroupsRevision.value, before + 1);
+    auth.recovering.value = true;
+    socket.emitReserved('network-groups-updated', {
+      'roomId': 'R',
+      'generation': 7,
+    });
+    expect(auth.networkGroupsRevision.value, before + 1);
+    auth.recovering.value = false;
+  });
+}

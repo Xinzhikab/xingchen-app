@@ -88,9 +88,11 @@ class ThemePackBackground extends StatelessWidget {
     super.key,
     required this.slot,
     required this.child,
+    this.enabled = true,
   });
   final String slot;
   final Widget child;
+  final bool enabled;
 
   Widget _background(Widget layer) {
     if (!const {
@@ -133,7 +135,7 @@ class ThemePackBackground extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pack = ThemePackScope.resolve(context);
-    final file = pack.asset(slot);
+    final file = enabled ? pack.asset(slot) : null;
     final scrim =
         pack.surfaces['scrimColor'] as Color? ??
         Theme.of(context).colorScheme.surface;

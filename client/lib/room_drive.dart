@@ -26,6 +26,8 @@ class RoomDrive extends StatefulWidget {
     this.otherSources = const [],
     this.mounts,
     this.network = false,
+    this.openNetworkGroupCreate,
+    this.refreshNetworkGroups,
     this.openLive,
     this.openBili,
     required this.openLibrary,
@@ -39,6 +41,8 @@ class RoomDrive extends StatefulWidget {
   final List<Widget> otherSources;
   final VoidCallback? mounts;
   final bool network;
+  final VoidCallback? openNetworkGroupCreate;
+  final VoidCallback? refreshNetworkGroups;
   final VoidCallback? openLive, openBili;
   final VoidCallback openLibrary;
   @override
@@ -423,12 +427,19 @@ class _RoomDriveState extends State<RoomDrive> {
   Future<void> addSource(BuildContext anchor) async {
     final choice = await showSourceMenu(
       anchor,
-      network: widget.network,
+      network: widget.openNetworkGroupCreate != null || widget.network,
+      networkGroups: widget.openNetworkGroupCreate != null,
       live: widget.openLive != null,
       party: widget.openBili != null,
     );
     if (!mounted || busy || widget.isCurrent?.call() == false) return;
-    if (choice == 'network' && widget.network) widget.openLibrary();
+    if (choice == 'network') {
+      if (widget.openNetworkGroupCreate != null) {
+        widget.openNetworkGroupCreate!();
+      } else if (widget.network) {
+        widget.openLibrary();
+      }
+    }
     if (choice == 'bili') widget.openBili?.call();
     if (choice == 'live') widget.openLive?.call();
     if (choice != 'drive') return;
@@ -487,7 +498,10 @@ class _RoomDriveState extends State<RoomDrive> {
       ],
     );
     if (!mounted || busy) return;
-    if (action == 'refresh') refresh();
+    if (action == 'refresh') {
+      refresh();
+      widget.refreshNetworkGroups?.call();
+    }
     if (action == 'metadata' && widget.owner) {
       run({'op': 'status'}, (r) {
         configured = r['configured'] == true;

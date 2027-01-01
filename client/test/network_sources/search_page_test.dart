@@ -1,0 +1,275 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:xingchen/kazumi/modules/search/plugin_search_module.dart';
+import 'package:xingchen/kazumi/plugins/plugins.dart';
+import 'package:xingchen/kazumi/services/video_source/video_source_service.dart';
+import 'package:xingchen/network_sources/network_source_models.dart';
+import 'package:xingchen/network_sources/network_source_resolver.dart';
+import 'package:xingchen/network_sources/network_source_search_page.dart';
+import 'package:xingchen/room.dart';
+
+import 'ui_test_support.dart';
+
+void main() {
+  final fixture = NetworkUiFixture();
+  setUp(fixture.setUp);
+  tearDown(fixture.tearDown);
+
+  NetworkSearchHit hit() {
+    final rule = fixture.group.rules.first;
+    return NetworkSearchHit(
+      groupId: fixture.group.id,
+      ruleId: rule.id,
+      ruleName: rule.name,
+      title: '合成影片',
+      detailUrl: 'https://rules.example/detail',
+      plugin: rule.plugin,
+    );
+  }
+
+  List<Road> roads() => [
+    Road(name: '线路一', data: ['/play/1', '/play/2'], identifier: ['第一集', '第二集']),
+    Road(name: '线路二', data: ['/other/1'], identifier: ['备用第一集']),
+  ];
+  const stream = VideoSource(
+    url: 'https://media.example/video.m3u8',
+    offset: 0,
+    type: VideoSourceType.online,
+  );
+
+  testWidgets('全组并发搜索实时展示部分命中、错误和验证码', (tester) async {
+    fixture.store.importRules(fixture.group.id, [
+      uiRule('甲'),
+      uiRule('乙'),
+      uiRule('丙'),
+    ]);
+    final pending = Completer<PluginSearchResponse>();
+    final resolver = NetworkSourceResolver(
+      searcher: (plugin, keyword, {cancelToken}) async {
+        if (plugin.name == '乙') throw const CaptchaRequiredException('乙');
+        if (plugin.name == '丙') throw StateError('synthetic');
+        return pending.future;
+      },
+    );
+    await tester.pumpWidget(
+      networkTestApp(
+        NetworkSourceSearchPage(
+          groupId: fixture.group.id,
+          controller: fixture.store,
+          resolver: resolver,
+          initialKeyword: '影片',
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('该源需要验证码'), findsOneWidget);
+    expect(find.textContaining('该源搜索失败'), findsOneWidget);
+    expect(find.text('已完成 2/3 个源'), findsOneWidget);
+    pending.complete(
+      PluginSearchResponse(
+        pluginName: '甲',
+        data: [SearchItem(name: '合成影片', src: 'https://rules.example/detail')],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('合成影片'), findsOneWidget);
+    expect(find.textContaining('1 个结果'), findsOneWidget);
+    expect(find.text('停止搜索'), findsNothing);
+  });
+
+  testWidgets('指定单源搜索与点击影片进入线路分集', (tester) async {
+    fixture.store.importRules(fixture.group.id, [uiRule('甲'), uiRule('乙')]);
+    final rule = fixture.group.rules.last;
+    final requested = <String>[];
+    final resolver = NetworkSourceResolver(
+      searcher: (plugin, keyword, {cancelToken}) async {
+        requested.add(plugin.name);
+        return PluginSearchResponse(
+          pluginName: plugin.name,
+          data: [SearchItem(name: '合成影片', src: 'https://rules.example/detail')],
+        );
+      },
+      roadsLoader: (_, url, {cancelToken}) async => roads(),
+    );
+    await tester.pumpWidget(
+      networkTestApp(
+        NetworkSourceSearchPage(
+          groupId: fixture.group.id,
+          controller: fixture.store,
+          resolver: resolver,
+          initialKeyword: '影片',
+          onlyRuleId: rule.id,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(requested, ['乙']);
+    await networkTap(tester, find.text('合成影片'));
+    expect(find.byType(NetworkSourceEpisodesPage), findsOneWidget);
+    expect(find.text('第一集'), findsOneWidget);
+    expect(find.text('第二集'), findsOneWidget);
+    await networkTap(tester, find.text('线路一'));
+    await networkTap(tester, find.text('线路二').last);
+    expect(find.text('备用第一集'), findsOneWidget);
+    expect(find.text('第二集'), findsNothing);
+  });
+
+  testWidgets('普通成员没有播放权限不解析，获得控制权可通过真实 playParty 确认后打开', (tester) async {
+    fixture.store.upsertRule(fixture.group.id, uiRule('甲'));
+    final auth = NetworkTestAuth()..control = false;
+    var parsed = 0, opened = 0;
+    final resolver = NetworkSourceResolver(
+      roadsLoader: (_, url, {cancelToken}) async => roads(),
+      streamResolver: (_, url, {required timeout}) async {
+        parsed++;
+        return stream;
+      },
+    );
+    await tester.pumpWidget(
+      networkTestApp(
+        NetworkSourceEpisodesPage(
+          hit: hit(),
+          controller: fixture.store,
+          resolver: resolver,
+          auth: auth,
+          room: auth.room.value,
+          openPlayer: () => opened++,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await networkTap(tester, find.text('第一集'));
+    expect(find.text('无播放控制权限，请联系房主'), findsOneWidget);
+    expect(parsed, 0);
+    auth.control = true;
+    await networkTap(tester, find.text('第二集'));
+    expect(parsed, 1);
+    expect(opened, 1);
+    expect(auth.room.value!.party!.isNetwork, isTrue);
+    expect(auth.requests.single['event'], 'play-remote');
+    expect(auth.requests.single['referer'], 'https://rules.example/');
+  });
+
+  testWidgets('解析途中房间选集变化，不覆盖新影片', (tester) async {
+    fixture.store.upsertRule(fixture.group.id, uiRule('甲'));
+    final auth = NetworkTestAuth();
+    final pending = Completer<VideoSource>();
+    final resolver = NetworkSourceResolver(
+      roadsLoader: (_, url, {cancelToken}) async => roads(),
+      streamResolver: (_, url, {required timeout}) => pending.future,
+    );
+    await tester.pumpWidget(
+      networkTestApp(
+        NetworkSourceEpisodesPage(
+          hit: hit(),
+          controller: fixture.store,
+          resolver: resolver,
+          auth: auth,
+          room: auth.room.value,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第一集'));
+    await tester.pump();
+    final room = auth.room.value!;
+    auth.room.value = Room.parse({
+      ...room.data,
+      'playback': {...room.playback, 'selectionVersion': 9},
+    });
+    pending.complete(stream);
+    await tester.pumpAndSettle();
+    expect(auth.requests, isEmpty);
+    expect(find.text('房间已切换影片，请重新选择'), findsOneWidget);
+  });
+
+  testWidgets('解析途中切房或权限撤销后不发起播放', (tester) async {
+    fixture.store.upsertRule(fixture.group.id, uiRule('甲'));
+    final auth = NetworkTestAuth();
+    final pending = Completer<VideoSource>();
+    final resolver = NetworkSourceResolver(
+      roadsLoader: (_, url, {cancelToken}) async => roads(),
+      streamResolver: (_, url, {required timeout}) => pending.future,
+    );
+    await tester.pumpWidget(
+      networkTestApp(
+        NetworkSourceEpisodesPage(
+          hit: hit(),
+          controller: fixture.store,
+          resolver: resolver,
+          auth: auth,
+          room: auth.room.value,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第一集'));
+    await tester.pump();
+    auth.control = false;
+    pending.complete(stream);
+    await tester.pumpAndSettle();
+    expect(auth.requests, isEmpty);
+    expect(find.text('播放权限已变化，请联系房主'), findsOneWidget);
+  });
+
+  testWidgets('账号切换后迟到的解析结果不会播放', (tester) async {
+    fixture.store.upsertRule(fixture.group.id, uiRule('甲'));
+    final auth = NetworkTestAuth();
+    final pending = Completer<VideoSource>();
+    final resolver = NetworkSourceResolver(
+      roadsLoader: (_, url, {cancelToken}) async => roads(),
+      streamResolver: (_, url, {required timeout}) => pending.future,
+    );
+    await tester.pumpWidget(
+      networkTestApp(
+        NetworkSourceEpisodesPage(
+          hit: hit(),
+          controller: fixture.store,
+          resolver: resolver,
+          auth: auth,
+          room: auth.room.value,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('第一集'));
+    await tester.pump();
+    auth.account = 'account-b';
+    await tester.runAsync(() => fixture.store.bind('account-b'));
+    pending.complete(stream);
+    await tester.pumpAndSettle();
+    expect(auth.requests, isEmpty);
+    expect(find.textContaining('分组已删除或账号已切换'), findsOneWidget);
+  });
+
+  testWidgets('退出搜片页面取消未完成请求，无迟到回调', (tester) async {
+    fixture.store.upsertRule(fixture.group.id, uiRule('甲'));
+    final pending = Completer<PluginSearchResponse>();
+    RuleCancelToken? token;
+    final resolver = NetworkSourceResolver(
+      searcher: (_, keyword, {cancelToken}) {
+        token = cancelToken;
+        return pending.future;
+      },
+    );
+    await tester.pumpWidget(
+      networkTestApp(
+        NetworkSourceSearchPage(
+          groupId: fixture.group.id,
+          controller: fixture.store,
+          resolver: resolver,
+          initialKeyword: '影片',
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox());
+    expect(token!.isCancelled, isTrue);
+    pending.complete(PluginSearchResponse(pluginName: '甲', data: []));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+}

@@ -27,13 +27,14 @@ void main() {
                 live: true,
                 party: true,
               );
-              if (context.mounted && choice == 'live')
+              if (context.mounted && choice == 'live') {
                 await showLive(
                   context,
                   room,
                   preview: false,
                   openPlayer: () {},
                 );
+              }
             }),
           ),
         ),
@@ -41,7 +42,7 @@ void main() {
     );
     await tester.tap(find.byTooltip('添加片源'));
     await tester.pumpAndSettle();
-    final titles = ['网盘', '网络', '直播', 'B站视频一起看'];
+    final titles = ['网盘', '网络片源分组', '直播', 'B站视频一起看'];
     final badges = [
       (Icons.cloud_rounded, const Color(0xff4a88ff)),
       (Icons.auto_awesome, const Color(0xff7550c5)),
@@ -99,8 +100,8 @@ void main() {
   test('发布预演不加载本机环境文件、不打印环境变量、不改版本', () async {
     final dir = await Directory.systemTemp.createTemp('xc-dry-');
     addTearDown(() => dir.delete(recursive: true));
-    final marker = File(dir.path + '/loaded');
-    await File(dir.path + '/.xingchen_dandan.env')
+    final marker = File('${dir.path}/loaded');
+    await File('${dir.path}/.xingchen_dandan.env')
         .writeAsString(r'touch "$HOME/loaded"');
     final pubspec = File('pubspec.yaml');
     final before = await pubspec.readAsString();

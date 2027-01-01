@@ -382,7 +382,7 @@ class _RoomVideoState extends State<RoomVideo> {
   static Future<ShaderAssetService>? boot;
   static Future<ShaderAssetService> setup() async {
     if (!Platform.isAndroid) MediaKit.ensureInitialized();
-    Hive.init((await getApplicationSupportDirectory()).path + '/hive');
+    Hive.init('${(await getApplicationSupportDirectory()).path}/hive');
     await GStorage.init();
     final auth = AuthService.instance;
     await Future.wait([
@@ -436,13 +436,14 @@ class _RoomVideoState extends State<RoomVideo> {
     return FutureBuilder<ShaderAssetService>(
       future: boot ??= setup(),
       builder: (context, s) {
-        if (s.hasError)
+        if (s.hasError) {
           return Center(
             child: TextButton(
               onPressed: widget.back,
               child: const Text('播放器初始化失败，返回房间'),
             ),
           );
+        }
         if (!s.hasData) {
           return Center(
             child: LoadingIndicator(
@@ -1136,7 +1137,7 @@ class _SessionState extends State<_Session> {
     );
     final auth = link.service, account = link.service.accountScope;
     if (account != null) {
-      if (r.party case final party?) {
+      if (r.party case final party? when !party.isNetwork) {
         player.roomFavorite = PartyFavoriteButton(
           source: party,
           current: () =>
@@ -1459,7 +1460,7 @@ class _SessionState extends State<_Session> {
           attempt.invalidateStream?.call();
         }
         log.add(
-          '${stage}失败 · ${error is TimeoutException ? "超时" : VideoLog.issue(error)}',
+          '$stage失败 · ${error is TimeoutException ? "超时" : VideoLog.issue(error)}',
           level: NetworkLogLevel.error,
         );
         _finishHistory();
@@ -1676,11 +1677,13 @@ class _SessionState extends State<_Session> {
       roomId: room.id,
       file: file,
       title: room.title,
-      sourceKind: switch (party?.isLive) {
-        true => 'live',
-        false => 'bili',
-        null => null,
-      },
+      sourceKind: party?.isNetwork == true
+          ? 'network'
+          : switch (party?.isLive) {
+              true => 'live',
+              false => 'bili',
+              null => null,
+            },
       coverUrl: cover?.value,
     );
     if (media == null) return;
@@ -1804,8 +1807,9 @@ class _SessionState extends State<_Session> {
       apply: layer.addDanmakus,
       message: (event) {
         if (!layer.roomCanvasReady ||
-            page.roomProfile!.isDanmakuBlocked(event.text))
+            page.roomProfile!.isDanmakuBlocked(event.text)) {
           return;
+        }
         layer.canvasController.addDanmaku(
           DanmakuContentItem(
             event.text,
@@ -1864,8 +1868,9 @@ class _SessionState extends State<_Session> {
     if (!mounted ||
         events.isEmpty ||
         player.playback.loading ||
-        !layer.roomCanvasReady)
+        !layer.roomCanvasReady) {
       return;
+    }
     try {
       final room = link.current();
       final since = _lastDanmakuSequence;
@@ -2018,11 +2023,14 @@ class _SessionState extends State<_Session> {
   late final collection = CollectController(CollectCrudRepository());
 }
 
-Future<void> playParty(AuthService auth, Room room, PartySource source) =>
-    _logSelection(
-      'playParty · ${source.platform?.name ?? 'bili'}',
-      () => _playParty(auth, room, source),
-    );
+Future<void> playParty(
+  AuthService auth,
+  Room room,
+  PartySource source,
+) => _logSelection(
+  'playParty · ${source.isNetwork ? 'network' : source.platform?.name ?? 'bili'}',
+  () => _playParty(auth, room, source),
+);
 
 Future<void> _playParty(AuthService auth, Room room, PartySource source) async {
   final scope = auth.cacheScope(room);

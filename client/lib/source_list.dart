@@ -122,6 +122,7 @@ Future<String?> showSourceMenu(
   required bool live,
   bool party = false,
   bool drive = true,
+  bool networkGroups = true,
   Map<String, List<String>>? preview,
 }) {
   return showGlassPopupMenu<String>(
@@ -177,9 +178,13 @@ Future<String?> showSourceMenu(
           item('drive', '网盘', sourceIcon('网盘'), 'OpenList · 夸克网盘', drive),
           item(
             'network',
-            '网络',
+            networkGroups ? '网络片源分组' : '网络',
             sourceIcon('Kazumi'),
-            network ? '前往片库搜索' : '当前房间未开放网络片源',
+            networkGroups
+                ? (network ? '新建本机分组 · 导入 Kazumi 规则' : '需房主或管理员权限')
+                : network
+                ? '前往片库搜索'
+                : '当前房间未开放网络片源',
             network,
           ),
           item(
