@@ -24,6 +24,8 @@ class MemoryClient extends Fake implements HttpClient {
   final responses = <MemoryResponse>[];
   final requested = <Uri>[];
   bool closed = false;
+  final failures = <int, Object>{};
+  final requestHeaders = <MemoryHeaders>[];
   bool validateConnections = false;
   Future<ConnectionTask<Socket>> Function(Uri, String?, int?)? connect;
 
@@ -38,8 +40,14 @@ class MemoryClient extends Fake implements HttpClient {
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     requested.add(url);
-    if (validateConnections) await connect!(url, null, null);
-    return MemoryRequest(responses.removeAt(0));
+    if (failures[requested.length] case final Object error) throw error;
+    if (validateConnections) {
+      final task = await connect!(url, null, null);
+      await task.socket;
+    }
+    final request = MemoryRequest(responses.removeAt(0));
+    requestHeaders.add(request.headers);
+    return request;
   }
 
   @override
@@ -48,11 +56,19 @@ class MemoryClient extends Fake implements HttpClient {
   }
 }
 
-class MemorySocket extends Fake implements Socket {}
+class MemorySocket extends Fake implements Socket {
+  bool destroyed = false;
+  @override
+  void destroy() {
+    destroyed = true;
+  }
+}
 
 class MemoryRequest extends Fake implements HttpClientRequest {
   MemoryRequest(this.response);
   final MemoryResponse response;
+  @override
+  final MemoryHeaders headers = MemoryHeaders(null);
   @override
   set followRedirects(bool value) {}
   @override
@@ -62,6 +78,12 @@ class MemoryRequest extends Fake implements HttpClientRequest {
 class MemoryHeaders extends Fake implements HttpHeaders {
   MemoryHeaders(this.location);
   final String? location;
+  final values = <String, Object>{};
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    values[name] = value;
+  }
+
   @override
   String? value(String name) =>
       name == HttpHeaders.locationHeader ? location : null;
@@ -99,6 +121,386 @@ class MemoryResponse extends Stream<List<int>> implements HttpClientResponse {
 }
 
 void main() {
+  test('目录字段可选、数字版本和字符串时间戳兼容，名称必须有效', () {
+    final item = PluginHTTPItem.fromJson({
+      'name': '合成',
+      'version': 2.1,
+      'author': 123,
+      'lastUpdate': '1700000000',
+      'useNativePlayer': 'false',
+    });
+    expect(item.version, '2.1');
+    expect(item.author, '123');
+    expect(item.lastUpdate, 1700000000);
+    expect(item.useNativePlayer, isTrue);
+    final minimal = PluginHTTPItem.fromJson({'name': '最小'});
+    expect(minimal.version, '');
+    expect(minimal.author, '');
+    expect(minimal.lastUpdate, 0);
+    for (final name in [null, '', '  ', 12]) {
+      expect(
+        () => PluginHTTPItem.fromJson({'name': name}),
+        throwsFormatException,
+      );
+    }
+  });
+
+  test('Markdown 围栏与 HTML/API 搜索 URL 首尾空白自动修剪', () {
+    final custom = NetworkSourceImporter();
+    for (final api in [false, true]) {
+      final rule = {
+        ...ruleJson('合成'),
+        'baseURL': ' https://rules.example ',
+        'searchURL': ' https://rules.example/search ',
+        if (api) ...{
+          'searchMode': 'api',
+          'searchApiConfig': {
+            'request': {'url': ' https://api.example/search '},
+          },
+        },
+      };
+      final result = custom.parseRulesText('```json\n${jsonEncode(rule)}\n```');
+      expect(result.errors, isEmpty);
+      expect(result.plugins.single.baseUrl, 'https://rules.example');
+      expect(result.plugins.single.searchURL, 'https://rules.example/search');
+      if (api) {
+        expect(
+          result.plugins.single.searchApiConfig.request.url,
+          'https://api.example/search',
+        );
+      }
+    }
+  });
+
+  test('目录误点直链给出明确操作提示，完整规则集合可作为仓库选择下载', () async {
+    final requested = <Uri>[];
+    var collection = false;
+    final custom = NetworkSourceImporter(
+      httpFetcher: (uri) async {
+        requested.add(uri);
+        return bytes(
+          jsonEncode(
+            collection
+                ? [ruleJson('合成')]
+                : [
+                    {'name': '合成'},
+                  ],
+          ),
+        );
+      },
+    );
+    final result = await custom.importFromUrl(
+      'https://repo.example/index.json',
+    );
+    expect(result.errors.single, '该链接似乎是规则仓库索引（index.json），请改点「拉取规则目录」');
+    collection = true;
+    for (final suffix in ['index.json', 'all.json']) {
+      final repository = 'https://repo.example/$suffix';
+      expect(
+        (await custom.fetchRepositoryCatalog(repository)).single.name,
+        '合成',
+      );
+      final before = requested.length;
+      expect(
+        (await custom.downloadFromRepository(repository, [
+          '合成',
+        ])).plugins.single.name,
+        '合成',
+      );
+      expect(requested.length, before);
+    }
+  });
+
+  test('GitHub tree/blob/raw/裸仓目录和直链转换不修改配置契约', () async {
+    final repositories = <String>[];
+    final urls = <String>[];
+    final custom = NetworkSourceImporter(
+      catalogLoader: (repository) async {
+        repositories.add(repository);
+        return [];
+      },
+      pluginLoader: (repository, name) async {
+        repositories.add(repository);
+        return Plugin.fromJson(ruleJson(name));
+      },
+      httpFetcher: (uri) async {
+        urls.add(uri.toString());
+        return bytes(jsonEncode(ruleJson('合成')));
+      },
+    );
+    for (final suffix in [
+      'tree/dev/sub',
+      'blob/dev/sub/index.json',
+      'raw/dev/sub/index.json',
+    ]) {
+      await custom.fetchRepositoryCatalog(
+        'https://github.com/owner/repo/$suffix',
+      );
+      expect(
+        repositories.last,
+        'https://raw.githubusercontent.com/owner/repo/dev/sub/',
+      );
+    }
+    await custom.fetchRepositoryCatalog('https://github.com/owner/repo');
+    expect(
+      repositories.last,
+      'https://raw.githubusercontent.com/owner/repo/main/',
+    );
+    for (final type in ['blob', 'raw']) {
+      await custom.importFromUrl(
+        'https://github.com/owner/repo/$type/dev/sub/rule.json',
+      );
+      expect(
+        urls.last,
+        'https://raw.githubusercontent.com/owner/repo/dev/sub/rule.json',
+      );
+    }
+    expect(
+      () => RulesRepositoryConfig.normalizeForStorage(
+        'https://github.com/owner/repo',
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test('裸仓 main 仅在 HTTP 404 时回退 master，后续规则沿用 master', () async {
+    final client = MemoryClient()
+      ..responses.addAll([
+        MemoryResponse(statusCode: 404),
+        MemoryResponse(chunks: [bytes('[{"name":"合成"}]')]),
+        MemoryResponse(chunks: [bytes(jsonEncode(ruleJson('合成')))]),
+      ]);
+    final custom = NetworkSourceImporter();
+    await HttpOverrides.runZoned(() async {
+      expect(
+        (await custom.fetchRepositoryCatalog('https://github.com/owner/repo/'))
+            .single
+            .name,
+        '合成',
+      );
+      expect(
+        (await custom.downloadFromRepository('https://github.com/owner/repo/', [
+          '合成',
+        ])).plugins,
+        hasLength(1),
+      );
+    }, createHttpClient: (_) => client);
+    expect(
+      client.requested.map((u) => u.path),
+      [
+        '/owner/repo/main/index.json',
+        '/owner/repo/master/index.json',
+        '/owner/repo/master/%E5%90%88%E6%88%90.json',
+      ].map((p) => Uri.parse(p).path),
+    );
+  });
+
+  test('Raw 传输异常按顺序安全镜像回退，官方可回退 GitCode，包含常规请求头', () async {
+    for (final official in [false, true]) {
+      final url = official
+          ? '${ApiEndpoints.pluginShop}index.json'
+          : 'https://raw.githubusercontent.com/owner/repo/main/index.json';
+      final client = MemoryClient()
+        ..failures.addAll({
+          1: const SocketException('synthetic'),
+          2: const HandshakeException('synthetic'),
+          if (official) 3: TimeoutException('synthetic'),
+        })
+        ..responses.add(MemoryResponse(chunks: [bytes('[{"name":"合成"}]')]));
+      final custom = NetworkSourceImporter();
+      await HttpOverrides.runZoned(() async {
+        expect((await custom.fetchRepositoryCatalog(url)).single.name, '合成');
+      }, createHttpClient: (_) => client);
+      expect(client.requested.map((u) => u.toString()), [
+        url,
+        'https://ghfast.top/$url',
+        'https://gh-proxy.org/$url',
+        if (official) '${ApiEndpoints.gitcodeMirror}index.json',
+      ]);
+      expect(
+        client.requestHeaders.single.values[HttpHeaders.userAgentHeader],
+        'XingChen/1.1',
+      );
+      expect(
+        client.requestHeaders.single.values[HttpHeaders.acceptHeader],
+        'application/json, text/plain, */*',
+      );
+    }
+  });
+
+  test('Raw 查询凭据和片段的传输异常仅保留原站错误，用户信息在请求前拒绝', () async {
+    for (final suffix in [
+      '?token=synthetic-credential',
+      '#synthetic-fragment',
+      '?',
+      '#',
+    ]) {
+      for (final error in <Object>[
+        const SocketException('synthetic'),
+        const HandshakeException('synthetic'),
+        const HttpException('synthetic'),
+        TimeoutException('synthetic'),
+      ]) {
+        final url = '${ApiEndpoints.pluginShop}rule.json$suffix';
+        final client = MemoryClient()..failures[1] = error;
+        final result = await HttpOverrides.runZoned(
+          () => NetworkSourceImporter().importFromUrl(url),
+          createHttpClient: (_) => client,
+        );
+        expect(client.requested, [Uri.parse(url)]);
+        expect(result.plugins, isEmpty);
+        expect(result.failures.single, same(error));
+        expect(result.errors.single, isNot(contains('synthetic')));
+      }
+    }
+    final client = MemoryClient()
+      ..failures[1] = const SocketException('synthetic');
+    final result = await HttpOverrides.runZoned(
+      () => NetworkSourceImporter().importFromUrl(
+        'https://synthetic:credential@raw.githubusercontent.com/o/r/main/rule.json',
+      ),
+      createHttpClient: (_) => client,
+    );
+    expect(client.requested, isEmpty);
+    expect(result.errors, isNotEmpty);
+  });
+
+  test('Raw 的私网 DNS/404/超限/私网重定向禁止镜像，镜像也不能绕过 DNS 拦截', () async {
+    for (final scenario in ['dns', '404', 'size', 'redirect', 'mirror_dns']) {
+      final client = MemoryClient()
+        ..validateConnections = ['dns', 'mirror_dns'].contains(scenario);
+      if (scenario == 'mirror_dns') {
+        client.failures[1] = const SocketException('synthetic');
+      }
+      client.responses.add(switch (scenario) {
+        '404' => MemoryResponse(statusCode: 404),
+        'size' => MemoryResponse(
+          contentLength: NetworkSourceImporter.maxDownloadBytes + 1,
+        ),
+        'redirect' => MemoryResponse(
+          statusCode: 302,
+          location: 'http://127.0.0.1/a',
+        ),
+        _ => MemoryResponse(),
+      });
+      final custom = NetworkSourceImporter(
+        dnsLookup: (_) async => [InternetAddress('192.168.1.2')],
+      );
+      final result = await HttpOverrides.runZoned(
+        () => custom.importFromUrl(
+          'https://raw.githubusercontent.com/owner/repo/main/rule.json',
+        ),
+        createHttpClient: (_) => client,
+      );
+      expect(result.errors, isNotEmpty);
+      if (scenario == '404') expect(result.errors.single, contains('HTTP 404'));
+      expect(client.requested, hasLength(scenario == 'mirror_dns' ? 2 : 1));
+    }
+  });
+
+  test('注入传输失败和普通域名传输失败保持单次请求', () async {
+    var calls = 0;
+    final custom = NetworkSourceImporter(
+      httpFetcher: (_) async {
+        calls++;
+        throw const SocketException('synthetic');
+      },
+    );
+    await custom.importFromUrl(
+      'https://raw.githubusercontent.com/o/r/main/a.json',
+    );
+    expect(calls, 1);
+    final client = MemoryClient()
+      ..failures[1] = const HttpException('synthetic');
+    await HttpOverrides.runZoned(
+      () =>
+          NetworkSourceImporter().importFromUrl('https://repo.example/a.json'),
+      createHttpClient: (_) => client,
+    );
+    expect(client.requested, hasLength(1));
+  });
+
+  test('多 IP 等待首个连接失败后尝试第二个，混入私网先整体拒绝', () async {
+    for (final private in [false, true]) {
+      final attempted = <String>[];
+      final client = MemoryClient()
+        ..validateConnections = true
+        ..responses.add(
+          MemoryResponse(chunks: [bytes(jsonEncode(ruleJson('合成')))]),
+        );
+      final custom = NetworkSourceImporter(
+        dnsLookup: (_) async => [
+          InternetAddress('8.8.8.8'),
+          InternetAddress(private ? '10.0.0.1' : '1.1.1.1'),
+        ],
+      );
+      final result = await IOOverrides.runZoned(
+        () => HttpOverrides.runZoned(
+          () => custom.importFromUrl('https://repo.example/rule.json'),
+          createHttpClient: (_) => client,
+        ),
+        socketStartConnect:
+            (host, port, {sourceAddress, sourcePort = 0}) async {
+              final address = (host as InternetAddress).address;
+              attempted.add(address);
+              return ConnectionTask.fromSocket(
+                address == '8.8.8.8'
+                    ? Future<Socket>.delayed(
+                        Duration.zero,
+                        () => throw const SocketException('synthetic'),
+                      )
+                    : Future<Socket>.value(MemorySocket()),
+                () {},
+              );
+            },
+      );
+      expect(attempted, private ? isEmpty : ['8.8.8.8', '1.1.1.1']);
+      expect(result.plugins, private ? isEmpty : hasLength(1));
+    }
+  });
+
+  testWidgets('连接超时后尝试下一地址并销毁迟到 socket', (tester) async {
+    final pending = Completer<Socket>();
+    final lateSocket = MemorySocket();
+    var attempts = 0;
+    var cancellations = 0;
+    final client = MemoryClient()
+      ..validateConnections = true
+      ..responses.add(
+        MemoryResponse(chunks: [bytes(jsonEncode(ruleJson('合成')))]),
+      );
+    final custom = NetworkSourceImporter(
+      dnsLookup: (_) async => [
+        InternetAddress('8.8.8.8'),
+        InternetAddress('1.1.1.1'),
+      ],
+    );
+    final work = IOOverrides.runZoned(
+      () => HttpOverrides.runZoned(
+        () => custom.importFromUrl('https://repo.example/rule.json'),
+        createHttpClient: (_) => client,
+      ),
+      socketStartConnect: (host, port, {sourceAddress, sourcePort = 0}) async {
+        attempts++;
+        return ConnectionTask.fromSocket(
+          attempts == 1 ? pending.future : Future<Socket>.value(MemorySocket()),
+          () {
+            cancellations++;
+          },
+        );
+      },
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 4));
+    expect((await work).plugins, hasLength(1));
+    expect(attempts, 2);
+    expect(cancellations, 1);
+    pending.complete(lateSocket);
+    await tester.pump();
+    expect(lateSocket.destroyed, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final ip in [
     '198.18.0.1',
     '198.19.1.2',

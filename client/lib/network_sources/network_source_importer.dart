@@ -9,6 +9,9 @@ import 'package:xingchen/kazumi/plugins/plugins_controller.dart'
     show PluginCatalogLoader, PluginLoader;
 import 'package:xingchen/kazumi/request/apis/plugin_catalog_api.dart';
 import 'package:xingchen/kazumi/request/config/rules_repository_config.dart';
+import 'package:xingchen/kazumi/request/config/api_endpoints.dart';
+
+import 'network_source_diagnostics.dart';
 
 import 'network_source_models.dart';
 import 'network_source_url.dart';
@@ -25,13 +28,18 @@ class NetworkRuleParseResult {
     List<Plugin> plugins = const [],
     List<String> warnings = const [],
     List<String> errors = const [],
+    List<Object> failures = const [],
   }) : plugins = List.unmodifiable(plugins),
        warnings = List.unmodifiable(warnings),
-       errors = List.unmodifiable(errors);
+       errors = List.unmodifiable(errors),
+       failures = List.unmodifiable(failures);
 
   final List<Plugin> plugins;
   final List<String> warnings;
   final List<String> errors;
+
+  /// Causes are consumed only by the redacted diagnostic classifier.
+  final List<Object> failures;
 }
 
 class NetworkSourceImporter {
@@ -51,6 +59,67 @@ class NetworkSourceImporter {
   final NetworkSourceDnsLookup dnsLookup;
   final NetworkRuleHttpFetcher? httpFetcher;
 
+  String? _resolvedRoot;
+  String? _resolvedRepository;
+  String? _bundleRepository;
+  List<Plugin> _bundle = const [];
+
+  // Validate the original URL before rewriting; never discard unsafe user info.
+  String _githubUrl(
+    String input, {
+    required bool directory,
+    String ref = 'main',
+  }) {
+    if (input.trim().isEmpty) return '';
+    final uri = publicNetworkSourceUri(input.trim());
+    if (uri.host != 'github.com') return uri.toString();
+    if (uri.hasQuery || uri.hasFragment || uri.hasPort) {
+      throw const FormatException('GitHub 规则地址不能包含端口、查询参数或片段');
+    }
+    final parts = uri.pathSegments.where((s) => s.isNotEmpty).toList();
+    if (parts.length == 2) {
+      return Uri.https(
+        'raw.githubusercontent.com',
+        '/${parts[0]}/${parts[1]}/$ref/',
+      ).toString();
+    }
+    if (parts.length < 4 || !{'tree', 'blob', 'raw'}.contains(parts[2])) {
+      throw const FormatException('请使用 GitHub 仓库、目录或规则文件链接');
+    }
+    final path = [parts[0], parts[1], ...parts.skip(3)];
+    if (directory && path.last.toLowerCase() == 'index.json') path.removeLast();
+    if (directory && parts[2] == 'tree') path.add('');
+    return Uri(
+      scheme: 'https',
+      host: 'raw.githubusercontent.com',
+      pathSegments: path,
+    ).toString();
+  }
+
+  bool _bareGithub(String input) {
+    final uri = Uri.tryParse(input.trim());
+    return uri?.host == 'github.com' &&
+        uri!.pathSegments.where((s) => s.isNotEmpty).length == 2;
+  }
+
+  String _repository(String input, {String ref = 'main'}) {
+    final normalized = _githubUrl(input, directory: true, ref: ref);
+    final uri = Uri.tryParse(normalized);
+    if (uri != null &&
+        uri.path.endsWith('.json') &&
+        !uri.path.endsWith('/index.json')) {
+      if (uri.hasQuery || uri.hasFragment) {
+        throw const FormatException('规则仓库地址不能包含查询参数或片段');
+      }
+      return normalized;
+    }
+    return RulesRepositoryConfig.normalizeForStorage(normalized);
+  }
+
+  Uri _catalogUri(String repository) => repository.endsWith('.json')
+      ? publicNetworkSourceUri(repository)
+      : RulesRepositoryConfig.catalogUri(repository);
+
   NetworkRuleParseResult parseRulesText(String raw) {
     try {
       if (raw.length > maxDownloadBytes ||
@@ -58,6 +127,11 @@ class NetworkSourceImporter {
         return _failure('规则内容超过 5 MiB 大小上限');
       }
       var text = raw.trim().replaceFirst(RegExp(r'^\uFEFF'), '').trim();
+      final fence = RegExp(
+        r'^```(?:json)?\s*\n?([\s\S]*?)\s*```$',
+        caseSensitive: false,
+      ).firstMatch(text);
+      if (fence != null) text = fence.group(1)!.trim();
       if (text.isEmpty) return _failure('规则内容为空');
       if (text.startsWith('kazumi://')) text = text.substring(9);
       if (!text.startsWith('{') && !text.startsWith('[')) {
@@ -86,6 +160,18 @@ class NetworkSourceImporter {
       if (entries is Map) entries = [entries];
       if (entries is! List) return _failure('规则 JSON 必须是对象或数组');
       if (entries.length > maxRules) return _failure('单次最多导入 200 条规则');
+      if (entries.isNotEmpty &&
+          entries.every(
+            (entry) =>
+                entry is Map &&
+                entry['name'] is String &&
+                !entry.containsKey('plugin') &&
+                !entry.containsKey('baseURL') &&
+                !entry.containsKey('searchURL') &&
+                !entry.containsKey('searchApiConfig'),
+          )) {
+        return _failure('该链接似乎是规则仓库索引（index.json），请改点「拉取规则目录」');
+      }
       final plugins = <Plugin>[];
       final warnings = <String>[];
       final errors = <String>[];
@@ -96,7 +182,24 @@ class NetworkSourceImporter {
           if (entry is! Map) throw const FormatException('必须是 JSON 对象');
           // A locally exported group carries wrapper metadata for each rule.
           final value = entry['plugin'] is Map ? entry['plugin'] as Map : entry;
-          final plugin = Plugin.fromJson(Map<String, dynamic>.from(value));
+          final normalized = Map<String, dynamic>.from(value);
+          for (final key in ['baseURL', 'searchURL']) {
+            if (normalized[key] is String) {
+              normalized[key] = (normalized[key] as String).trim();
+            }
+          }
+          if (normalized['searchApiConfig'] case final Map config) {
+            final copy = Map<String, dynamic>.from(config);
+            if (copy['request'] case final Map request) {
+              final requestCopy = Map<String, dynamic>.from(request);
+              if (requestCopy['url'] is String) {
+                requestCopy['url'] = (requestCopy['url'] as String).trim();
+              }
+              copy['request'] = requestCopy;
+            }
+            normalized['searchApiConfig'] = copy;
+          }
+          final plugin = Plugin.fromJson(normalized);
           final issue = _validate(plugin);
           if (issue != null) {
             errors.add('$label：$issue');
@@ -136,17 +239,59 @@ class NetworkSourceImporter {
   }
 
   Future<List<PluginHTTPItem>> fetchRepositoryCatalog(String repositoryUrl) {
-    final repository = RulesRepositoryConfig.normalizeForStorage(repositoryUrl);
-    final uri = publicNetworkSourceUri(
-      RulesRepositoryConfig.catalogUri(repository).toString(),
-    );
-    final loader = _catalogLoader;
-    return loader != null
-        ? loader(repository)
-        : _fetchBytes(uri).then(
-            (bytes) =>
-                PluginCatalogApi.parsePluginList(utf8.decode(bytes)).items,
-          );
+    final repository = _repository(repositoryUrl);
+    publicNetworkSourceUri(_catalogUri(repository).toString());
+    return _loadCatalog(repositoryUrl, repository);
+  }
+
+  Future<List<PluginHTTPItem>> _loadCatalog(
+    String input,
+    String repository,
+  ) async {
+    try {
+      final loader = _catalogLoader;
+      final List<PluginHTTPItem> items;
+      _bundleRepository = null;
+      _bundle = const [];
+      if (loader != null) {
+        items = await loader(repository);
+      } else {
+        final bytes = await _fetchBytes(_catalogUri(repository));
+        final raw = utf8.decode(bytes);
+        final decoded = jsonDecode(raw);
+        if (decoded is List &&
+            decoded.any((e) => e is Map && e.containsKey('baseURL'))) {
+          final parsed = parseRulesText(raw);
+          if (parsed.plugins.isEmpty) {
+            throw const FormatException('规则集合中没有有效规则，请检查规则格式');
+          }
+          _bundleRepository = repository;
+          _bundle = parsed.plugins;
+          items = [
+            for (final plugin in parsed.plugins)
+              PluginHTTPItem.fromJson(NetworkSourceRule.pluginJson(plugin)),
+          ];
+        } else {
+          try {
+            items = PluginCatalogApi.parsePluginList(raw).items;
+          } on FormatException {
+            throw const FormatException('规则仓库目录格式无效或没有有效规则');
+          }
+        }
+      }
+      if (_bareGithub(input)) {
+        _resolvedRoot = input.trim();
+        _resolvedRepository = repository;
+      }
+      return items;
+    } on _RuleHttpStatus catch (error) {
+      if (error.status == 404 &&
+          _bareGithub(input) &&
+          repository == _repository(input)) {
+        return _loadCatalog(input, _repository(input, ref: 'master'));
+      }
+      rethrow;
+    }
   }
 
   Future<NetworkRuleParseResult> downloadFromRepository(
@@ -155,10 +300,10 @@ class NetworkSourceImporter {
   ) async {
     final String repository;
     try {
-      repository = RulesRepositoryConfig.normalizeForStorage(repositoryUrl);
-      publicNetworkSourceUri(
-        RulesRepositoryConfig.catalogUri(repository).toString(),
-      );
+      repository = _resolvedRoot == repositoryUrl.trim()
+          ? _resolvedRepository!
+          : _repository(repositoryUrl);
+      publicNetworkSourceUri(_catalogUri(repository).toString());
     } on FormatException {
       return _failure('规则仓库地址无效，请输入 HTTP/HTTPS 规则目录地址');
     }
@@ -174,10 +319,19 @@ class NetworkSourceImporter {
       while (next < names.length) {
         final index = next++;
         try {
+          final loader = _pluginLoader;
+          if (_bundleRepository == repository) {
+            final matches = _bundle
+                .where((p) => p.name == names[index])
+                .toList();
+            results[index] = matches.isEmpty
+                ? _failure('所选规则不在规则集合中')
+                : NetworkRuleParseResult(plugins: matches);
+            continue;
+          }
           final uri = publicNetworkSourceUri(
             RulesRepositoryConfig.ruleUri(repository, names[index]).toString(),
           );
-          final loader = _pluginLoader;
           results[index] = loader == null
               ? parseRulesBytes(await _fetchBytes(uri))
               : parseRulesText(
@@ -188,9 +342,12 @@ class NetworkSourceImporter {
                   ),
                 );
         } on FormatException catch (error) {
-          results[index] = _failure(error.message);
-        } catch (_) {
-          results[index] = _failure('规则「${names[index]}」下载失败，请检查网络或仓库');
+          results[index] = _failure(
+            safeNetworkImportMessage(error.message),
+            cause: error,
+          );
+        } catch (error) {
+          results[index] = _failure(_downloadError(error), cause: error);
         }
       }
     }
@@ -200,20 +357,21 @@ class NetworkSourceImporter {
       plugins: [for (final result in results) ...result!.plugins],
       warnings: [for (final result in results) ...result!.warnings],
       errors: [for (final result in results) ...result!.errors],
+      failures: [for (final result in results) ...result!.failures],
     );
   }
 
   Future<NetworkRuleParseResult> importFromUrl(String url) async {
     try {
-      final uri = publicNetworkSourceUri(url.trim());
+      final uri = publicNetworkSourceUri(_githubUrl(url, directory: false));
       final bytes = await _fetchBytes(uri);
       return parseRulesBytes(bytes);
     } on FormatException catch (error) {
-      return _failure(error.message);
-    } on TimeoutException {
-      return _failure('规则下载超时（15 秒），请稍后重试');
-    } catch (_) {
-      return _failure('规则下载失败，请检查网络或 URL');
+      return _failure(safeNetworkImportMessage(error.message), cause: error);
+    } on TimeoutException catch (error) {
+      return _failure('规则下载超时，请稍后重试', cause: error);
+    } catch (error) {
+      return _failure(_downloadError(error), cause: error);
     }
   }
 
@@ -248,18 +406,76 @@ class NetworkSourceImporter {
     }
   }
 
+  String _downloadError(Object error) =>
+      error is IOException || error is TimeoutException
+      ? networkSourceFailure(error).message
+      : '规则下载失败，请检查网络或 URL';
+
+  bool _transportFailure(Object error) =>
+      error is SocketException ||
+      error is HandshakeException ||
+      error is TimeoutException ||
+      error is HttpException;
+
   Future<Uint8List> _fetchBytes(Uri uri) async {
-    final bytes = await (httpFetcher?.call(uri) ?? _fetchPublic(uri)).timeout(
-      downloadTimeout,
-    );
-    if (bytes.length > maxDownloadBytes) {
-      throw const FormatException('规则下载超过 5 MiB 大小上限');
+    Future<Uint8List> fetch(
+      Uri target, {
+      Duration timeout = downloadTimeout,
+    }) async {
+      publicNetworkSourceUri(target.toString());
+      final bytes =
+          await (httpFetcher?.call(target) ??
+                  _fetchPublic(target, timeout: timeout))
+              .timeout(timeout);
+      if (bytes.length > maxDownloadBytes) {
+        throw const FormatException('规则下载超过 5 MiB 大小上限');
+      }
+      return bytes;
     }
-    return bytes;
+
+    try {
+      return await fetch(uri);
+    } catch (error) {
+      // Security/format/HTTP errors must never cause another request.
+      if (!_transportFailure(error) ||
+          uri.host != 'raw.githubusercontent.com' ||
+          uri.hasQuery ||
+          uri.hasFragment ||
+          uri.userInfo.isNotEmpty ||
+          httpFetcher != null ||
+          _catalogLoader != null ||
+          _pluginLoader != null) {
+        rethrow;
+      }
+      final original = uri.toString();
+      final mirrors = [
+        '${ApiEndpoints.ghfastMirror}$original',
+        '${ApiEndpoints.ghProxyMirror}$original',
+        if (original.startsWith(ApiEndpoints.pluginShop))
+          '${ApiEndpoints.gitcodeMirror}${original.substring(ApiEndpoints.pluginShop.length)}',
+      ];
+      for (var i = 0; i < mirrors.length; i++) {
+        try {
+          return await fetch(
+            publicNetworkSourceUri(mirrors[i]),
+            timeout: const Duration(seconds: 6),
+          );
+        } catch (mirrorError) {
+          if (!_transportFailure(mirrorError) || i == mirrors.length - 1) {
+            rethrow;
+          }
+        }
+      }
+      rethrow;
+    }
   }
 
-  Future<Uint8List> _fetchPublic(Uri initial) async {
-    final client = HttpClient()..connectionTimeout = downloadTimeout;
+  Future<Uint8List> _fetchPublic(
+    Uri initial, {
+    Duration timeout = downloadTimeout,
+  }) async {
+    final client = HttpClient()..connectionTimeout = timeout;
+    var closed = false;
     client.findProxy = (_) => 'DIRECT';
     client.connectionFactory = (uri, proxyHost, proxyPort) async {
       publicNetworkSourceUri(uri.toString());
@@ -274,7 +490,49 @@ class NetworkSourceImporter {
           )) {
         throw const FormatException('规则域名解析到内网或非公共 IP 地址，已阻止下载');
       }
-      return Socket.startConnect(addresses.first, uri.port);
+      if (closed) throw const SocketException('规则下载已结束');
+      // Keep IPv4 first on mobile dual-stack networks; validate ALL addresses
+      // before connecting, then await socket establishment (not just task creation).
+      final ordered = [
+        ...addresses.where((a) => a.type == InternetAddressType.IPv4),
+        ...addresses.where((a) => a.type != InternetAddressType.IPv4),
+      ];
+      ConnectionTask<Socket>? active;
+      var cancelled = false;
+      Future<Socket> connect() async {
+        for (var i = 0; i < ordered.length; i++) {
+          if (cancelled || closed) throw const SocketException('规则下载已取消');
+          var abandoned = false;
+          try {
+            active = await Socket.startConnect(ordered[i], uri.port);
+            final socket = active!.socket.then((socket) {
+              if (abandoned || cancelled || closed) {
+                socket.destroy();
+                throw const SocketException('规则下载已取消');
+              }
+              return socket;
+            });
+            // Cancellation can race task creation; observe errors even if the
+            // client stopped before it could await this attempt.
+            socket.ignore();
+            if (cancelled || closed) {
+              active!.cancel();
+              throw const SocketException('规则下载已取消');
+            }
+            return await socket.timeout(const Duration(seconds: 3));
+          } catch (_) {
+            abandoned = true;
+            active?.cancel();
+            if (i == ordered.length - 1 || cancelled || closed) rethrow;
+          }
+        }
+        throw const SocketException('网络连接失败');
+      }
+
+      return ConnectionTask.fromSocket(connect(), () {
+        cancelled = true;
+        active?.cancel();
+      });
     };
     Future<Uint8List> download() async {
       var uri = initial;
@@ -282,6 +540,11 @@ class NetworkSourceImporter {
         publicNetworkSourceUri(uri.toString());
         final request = await client.getUrl(uri);
         request.followRedirects = false;
+        request.headers.set(HttpHeaders.userAgentHeader, 'XingChen/1.1');
+        request.headers.set(
+          HttpHeaders.acceptHeader,
+          'application/json, text/plain, */*',
+        );
         final response = await request.close();
         if ({301, 302, 303, 307, 308}.contains(response.statusCode)) {
           final location = response.headers.value(HttpHeaders.locationHeader);
@@ -291,7 +554,7 @@ class NetworkSourceImporter {
           continue;
         }
         if (response.statusCode != HttpStatus.ok) {
-          throw const FormatException('规则下载失败，服务器未返回 HTTP 200');
+          throw _RuleHttpStatus(response.statusCode);
         }
         if (response.contentLength > maxDownloadBytes) {
           throw const FormatException('规则下载超过 5 MiB 大小上限');
@@ -309,12 +572,19 @@ class NetworkSourceImporter {
     }
 
     try {
-      return await download().timeout(downloadTimeout);
+      return await download().timeout(timeout);
     } finally {
+      closed = true;
       client.close(force: true);
     }
   }
 
-  static NetworkRuleParseResult _failure(String message) =>
-      NetworkRuleParseResult(errors: [message]);
+  static NetworkRuleParseResult _failure(String message, {Object? cause}) =>
+      NetworkRuleParseResult(errors: [message], failures: [?cause]);
+}
+
+// Preserve FormatException handling while distinguishing only actual HTTP 404.
+class _RuleHttpStatus extends FormatException {
+  _RuleHttpStatus(this.status) : super('规则下载失败（HTTP $status）');
+  final int status;
 }

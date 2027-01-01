@@ -10,9 +10,88 @@ import 'package:xingchen/kazumi/services/video_source/video_source_service.dart'
 import 'package:xingchen/network_sources/network_source_diagnostics.dart';
 import 'package:xingchen/network_sources/network_source_resolver.dart';
 
+import 'package:xingchen/network_sources/network_source_store.dart';
+import 'package:xingchen/network_sources/network_source_widgets.dart';
+
 import 'resolver_test.dart' show group, rule, resolve;
 
 void main() {
+  test('导入错误映射保留中文指导并屏蔽凭据、URL、原始栈', () {
+    const messages = {
+      'LIMIT_REACHED': '分组或规则数量已达上限',
+      'INVALID_INPUT': '规则格式或参数无效，请检查后重试',
+      'PAYLOAD_TOO_LARGE': '导入数据过大，请分批导入',
+    };
+    for (final entry in messages.entries) {
+      expect(
+        networkSourceErrorMessage(NetworkGroupsException(entry.key)),
+        entry.value,
+      );
+      expect(networkSourceErrorMessage(SourceFailure(entry.key)), entry.value);
+    }
+    expect(
+      networkSourceErrorMessage(const FormatException('规则下载失败（HTTP 403）')),
+      contains('HTTP 403'),
+    );
+    for (final message in [
+      '',
+      'secret-query',
+      '规则错误 https://secret.example/?token=secret-query',
+      '规则错误\n#0 stack',
+      '规则错误 Cookie 私密',
+      '规则错误 123:456',
+    ]) {
+      expect(
+        networkSourceErrorMessage(FormatException(message)),
+        '规则格式或参数无效，请检查后重试',
+      );
+    }
+    expect(
+      networkSourceErrorMessage(
+        const SocketException('Failed host lookup: secret-query'),
+      ),
+      contains('DNS'),
+    );
+    expect(
+      networkSourceErrorMessage(const HandshakeException('secret-query')),
+      contains('安全连接失败'),
+    );
+    expect(
+      networkSourceErrorMessage(const HttpException('secret-query')),
+      contains('网络连接失败'),
+    );
+  });
+
+  test('导入日志只保留方式、阶段、错误码和脱敏类型', () {
+    final log = NetworkLogController.instance..clear();
+    logNetworkImportStage('url', 'download');
+    logNetworkImportFailure(
+      'catalog',
+      'failed',
+      const SocketException('Failed host lookup: secret-query'),
+    );
+    logNetworkImportFailure(
+      'commit',
+      'write',
+      const NetworkGroupsException('PAYLOAD_TOO_LARGE'),
+    );
+    logNetworkImportFailure(
+      'https://secret.example/?token=secret-query',
+      'private-cookie',
+      const NetworkGroupsException('secret-query'),
+    );
+    expect(log.entries[0].message, contains('url · download'));
+    expect(log.entries[1].message, contains('dns · SocketException'));
+    expect(
+      log.entries[2].message,
+      contains('PAYLOAD_TOO_LARGE · NetworkGroupsException'),
+    );
+    final messages = log.entries.map((e) => e.message).join();
+    for (final secret in ['secret.example', 'secret-query', 'private-cookie']) {
+      expect(messages, isNot(contains(secret)));
+    }
+  });
+
   final options = RequestOptions(
     path: 'https://secret.example/path?token=secret-query',
     headers: {'Cookie': 'private-cookie'},

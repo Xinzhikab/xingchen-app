@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 
-import '../auth_service.dart' show NetworkLogController, NetworkLogLevel;
+import '../auth_service.dart'
+    show NetworkLogController, NetworkLogLevel, SourceFailure;
+import 'network_source_store.dart' show NetworkGroupsException;
 import '../diagnostic_error.dart';
 import '../video_log.dart';
 import '../kazumi/request/core/network_exception.dart';
@@ -58,6 +60,9 @@ import '../kazumi/services/video_source/video_source_service.dart';
         message: dns ? 'DNS 解析失败，请检查网络或换源' : '网络连接失败，请检查网络或换源',
         type: type,
       );
+    }
+    if (cause is HttpException) {
+      return (code: 'connection', message: '网络连接失败，请检查网络或换源', type: type);
     }
     if (cause is HandshakeException ||
         (cause is DioException &&
@@ -121,6 +126,113 @@ void logNetworkSourceFailure(String phase, String ruleName, Object error) {
   final failure = networkSourceFailure(error);
   NetworkLogController.instance.add(
     '网络片源 $phase · 规则「$name」 · ${failure.code} · ${failure.type}',
+    level: NetworkLogLevel.warning,
+  );
+}
+
+/// Only short Chinese guidance with known technical terms may be surfaced from
+/// FormatException. Exception sources, URLs, payloads and stack text stay private.
+String safeNetworkImportMessage(String message) {
+  const knownGuidance = {'仅支持不含账号密码的公网 HTTP/HTTPS 地址', '规则仓库地址不能包含用户名或密码'};
+  if (knownGuidance.contains(message)) return message;
+  var remainder = message;
+  for (final term in [
+    'searchApiConfig.request.url',
+    'useNativePlayer',
+    'baseURL',
+    'searchURL',
+    'index.json',
+    'HTTP/HTTPS',
+    'HTTPS',
+    'HTTP',
+    'localhost',
+    'GitHub',
+    'IP',
+    'JSON',
+    'Base64',
+    'UTF-8',
+    'MiB',
+    'DNS',
+    'URL',
+    'API',
+    'name',
+    'plugins',
+    'rules',
+  ]) {
+    remainder = remainder.replaceAll(term, '');
+  }
+  if (message.trim().isEmpty ||
+      message.length > 240 ||
+      !RegExp(r'[\u4e00-\u9fff]').hasMatch(message) ||
+      RegExp(
+        r'密码|密钥|私钥|凭据|口令|令牌|会话|cookie|token|bearer|secret|password|stack|exception',
+        caseSensitive: false,
+      ).hasMatch(message) ||
+      RegExp(r'[a-zA-Z_/:?&=\\@%#<>\x00-\x1f]').hasMatch(remainder)) {
+    return '规则格式或参数无效，请检查后重试';
+  }
+  return message.trim();
+}
+
+const _importModes = {
+  'paste',
+  'file',
+  'catalog',
+  'repo_download',
+  'url',
+  'commit',
+};
+const _importStages = {
+  'start',
+  'parse',
+  'download',
+  'write',
+  'complete',
+  'failed',
+};
+String _importMode(String value) =>
+    _importModes.contains(value) ? value : 'unknown';
+String _importStage(String value) =>
+    _importStages.contains(value) ? value : 'unknown';
+
+void logNetworkImportStage(String method, String stage) {
+  NetworkLogController.instance.add(
+    '规则导入 ${_importMode(method)} · ${_importStage(stage)}',
+  );
+}
+
+void logNetworkImportFailure(String method, String stage, Object error) {
+  final failure = networkSourceFailure(error);
+  final rawCode = switch (error) {
+    NetworkGroupsException e => e.code,
+    SourceFailure e => e.code,
+    _ => null,
+  };
+  final formatStatus = error is FormatException
+      ? RegExp(r'^规则下载失败（HTTP ([1-5][0-9]{2})）$')
+            .firstMatch(error.message)
+            ?.group(1)
+      : null;
+  final formatCode = error is FormatException
+      ? switch (error.message) {
+          '规则域名解析到内网或非公共 IP 地址，已阻止下载' ||
+          '不允许使用 localhost 或内网、私有 IP 地址' => 'unsafe_address',
+          '规则下载超过 5 MiB 大小上限' => 'size_limit',
+          _ => null,
+        }
+      : null;
+  final code =
+      formatCode ??
+      (formatStatus != null
+          ? 'http_$formatStatus'
+          : rawCode == 'PAYLOAD_TOO_LARGE'
+          ? rawCode
+          : safeDiagnosticCode(rawCode) ?? failure.code);
+  final type = error is NetworkGroupsException
+      ? 'NetworkGroupsException'
+      : failure.type;
+  NetworkLogController.instance.add(
+    '规则导入 ${_importMode(method)} · ${_importStage(stage)} · $code · $type',
     level: NetworkLogLevel.warning,
   );
 }

@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:io';
+
 import '../auth_service.dart';
+import 'network_source_diagnostics.dart';
 import '../room.dart';
 
 import 'package:material_ui/material_ui.dart';
@@ -116,7 +120,27 @@ String networkSourceErrorMessage(Object error) {
       : error is SourceFailure
       ? error.code
       : null;
+  if (code == null) {
+    if (error is FormatException) {
+      return safeNetworkImportMessage(error.message);
+    }
+    final failure = networkSourceFailure(error);
+    if (error is IOException ||
+        error is TimeoutException ||
+        {
+          'timeout',
+          'dns',
+          'connection',
+          'certificate',
+          'http',
+        }.contains(failure.code)) {
+      return failure.message;
+    }
+  }
   return switch (code) {
+    'LIMIT_REACHED' => '分组或规则数量已达上限',
+    'INVALID_INPUT' => '规则格式或参数无效，请检查后重试',
+    'PAYLOAD_TOO_LARGE' => '导入数据过大，请分批导入',
     'FORBIDDEN' => '需房主或管理员权限',
     'NOT_ALLOWED' => '当前房间不允许此操作，请联系房主',
     'NOT_CONNECTED' || 'STALE_REQUEST' => '房间或账号已变化，请返回片源页重试',

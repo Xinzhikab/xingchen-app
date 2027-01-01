@@ -38,6 +38,142 @@ void main() {
     await cache.delete(recursive: true);
   });
 
+  test('空规则短路，按 UTF-8 实际请求体 256 KiB 分片并累加返回计数', () async {
+    await bind();
+    final before = server.calls.length;
+    expect(await client.importRulesAsync(fixture.group.id, []), (
+      added: 0,
+      updated: 0,
+      skipped: 0,
+    ));
+    expect(server.calls.length, before);
+    final payloads = <Map<String, dynamic>>[];
+    await bind(
+      generation: 2,
+      request: (fields, {write = false}) async {
+        if (!write) return server.request(fields);
+        payloads.add(fields);
+        return {
+          'success': true,
+          'groups': [fixture.group.toJson()],
+          'added': 1,
+          'updated': 2,
+          'skipped': 3,
+        };
+      },
+    );
+    final rules = List.generate(
+      5,
+      (i) => uiRule('规则$i')..searchURL = 'https://rules.example/${'星' * 30000}',
+    );
+    final counts = await client.importRulesAsync(
+      fixture.group.id,
+      rules,
+      origin: '合成',
+    );
+    expect(payloads, hasLength(3));
+    expect(counts, (added: 3, updated: 6, skipped: 9));
+    for (final payload in payloads) {
+      expect(
+        utf8.encode(jsonEncode(payload)).length,
+        lessThanOrEqualTo(256 * 1024),
+      );
+      expect(payload['origin'], '合成');
+    }
+    expect(
+      [for (final p in payloads) ...(p['plugins'] as List)]
+          .map((r) => r['name']),
+      rules.map((r) => r.name),
+    );
+    payloads.clear();
+    await client.importRulesAsync(fixture.group.id, [
+      uiRule('前'),
+      uiRule('超大')..searchURL = 'https://rules.example/${'星' * 100000}',
+      uiRule('后'),
+    ]);
+    expect(payloads, hasLength(3));
+    expect((payloads[1]['plugins'] as List).single['name'], '超大');
+  });
+
+  test('单规则请求超过 480 KiB 在任何分片发送前拒绝，预检包括 origin 和 JSON 包装', () async {
+    await bind();
+    final before = server.calls.length;
+    for (final oversized in [true, false]) {
+      await expectLater(
+        client.importRulesAsync(fixture.group.id, [
+          uiRule('首条有效'),
+          uiRule('边界')
+            ..searchURL =
+                'https://rules.example/${'星' * (oversized ? 164000 : 163000)}',
+        ], origin: oversized ? '合成' : '星' * 1000),
+        throwsA(
+          isA<NetworkGroupsException>().having(
+            (e) => e.code,
+            'code',
+            'PAYLOAD_TOO_LARGE',
+          ),
+        ),
+      );
+      expect(server.calls.length, before);
+    }
+  });
+
+  test('分片间切换房间或失去管理权限立即停止后续提交', () async {
+    for (final switchRoom in [true, false]) {
+      manage = true;
+      var writes = 0;
+      await bind(
+        generation: switchRoom ? 2 : 4,
+        request: (fields, {write = false}) async {
+          if (!write) return server.request(fields);
+          writes++;
+          return {
+            'success': true,
+            'groups': [fixture.group.toJson()],
+            'added': 1,
+          };
+        },
+      );
+      var reacted = false;
+      void changed() {
+        if (writes != 1 || reacted) return;
+        reacted = true;
+        if (switchRoom) {
+          unawaited(
+            bind(
+              scope: 'account-b/S',
+              room: 'S',
+              generation: 3,
+              request: (_, {write = false}) async => {
+                'success': true,
+                'groups': [],
+              },
+            ),
+          );
+        } else {
+          manage = false;
+        }
+      }
+
+      client.addListener(changed);
+      await expectLater(
+        client.importRulesAsync(fixture.group.id, [
+          uiRule('前')..searchURL = 'https://rules.example/${'星' * 60000}',
+          uiRule('后')..searchURL = 'https://rules.example/${'星' * 60000}',
+        ]),
+        throwsA(
+          isA<NetworkGroupsException>().having(
+            (e) => e.code,
+            'code',
+            switchRoom ? 'STALE_REQUEST' : 'FORBIDDEN',
+          ),
+        ),
+      );
+      client.removeListener(changed);
+      expect(writes, 1);
+    }
+  });
+
   test('首次无缓存静默拉取，所有写操作使用权威全量响应', () async {
     await bind();
     expect(server.calls.single, {'op': 'list', 'write': false});

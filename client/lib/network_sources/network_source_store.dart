@@ -305,17 +305,50 @@ class NetworkSourceController extends ChangeNotifier {
     String? origin,
   }) async {
     if (!isRoomBound) return importRules(id, plugins, origin: origin);
-    final result = await _remote({
+    if (plugins.isEmpty) return (added: 0, updated: 0, skipped: 0);
+    final generation = _accountGeneration;
+    const maxChunkBytes = 256 * 1024;
+    const maxSinglePayloadBytes = 480 * 1024;
+    Map<String, dynamic> payload(List<Map<String, dynamic>> rules) => {
       'op': 'importRules',
       'groupId': id,
-      'plugins': plugins.map(NetworkSourceRule.pluginJson).toList(),
+      'plugins': rules,
       'origin': ?origin,
-    }, write: true);
-    return (
-      added: (result['added'] as num?)?.toInt() ?? 0,
-      updated: (result['updated'] as num?)?.toInt() ?? 0,
-      skipped: (result['skipped'] as num?)?.toInt() ?? 0,
-    );
+    };
+    final overhead = utf8.encode(jsonEncode(payload([]))).length;
+    final chunks = <List<Map<String, dynamic>>>[];
+    var chunk = <Map<String, dynamic>>[];
+    var size = overhead;
+    for (final plugin in plugins) {
+      final rule = NetworkSourceRule.pluginJson(plugin);
+      final bytes = utf8.encode(jsonEncode(rule)).length;
+      if (overhead + bytes > maxSinglePayloadBytes) {
+        throw const NetworkGroupsException('PAYLOAD_TOO_LARGE');
+      }
+      if (chunk.isNotEmpty && size + 1 + bytes > maxChunkBytes) {
+        chunks.add(chunk);
+        chunk = [];
+        size = overhead;
+      }
+      size += bytes + (chunk.isEmpty ? 0 : 1);
+      chunk.add(rule);
+    }
+    if (chunk.isNotEmpty) chunks.add(chunk);
+    var added = 0, updated = 0, skipped = 0;
+    for (final rules in chunks) {
+      // Never let the next chunk capture a new room/account after an await.
+      if (_disposed || generation != _accountGeneration || !isRoomBound) {
+        throw const NetworkGroupsException('STALE_REQUEST');
+      }
+      final result = await _remote(payload(rules), write: true);
+      if (_disposed || generation != _accountGeneration) {
+        throw const NetworkGroupsException('STALE_REQUEST');
+      }
+      added += (result['added'] as num?)?.toInt() ?? 0;
+      updated += (result['updated'] as num?)?.toInt() ?? 0;
+      skipped += (result['skipped'] as num?)?.toInt() ?? 0;
+    }
+    return (added: added, updated: updated, skipped: skipped);
   }
 
   Future<void> setRuleEnabledAsync(

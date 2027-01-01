@@ -10,6 +10,7 @@ import '../kazumi/modules/plugin/plugin_http_module.dart';
 import '../kazumi/plugins/plugins.dart';
 import '../ui/liquid_glass/controls.dart';
 import 'network_source_importer.dart';
+import 'network_source_diagnostics.dart';
 import 'network_source_store.dart';
 import 'network_source_widgets.dart';
 
@@ -78,8 +79,11 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
   NetworkRuleParseResult? preview;
   List<PluginHTTPItem>? catalog;
   final selected = <String>{};
+  final _scroll = ScrollController();
   String message = '';
   bool busy = false;
+  bool messageError = false;
+  String _activeMethod = 'paste';
   bool get current => mounted && session.current && store.canManage;
 
   @override
@@ -105,34 +109,61 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
     text.dispose();
     repository.dispose();
     filter.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
-  Future<void> _run(Future<void> Function() work) async {
+  Future<void> _run(String method, Future<void> Function() work) async {
     if (busy || !current) return;
+    FocusScope.of(context).unfocus();
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    _activeMethod = method;
+    logNetworkImportStage(method, 'start');
     setState(() {
       busy = true;
+      messageError = false;
+      if (method != 'commit') preview = null;
       message = '';
     });
     try {
       await work();
     } catch (error) {
-      if (current) setState(() => message = networkSourceErrorMessage(error));
+      logNetworkImportFailure(_activeMethod, 'failed', error);
+      if (current) {
+        setState(() {
+          messageError = true;
+          message = networkSourceErrorMessage(error);
+        });
+      }
     } finally {
-      if (current) setState(() => busy = false);
+      if (mounted) setState(() => busy = false);
     }
   }
 
   Future<void> _commit(NetworkRuleParseResult result, String origin) async {
     if (!current) return;
+    _recordParseResult(result, _activeMethod);
+    if (result.plugins.isEmpty) {
+      setState(() {
+        preview = null;
+        messageError = true;
+        message = [...result.errors, ...result.warnings].join('\n');
+        if (message.isEmpty) message = '没有可导入的有效规则';
+      });
+      return;
+    }
+    _activeMethod = 'commit';
+    logNetworkImportStage('commit', 'write');
     final counts = await store.importRulesAsync(
       widget.groupId,
       result.plugins,
       origin: origin,
     );
     if (!current) return;
+    logNetworkImportStage('commit', 'complete');
     setState(() {
       preview = null;
+      messageError = result.errors.isNotEmpty;
       message =
           '新增 ${counts.added} · 更新 ${counts.updated} · 跳过 ${counts.skipped}'
           '${result.warnings.isEmpty ? '' : '\n${result.warnings.join('\n')}'}'
@@ -140,7 +171,7 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
     });
   }
 
-  Future<void> _paste() => _run(() async {
+  Future<void> _paste() => _run('paste', () async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!current) return;
     text.text = data?.text ?? '';
@@ -150,13 +181,12 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
     });
   });
 
-  Future<void> _files() => _run(() async {
+  Future<void> _files() => _run('file', () async {
     final picker = widget.filePicker;
     final files = picker != null
         ? await picker()
         : (await FilePicker.platform.pickFiles(
-            type: FileType.custom,
-            allowedExtensions: ['json'],
+            type: FileType.any,
             allowMultiple: true,
             withData: false,
             withReadStream: true,
@@ -212,18 +242,24 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
     );
   });
 
-  Future<void> _catalog() => _run(() async {
+  Future<void> _catalog() => _run('catalog', () async {
     final result = await importer.fetchRepositoryCatalog(
       repository.text.trim(),
     );
     if (!current) return;
+    logNetworkImportStage('catalog', 'complete');
     setState(() {
+      if (result.isEmpty) {
+        message = '规则仓库目录为空，没有可导入的规则';
+        messageError = true;
+        logNetworkImportFailure('catalog', 'parse', const FormatException());
+      }
       catalog = result;
       selected.clear();
     });
   });
 
-  Future<void> _download(List<String> names) => _run(() async {
+  Future<void> _download(List<String> names) => _run('repo_download', () async {
     // Keep this operation tied to the repository that produced the catalog.
     final result = await importer.downloadFromRepository(
       _catalogRepository,
@@ -238,10 +274,11 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
   });
   String _catalogRepository = '';
 
-  Future<void> _url() => _run(() async {
+  Future<void> _url() => _run('url', () async {
     final url = repository.text.trim();
     final result = await importer.importFromUrl(url);
     if (!current) return;
+    _recordParseResult(result, 'url');
     setState(() {
       preview = result;
       message = '';
@@ -250,6 +287,21 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
   });
   String _previewOrigin = '剪贴板';
 
+  void _recordParseResult(NetworkRuleParseResult result, String method) {
+    logNetworkImportStage(method, 'parse');
+    if (result.errors.isNotEmpty ||
+        result.warnings.isNotEmpty ||
+        result.plugins.isEmpty) {
+      if (result.failures.isEmpty) {
+        logNetworkImportFailure(method, 'parse', const FormatException());
+      } else {
+        for (final error in result.failures.take(10)) {
+          logNetworkImportFailure(method, 'download', error);
+        }
+      }
+    }
+  }
+
   Widget _preview() {
     final result = preview;
     if (result == null) return const SizedBox.shrink();
@@ -257,21 +309,23 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         NetworkSourceNotice('解析到 ${result.plugins.length} 条规则'),
-        for (final plugin in result.plugins)
-          Text('• ${plugin.name} · ${plugin.version}'),
-        for (final warning in result.warnings) NetworkSourceNotice(warning),
-        for (final error in result.errors)
-          NetworkSourceNotice(error, error: true),
         if (result.plugins.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 16),
             child: FilledButton(
               onPressed: busy
                   ? null
-                  : () => _run(() => _commit(result, _previewOrigin)),
+                  : () => _run('commit', () => _commit(result, _previewOrigin)),
               child: const Text('确认导入'),
             ),
           ),
+        for (final plugin in result.plugins.take(10))
+          Text('• ${plugin.name} · ${plugin.version}'),
+        if (result.plugins.length > 10)
+          Text('另有 ${result.plugins.length - 10} 条规则，确认后一起导入'),
+        for (final warning in result.warnings) NetworkSourceNotice(warning),
+        for (final error in result.errors)
+          NetworkSourceNotice(error, error: true),
       ],
     );
   }
@@ -315,6 +369,7 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
         ),
         Expanded(
           child: ListView(
+            controller: _scroll,
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
             children: [
               const SizedBox(height: 8),
@@ -373,6 +428,7 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
                           ? null
                           : () => setState(() {
                               preview = importer.parseRulesText(text.text);
+                              _recordParseResult(preview!, 'paste');
                               _previewOrigin = '剪贴板';
                               message = '';
                             }),
@@ -430,6 +486,16 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
                     ),
                   ],
                 ),
+              ],
+              if (busy)
+                const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Center(child: LoadingIndicator()),
+                ),
+              if (message.isNotEmpty)
+                NetworkSourceNotice(message, error: messageError),
+              _preview(),
+              if (mode == NetworkSourceImportMode.repository) ...[
                 if (catalog != null) ...[
                   const SizedBox(height: 16),
                   TextField(
@@ -501,13 +567,6 @@ class _NetworkSourceImportSheetState extends State<NetworkSourceImportSheet> {
                     ),
                 ],
               ],
-              if (busy)
-                const Padding(
-                  padding: EdgeInsets.all(16),
-                  child: Center(child: LoadingIndicator()),
-                ),
-              _preview(),
-              if (message.isNotEmpty) NetworkSourceNotice(message),
             ],
           ),
         ),
