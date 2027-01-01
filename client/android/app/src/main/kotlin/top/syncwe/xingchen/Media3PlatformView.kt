@@ -11,8 +11,10 @@ import android.widget.FrameLayout
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import io.flutter.plugin.platform.PlatformView
+import kotlin.math.roundToInt
 
 @UnstableApi
 internal class Media3PlatformView(
@@ -55,6 +57,22 @@ internal class Media3PlatformView(
         addView(subtitles, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
     }
     private var disposed = false
+
+    init {
+        applySubtitleStyle(1.0f, 0.08f, 0.45f)
+    }
+
+    fun applySubtitleStyle(fontScale: Float, bottomPaddingFraction: Float, backgroundOpacity: Float) {
+        val style = media3SubtitleStyle(fontScale, bottomPaddingFraction, backgroundOpacity)
+        subtitles.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * style.fontScale)
+        subtitles.setBottomPaddingFraction(style.bottomPaddingFraction)
+        subtitles.setApplyEmbeddedFontSizes(false)
+        subtitles.setApplyEmbeddedStyles(style.backgroundOpacity <= 0.01f)
+        subtitles.setStyle(CaptionStyleCompat(
+            Color.WHITE, Color.argb((style.backgroundOpacity * 255).roundToInt(), 0, 0, 0),
+            Color.TRANSPARENT, CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null
+        ))
+    }
 
     fun setShutterVisible(visible: Boolean) {
         shutter.visibility = if (visible) View.VISIBLE else View.INVISIBLE

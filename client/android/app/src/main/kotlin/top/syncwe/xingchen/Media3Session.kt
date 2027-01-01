@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.CodecSpecificDataUtil
@@ -146,6 +147,10 @@ internal class Media3Session(
         }
     private var ready = false
     private var fit = "contain"
+    private var subtitleStyle = media3SubtitleStyle(
+        args["subtitleFontScale"] as? Number, args["subtitleBottomPadding"] as? Number,
+        args["subtitleBackgroundOpacity"] as? Number
+    )
     private var surfaceEpoch = 0L
     private var captureAllowed: AtomicBoolean? = null
     private var capturePending = false
@@ -222,6 +227,15 @@ internal class Media3Session(
             }
             "setSpeed" -> player.setPlaybackSpeed((args["speed"] as Number).toFloat())
             "setVolume" -> player.volume = (args["volume"] as Number).toFloat().coerceIn(0f, 1f)
+            "selectSubtitleTrack" -> selectSubtitleTrack(args)
+            "setSubtitleStyle" -> {
+                subtitleStyle = media3SubtitleStyle(
+                    args["fontScale"] as? Number, args["bottomPaddingFraction"] as? Number,
+                    args["backgroundOpacity"] as? Number, subtitleStyle
+                )
+                output?.applySubtitleStyle(subtitleStyle.fontScale,
+                    subtitleStyle.bottomPaddingFraction, subtitleStyle.backgroundOpacity)
+            }
             "fit" -> {
                 fit = args["fit"] as String
                 output?.resize(player.videoSize, fit)
@@ -243,6 +257,26 @@ internal class Media3Session(
                 player.prepare()
             }
         }
+    }
+
+    private fun selectSubtitleTrack(args: Map<*, *>) {
+        val groups = player.currentTracks.groups
+        val selection = media3SubtitleSelection(
+            args["enabled"] as? Boolean, args["groupIndex"] as? Number, args["trackIndex"] as? Number,
+            groups, { it.type == C.TRACK_TYPE_TEXT }, { it.length }
+        )
+        val parameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, selection == null)
+        if (selection == null) {
+            player.trackSelectionParameters = parameters.build()
+            output?.subtitles?.setCues(emptyList())
+        } else {
+            player.trackSelectionParameters = parameters.addOverride(TrackSelectionOverride(
+                groups[selection.groupIndex].mediaTrackGroup, selection.trackIndex
+            )).build()
+        }
+        reportSubtitleTracks(player.currentTracks)
     }
 
     fun captureFrame(
@@ -338,11 +372,16 @@ internal class Media3Session(
         holder.addCallback(this)
         if (holder.surface.isValid) surfaceCreated(holder) else surfaceDestroyed(holder)
         player.setVideoSurfaceView(view.surface)
-        view.subtitles.setCues(player.currentCues.cues)
+        view.applySubtitleStyle(subtitleStyle.fontScale,
+            subtitleStyle.bottomPaddingFraction, subtitleStyle.backgroundOpacity)
+        view.subtitles.setCues(if (subtitlesDisabled) emptyList() else player.currentCues.cues)
         view.resize(player.videoSize, fit)
         view.surface.keepScreenOn = !suspended && player.playWhenReady
         // READY may have gone to the old view. Only the new surface can confirm its first frame.
-        if (!initial) snapshot("snapshot")
+        if (!initial) {
+            snapshot("snapshot")
+            reportSubtitleTracks(player.currentTracks)
+        }
     }
 
     fun detach(view: Media3PlatformView) {
@@ -458,7 +497,22 @@ internal class Media3Session(
     }
 
     override fun onCues(cueGroup: CueGroup) {
-        output?.subtitles?.setCues(cueGroup.cues)
+        output?.subtitles?.setCues(if (subtitlesDisabled) emptyList() else cueGroup.cues)
+    }
+
+    private val subtitlesDisabled get() =
+        player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+
+    private fun reportSubtitleTracks(tracks: Tracks) {
+        emit("subtitleTracks", mapOf(
+            "disabled" to subtitlesDisabled,
+            "tracks" to media3SubtitleTracks(tracks.groups,
+                { it.type == C.TRACK_TYPE_TEXT }, { it.length }) { group, index ->
+                val format = group.getTrackFormat(index)
+                Media3SubtitleTrack(format.label, format.language, format.sampleMimeType,
+                    group.isTrackSelected(index), group.isTrackSupported(index))
+            }
+        ))
     }
 
     @Suppress("DEPRECATION") // TrackSelectionArray retains the renderer index, unlike Tracks.
@@ -475,6 +529,7 @@ internal class Media3Session(
             }
         }
         if (tracks.groups.isNotEmpty()) lastTracks = tracks
+        reportSubtitleTracks(tracks)
         reportTracks(tracks, "selection")
         if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
             failUnselectedTrack(tracks, C.TRACK_TYPE_VIDEO, "VIDEO")
