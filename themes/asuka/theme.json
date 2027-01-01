@@ -4,7 +4,7 @@
   "id": "asuka",
   "name": "明日香 · EVA 红黑",
   "author": "晨鑫",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "明日香与 EVA 红黑，陪你一起看。",
   "mode": "adaptive",
   "preview": "preview.png",
@@ -103,7 +103,13 @@
       "room_card_bg": "assets/dark/room_card_bg.jpg",
       "profile_card_bg": "assets/dark/profile_card_bg.jpg",
       "player_bg": "assets/dark/player_bg.jpg",
-      "other_bg": "assets/dark/tile.png"
-    }
+      "other_bg": "assets/dark/tile.png",
+      "chat_bg": "assets/dark/chat_bg.jpg",
+      "splash_bg": "assets/dark/splash_bg.jpg"
+    },
+    "player_loading": "assets/player_loading.gif",
+    "chat_bg": "assets/chat_bg.jpg",
+    "empty_state": "assets/empty_state.png",
+    "splash_bg": "assets/splash_bg.jpg"
   }
 }
