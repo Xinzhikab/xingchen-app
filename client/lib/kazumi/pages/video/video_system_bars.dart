@@ -122,23 +122,37 @@ class _VideoSystemBarsState extends State<VideoSystemBars>
         !widget.fullscreen &&
         !widget.isPip &&
         MediaQuery.orientationOf(context) == Orientation.portrait;
-    if (!portrait) return widget.child;
-
     final brightness = Theme.of(context).brightness;
     final lightTheme = brightness == Brightness.light;
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle(
-        statusBarColor: Colors.transparent,
-        statusBarIconBrightness: lightTheme
-            ? Brightness.dark
-            : Brightness.light,
-        statusBarBrightness: lightTheme ? Brightness.light : Brightness.dark,
-        systemStatusBarContrastEnforced: false,
-        systemNavigationBarColor: Colors.transparent,
-        systemNavigationBarDividerColor: Colors.transparent,
-        systemNavigationBarContrastEnforced: false,
-      ),
-      child: widget.child,
+    final style = SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: lightTheme ? Brightness.dark : Brightness.light,
+      statusBarBrightness: lightTheme ? Brightness.light : Brightness.dark,
+      systemStatusBarContrastEnforced: false,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarDividerColor: Colors.transparent,
+      systemNavigationBarIconBrightness: lightTheme
+          ? Brightness.dark
+          : Brightness.light,
+      systemNavigationBarContrastEnforced: false,
+    );
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        // Keep the player subtree in the same slot in every window mode.
+        widget.child,
+        Positioned.fill(
+          child: IgnorePointer(
+            // Paint last so SystemChrome's layer lookup sees this style first.
+            child: portrait
+                ? AnnotatedRegion<SystemUiOverlayStyle>(
+                    value: style,
+                    child: const SizedBox.expand(),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ),
+      ],
     );
   }
 }

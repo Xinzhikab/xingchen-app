@@ -625,11 +625,14 @@ class _PinnedToolbarDelegate extends SliverPersistentHeaderDelegate {
     bool overlapsContent,
   ) {
     final colors = Theme.of(context).colorScheme;
+    // Pinned-only headers report overlap from earlier slivers, not the list
+    // moving under this header. A positive shrink offset also needs masking.
+    overlapsContent = overlapsContent || shrinkOffset > 0;
     return SizedBox.expand(
       key: const ValueKey('episode-pinned-toolbar'),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: Colors.transparent,
+          color: overlapsContent ? colors.surface : Colors.transparent,
           border: overlapsContent
               ? Border(
                   bottom: BorderSide(

@@ -75,6 +75,7 @@ class _VideoPageState extends State<VideoPage>
   );
 
   final _episodePanelKey = GlobalKey<EpisodeSelectionPanelState>();
+  final _sideEpisodePanelKey = GlobalKey<EpisodeSelectionPanelState>();
   final _sidePanelKey = GlobalKey<VideoSidePanelState>();
   late TabController tabController;
 
@@ -290,9 +291,13 @@ class _VideoPageState extends State<VideoPage>
     );
   }
 
-  void _revealCurrentEpisode() {
+  void _revealCurrentEpisode({bool? sidePanel}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _episodePanelKey.currentState?.revealCurrentEpisode();
+      if (!mounted) return;
+      final key = (sidePanel ?? (_sidePanelKey.currentState?.isOpen ?? false))
+          ? _sideEpisodePanelKey
+          : _episodePanelKey;
+      key.currentState?.revealCurrentEpisode();
     });
   }
 
@@ -380,7 +385,7 @@ class _VideoPageState extends State<VideoPage>
                   key: _sidePanelKey,
                   fullscreen: videoPageController.isFullscreen,
                   disableAnimations: disableAnimations,
-                  onOpened: _revealCurrentEpisode,
+                  onOpened: () => _revealCurrentEpisode(sidePanel: true),
                   onClosed: keyboardFocus.requestFocus,
                   child: _buildTabBody(onClose: _closeSidePanel),
                 ),
@@ -541,7 +546,9 @@ class _VideoPageState extends State<VideoPage>
     );
   }
 
-  Widget get episodePanel => Observer(
+  Widget _buildEpisodePanel(
+    GlobalKey<EpisodeSelectionPanelState> key,
+  ) => Observer(
     builder: (context) {
       final downloads = <String, DownloadEpisode>{};
       if (!videoPageController.isOfflineMode) {
@@ -567,7 +574,7 @@ class _VideoPageState extends State<VideoPage>
         }
       }
       return EpisodeSelectionPanel(
-        key: _episodePanelKey,
+        key: key,
         title: videoPageController.title,
         roads: videoPageController.roadList,
         selectedRoad: videoPageController.selectedEpisode.road,
@@ -603,7 +610,8 @@ class _VideoPageState extends State<VideoPage>
         children: [
           PlayerContentTabs(
             controller: tabController,
-            onEpisodesSelected: _revealCurrentEpisode,
+            onEpisodesSelected: () =>
+                _revealCurrentEpisode(sidePanel: onClose != null),
             onClose: onClose,
           ),
           Expanded(
@@ -620,7 +628,9 @@ class _VideoPageState extends State<VideoPage>
                         room: widget.room!,
                         auth: AuthService.instance,
                       ),
-                episodePanel,
+                _buildEpisodePanel(
+                  onClose == null ? _episodePanelKey : _sideEpisodePanelKey,
+                ),
               ],
             ),
           ),

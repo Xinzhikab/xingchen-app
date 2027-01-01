@@ -102,42 +102,64 @@ void main() {
     });
   }
 
-  testWidgets('选集固定工具栏未滚动时保持透明背景', (t) async {
-    t.view.devicePixelRatio = 1;
-    t.view.physicalSize = const Size(390, 700);
-    addTearDown(t.view.reset);
-    await t.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: EpisodeSelectionPanel(
-            title: '旅程',
-            roads: [
-              Road(
-                name: '第一季',
-                data: List.generate(40, (i) => '第${i + 1}集'),
-                identifier: List.generate(40, (i) => '第${i + 1}集'),
-              ),
-            ],
-            selectedRoad: 0,
-            selectedEpisode: 1,
-            downloads: const {},
-            onEpisodeSelected: (_, _) {},
+  for (final brightness in Brightness.values) {
+    testWidgets('选集工具栏仅在滚动重叠时显示表面底色与边框 $brightness', (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(320, 340);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(brightness: brightness),
+          home: Scaffold(
+            body: EpisodeSelectionPanel(
+              title: '旅程',
+              roads: [
+                Road(
+                  name: '第一季',
+                  data: List.generate(100, (i) => '第${i + 1}集'),
+                  identifier: List.generate(100, (i) => '第${i + 1}集'),
+                ),
+              ],
+              selectedRoad: 0,
+              selectedEpisode: 1,
+              downloads: const {},
+              onEpisodeSelected: (_, _) {},
+            ),
           ),
         ),
-      ),
-    );
-    await t.pumpAndSettle();
-    final toolbar = find.byKey(const ValueKey('episode-pinned-toolbar'));
-    final decoration =
-        t
-                .widget<DecoratedBox>(
-                  find.descendant(
-                    of: toolbar,
-                    matching: find.byType(DecoratedBox),
-                  ),
-                )
-                .decoration
-            as BoxDecoration;
-    expect(decoration.color, Colors.transparent);
-  });
+      );
+      await t.pumpAndSettle();
+      final toolbar = find.byKey(const ValueKey('episode-pinned-toolbar'));
+      BoxDecoration decoration() =>
+          t
+                  .widget<DecoratedBox>(
+                    find.descendant(
+                      of: toolbar,
+                      matching: find.byType(DecoratedBox),
+                    ),
+                  )
+                  .decoration
+              as BoxDecoration;
+      expect(decoration().color, Colors.transparent);
+      expect(decoration().border, isNull);
+      final colors = Theme.of(t.element(toolbar)).colorScheme;
+      final list = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
+      await t.drag(list, const Offset(0, -420));
+      await t.pumpAndSettle();
+      expect(t.state<ScrollableState>(list).position.pixels, greaterThan(0));
+      expect(decoration().color, colors.surface);
+      expect(decoration().color, isNot(Colors.transparent));
+      expect(
+        (decoration().border! as Border).bottom.color,
+        colors.outlineVariant.withValues(alpha: 0.45),
+      );
+      // Returning to the top restores transparent wallpaper without a divider.
+      await t.drag(list, const Offset(0, 1000));
+      await t.pumpAndSettle();
+      expect(decoration().color, Colors.transparent);
+      expect(decoration().border, isNull);
+    });
+  }
 }

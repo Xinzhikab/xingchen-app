@@ -56,19 +56,43 @@ class VideoPageLayout extends StatelessWidget {
                       ),
                     ),
                   ),
-                  if (!fillsWindow) Expanded(child: tabs),
+                  // Keep panel state (including chat drafts) while hidden.
+                  Flexible(
+                    flex: fillsWindow ? 0 : 1,
+                    fit: FlexFit.tight,
+                    child: Offstage(
+                      offstage: fillsWindow,
+                      child: TickerMode(
+                        enabled: !fillsWindow,
+                        // Offstage still lays out its child; bound its height
+                        // when the Column gives the hidden slot no flex.
+                        child: SizedBox(
+                          height: fillsWindow ? constraints.maxHeight : null,
+                          child: tabs,
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
               if (hasSidePanel) sidePanel!,
             ],
           ),
         );
-        return fillsWindow
-            ? content
-            : ThemePackBackground(
-                slot: ThemeAssetSlot.playerBg,
-                child: content,
-              );
+        return Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Positioned.fill(
+              child: fillsWindow
+                  ? const SizedBox.shrink()
+                  : const ThemePackBackground(
+                      slot: ThemeAssetSlot.playerBg,
+                      child: SizedBox.expand(),
+                    ),
+            ),
+            content,
+          ],
+        );
       },
     );
   }
