@@ -63,12 +63,13 @@ class VideoPageLayout extends StatelessWidget {
             ],
           ),
         );
-        return fillsWindow
-            ? content
-            : ThemePackBackground(
-                slot: ThemeAssetSlot.playerBg,
-                child: content,
-              );
+        // Keep the same parent chain while rotating, preserving the native
+        // playback surface and its selection-scoped resources.
+        return ThemePackBackground(
+          slot: ThemeAssetSlot.playerBg,
+          enabled: !fillsWindow,
+          child: content,
+        );
       },
     );
   }

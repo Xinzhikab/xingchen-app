@@ -1,3 +1,5 @@
+import 'network_sources/network_source_store.dart';
+
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
@@ -100,8 +102,9 @@ class NetworkLogController extends ChangeNotifier {
     final cutoff = DateTime.now().subtract(const Duration(seconds: 5));
     if (_entries.reversed
         .takeWhile((e) => e.time.isAfter(cutoff))
-        .any((e) => e.message == message))
+        .any((e) => e.message == message)) {
       return;
+    }
     add(message, level: NetworkLogLevel.warning);
   }
 
@@ -386,6 +389,7 @@ class AuthService {
   bool _changing = false;
 
   final recovering = ValueNotifier(false);
+  final networkGroupsRevision = ValueNotifier<int>(0);
   Timer? _retry;
   String? _pendingServer;
   String? _connectedServer;
@@ -558,6 +562,26 @@ class AuthService {
       }
       _ownedRoomId = null;
       _ownershipConfirmed = false;
+    });
+    socket.on('network-groups-updated', (raw) {
+      final active = room.value;
+      if (_socket != socket ||
+          recovering.value ||
+          _changing ||
+          active == null ||
+          raw is! Map) {
+        return;
+      }
+      if (raw['roomId']?.toString().toUpperCase() != active.id ||
+          (raw['generation'] != null && raw['generation'] != _generation)) {
+        return;
+      }
+      NetworkSourceController.instance.markRoomRefreshPending(
+        cacheScope: cacheScope(active),
+        roomId: active.id,
+        roomGeneration: active.data['generation'],
+      );
+      networkGroupsRevision.value++;
     });
     socket.onDisconnect((_) {
       if (_socket == socket && _active) {
@@ -828,6 +852,11 @@ class AuthService {
   }
 
   void _bindCollections(String? scope) {
+    final network = NetworkSourceController.instance;
+    // Advance the device-local binding on every account transition. A room
+    // source page can replace it with a room-bound binding immediately after
+    // this call, while an unmounted page still gets account isolation.
+    unawaited(network.bind(scope));
     unawaited(LiveFollowStore.instance.load(scope));
     unawaited(BiliFavoriteStore.instance.load(scope));
   }
@@ -920,6 +949,7 @@ class AuthService {
     if (next?.id != room.value?.id ||
         next?.data['generation'] != room.value?.data['generation']) {
       _roomStreams.clear();
+      unawaited(NetworkSourceController.instance.bind(null));
       _sentActivity = null;
       danmaku.value = const [];
       PartyCovers.shared.clear();
@@ -1013,6 +1043,17 @@ class AuthService {
           expected.data['generation'] == _generation,
     );
   }
+
+  Future<Map<String, dynamic>> networkGroupsRequest(
+    Room r,
+    Map<String, dynamic> fields, {
+    bool write = false,
+  }) => _sourceRequest(
+    'network-groups',
+    fields,
+    () => cacheScope(r) != null && (!write || canManageDrive),
+    deniedCode: () => cacheScope(r) == null ? 'NOT_CONNECTED' : 'FORBIDDEN',
+  );
 
   Future<Map<String, dynamic>> _sourceRequest(
     String endpoint,
@@ -1290,12 +1331,12 @@ class AuthService {
       localEcho = <String, dynamic>{
         'roomId': r.id,
         'text': text.trim(),
-        'username': this.username ?? '我',
+        'username': username ?? '我',
         'destination': 'chat',
         '_localEcho': true,
         '_mine': true,
         '_clientSequence': ++_danmakuSequence,
-        if (localPendingId != null) '_localPendingId': localPendingId,
+        '_localPendingId': ?localPendingId,
       };
       // The server may broadcast before the acknowledgement callback. Add
       // the local echo first so the incoming handler can replace it.

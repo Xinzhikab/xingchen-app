@@ -1,3 +1,5 @@
+import '../kazumi/utils/http_headers.dart';
+
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -218,8 +220,9 @@ class RoomInterface extends ChangeNotifier {
       throw RangeError('选集无效');
     }
     if ((road: roadIndex, episode: episode) == _videoPosition ||
-        _switchingVideo)
+        _switchingVideo) {
       return;
+    }
     final source = PartySource.video(episodes[episode - 1].payload);
     final previous = service.partyChoice;
     final preference =
@@ -281,7 +284,7 @@ class RoomInterface extends ChangeNotifier {
       final seasonText = includeSeason && season != null && season > 0
           ? '第$season季 · '
           : '';
-      return '${seasonText}第$episode集';
+      return '$seasonText第$episode集';
     }
     return '正片';
   }
@@ -313,8 +316,9 @@ class RoomInterface extends ChangeNotifier {
 
   Future<void> send(String message, {required bool chat}) async {
     final text = message.trim();
-    if (text.isEmpty || text.length > 100)
+    if (text.isEmpty || text.length > 100) {
       throw ArgumentError('弹幕长度应为 1 到 100');
+    }
     await service.sendDanmaku(
       current(),
       text,
@@ -348,15 +352,18 @@ class RoomInterface extends ChangeNotifier {
     final r = current();
     final origin = service.adminPage;
     final path = response['url'];
-    if (origin == null || path is! String || path.isEmpty)
+    if (origin == null || path is! String || path.isEmpty) {
       throw const FormatException();
+    }
     final uri = origin.resolve(path);
     final local = response['mode'] == 'same-origin';
-    if (uri.scheme != 'https' ||
+    if ((!const {'http', 'https'}.contains(uri.scheme) ||
+            (uri.scheme == 'http' && party?.isNetwork != true)) ||
         uri.host.isEmpty ||
         uri.userInfo.isNotEmpty ||
-        (local && uri.origin != origin.origin))
+        (local && uri.origin != origin.origin)) {
       throw const FormatException();
+    }
     final token = local ? service.sessionToken : null;
     if (local && (token == null || token.isEmpty)) {
       throw StateError('登录状态已失效');
@@ -405,6 +412,15 @@ class RoomInterface extends ChangeNotifier {
   }
 
   Future<Map<String, dynamic>> _resolveParty(PartySource source) async {
+    if (source.isNetwork) {
+      return {
+        'url': source.networkUrl!,
+        'headers': {
+          'user-agent': getRandomUA(),
+          if (source.networkReferer != null) 'referer': source.networkReferer!,
+        },
+      };
+    }
     final auth = service.biliAuth;
     final choice = service.partyChoice;
     final selected =
@@ -444,7 +460,7 @@ class RoomInterface extends ChangeNotifier {
         .where((q) => q.id == selected?.quality)
         .firstOrNull;
     for (final quality in [
-      if (preferred != null) preferred,
+      ?preferred,
       ...qualities.where((q) => q != preferred),
     ]) {
       current();
@@ -475,8 +491,9 @@ class RoomInterface extends ChangeNotifier {
       return await service.streamFor(current());
     } on SourceFailure catch (error) {
       if (error.code != 'OPENLIST_DIRECT_UNVERIFIED' &&
-          error.code != 'OPENLIST_DIRECT_UNAVAILABLE')
+          error.code != 'OPENLIST_DIRECT_UNAVAILABLE') {
         rethrow;
+      }
     }
     await Future<void>.delayed(const Duration(milliseconds: 350));
     return service.streamFor(current());

@@ -1,0 +1,577 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+
+import '../auth_service.dart';
+import '../kazumi/bean/widget/loading_indicator.dart';
+import '../party_source.dart';
+import '../playback.dart' show playParty;
+import '../room.dart';
+import 'network_source_models.dart';
+import 'network_source_resolver.dart';
+import 'network_source_store.dart';
+import 'network_source_widgets.dart';
+
+typedef NetworkPartyPlayer = Future<void> Function(
+  AuthService auth,
+  Room room,
+  PartySource source,
+);
+
+class NetworkSourceSearchPage extends StatefulWidget {
+  const NetworkSourceSearchPage({
+    super.key,
+    required this.groupId,
+    this.controller,
+    this.resolver,
+    this.initialKeyword = '',
+    this.onlyRuleId,
+    this.auth,
+    this.room,
+    this.openPlayer,
+    this.isAccountCurrent,
+    this.partyPlayer,
+  });
+  final String groupId;
+  final NetworkSourceController? controller;
+  final NetworkSourceResolver? resolver;
+  final String initialKeyword;
+  final String? onlyRuleId;
+  final AuthService? auth;
+  final Room? room;
+  final VoidCallback? openPlayer;
+  final bool Function()? isAccountCurrent;
+  final NetworkPartyPlayer? partyPlayer;
+  @override
+  State<NetworkSourceSearchPage> createState() =>
+      _NetworkSourceSearchPageState();
+}
+
+class _NetworkSourceSearchPageState extends State<NetworkSourceSearchPage> {
+  late final store = widget.controller ?? NetworkSourceController.instance;
+  late final resolver = widget.resolver ?? NetworkSourceResolver();
+  late final session = NetworkGroupSession(
+    store,
+    widget.groupId,
+    isAccountCurrent: () =>
+        widget.isAccountCurrent?.call() != false &&
+        networkSourceAccountMatches(store, widget.auth, widget.room),
+  );
+  late final input = TextEditingController(text: widget.initialKeyword);
+  late String? onlyRuleId = widget.onlyRuleId;
+  RuleCancelToken? cancel;
+  int request = 0;
+  final states = <String, NetworkRuleSearchState>{};
+  List<String> pending = [];
+  bool searching = false, searched = false;
+  bool get current => mounted && session.current;
+  @override
+  void initState() {
+    super.initState();
+    store.addListener(_changed);
+    if (widget.initialKeyword.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (current) _search();
+      });
+    }
+  }
+
+  void _changed() {
+    if (!mounted) return;
+    // Rule removal, disable or update also invalidates in-flight result lists.
+    cancel?.cancel();
+    request++;
+    setState(() {
+      searching = false;
+      states.clear();
+      pending = [];
+      searched = false;
+    });
+  }
+
+  @override
+  void dispose() {
+    store.removeListener(_changed);
+    cancel?.cancel();
+    request++;
+    input.dispose();
+    super.dispose();
+  }
+
+  Future<void> _search() async {
+    if (!current) return;
+    cancel?.cancel();
+    final keyword = input.text.trim();
+    final group = store.groupById(widget.groupId)!;
+    final token = cancel = RuleCancelToken();
+    final run = ++request;
+    final rules = group.enabledRules
+        .where((r) => onlyRuleId == null || r.id == onlyRuleId)
+        .toList();
+    setState(() {
+      states.clear();
+      pending = rules.map((r) => r.id).toList();
+      searching = keyword.isNotEmpty && rules.isNotEmpty;
+      searched = keyword.isNotEmpty;
+    });
+    if (!searching) return;
+    try {
+      await resolver.searchGroup(
+        group,
+        keyword,
+        onlyRuleId: onlyRuleId,
+        cancelToken: token,
+        onRuleDone: (state) {
+          if (!current || request != run || token.isCancelled) return;
+          setState(() => states[state.ruleId] = state);
+        },
+      );
+    } finally {
+      if (current && request == run) setState(() => searching = false);
+    }
+  }
+
+  void _openHit(NetworkSearchHit hit) {
+    if (!current) return;
+    Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => NetworkSourceEpisodesPage(
+          hit: hit,
+          controller: store,
+          resolver: resolver,
+          auth: widget.auth,
+          room: widget.room,
+          openPlayer: widget.openPlayer,
+          partyPlayer: widget.partyPlayer,
+          isAccountCurrent: () => current,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final group = session.current ? store.groupById(widget.groupId) : null;
+    final enabled = group?.enabledRules ?? <NetworkSourceRule>[];
+    final selected = enabled.any((r) => r.id == onlyRuleId) ? onlyRuleId : null;
+    return NetworkSourceScaffold(
+      title: '${group?.name ?? '分组'} · 搜片',
+      child: group == null
+          ? networkSourceUnavailable
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                TextField(
+                  key: const Key('network-search-keyword'),
+                  controller: input,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => _search(),
+                  decoration: InputDecoration(
+                    labelText: '影片名称',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: IconButton(
+                      tooltip: '开始搜片',
+                      onPressed: _search,
+                      icon: const Icon(Icons.arrow_forward),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                DropdownButtonFormField<String>(
+                  key: ValueKey((
+                    'network-search-filter',
+                    selected,
+                    enabled.map((r) => r.id).join(','),
+                  )),
+                  initialValue: selected ?? '',
+                  isExpanded: true,
+                  decoration: const InputDecoration(labelText: '搜索范围'),
+                  items: [
+                    const DropdownMenuItem(value: '', child: Text('全部启用源')),
+                    for (final rule in enabled)
+                      DropdownMenuItem(
+                        value: rule.id,
+                        child: Text(
+                          rule.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: (value) {
+                    cancel?.cancel();
+                    request++;
+                    setState(() {
+                      onlyRuleId = value == '' ? null : value;
+                      searching = false;
+                      states.clear();
+                      pending = [];
+                      searched = false;
+                    });
+                    if (input.text.trim().isNotEmpty) _search();
+                  },
+                ),
+                const SizedBox(height: 16),
+                if (enabled.isEmpty) const NetworkSourceNotice('请返回分组导入并启用规则'),
+                if (searching)
+                  Row(
+                    children: [
+                      const LoadingIndicator(size: 32),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '已完成 ${states.length}/${pending.length} 个源',
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          cancel?.cancel();
+                          request++;
+                          setState(() => searching = false);
+                        },
+                        child: const Text('停止搜索'),
+                      ),
+                    ],
+                  ),
+                if (!searched && enabled.isNotEmpty)
+                  const NetworkSourceNotice('输入片名，在房间分组的规则中搜索'),
+                for (final rule in enabled.where(
+                  (r) => pending.contains(r.id),
+                )) ...[
+                  const SizedBox(height: 8),
+                  NetworkSourcePanel(
+                    child: Column(
+                      children: [
+                        ListTile(
+                          title: Text(rule.name),
+                          subtitle: Text(_status(states[rule.id])),
+                          trailing: searching && !states.containsKey(rule.id)
+                              ? const LoadingIndicator(size: 24)
+                              : null,
+                        ),
+                        for (final hit
+                            in states[rule.id]?.hits ?? <NetworkSearchHit>[])
+                          ListTile(
+                            key: ValueKey((
+                              'network-hit',
+                              hit.ruleId,
+                              hit.detailUrl,
+                            )),
+                            leading: const Icon(Icons.movie_outlined),
+                            title: Text(
+                              hit.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(hit.ruleName),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () => _openHit(hit),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (searched &&
+                    !searching &&
+                    states.isNotEmpty &&
+                    states.values.every((s) => s.hits.isEmpty))
+                  const NetworkSourceNotice('暂未找到影片，可更换关键词或片源重试'),
+              ],
+            ),
+    );
+  }
+
+  String _status(NetworkRuleSearchState? state) => state == null
+      ? (searching ? '正在搜索' : '已停止')
+      : state.captchaRequired
+      ? '该源需要验证码，请换源或稍后重试'
+      : state.error != null
+      ? '该源搜索失败，可稍后重试'
+      : '${state.hits.length} 个结果 · ${state.elapsedMs} ms';
+}
+
+class NetworkSourceEpisodesPage extends StatefulWidget {
+  const NetworkSourceEpisodesPage({
+    super.key,
+    required this.hit,
+    required this.controller,
+    required this.resolver,
+    this.auth,
+    this.room,
+    this.openPlayer,
+    this.isAccountCurrent,
+    this.partyPlayer,
+  });
+  final NetworkSearchHit hit;
+  final NetworkSourceController controller;
+  final NetworkSourceResolver resolver;
+  final AuthService? auth;
+  final Room? room;
+  final VoidCallback? openPlayer;
+  final bool Function()? isAccountCurrent;
+  final NetworkPartyPlayer? partyPlayer;
+  @override
+  State<NetworkSourceEpisodesPage> createState() =>
+      _NetworkSourceEpisodesPageState();
+}
+
+class _NetworkSourceEpisodesPageState extends State<NetworkSourceEpisodesPage> {
+  late final session = NetworkGroupSession(
+    widget.controller,
+    widget.hit.groupId,
+    isAccountCurrent: () =>
+        widget.isAccountCurrent?.call() != false &&
+        networkSourceAccountMatches(
+          widget.controller,
+          widget.auth,
+          widget.room,
+        ),
+  );
+  final cancel = RuleCancelToken();
+  List<Road>? roads;
+  String error = '';
+  int road = 0;
+  int? resolving;
+  bool loading = false;
+  bool get current =>
+      mounted &&
+      session.current &&
+      (widget.controller.groupById(widget.hit.groupId)?.rules ?? const []).any(
+        (r) =>
+            r.id == widget.hit.ruleId &&
+            r.enabled &&
+            r.plugin.toJson().toString() ==
+                widget.hit.plugin.toJson().toString(),
+      );
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_changed);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (current) _load();
+    });
+  }
+
+  void _changed() {
+    if (!current) cancel.cancel();
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_changed);
+    cancel.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    if (!current || loading) return;
+    setState(() {
+      loading = true;
+      error = '';
+    });
+    try {
+      final result = await widget.resolver.loadRoads(
+        widget.hit.plugin,
+        widget.hit.detailUrl,
+        cancelToken: cancel,
+      );
+      if (!current) return;
+      setState(() {
+        roads = result;
+        road = 0;
+      });
+    } catch (_) {
+      if (current) setState(() => error = '线路加载失败，请稍后重试');
+    } finally {
+      if (current) setState(() => loading = false);
+    }
+  }
+
+  Future<void> _play(int episode) async {
+    if (!current || resolving != null) return;
+    final auth = widget.auth, snapshot = widget.room;
+    final active = auth?.room.value;
+    if (auth == null ||
+        snapshot == null ||
+        active == null ||
+        auth.cacheScope(snapshot) == null) {
+      setState(() => error = '请先加入房间后发起一起看');
+      return;
+    }
+    if (!auth.canControl(active)) {
+      setState(() => error = '无播放控制权限，请联系房主');
+      return;
+    }
+    final roomScope = auth.cacheScope(snapshot);
+    final selection = active.selection;
+    final account = auth.accountScope;
+    bool roomCurrent() =>
+        current &&
+        auth.accountScope == account &&
+        auth.cacheScope(snapshot) == roomScope &&
+        !auth.recovering.value &&
+        auth.room.value?.id == active.id &&
+        auth.room.value?.data['generation'] == active.data['generation'];
+    final selectedRoad = roads![road];
+    final roadIndex = road;
+    final episodeName = episode < selectedRoad.identifier.length
+        ? selectedRoad.identifier[episode]
+        : '第 ${episode + 1} 集';
+    setState(() {
+      resolving = episode;
+      error = '';
+    });
+    try {
+      final stream = await widget.resolver.resolveStream(
+        widget.hit.plugin,
+        title: widget.hit.title,
+        detailUrl: widget.hit.detailUrl,
+        roadIndex: roadIndex,
+        roadName: selectedRoad.name,
+        episodeIndex: episode,
+        episodeName: episodeName,
+        episodeUrl: selectedRoad.data[episode],
+      );
+      if (!roomCurrent()) return;
+      final latest = auth.room.value!;
+      if (!auth.canControl(latest)) {
+        setState(() => error = '播放权限已变化，请联系房主');
+        return;
+      }
+      if (latest.selection != selection) {
+        setState(() => error = '房间已切换影片，请重新选择');
+        return;
+      }
+      final target = PartySource.network(
+        url: stream.url,
+        title: '${stream.title} · ${stream.episodeName}',
+        referer: stream.headers.entries
+            .where((e) => e.key.toLowerCase() == 'referer')
+            .firstOrNull
+            ?.value,
+      );
+      await (widget.partyPlayer ?? playParty)(auth, latest, target);
+      if (!roomCurrent() ||
+          auth.room.value?.party?.descriptor != target.descriptor) {
+        return;
+      }
+      widget.openPlayer?.call();
+    } on FormatException {
+      if (current) setState(() => error = '播放地址或标题不安全，请更换片源');
+    } catch (_) {
+      if (current) setState(() => error = '解析或发起播放失败，请稍后重试');
+    } finally {
+      if (current) setState(() => resolving = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = roads != null && roads!.isNotEmpty ? roads![road] : null;
+    return NetworkSourceScaffold(
+      title: widget.hit.title,
+      child: !current
+          ? networkSourceUnavailable
+          : ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Text(
+                  widget.hit.ruleName,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                if (loading)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(child: LoadingIndicator()),
+                  ),
+                if (error.isNotEmpty) NetworkSourceNotice(error, error: true),
+                if (!loading && roads == null)
+                  TextButton(onPressed: _load, child: const Text('重试加载线路')),
+                if (roads?.isEmpty == true)
+                  const NetworkSourceNotice('该影片暂无可用线路'),
+                if (selected != null) ...[
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<int>(
+                    initialValue: road,
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: '播放线路'),
+                    items: [
+                      for (final (i, item) in roads!.indexed)
+                        DropdownMenuItem(
+                          value: i,
+                          child: Text(
+                            item.name.isEmpty ? '线路 ${i + 1}' : item.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: resolving != null
+                        ? null
+                        : (value) {
+                            if (value != null) setState(() => road = value);
+                          },
+                  ),
+                  const SizedBox(height: 16),
+                  const Text('选择一集 · 同房一起看'),
+                  const SizedBox(height: 16),
+                  if (selected.data.isEmpty)
+                    const NetworkSourceNotice('该线路暂无分集'),
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final columns = (constraints.maxWidth / 128)
+                          .floor()
+                          .clamp(2, 6);
+                      final width =
+                          (constraints.maxWidth - (columns - 1) * 8) / columns;
+                      return Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (var i = 0; i < selected.data.length; i++)
+                            SizedBox(
+                              width: width,
+                              child: OutlinedButton(
+                                key: ValueKey('network-episode-$road-$i'),
+                                onPressed: resolving != null
+                                    ? null
+                                    : () => _play(i),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 8,
+                                  ),
+                                  child: Text(
+                                    i < selected.identifier.length
+                                        ? selected.identifier[i]
+                                        : '第 ${i + 1} 集',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ],
+                if (resolving != null)
+                  const Padding(
+                    padding: EdgeInsets.all(16),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        LoadingIndicator(size: 32),
+                        SizedBox(width: 8),
+                        Flexible(child: Text('正在解析并等待房间确认')),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+    );
+  }
+}

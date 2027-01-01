@@ -113,6 +113,7 @@ class _PartyFavoriteButtonState extends State<PartyFavoriteButton> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _store,
     builder: (_, _) {
+      if (_source.isNetwork) return const SizedBox.shrink();
       if (!_store.available || widget.session != _store.generation) {
         return const SizedBox.shrink();
       }

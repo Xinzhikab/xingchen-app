@@ -1,3 +1,9 @@
+import 'network_sources/network_source_widgets.dart'
+    show networkSourceErrorMessage, networkSourceMessage;
+import 'network_sources/network_source_group_page.dart';
+import 'network_sources/network_source_store.dart';
+import 'network_sources/network_source_models.dart';
+
 import 'dart:convert';
 
 import 'artwork.dart';
@@ -412,6 +418,7 @@ class LibraryMetadataCache extends ChangeNotifier {
 class SourceTab extends StatefulWidget {
   SourceTab({
     this.libraryCache,
+    this.networkSourceController,
     this.service,
     this.openPlayer,
     this.activity,
@@ -432,6 +439,7 @@ class SourceTab extends StatefulWidget {
          )),
        );
   final LibraryMetadataCache? libraryCache;
+  final NetworkSourceController? networkSourceController;
   final AuthService? service;
   final VoidCallback? openPlayer;
   final String? activity;
@@ -459,6 +467,130 @@ class _SourceTabState extends State<SourceTab> {
   Timer? debounce;
   int request = 0;
   late final auth = widget.service ?? AuthService.instance;
+  late final networkStore =
+      widget.networkSourceController ?? NetworkSourceController.instance;
+  Future<void> _networkReady = Future.value();
+  void _bindNetworkSources() {
+    if (widget.preview != null) return;
+    final active = auth.room.value;
+    final scope = active == null ? null : auth.cacheScope(active);
+    if (scope == null || active == null) {
+      if (networkStore.accountScope != null) {
+        _networkReady = networkStore.bind(null);
+      }
+      return;
+    }
+    if (!networkStore.isBoundTo(scope, active.id, active.data['generation'])) {
+      _networkReady = networkStore.bindRoom(
+        cacheScope: scope,
+        roomId: active.id,
+        roomGeneration: active.data['generation'],
+        request: (fields, {write = false}) =>
+            auth.networkGroupsRequest(active, fields, write: write),
+        canManage: () =>
+            auth.cacheScope(active) == scope &&
+            auth.canManageDrive &&
+            !auth.recovering.value,
+      );
+    } else {
+      // A socket update can arrive while this tab is unmounted. Keep the
+      // cached snapshot visible and refresh when the tab is attached again.
+      if (networkStore.takeRoomRefreshPending()) {
+        unawaited(
+          networkStore.refresh(afterPending: true).catchError((Object _) {}),
+        );
+      }
+    }
+  }
+
+  void _refreshNetworkGroups() {
+    if (!mounted || !networkStore.isRoomBound) return;
+    unawaited(
+      networkStore.refresh(afterPending: true).catchError((Object _) {}),
+    );
+  }
+
+  Future<void> _manualRefreshNetworkGroups() async {
+    try {
+      await networkStore.refresh(afterPending: true);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(networkSourceErrorMessage(error))),
+        );
+      }
+    }
+  }
+
+  void _openNetworkGroup(NetworkSourceGroup group) {
+    if (!mounted ||
+        (!networkStore.isBoundTo(
+          auth.cacheScope(widget.room!),
+          widget.room?.id,
+          widget.room?.data['generation'],
+        )) ||
+        networkStore.isLoading) {
+      return;
+    }
+    final snapshot = widget.room;
+    final sourceRoute = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    final generation = networkStore.accountGeneration;
+    final account = auth.accountScope;
+    bool current() =>
+        mounted &&
+        account != null &&
+        account == auth.accountScope &&
+        generation == networkStore.accountGeneration &&
+        snapshot != null &&
+        auth.cacheScope(snapshot) != null;
+    navigator.push<void>(
+      MaterialPageRoute(
+        builder: (_) => NetworkSourceGroupPage(
+          groupId: group.id,
+          controller: networkStore,
+          auth: auth,
+          room: snapshot,
+          isAccountCurrent: current,
+          openPlayer: () {
+            if (!current()) return;
+            navigator.popUntil((route) => route == sourceRoute);
+            (widget.openPlayer ?? widget.openRoom)();
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _createNetworkGroup() async {
+    final account = auth.accountScope;
+    final generation = networkStore.accountGeneration;
+    await _networkReady;
+    bool current() =>
+        mounted &&
+        account != null &&
+        account == auth.accountScope &&
+        networkStore.isBoundTo(
+          auth.cacheScope(widget.room!),
+          widget.room?.id,
+          widget.room?.data['generation'],
+        ) &&
+        networkStore.accountGeneration == generation;
+    if (!mounted ||
+        !current() ||
+        !auth.canManageDrive ||
+        auth.recovering.value) {
+      return;
+    }
+    final group = await showNetworkSourceGroupNameDialog(
+      context,
+      controller: networkStore,
+      isAccountCurrent: current,
+    );
+    if (!current() || group == null) return;
+    _openNetworkGroup(group);
+  }
+
   bool get demo => sourcePreviewBuild && widget.room == null;
   bool get network => demo
       ? owner && room.rules.isNotEmpty
@@ -542,6 +674,12 @@ class _SourceTabState extends State<SourceTab> {
   @override
   void initState() {
     super.initState();
+    if (!widget.library) {
+      _bindNetworkSources();
+      auth.signedIn.addListener(_bindNetworkSources);
+      auth.room.addListener(_bindNetworkSources);
+      auth.networkGroupsRevision.addListener(_refreshNetworkGroups);
+    }
     favoritesOnly = widget.activity == "我的收藏";
     catalog._watchHistory.addListener(_progressChanged);
     catalog.addListener(_warmupChanged);
@@ -553,6 +691,7 @@ class _SourceTabState extends State<SourceTab> {
   @override
   void didUpdateWidget(SourceTab oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.library) _bindNetworkSources();
     if (!widget.library || widget.room == null) return;
     if (auth.cacheScope(widget.room!) != catalog._scope ||
         catalog._index?.matches(widget.room!) != true) {
@@ -1027,6 +1166,11 @@ class _SourceTabState extends State<SourceTab> {
 
   @override
   void dispose() {
+    if (!widget.library) {
+      auth.signedIn.removeListener(_bindNetworkSources);
+      auth.room.removeListener(_bindNetworkSources);
+      auth.networkGroupsRevision.removeListener(_refreshNetworkGroups);
+    }
     catalog._watchHistory.removeListener(_progressChanged);
     catalog.removeListener(_warmupChanged);
     _localUpdate?.cancel();
@@ -2068,6 +2212,7 @@ class _SourceTabState extends State<SourceTab> {
       network: true,
       live: true,
       preview: groups,
+      networkGroups: false,
     );
     if (!mounted || choice == null) return;
     final group = const {'drive': '网盘', 'network': '网络', 'live': '直播'}[choice]!;
@@ -2087,7 +2232,12 @@ class _SourceTabState extends State<SourceTab> {
     ]);
   }
 
-  Widget realSources(Room current) {
+  Widget realSources(Room current) => ListenableBuilder(
+    listenable: networkStore,
+    builder: (_, _) => _realSources(current),
+  );
+
+  Widget _realSources(Room current) {
     final files = _files(current);
     void openBili() => openPartyPicker(
       context,
@@ -2122,6 +2272,20 @@ class _SourceTabState extends State<SourceTab> {
               );
             },
           ),
+          if (networkStore.isBoundTo(
+                auth.cacheScope(current),
+                current.id,
+                current.data['generation'],
+              ) &&
+              !networkStore.isLoading)
+            for (final group in networkStore.groups)
+              sourceRow(
+                sourceIcon('Kazumi'),
+                group.name,
+                '网络片源分组 · ${group.enabledCount}/${group.ruleCount} 个源启用',
+                group.ruleCount == 0 ? '待导入' : '${group.ruleCount} 个源',
+                () => _openNetworkGroup(group),
+              ),
           if (auth.canSearchAnime && !recovering)
             sourceRow(
               sourceIcon('Kazumi'),
@@ -2155,7 +2319,9 @@ class _SourceTabState extends State<SourceTab> {
             request: (fields) => auth.driveRequest(current, fields),
             otherSources: rows,
             openLibrary: widget.openLibrary,
-            network: network,
+            network: true,
+            openNetworkGroupCreate: _createNetworkGroup,
+            refreshNetworkGroups: _manualRefreshNetworkGroups,
             mounts:
                 auth.canControl(current) &&
                     current.data['capabilities']?['sourceV2'] == true
@@ -2175,15 +2341,19 @@ class _SourceTabState extends State<SourceTab> {
                 ),
                 const Spacer(),
                 if (!recovering)
+                  IconButton(
+                    tooltip: '刷新网络片源分组',
+                    onPressed: _manualRefreshNetworkGroups,
+                    icon: const Icon(Icons.refresh),
+                  ),
+                if (!recovering)
                   addSourceButton((anchor) async {
                     final choice = await showSourceMenu(
                       anchor,
-                      network: network,
+                      network: true,
                       live: true,
                       party: true,
-                      drive:
-                          auth.canControl(current) &&
-                          current.data['capabilities']?['sourceV2'] == true,
+                      drive: manager,
                     );
                     if (!context.mounted ||
                         !anchor.mounted ||
@@ -2194,8 +2364,12 @@ class _SourceTabState extends State<SourceTab> {
                       openBili();
                     } else if (choice == 'drive' && auth.canControl(current)) {
                       browseMount(context, current, widget.openLibrary);
-                    } else if (choice == 'network' && network) {
-                      widget.openLibrary();
+                    } else if (choice == 'network') {
+                      if (manager) {
+                        await _createNetworkGroup();
+                      } else if (context.mounted) {
+                        networkSourceMessage(context, '需房主或管理员权限');
+                      }
                     } else if (choice == 'live') {
                       openLive();
                     }
