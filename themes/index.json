@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "_comment": "themes 按 id 唯一。用 scripts/pack_theme.py --update-index 生成条目。url、preview 相对于本清单，也可用 HTTPS 地址。size 为 ZIP 字节数，sha256 为 64 位十六进制摘要。",
+  "_fields": [
+    "id",
+    "name",
+    "author",
+    "version",
+    "description",
+    "mode",
+    "preview",
+    "url",
+    "size",
+    "sha256"
+  ],
+  "themes": [
+    {
+      "id": "my_melody",
+      "name": "美乐蒂 · 草莓奶油",
+      "author": "晨鑫",
+      "version": "1.0.1",
+      "mode": "light",
+      "description": "甜粉奶油的美乐蒂，草莓蛋糕与蝴蝶结陪你一起看。",
+      "url": "packages/my_melody-f338de83b80c.zip",
+      "size": 883452,
+      "sha256": "f338de83b80c76d00d14377146344803305abe21d18b45c64b34188ddf62c394",
+      "preview": "packages/my_melody-f338de83b80c-preview-b42a1b74.png"
+    },
+    {
+      "id": "shinchan",
+      "name": "蜡笔小新 · 春日部夜空",
+      "author": "晨鑫",
+      "version": "1.0.3",
+      "mode": "adaptive",
+      "description": "白天在春日部草地奔跑，夜里抱着小白看星星。",
+      "url": "packages/shinchan-b285529fa399.zip",
+      "size": 3210462,
+      "sha256": "b285529fa399c5004258e997339265d8604926424d2cf81e27c5c31a2c11ecd1",
+      "preview": "packages/shinchan-b285529fa399-preview-41a4c918.png"
+    },
+    {
+      "id": "yier_bubu",
+      "name": "一二布布 · 情侣日常",
+      "author": "晨鑫",
+      "version": "1.0.5",
+      "mode": "adaptive",
+      "description": "白熊一二和棕熊布布的日常，陪你一起看。",
+      "url": "packages/yier_bubu-74a41852e104.zip",
+      "size": 2647117,
+      "sha256": "74a41852e104bc9131da7c4909fb668ecf7d98cadee0e1d1d099e287c582180f",
+      "preview": "packages/yier_bubu-74a41852e104-preview-30f31d34.png"
+    },
+    {
+      "id": "asuka",
+      "name": "明日香 · EVA 红黑",
+      "author": "晨鑫",
+      "version": "1.0.5",
+      "mode": "adaptive",
+      "description": "明日香与 EVA 红黑，陪你一起看。",
+      "url": "packages/asuka-a0c6eb43604a.zip",
+      "size": 8250270,
+      "sha256": "a0c6eb43604a34b25042fc16738587ac6c965e4a1832c187bda38590a6286dc6",
+      "preview": "packages/asuka-a0c6eb43604a-preview.png"
+    }
+  ]
+}

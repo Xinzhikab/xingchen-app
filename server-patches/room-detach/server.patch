@@ -1,0 +1,182 @@
+diff --git a/src/access.js b/src/access.js
+index 1fef6b8..42759f0 100644
+--- a/src/access.js
++++ b/src/access.js
+@@ -1,4 +1,5 @@
+ 'use strict';
++const { detachRoom } = require('./room');
+ const crypto = require('node:crypto');
+ const { digest, passwordHash, verifyAsync } = require('./store');
+ const DAY = 86400000;
+@@ -276,7 +277,7 @@ function createAccess({ store, sendVerification, now = Date.now }) {
+       const result = metadata(state.rooms[roomId]);
+       state.retiredRoomIds ||= {}; state.retiredRoomIds[roomId] = true;
+       delete state.rooms[roomId];
+-      for (const [key, value] of Object.entries(state.sessions)) if (value.roomId === roomId) delete state.sessions[key];
++      detachRoom(state, roomId);
+       for (const [key, value] of Object.entries(data.invites)) if (value.roomId === roomId) delete data.invites[key];
+       return result;
+     });
+diff --git a/src/community.js b/src/community.js
+index 10dffb6..23b7c5e 100644
+--- a/src/community.js
++++ b/src/community.js
+@@ -1,4 +1,5 @@
+ 'use strict';
++const { detachRoom } = require('./room');
+ const {randomUUID}=require('node:crypto');
+ const {verifyAsync,digest}=require('./store');
+ const fail=code=>{throw Error(code);};
+@@ -26,10 +27,7 @@ function createCommunity({state,now,save,active,commitRemoval,changed,signal}){
+     r.mutedUsers=r.mutedUsers?.filter(v=>v!==name);
+     if(r.transfer?.to===name)delete r.transfer;
+     if(r.couple?.partners?.includes(name))r.couple.partners=[];
+-    const account=state.accounts[name];
+-    if(account?.lastRoom?.id===r.id)delete account.lastRoom;
+-    for(const [key,s] of Object.entries(state.sessions))
+-      if(s.username===name&&s.roomId===r.id)delete state.sessions[key];
++    detachRoom(state, r.id, name);
+   }
+   function check(p,m){
+     if(m.guest||!state.accounts[m.username])fail('FORBIDDEN');
+diff --git a/src/quickwin.js b/src/quickwin.js
+index 7df206f..79e7784 100644
+--- a/src/quickwin.js
++++ b/src/quickwin.js
+@@ -1,4 +1,5 @@
+ 'use strict';
++const { detachRoom } = require('./room');
+ 
+ const growth = require('./growth');
+ 
+@@ -102,10 +103,7 @@ function createQuickWin({ state, members, io, now, save, validSession, trusted,
+         room.mutedUsers = [...muted];
+       }
+       if (payload.action === 'kick') {
+-        for (const [key, session] of Object.entries(state.sessions)) {
+-          if (session.username === payload.username) delete state.sessions[key];
+-        }
+-        delete state.accounts[payload.username].lastRoom;
++        detachRoom(state, member.roomId, payload.username);
+       }
+     }
+     await save();
+diff --git a/src/room.js b/src/room.js
+index ade31a1..fe9f35a 100644
+--- a/src/room.js
++++ b/src/room.js
+@@ -5,10 +5,12 @@ const { passwordHash } = require('./store');
+ const templates = Object.freeze({ ordinary: Object.freeze({ couple: false }), couple: Object.freeze({ couple: true }) });
+ const typeOf = room => room.type || 'ordinary';
+ const capacity = room => Number.isInteger(room.maxUsers) && room.maxUsers > 0 ? room.maxUsers : 9;
+-function assertEntry({ state, members, roomId, username, guest = false, socketId }) {
++function assertEntry({ state, members, roomId, username, guest = false, socketId, returningDetached = false }) {
+   const room = Object.hasOwn(state.rooms, roomId) && state.rooms[roomId];
+   if (!room) throw new Error('房间号不存在');
+   if (guest && roomId !== state.defaultRoomId) throw new Error('游客不能进入私人房间');
++  // A displaced account needs a control channel even when the default lobby is full.
++  if (returningDetached && !guest && roomId === state.defaultRoomId) return room;
+   // One live connection per account: a replacement reuses its existing seat.
+   const count = [...members.values()].filter(m => m.roomId === roomId && m.socketId !== socketId && m.username !== username).length;
+   if (count >= capacity(room)) throw new Error('房间人数已满');
+@@ -31,4 +33,17 @@ function commitRoom(state, room) {
+   state.rooms[room.id] = room;
+   return room;
+ }
+-module.exports = { templates, typeOf, capacity, assertEntry, prepareRoom, commitRoom };
++// Revoke only the room binding. Do not renew, replace or recreate credentials.
++function detachRoom(state, roomId, username) {
++  if (roomId === state.defaultRoomId) throw new Error('SYSTEM_ROOM_PROTECTED');
++  for (const session of Object.values(state.sessions)) {
++    if (session.roomId === roomId && (username === undefined || session.username === username)) {
++      session.roomId = state.defaultRoomId;
++      session.detached = true;
++    }
++  }
++  for (const [name, account] of Object.entries(state.accounts)) {
++    if ((username === undefined || name === username) && account.lastRoom?.id === roomId) delete account.lastRoom;
++  }
++}
++module.exports = { detachRoom, templates, typeOf, capacity, assertEntry, prepareRoom, commitRoom };
+diff --git a/src/server.js b/src/server.js
+index 85aec0d..9899684 100644
+--- a/src/server.js
++++ b/src/server.js
+@@ -55,10 +55,20 @@ function createApplication({ now=()=>Date.now(),dataDir, roomRelay, mediaRoot =
+   }
+   function evictInvalid() {
+     interruptMedia(e => !validSession(e.session) || e.session.roomId !== e.roomId);
+-    for (const socket of io.sockets.sockets.values()) if (socket.data.session && !validSession(socket.data.session)) socket.disconnect(true);
++    for (const socket of io.sockets.sockets.values()) {
++      const session = socket.data.session;
++      // A detached socket must rebind before it can receive events or issue commands.
++      if (!session) continue;
++      if (!validSession(session)) socket.disconnect(true);
++      // End the namespace immediately. Let the client close its own transport once.
++      else if (members.get(socket.id)?.roomId !== session.roomId) socket.disconnect(false);
++    }
+   }
+   async function deleteRoom(adminToken, roomId) {
+     const result = await accounts.adminDeleteRoom(adminToken, roomId);
++    for (const member of members.values()) {
++      if (member.username === result.owner && member.roomId !== roomId) emitTo(member.socketId, 'owned-room-deleted', { roomId });
++    }
+     evictInvalid(); sourceV2?.internal.retire(roomId); drives?.retire(roomId); votes.reconcile(roomId); importedRemote.delete(roomId); remote.delete(roomId);
+     // Only the retired ID is passed; existing media files are retained.
+     await gateway.deleteRoom(roomId);
+@@ -400,7 +410,8 @@ function createApplication({ now=()=>Date.now(),dataDir, roomRelay, mediaRoot =
+ 
+   function authResult(member, token) {
+     const room = snapshot(member.roomId);
+-    return { success: true, token, ...(io.sockets.sockets.get(member.socketId)?.data.roomEventEnvelope === 1 ? {roomEventEnvelope:1}:{}), chatHistoryMode: 'local', user: { username: member.username, socketId: member.socketId,
++    const ownedRoomId = member.guest ? null : Object.values(state.rooms).find(r => r.id !== state.defaultRoomId && r.owner === member.username)?.id ?? null;
++    return { success: true, token, ownedRoomId, inLobby: member.roomId === state.defaultRoomId, ...(io.sockets.sockets.get(member.socketId)?.data.roomEventEnvelope === 1 ? {roomEventEnvelope:1}:{}), chatHistoryMode: 'local', user: { username: member.username, socketId: member.socketId,
+       roomId: member.roomId, ownerUsername: state.rooms[member.roomId].owner, ...access(member) },
+       room, roomState: room, ...access(member), ...profile(member.username, member.roomId), serverTime: now(), generation: member.generation };
+   }
+@@ -776,8 +787,8 @@ function createApplication({ now=()=>Date.now(),dataDir, roomRelay, mediaRoot =
+         roomId: online.length ? roomId : '', inRoom: online.some(m => m.inRoom) });
+     }
+   }
+-  async function checkRoom(id, password, username, resuming = false, guest = false, socketId) {
+-    const room = assertEntry({ state, members, roomId: id, username, guest, socketId });
++  async function checkRoom(id, password, username, resuming = false, guest = false, socketId, returningDetached = false) {
++    const room = assertEntry({ state, members, roomId: id, username, guest, socketId, returningDetached });
+     if (!resuming && room.password && room.owner !== username && !await verifyAsync(password, room.password)) throw new Error('房间密码错误');
+     return room;
+   }
+@@ -790,7 +801,7 @@ function createApplication({ now=()=>Date.now(),dataDir, roomRelay, mediaRoot =
+     });
+     function move(session, token, targetRoomId = session.roomId) {
+       if (!socket.connected) throw new Error('连接已断开');
+-      assertEntry({ state, members, roomId: targetRoomId, username: session.username, guest: session.guest, socketId: socket.id });
++      assertEntry({ state, members, roomId: targetRoomId, username: session.username, guest: session.guest, socketId: socket.id, returningDetached: session.detached === true });
+       if (!validSession(session)) throw new Error('登录已失效');
+       const priorRoom=state.rooms[session.roomId];
+       if(session.roomId!==targetRoomId && priorRoom?.roomAdmins?.includes(session.username) && priorRoom.owner!==session.username)
+@@ -799,6 +810,7 @@ function createApplication({ now=()=>Date.now(),dataDir, roomRelay, mediaRoot =
+           libraryChanged(session.roomId,priorRoom.accessGeneration);
+         }
+       session.roomId = targetRoomId;
++      if (targetRoomId !== state.defaultRoomId) delete session.detached;
+       epoch = ++state.connectionGeneration;
+       if (!session.guest) {
+         const room = state.rooms[targetRoomId];
+@@ -848,7 +860,7 @@ function createApplication({ now=()=>Date.now(),dataDir, roomRelay, mediaRoot =
+             return ack({ success: false, code: 'AUTHENTICATED_RESET_FORBIDDEN' });
+           }
+           if (publicEvent && ['user-login','guest-login','session-resume'].includes(event)) socket.data.roomEventEnvelope = payload.clientCapabilities?.roomEventEnvelope === 1 ? 1 : 0;
+-          if (!publicEvent && (!member || !validSession(socket.data.session))) return ack({ success: false, error: '请先登录' });
++          if (!publicEvent && (!member || !validSession(socket.data.session) || member.roomId !== socket.data.session.roomId)) return ack({ success: false, error: '请先登录' });
+           if (['add-remote-video', 'select-file', 'queue-action', 'play-remote', 'remote-next', 'playback-command', 'playback-ended','selection-vote-start','toggle-lights'].includes(event) && !canControl(member)) return ack({ success: false, error: '无播放控制权限' });
+           if (!publicEvent && ((payload.roomId != null && payload.roomId !== member.roomId && event !== 'room-switch') ||
+             (payload.generation != null && payload.generation !== epoch))) return ack({ success: false, code: 'STALE_REQUEST' });
+@@ -955,7 +967,7 @@ function createApplication({ now=()=>Date.now(),dataDir, roomRelay, mediaRoot =
+     register('session-resume', async p => {
+       const session = sessionForToken(p.token);
+       if (!session || !state.rooms[session.roomId]) throw new Error('登录已失效');
+-      await checkRoom(session.roomId, '', session.username, true, session.guest, socket.id);
++      await checkRoom(session.roomId, '', session.username, true, session.guest, socket.id, session.detached === true);
+       if (sessionForToken(p.token) !== session) throw new Error('登录已失效');
+       return move(session, p.token);
+     }, true);

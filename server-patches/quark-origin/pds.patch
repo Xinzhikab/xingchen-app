@@ -1,0 +1,37 @@
+--- a/src/source-v2/provider-direct.js
++++ b/src/source-v2/provider-direct.js
+@@ -59,14 +59,21 @@
+   if (!data?.raw_url || data.is_dir || data.header && Object.keys(data.header).length ||
+       data.headers && Object.keys(data.headers).length) throw fault('OPENLIST_DIRECT_UNAVAILABLE');
+-  let url;
+-  try { url = https(data.raw_url); } catch { throw unverified('URL_STRUCTURE'); }
++  let url, decodedPath;
++  try {
++    url = https(data.raw_url);
++    decodedPath = decodeURIComponent(url.pathname);
++  } catch { throw unverified('URL_STRUCTURE'); }
+   const secretValues = Object.values(credentials).filter(Boolean);
+-  // OpenList may select a different Quark download node for each file.
++  // Reserve the PDS namespace even for explicitly listed origins.
++  const pds = /(?:^|[.])pds[.]quark[.]cn[.]*$/.test(url.hostname);
+   // Enable this family only for deployments already trusting the Quark endpoint.
+   const rotatingNode = origins.includes('https://dl-c-zb-u.drive.quark.cn') &&
+     url.protocol === 'https:' && !url.port && !url.username && !url.password &&
+-    url.hostname.split('.')[0].length <= 63 &&
+-    /^dl-[a-z0-9]+(?:-[a-z0-9]+)*[.]drive[.]quark[.]cn$/.test(url.hostname);
+-  if (!origins.includes(url.origin) && !rotatingNode) {
++    (pds
++      ? url.hostname === 'dl-c-zb.pds.quark.cn' && url.origin !== serviceOrigins.get(origins) &&
++        /^https:\/\/[a-z0-9.-]+(?::443)?\//i.test(data.raw_url)
++      : url.hostname.split('.')[0].length <= 63 &&
++        /^dl-[a-z0-9]+(?:-[a-z0-9]+)*[.]drive[.]quark[.]cn$/.test(url.hostname));
++  if (!rotatingNode && (pds || !origins.includes(url.origin))) {
+     if (origins.includes('https://dl-c-zb-u.drive.quark.cn')) {
+       reportRejectedNode(url, secretValues, now, origins);
+@@ -78,5 +85,5 @@
+     throw unverified('SENSITIVE_QUERY_PRESENT');
+   if (secretValues.some(s=>url.href.includes(s) || url.href.includes(encodeURIComponent(s)) ||
+-        [...url.searchParams.values()].some(v=>v.includes(s)))) throw unverified('CREDENTIAL_VALUE_PRESENT');
++        decodedPath.includes(s) || [...url.searchParams.values()].some(v=>v.includes(s)))) throw unverified('CREDENTIAL_VALUE_PRESENT');
+   // This is a client refresh deadline. Only the provider controls URL expiry.
+   // Only fixed categories. Never log the address or any part of the grant.

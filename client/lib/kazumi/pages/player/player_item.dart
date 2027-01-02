@@ -1,0 +1,1903 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xingchen/kazumi/pages/player/player_loading_overlay.dart';
+import 'package:xingchen/watch_album_page.dart';
+import 'package:xingchen/ui/liquid_glass/player_glass.dart';
+import 'package:xingchen/kazumi/pages/player/player_item_panel.dart';
+import 'package:xingchen/kazumi/pages/player/player_keyboard_shortcuts.dart';
+import 'package:xingchen/kazumi/pages/player/controller/player_super_resolution.dart';
+import 'package:xingchen/kazumi/pages/player/super_resolution_dialog.dart';
+import 'package:xingchen/kazumi/pages/player/player_panel_hold.dart';
+import 'package:xingchen/kazumi/pages/player/player_pointer_interaction.dart';
+import 'package:xingchen/kazumi/pages/player/player_gesture_detector.dart';
+import 'package:xingchen/kazumi/pages/player/player_screenshot_feedback_overlay.dart';
+import 'package:xingchen/kazumi/pages/player/player_screenshot_sheet.dart';
+import 'package:xingchen/kazumi/pages/player/controller/player_screenshot_controller.dart';
+import 'package:xingchen/kazumi/pages/player/syncplay_sheet.dart';
+import 'package:xingchen/kazumi/utils/constants.dart';
+import 'package:xingchen/kazumi/services/logging/logger.dart';
+import 'package:xingchen/kazumi/services/player/pip_utils.dart';
+import 'package:xingchen/kazumi/services/sync/webdav.dart';
+import 'package:flutter/gestures.dart';
+import 'package:xingchen/kazumi/pages/player/player_controller.dart';
+import 'package:material_ui/material_ui.dart' hide LoadingIndicator;
+import 'package:flutter_mobx/flutter_mobx.dart';
+import 'package:flutter_modular/flutter_modular.dart';
+import 'package:xingchen/kazumi/pages/video/video_controller.dart';
+import 'package:window_manager/window_manager.dart';
+import 'package:canvas_danmaku/canvas_danmaku.dart';
+import 'package:xingchen/kazumi/pages/player/subtitle/player_subtitle_overlay.dart';
+import 'package:xingchen/kazumi/bean/dialog/dialog_helper.dart';
+import 'package:xingchen/kazumi/pages/player/video_details_sheet.dart';
+import 'package:screen_brightness_platform_interface/screen_brightness_platform_interface.dart';
+import 'package:xingchen/kazumi/pages/history/history_controller.dart';
+import 'package:xingchen/kazumi/services/storage/storage.dart';
+import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/video_log.dart';
+import 'package:xingchen/kazumi/modules/danmaku/danmaku_module.dart';
+import 'package:xingchen/kazumi/pages/player/danmaku_source_sheet.dart';
+import 'package:xingchen/kazumi/pages/player/player_item_surface.dart';
+import 'package:xingchen/kazumi/pages/player/player_danmaku_screen.dart';
+import 'package:mobx/mobx.dart' as mobx;
+import 'package:xingchen/kazumi/pages/my/my_controller.dart';
+import 'package:saver_gallery/saver_gallery.dart';
+import 'package:xingchen/kazumi/services/player/audio_controller.dart';
+import 'package:xingchen/kazumi/services/player/timed_shutdown_service.dart';
+import 'package:xingchen/kazumi/utils/device.dart';
+import 'package:xingchen/kazumi/services/platform/player_menu_service.dart';
+
+class PlayerItem extends StatefulWidget {
+  const PlayerItem({
+    super.key,
+    required this.playerController,
+    required this.videoPageController,
+    required this.fillsWindow,
+    this.onToggleSidePanel,
+    required this.changeEpisode,
+    required this.onBackPressed,
+    required this.keyboardFocus,
+    required this.pauseForTimedShutdown,
+    this.disableAnimations = false,
+    this.roomLifecycleManaged = false,
+  });
+
+  final PlayerController playerController;
+  final VideoPageController videoPageController;
+  final bool fillsWindow;
+  final VoidCallback? onToggleSidePanel;
+  final Future<void> Function(int episode, {int currentRoad, int offset})
+  changeEpisode;
+  final VoidCallback onBackPressed;
+  final FocusNode keyboardFocus;
+  final bool disableAnimations;
+  final bool roomLifecycleManaged;
+  final VoidCallback pauseForTimedShutdown;
+
+  // Both room engines share one guarded next-episode request.
+  static bool shouldHandleLocalCompletion(PlayerController player) =>
+      player.playback.completed && player.roomCommand == null;
+
+  @override
+  State<PlayerItem> createState() => _PlayerItemState();
+}
+
+class _PlayerItemState extends State<PlayerItem>
+    with WidgetsBindingObserver, TickerProviderStateMixin, KazumiDialogOwner {
+  late final PlayerController playerController;
+  late final VideoPageController videoPageController =
+      widget.videoPageController;
+  late final HistoryController historyController =
+      widget.videoPageController.roomHistory ?? inject<HistoryController>();
+  late final MyController myController =
+      widget.videoPageController.roomProfile ?? inject<MyController>();
+  AudioController get _audioController => playerController.audioController;
+  late final Map<String, PlayerShortcutAction> keyboardActions;
+  late final Map<String, PlayerLongPressShortcutActions>
+  keyboardLongPressActions;
+
+  late bool webDavEnable;
+  late bool webDavEnableHistory;
+
+  final _danmuKey = GlobalKey();
+  final _videoSurfaceKey = GlobalKey();
+  late bool _border;
+  late double _opacity;
+  double get _fontSize => GStorage.getSetting(
+    SettingsKeys.danmakuFontSize,
+    context: SettingContext(
+      compactLayout: MediaQuery.sizeOf(context).shortestSide < 600,
+    ),
+  );
+  late double _danmakuArea;
+  late bool _hideTop;
+  late bool _hideBottom;
+  late bool _hideScroll;
+  late bool _massiveMode;
+  late bool _danmakuColor;
+  late bool _danmakuBiliBiliSource;
+  late bool _danmakuGamerSource;
+  late bool _danmakuDanDanSource;
+  late double _danmakuDuration;
+  late double _danmakuLineHeight;
+  late int _danmakuFontWeight;
+  late bool _danmakuUseSystemFont;
+  late double _danmakuBorderSize;
+
+  late bool autoPlayNext;
+  late bool backgroundPlayback;
+  late bool brightnessVolumeGesture;
+
+  // Auto-hide delay in milliseconds.
+  late int playerControllerLayerDisappearTime;
+
+  Timer? hideTimer;
+  Timer? playerTimer;
+  Timer? mouseScrollerTimer;
+  Timer? _adjustmentHudHideTimer;
+  late final StreamSubscription<Duration> _danmakuPositionSubscription;
+  late Duration _lastDanmakuPosition;
+  bool _reportedFirstComment = false;
+  Duration _danmakuFloor = Duration.zero;
+  DanmakuController? _canvas;
+  DanmakuController? _chatCanvas;
+  final Set<PlayerPanelHold> _playerPanelHolds = <PlayerPanelHold>{};
+  int _openPlayerMenuCount = 0;
+  PlayerPanelHold? _progressBarDragHold;
+  PointerDeviceKind? _lastTapPointerKind;
+  PointerDeviceKind? _lastDoubleTapPointerKind;
+
+  late final AnimationController _panelVisibilityController;
+  late final AnimationController _screenshotFeedbackController;
+  late final Animation<double> _screenshotFeedbackAnimation;
+  late final PlayerScreenshotController _screenshots =
+      playerController.screenshots;
+  bool _screenshotSheetOpen = false;
+  bool _recordingRoomFrame = false;
+
+  Future<void> Function()? _releaseLongPressSpeed;
+  Future<void> Function()? _releaseShortcutSpeed;
+  late double longPressPlaySpeed;
+  bool? _lastPipPlaying;
+  bool? _lastPipDanmakuEnabled;
+  Rect? _lastPipSourceRect;
+  bool _pipSourceRectSyncScheduled = false;
+  bool _pipEnterRequested = false;
+  late mobx.ReactionDisposer _playerSizeListener;
+
+  late mobx.ReactionDisposer _fullscreenListener;
+
+  @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    _scheduleAndroidPIPSourceRectSync();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) async {
+    super.didChangeAppLifecycleState(state);
+    if (widget.roomLifecycleManaged) return;
+    final native = playerController.playback.media3;
+    if (native != null) {
+      if (state == AppLifecycleState.paused && !backgroundPlayback) {
+        playerController.playback.playing = false;
+        playerController.danmaku.syncCanvas(false);
+        final restore = playerController.playback.restoreMedia3BaseSpeed();
+        await native.setSuspended(true);
+        await restore;
+      } else if (state == AppLifecycleState.resumed) {
+        await native.setSuspended(false);
+        if (mounted && identical(native, playerController.playback.media3)) {
+          _syncCanvas();
+        }
+      }
+      return;
+    }
+    if (state == AppLifecycleState.paused && !backgroundPlayback) {
+      // Suspend before awaiting pause so a later resume wins; pause alone keeps prefetching.
+      final suspend = playerController.playback.setPrefetchSuspended(true);
+      if (playerController.playback.mediaPlayer != null &&
+          playerController.playback.playerPlaying) {
+        try {
+          await playerController.pause(enableSync: false);
+        } catch (_) {}
+      }
+      await suspend;
+      return;
+    }
+    if (state == AppLifecycleState.resumed) {
+      await playerController.playback.setPrefetchSuspended(false);
+    }
+    try {
+      if (playerController.playback.playerPlaying) {
+        playerController.danmaku.canvasController.resume();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _syncAndroidAutoEnterPIPSetting() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    final bool autoEnterPIPEnabled = GStorage.getSetting(
+      SettingsKeys.androidAutoEnterPIP,
+    );
+    try {
+      await PipUtils.setAndroidAutoEnterPIPEnabled(autoEnterPIPEnabled);
+    } catch (e) {
+      KazumiLogger().w(
+        'PlayerItem: failed to sync android auto enter pip setting',
+        error: e,
+      );
+    }
+  }
+
+  Future<void> _syncAndroidPIPPlayerPageState(bool inPlayerPage) async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    try {
+      await PipUtils.setAndroidPIPInPlayerPage(inPlayerPage);
+    } catch (e) {
+      KazumiLogger().w(
+        'PlayerItem: failed to sync android pip player page state',
+        error: e,
+      );
+    }
+  }
+
+  Future<void> _updateAndroidPIPActions({bool force = false}) async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    final bool playing = playerController.playback.playing;
+    final bool danmakuEnabled = playerController.danmaku.danmakuOn;
+    // In picture in picture the measured rect is the small window itself.
+    final Rect? sourceRect = videoPageController.isPip
+        ? _lastPipSourceRect
+        : _androidPIPSourceRect();
+    if (!force &&
+        _lastPipPlaying == playing &&
+        _lastPipDanmakuEnabled == danmakuEnabled &&
+        _lastPipSourceRect == sourceRect) {
+      return;
+    }
+
+    _lastPipPlaying = playing;
+    _lastPipDanmakuEnabled = danmakuEnabled;
+    _lastPipSourceRect = sourceRect;
+    await PipUtils.updateAndroidPIPActions(
+      playing: playing,
+      danmakuEnabled: danmakuEnabled,
+      width: playerController.debug.playerWidth,
+      height: playerController.debug.playerHeight,
+      sourceRect: sourceRect,
+    );
+  }
+
+  // Android PiP expects the letterboxed video bounds in physical pixels.
+  Rect? _androidPIPSourceRect() {
+    if (!mounted) {
+      return null;
+    }
+    final renderObject = _videoSurfaceKey.currentContext?.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) {
+      return null;
+    }
+    final Size size = renderObject.size;
+    if (size.isEmpty) {
+      return null;
+    }
+    Rect rect = Offset.zero & size;
+    final int videoWidth = playerController.debug.playerWidth;
+    final int videoHeight = playerController.debug.playerHeight;
+    if (videoWidth > 0 && videoHeight > 0) {
+      final double scale =
+          (rect.width / videoWidth) < (rect.height / videoHeight)
+          ? rect.width / videoWidth
+          : rect.height / videoHeight;
+      rect = Rect.fromCenter(
+        center: rect.center,
+        width: videoWidth * scale,
+        height: videoHeight * scale,
+      );
+    }
+    // Convert the fitted video rectangle to window coordinates for native PiP.
+    rect = MatrixUtils.transformRect(renderObject.getTransformTo(null), rect);
+    final double ratio = MediaQuery.devicePixelRatioOf(context);
+    return Rect.fromLTRB(
+      rect.left * ratio,
+      rect.top * ratio,
+      rect.right * ratio,
+      rect.bottom * ratio,
+    );
+  }
+
+  // Remove controls before PiP entry to avoid rebuilding during the resize animation.
+  Future<void> enterAndroidPictureInPicture() async {
+    if (!Platform.isAndroid || !mounted) {
+      return;
+    }
+    final bool supported = await PipUtils.isAndroidPIPSupported();
+    if (!mounted) {
+      return;
+    }
+    if (!supported) {
+      KazumiDialog.showToast(message: '当前设备不支持画中画');
+      return;
+    }
+    setState(() {
+      _pipEnterRequested = true;
+    });
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) {
+      return;
+    }
+    await _updateAndroidPIPActions(force: true);
+    final bool entered = await PipUtils.enterAndroidPIPWindow(
+      width: playerController.debug.playerWidth,
+      height: playerController.debug.playerHeight,
+    );
+    if (entered || !mounted) {
+      return;
+    }
+    KazumiDialog.showToast(message: '进入画中画失败');
+    setState(() {
+      _pipEnterRequested = false;
+    });
+  }
+
+  void _handleAndroidPIPModeChanged(bool inPipMode) {
+    if (!mounted || videoPageController.isPip == inPipMode) {
+      return;
+    }
+    setState(() {
+      videoPageController.isPip = inPipMode;
+    });
+    if (!inPipMode) {
+      _pipEnterRequested = false;
+      _scheduleAndroidPIPSourceRectSync();
+    }
+  }
+
+  void _scheduleAndroidPIPSourceRectSync() {
+    if (!Platform.isAndroid || _pipSourceRectSyncScheduled) {
+      return;
+    }
+    _pipSourceRectSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _pipSourceRectSyncScheduled = false;
+      if (!mounted) {
+        return;
+      }
+      unawaited(_updateAndroidPIPActions());
+    });
+  }
+
+  Future<void> _syncPIPAspectWhenVideoSizeReady() async {
+    if (playerController.debug.playerWidth <= 0 ||
+        playerController.debug.playerHeight <= 0) {
+      return;
+    }
+    if (Platform.isAndroid) {
+      await _updateAndroidPIPActions(force: true);
+      return;
+    }
+    if (isDesktop() && videoPageController.isPip) {
+      await PipUtils.enterDesktopPIPWindow(
+        width: playerController.debug.playerWidth,
+        height: playerController.debug.playerHeight,
+      );
+    }
+  }
+
+  void _initKeyboardActions() {
+    keyboardActions = {
+      'playorpause': () => playerController.playOrPause(),
+      'forward': () {},
+      'rewind': handleShortcutRewind,
+      'next': () => handlePreNextEpisode('next'),
+      'prev': () => handlePreNextEpisode('prev'),
+      'volumeup': () => handleShortcutVolumeChange('up'),
+      'volumedown': () => handleShortcutVolumeChange('down'),
+      'togglemute': () => handleShortcutVolumeChange('mute'),
+      'fullscreen': () => handleShortcutFullscreen(),
+      'screenshot': handleScreenshot,
+      'skip': skipOP,
+      'exitfullscreen': () => handleShortcutExitFullscreen(),
+      'toggledanmaku': () => handleDanmaku(),
+      'speed1': () => setPlaybackSpeed(1.0),
+      'speed2': () => setPlaybackSpeed(2.0),
+      'speed3': () => setPlaybackSpeed(3.0),
+      'speedup': () => handleSpeedChange('up'),
+      'speeddown': () => handleSpeedChange('down'),
+    };
+    keyboardLongPressActions = {
+      'forward': PlayerLongPressShortcutActions(
+        onRepeat: handleShortcutForwardRepeat,
+        onRelease: handleShortcutForwardUp,
+      ),
+    };
+  }
+
+  void _initPlayerMenu() {
+    unawaited(PlayerMenuService.initialize(keyboardActions));
+  }
+
+  void _disposePlayerMenu() {
+    unawaited(PlayerMenuService.dispose());
+  }
+
+  Future<void> handlePreNextEpisode(String direction) async {
+    if (videoPageController.loading) return;
+    if (direction != 'next' && direction != 'prev') return;
+    final forward = direction == 'next';
+    final target = videoPageController.adjacentEpisode(
+      videoPageController.selectedEpisode,
+      forward: forward,
+    );
+    if (target == null) {
+      KazumiDialog.showToast(message: forward ? '已经是最新一集' : '已经是第一集');
+      return;
+    }
+    final targetRef = videoPageController.resolveEpisode(target);
+    if (targetRef != null) {
+      KazumiDialog.showToast(message: '正在加载${targetRef.displayTitle}');
+    }
+    await widget.changeEpisode(target.episode, currentRoad: target.road);
+  }
+
+  Future<void> handleShortcutRewind() async {
+    try {
+      await _seekWithPlayerTimer(
+        () => playerController.seekBy(
+          Duration(seconds: -playerController.playback.arrowKeySkipTime),
+        ),
+      );
+    } catch (e) {
+      KazumiLogger().e('PlayerController: seek failed', error: e);
+    }
+  }
+
+  void _startLongPressSpeed() {
+    if (playerController.panel.lockPanel || _releaseLongPressSpeed != null) {
+      return;
+    }
+    _releaseLongPressSpeed = playerController.playback.beginSpeedHold(
+      longPressPlaySpeed,
+    );
+    if (_releaseLongPressSpeed != null) {
+      playerController.panel.showPlaySpeed = true;
+    }
+  }
+
+  void _endLongPressSpeed() {
+    final release = _releaseLongPressSpeed;
+    _releaseLongPressSpeed = null;
+    if (release == null) return;
+    playerController.panel.showPlaySpeed = false;
+    unawaited(release());
+  }
+
+  Future<void> handleShortcutForwardRepeat() async {
+    final double speed = GStorage.getSetting(
+      SettingsKeys.defaultShortcutForwardPlaySpeed,
+    );
+    if (_releaseShortcutSpeed == null &&
+        playerController.playback.playerSpeed < speed) {
+      _releaseShortcutSpeed = playerController.playback.beginSpeedHold(speed);
+      if (_releaseShortcutSpeed != null) {
+        playerController.panel.showPlaySpeed = true;
+      }
+    }
+  }
+
+  Future<void> handleShortcutForwardUp() async {
+    final release = _releaseShortcutSpeed;
+    _releaseShortcutSpeed = null;
+    if (release != null) {
+      playerController.panel.showPlaySpeed = false;
+      await release();
+      return;
+    }
+    if (_releaseLongPressSpeed != null) return;
+    try {
+      await _seekWithPlayerTimer(
+        () => playerController.seekBy(
+          Duration(seconds: playerController.playback.arrowKeySkipTime),
+        ),
+      );
+    } catch (e) {
+      KazumiLogger().e('PlayerController: seek failed', error: e);
+    }
+  }
+
+  void handleShortcutFullscreen() {
+    if (!videoPageController.isPip) handleFullscreen();
+  }
+
+  void handleShortcutExitFullscreen() {
+    if (videoPageController.isFullscreen) {
+      unawaited(videoPageController.fullscreen.setFullscreen(false));
+    } else if (isDesktop() && !Platform.isMacOS) {
+      playerController.pause();
+      windowManager.hide();
+    }
+  }
+
+  void _toggleVideoController() {
+    if (playerController.panel.showVideoController) {
+      hideVideoController();
+    } else {
+      showVideoController();
+    }
+  }
+
+  void _handleTap(PointerDeviceKind? pointerKind) {
+    if (shouldToggleControllerOnPrimaryTap(
+      isDesktop: isDesktop(),
+      pointerKind: pointerKind,
+    )) {
+      _toggleVideoController();
+      return;
+    }
+    playerController.playOrPause();
+  }
+
+  void _handleDoubleTap(PointerDeviceKind? pointerKind) {
+    if (shouldToggleFullscreenOnDoubleTap(
+      isDesktop: isDesktop(),
+      isPip: videoPageController.isPip,
+      pointerKind: pointerKind,
+    )) {
+      handleFullscreen();
+      return;
+    }
+    playerController.playOrPause();
+  }
+
+  void _handleMouseScroller() {
+    playerController.panel.showVolume = true;
+    mouseScrollerTimer?.cancel();
+    mouseScrollerTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) {
+        playerController.panel.showVolume = false;
+      }
+      mouseScrollerTimer = null;
+    });
+  }
+
+  void _cancelAdjustmentHudHideTimer() {
+    _adjustmentHudHideTimer?.cancel();
+    _adjustmentHudHideTimer = null;
+  }
+
+  void _showVolumeAdjustmentHud() {
+    _cancelAdjustmentHudHideTimer();
+    playerController.panel.showBrightness = false;
+    playerController.panel.showVolume = true;
+  }
+
+  void _showBrightnessAdjustmentHud() {
+    _cancelAdjustmentHudHideTimer();
+    playerController.panel.showVolume = false;
+    playerController.panel.showBrightness = true;
+  }
+
+  void _scheduleAdjustmentHudHide({
+    Duration delay = const Duration(milliseconds: 650),
+  }) {
+    _cancelAdjustmentHudHideTimer();
+    _adjustmentHudHideTimer = Timer(delay, () {
+      if (mounted) {
+        playerController.panel.showVolume = false;
+        playerController.panel.showBrightness = false;
+      }
+      _adjustmentHudHideTimer = null;
+    });
+  }
+
+  void _finishAdjustmentGesture() {
+    if (!brightnessVolumeGesture) {
+      return;
+    }
+    if (playerController.panel.volumeSeeking) {
+      playerController.panel.volumeSeeking = false;
+      unawaited(playerController.finishVolumeGesture());
+    }
+    if (playerController.panel.brightnessSeeking) {
+      playerController.panel.brightnessSeeking = false;
+    }
+    _scheduleAdjustmentHudHide();
+  }
+
+  Future<void> skipOP() async {
+    await playerController.seekBy(
+      Duration(seconds: playerController.playback.buttonSkipTime),
+    );
+  }
+
+  void handleDanmaku() {
+    final layer = playerController.danmaku;
+    if (layer.toggleRoomVideo case final toggle?) {
+      final value = !layer.danmakuOn;
+      toggle(value);
+      unawaited(
+        GStorage.putSetting(SettingsKeys.danmakuEnabledByDefault, value),
+      );
+      unawaited(
+        SharedPreferences.getInstance().then(
+          (p) => p.setBool('danmakuEnabled', value),
+        ),
+      );
+      unawaited(_updateAndroidPIPActions(force: true));
+      return;
+    }
+    if (playerController.roomSend == null) {
+      _clearVideoDanmaku('切换弹幕开关');
+    }
+    if (playerController.danmaku.danmakuOn) {
+      playerController.danmaku.setDanmakuEnabled(false);
+      GStorage.putSetting(SettingsKeys.danmakuEnabledByDefault, false);
+      AuthService.instance.danmakuEnabled.value = false;
+      unawaited(
+        (SharedPreferences.getInstance()).then(
+          (p) => p.setBool('danmakuEnabled', false),
+        ),
+      );
+      unawaited(_updateAndroidPIPActions(force: true));
+      return;
+    }
+    if (playerController.danmaku.danDanmakus.isEmpty) {
+      showDanmakuSwitch();
+      unawaited(_updateAndroidPIPActions(force: true));
+      return;
+    }
+    playerController.danmaku.setDanmakuEnabled(true);
+    GStorage.putSetting(SettingsKeys.danmakuEnabledByDefault, true);
+    AuthService.instance.danmakuEnabled.value = true;
+    unawaited(
+      (SharedPreferences.getInstance()).then(
+        (p) => p.setBool('danmakuEnabled', true),
+      ),
+    );
+    unawaited(_updateAndroidPIPActions(force: true));
+  }
+
+  Future<void> _syncHistoryWithWebDav() async {
+    if (webDavEnable && webDavEnableHistory) {
+      try {
+        var webDav = WebDav();
+        await webDav.syncHistory();
+      } catch (e) {
+        KazumiLogger().w('WebDav: auto history sync failed', error: e);
+      }
+    }
+  }
+
+  Future<void> _bindAudioService() async {
+    try {
+      await _audioController.bindCallbacks(
+        onPlay: () => playerController.play(),
+        onPause: () => playerController.pause(),
+        onSkipToNext: () => handlePreNextEpisode('next'),
+        onSkipToPrevious: () => handlePreNextEpisode('prev'),
+        onSeek: (position) => playerController.seek(position),
+        artworkUrl: videoPageController.bangumiItem.images['large'],
+      );
+      _syncAudioServiceState();
+    } catch (e) {
+      KazumiLogger().w('AudioController: failed to bind callbacks', error: e);
+    }
+  }
+
+  void _syncAudioServiceState() {
+    if (playerController.playback.usingMedia3) return;
+    try {
+      final selection = videoPageController.playbackEpisode;
+      final currentRoad = selection.road;
+      final currentEpisode = selection.episode;
+      if (videoPageController.roadList.isEmpty ||
+          currentRoad < 0 ||
+          currentRoad >= videoPageController.roadList.length) {
+        return;
+      }
+      final currentRoadData = videoPageController.roadList[currentRoad];
+      if (currentEpisode <= 0 || currentRoadData.data.isEmpty) return;
+      final episodeRef = videoPageController.resolveEpisode(selection);
+      if (episodeRef == null) return;
+      final queueIndex = episodeRef.listIndex - 1;
+
+      if (playerController.playback.duration <= Duration.zero) return;
+
+      final canSkipToPrevious =
+          videoPageController.adjacentEpisode(selection, forward: false) !=
+          null;
+      final canSkipToNext =
+          videoPageController.adjacentEpisode(selection, forward: true) != null;
+      final bangumiTitle = videoPageController.bangumiItem.nameCn.isNotEmpty
+          ? videoPageController.bangumiItem.nameCn
+          : videoPageController.bangumiItem.name;
+
+      unawaited(
+        _audioController.updateSession(
+          mediaId:
+              '${videoPageController.bangumiItem.id}_${currentRoad}_$currentEpisode',
+          title: bangumiTitle,
+          album: videoPageController.isOfflineMode
+              ? videoPageController.offlinePluginName
+              : videoPageController.currentPlugin.name,
+          artist: episodeRef.displayTitle,
+          duration: playerController.playback.duration,
+          playing: playerController.playback.playing,
+          loading: playerController.playback.loading,
+          buffering: playerController.playback.isBuffering,
+          completed: playerController.playback.completed,
+          updatePosition: playerController.playback.currentPosition,
+          bufferedPosition: playerController.playback.buffer,
+          speed: playerController.playback.playerSpeed,
+          queueIndex: queueIndex,
+          canSkipToNext: canSkipToNext,
+          canSkipToPrevious: canSkipToPrevious,
+        ),
+      );
+    } catch (e) {
+      KazumiLogger().w(
+        'AudioController: failed to sync playback state',
+        error: e,
+      );
+    }
+  }
+
+  void _handleFullscreenChange() async {
+    playerController.panel.lockPanel = false;
+    _releasePlayerPanelHolds();
+    _scheduleAndroidPIPSourceRectSync();
+
+    await _syncHistoryWithWebDav();
+  }
+
+  void handleProgressBarDragStart() {
+    _beginInteractiveSeek();
+    _syncAudioServiceState();
+    _progressBarDragHold = acquirePlayerPanelHold();
+  }
+
+  void handleProgressBarDragEnd(bool cancelled) {
+    unawaited(_finishInteractiveSeek(cancelled: cancelled));
+  }
+
+  void _beginInteractiveSeek() {
+    _progressBarDragHold?.release();
+    _progressBarDragHold = null;
+    playerTimer?.cancel();
+    playerController.seeking.beginInteractiveSeek();
+  }
+
+  Future<void> _finishInteractiveSeek({bool cancelled = false}) async {
+    var completed = false;
+    try {
+      completed = await playerController.seeking.finishInteractiveSeek(
+        cancelled: cancelled,
+      );
+    } catch (e) {
+      KazumiLogger().e('PlayerController: interactive seek failed', error: e);
+    }
+    if (!mounted ||
+        (!completed && playerController.seeking.hasActiveInteractiveSeek)) {
+      return;
+    }
+    _progressBarDragHold?.release();
+    _progressBarDragHold = null;
+    if (completed) {
+      _syncAudioServiceState();
+    }
+    _restartPlayerTimer();
+  }
+
+  void _restartPlayerTimer() {
+    playerTimer?.cancel();
+    playerTimer = getPlayerTimer();
+  }
+
+  Future<void> _seekWithPlayerTimer(Future<void> Function() seekAction) async {
+    playerTimer?.cancel();
+    try {
+      await seekAction();
+    } finally {
+      if (mounted) {
+        _restartPlayerTimer();
+      }
+    }
+  }
+
+  Future<void> handleScreenshot() async {
+    if (!mounted) return;
+    if (playerController.recordsToWatchAlbum) {
+      await _recordRoomFrame();
+      return;
+    }
+    if (!isDesktop()) {
+      await _saveScreenshotToGallery();
+      return;
+    }
+    if (_screenshots.busy || _screenshotSheetOpen) return;
+    final episode = videoPageController.playbackEpisode;
+    final source = videoPageController.src;
+    final player = playerController.playback.mediaPlayer;
+    if (videoPageController.loading || player == null) {
+      KazumiDialog.showToast(message: '暂未获取到画面，请等视频显示后重试');
+      return;
+    }
+    final added = await _screenshots.capture(
+      capturePng: playerController.screenshotPng,
+      title: videoPageController.title,
+      episode:
+          videoPageController.resolveEpisode(episode)?.displayTitle ??
+          '第 ${episode.episode} 集',
+      position: player.state.position,
+      isCurrent: () =>
+          mounted &&
+          !videoPageController.loading &&
+          videoPageController.playbackEpisode == episode &&
+          videoPageController.src == source &&
+          identical(playerController.playback.mediaPlayer, player),
+    );
+    if (!mounted) return;
+    if (added) _playScreenshotFeedback();
+    if (!_screenshotSheetOpen) {
+      showVideoController();
+      if (!added || _screenshots.candidates.length == 1) {
+        KazumiDialog.showToast(
+          message: added
+              ? '已截取画面，点击右上角图库挑选保存'
+              : _screenshots.message ?? '截图失败，请重试',
+          showActionButton: _screenshots.candidates.isNotEmpty,
+          actionLabel: '挑选截图',
+          onActionPressed: showScreenshotCandidates,
+        );
+      }
+    }
+  }
+
+  Future<void> _recordRoomFrame() async {
+    if (_recordingRoomFrame) return;
+    _recordingRoomFrame = true;
+    try {
+      final photo = await playerController.recordRoomFrame?.call();
+      if (!mounted) return;
+      if (photo == null) {
+        KazumiDialog.showToast(message: '暂未获取到画面，请等视频显示后重试');
+        return;
+      }
+      final account = playerController.watchAlbumAccount;
+      final current = playerController.isWatchAlbumAccountCurrent;
+      final changes = playerController.watchAlbumAccountChanges;
+      if (account == null || current?.call() == false) return;
+      _playScreenshotFeedback();
+      KazumiDialog.showToast(
+        message: '已收录到观影相册',
+        duration: const Duration(seconds: 4),
+        showActionButton: true,
+        actionLabel: '查看',
+        onActionPressed: () {
+          if (!mounted || current?.call() == false) return;
+          unawaited(
+            Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => WatchAlbumPage(
+                  accountScope: account,
+                  isAccountCurrent: current,
+                  accountChanges: changes,
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    } catch (_) {
+      if (mounted) KazumiDialog.showToast(message: '暂时无法记录此刻，请重试');
+    } finally {
+      _recordingRoomFrame = false;
+    }
+  }
+
+  Future<void> _saveScreenshotToGallery() async {
+    _playScreenshotFeedback();
+    try {
+      final screenshot = await playerController.screenshotPng();
+      if (!mounted) return;
+      if (screenshot == null || screenshot.isEmpty) {
+        KazumiDialog.showToast(message: '截图失败：未获取到图像');
+        return;
+      }
+      final result = await SaverGallery.saveImage(
+        screenshot,
+        fileName: DateTime.timestamp().millisecondsSinceEpoch.toString(),
+        extension: 'png',
+        skipIfExists: false,
+      );
+      if (mounted && !result.isSuccess) {
+        KazumiDialog.showToast(message: '截图保存失败：${result.errorMessage}');
+      }
+    } catch (e) {
+      if (mounted) KazumiDialog.showToast(message: '截图失败：$e');
+    }
+  }
+
+  Future<void> showScreenshotCandidates() async {
+    if (!isDesktop() || !mounted || _screenshotSheetOpen || _screenshots.busy) {
+      return;
+    }
+    _screenshotSheetOpen = true;
+    final hold = acquirePlayerPanelHold();
+    final player = playerController.playback.mediaPlayer;
+    final episode = videoPageController.playbackEpisode;
+    final source = videoPageController.src;
+    final resume =
+        playerController.playback.playing &&
+        !playerController.syncplay.hasSession;
+    final sleepRemaining =
+        TimedShutdownService().remainingSecondsNotifier.value;
+    final sleepDeadline = sleepRemaining > 0
+        ? DateTime.now().add(Duration(seconds: sleepRemaining))
+        : null;
+    try {
+      if (resume) await playerController.pause(enableSync: false);
+      if (!mounted) return;
+      await showPlayerScreenshotSheet(context, controller: _screenshots);
+    } finally {
+      _screenshotSheetOpen = false;
+      if (mounted) {
+        hold.release();
+        widget.keyboardFocus.requestFocus();
+        // Resume only the same local playback, respecting the sleep timer.
+        if (resume &&
+            identical(player, playerController.playback.mediaPlayer) &&
+            videoPageController.playbackEpisode == episode &&
+            videoPageController.src == source &&
+            !videoPageController.loading &&
+            !playerController.syncplay.hasSession &&
+            (sleepDeadline == null || DateTime.now().isBefore(sleepDeadline)) &&
+            WidgetsBinding.instance.lifecycleState ==
+                AppLifecycleState.resumed &&
+            (ModalRoute.of(context)?.isCurrent ?? false)) {
+          await playerController.play(enableSync: false);
+        }
+      } else {
+        hold.releaseSilently();
+      }
+    }
+  }
+
+  void _playScreenshotFeedback() {
+    if (!mounted ||
+        widget.disableAnimations ||
+        MediaQuery.disableAnimationsOf(context)) {
+      return;
+    }
+    _screenshotFeedbackController.forward(from: 0);
+  }
+
+  Future<void> showSuperResolutionDialog() async {
+    if (!mounted) return;
+
+    // The mediacodec_embed renderer cannot apply super-resolution shaders.
+    if (Platform.isAndroid) {
+      final String androidVideoRenderer = GStorage.getSetting(
+        SettingsKeys.androidVideoRenderer,
+      );
+
+      if (androidVideoRenderer == 'mediacodec_embed') {
+        await showSuperResolutionCompatibility(context);
+        return;
+      }
+    }
+
+    final selection = await showSuperResolutionPicker(
+      context,
+      mode: playerController.playback.superResolutionMode,
+      shader: SuperResolutionShader.fromStorageValue(
+        GStorage.getSetting(SettingsKeys.superResolutionShader),
+      ),
+    );
+    if (selection == null || !mounted) return;
+    final (mode, shader) = selection;
+    await GStorage.putSetting<int>(
+      SettingsKeys.defaultSuperResolutionMode,
+      mode.storageValue,
+    );
+    await GStorage.putSetting<int>(
+      SettingsKeys.superResolutionShader,
+      shader.storageValue,
+    );
+    await playerController.setShader(mode);
+  }
+
+  void handleFullscreen() {
+    if (!videoPageController.isPip) {
+      unawaited(videoPageController.fullscreen.toggle());
+    }
+  }
+
+  bool get _canHidePlayerPanel =>
+      playerController.panel.canHidePlayerPanel && _playerPanelHolds.isEmpty;
+
+  void showVideoController({bool restartHideTimer = true}) {
+    // Re-forwarding restarts the ticker and stalls a frame, so hover must not.
+    if (!_panelVisibilityController.isForwardOrCompleted) {
+      _panelVisibilityController.forward();
+    }
+    playerController.panel.showVideoController = true;
+    if (restartHideTimer && _canHidePlayerPanel) {
+      _startHideTimer();
+    }
+  }
+
+  void hideVideoController() {
+    if (!_canHidePlayerPanel) {
+      return;
+    }
+    _panelVisibilityController.reverse();
+    _cancelHideTimer();
+    playerController.panel.showVideoController = false;
+  }
+
+  PlayerPanelHold acquirePlayerPanelHold() {
+    late final PlayerPanelHold hold;
+    hold = PlayerPanelHold(
+      onRelease: () {
+        _playerPanelHolds.remove(hold);
+        if (_playerPanelHolds.isNotEmpty) {
+          return;
+        }
+        playerController.panel.canHidePlayerPanel = true;
+        _startHideTimer();
+      },
+    );
+    _playerPanelHolds.add(hold);
+    playerController.panel.canHidePlayerPanel = false;
+    _cancelHideTimer();
+    showVideoController(restartHideTimer: false);
+    return hold;
+  }
+
+  void _handlePlayerMenuVisibilityChanged(bool isOpen) {
+    if (isOpen) {
+      _openPlayerMenuCount++;
+    } else if (_openPlayerMenuCount > 0) {
+      _openPlayerMenuCount--;
+    }
+  }
+
+  // Fullscreen and system overlays can dispose controls before their holds are released.
+  void _releasePlayerPanelHolds() {
+    for (final hold in _playerPanelHolds.toList()) {
+      hold.releaseSilently();
+    }
+    _playerPanelHolds.clear();
+    _progressBarDragHold = null;
+    playerController.panel.canHidePlayerPanel = true;
+    _startHideTimer();
+  }
+
+  Future<void> setPlaybackSpeed(double speed) async {
+    final command = playerController.roomCommand;
+    if (command != null) return command('rate', null, speed);
+    await playerController.setPlaybackSpeed(speed);
+  }
+
+  Future<void> handleSpeedChange(String type) async {
+    try {
+      final currentSpeed = playerController.playback.playerSpeed;
+      int index = defaultPlaySpeedList.indexOf(currentSpeed);
+      if (type == "up") {
+        if (index < defaultPlaySpeedList.length - 1) {
+          index++;
+          setPlaybackSpeed(defaultPlaySpeedList[index]);
+        } else {
+          KazumiDialog.showToast(message: '已达倍速上限');
+        }
+      } else if (type == "down") {
+        if (index > 0) {
+          index--;
+          setPlaybackSpeed(defaultPlaySpeedList[index]);
+        } else {
+          KazumiDialog.showToast(message: '已达倍速下限');
+        }
+      }
+    } catch (e) {
+      KazumiLogger().e('PlayerController: speed change failed', error: e);
+    }
+  }
+
+  Future<void> handleShortcutVolumeChange(String type) async {
+    try {
+      switch (type) {
+        case 'up':
+          await playerController.setVolume(
+            playerController.playback.volume + 10,
+          );
+          break;
+        case 'down':
+          await playerController.setVolume(
+            playerController.playback.volume - 10,
+          );
+          break;
+        case 'mute':
+          await playerController.toggleMute();
+          break;
+        default:
+          return;
+      }
+      _showVolumeAdjustmentHud();
+      _scheduleAdjustmentHudHide(delay: const Duration(seconds: 1));
+    } catch (e) {
+      KazumiLogger().e('PlayerController: volume change failed', error: e);
+    }
+  }
+
+  Future<void> _refreshBrightness() async {
+    try {
+      final value = await ScreenBrightnessPlatform.instance.application;
+      if (mounted && !playerController.panel.brightnessSeeking) {
+        playerController.panel.brightness = value;
+      }
+    } catch (_) {
+      // A host without brightness controls can still play video.
+    }
+  }
+
+  Future<void> setBrightness(double value) async {
+    try {
+      await ScreenBrightnessPlatform.instance.setApplicationScreenBrightness(
+        value,
+      );
+    } catch (_) {}
+  }
+
+  void _startHideTimer() {
+    _cancelHideTimer();
+    if (!_canHidePlayerPanel) {
+      return;
+    }
+    hideTimer = Timer(
+      Duration(milliseconds: playerControllerLayerDisappearTime),
+      () {
+        if (mounted) {
+          hideVideoController();
+        }
+        hideTimer = null;
+      },
+    );
+  }
+
+  void _cancelHideTimer() {
+    hideTimer?.cancel();
+    hideTimer = null;
+  }
+
+  bool _isDanmakuSourceEnabled(DanmakuEntry danmaku) {
+    if (playerController.danmaku.toggleRoomVideo != null) return true;
+    if (!_danmakuBiliBiliSource && danmaku.source.contains('BiliBili')) {
+      return false;
+    }
+    if (!_danmakuGamerSource && danmaku.source.contains('Gamer')) {
+      return false;
+    }
+    if (!_danmakuDanDanSource &&
+        !(danmaku.source.contains('BiliBili') ||
+            danmaku.source.contains('Gamer'))) {
+      return false;
+    }
+    return true;
+  }
+
+  DanmakuItemType _danmakuItemType(DanmakuEntry danmaku) {
+    if (danmaku.type == 4) {
+      return DanmakuItemType.bottom;
+    }
+    if (danmaku.type == 5) {
+      return DanmakuItemType.top;
+    }
+    return DanmakuItemType.scroll;
+  }
+
+  // Wall-clock playback beyond which a position change is a jump.
+  static const _maxPlaybackStep = Duration(milliseconds: 1500);
+
+  bool _syncCanvas() {
+    final state = playerController.playback;
+    final playing =
+        state.playerPlaying &&
+        !state.playerBuffering &&
+        !state.playerCompleted &&
+        state.media3?.blocked != true;
+    playerController.danmaku.syncCanvas(playing);
+    return playing;
+  }
+
+  void _timedCommentsReady() {
+    if (!mounted || !playerController.danmaku.roomCanvasReady) return;
+    final state = playerController.playback;
+    final position = state.playerPosition;
+    // Catch only recently missed items. A late response must never replay
+    // the entire elapsed video or cross the last seek boundary.
+    final start = position - _maxPlaybackStep * state.playerSpeed;
+    _lastDanmakuPosition = start > _danmakuFloor ? start : _danmakuFloor;
+    if (!_syncCanvas()) {
+      // Reserve room for the first playing tick after a paused late load.
+      _lastDanmakuPosition = position;
+      return;
+    }
+    _emitDanmakusPlayedTo(position);
+  }
+
+  final _clearLogClock = Stopwatch();
+
+  void _clearVideoDanmaku(String reason) {
+    playerController.danmaku.canvasController.clear();
+    if (_clearLogClock.isRunning &&
+        _clearLogClock.elapsed < const Duration(seconds: 5)) {
+      return;
+    }
+    _clearLogClock
+      ..reset()
+      ..start();
+    VideoLog.instance.add('视频弹幕 · 清空画布($reason)');
+  }
+
+  void _emitDanmakusPlayedTo(Duration position) {
+    if (!mounted || !playerController.danmaku.roomCanvasReady) return;
+    final playing = _syncCanvas();
+    final state = playerController.playback;
+    final previous = _lastDanmakuPosition;
+    final step = position - previous;
+    final jump = step.abs() > _maxPlaybackStep * state.playerSpeed;
+    if (state.media3?.isLive == true ||
+        videoPageController.roomLink?.isLive == true ||
+        playerController.danmaku.danDanmakus.isEmpty) {
+      // Keep a seek boundary for late VOD metadata without touching live items.
+      _lastDanmakuPosition = position;
+      if (jump) _danmakuFloor = position;
+      return;
+    }
+    if (jump) {
+      _danmakuFloor = _lastDanmakuPosition = position;
+      _clearVideoDanmaku('点播进度跳变');
+      return;
+    }
+    // Ignore small backwards corrections without replaying the same entries.
+    if (step <= Duration.zero || !playing) return;
+    _lastDanmakuPosition = position;
+    if (!playerController.danmaku.danmakuOn) return;
+
+    for (final danmaku in playerController.danmaku.danmakusPlayedBetween(
+      previous,
+      position,
+    )) {
+      if (!_isDanmakuSourceEnabled(danmaku) ||
+          myController.isDanmakuBlocked(danmaku.message)) {
+        continue;
+      }
+      final canvas = playerController.danmaku.canvasController;
+      final count = canvas.scrollDanmaku.length + canvas.staticDanmaku.length;
+      canvas.addDanmaku(
+        DanmakuContentItem(
+          danmaku.message,
+          color: _danmakuColor ? danmaku.color : Colors.white,
+          type: _danmakuItemType(danmaku),
+        ),
+      );
+      if (!_reportedFirstComment &&
+          danmaku.source == 'BiliBili' &&
+          canvas.scrollDanmaku.length + canvas.staticDanmaku.length > count) {
+        _reportedFirstComment = true;
+        VideoLog.instance.add('视频弹幕 · B站首条已入画布');
+      }
+    }
+  }
+
+  Timer getPlayerTimer() {
+    return Timer.periodic(const Duration(seconds: 1), (timer) {
+      playerController.syncPlaybackState();
+      unawaited(_updateAndroidPIPActions());
+      _syncAudioServiceState();
+      if (!playerController.panel.volumeSeeking) {
+        if (isDesktop()) {
+          playerController.playback.applyExternalVolume(
+            playerController.playback.playerVolume,
+          );
+        }
+      }
+      if (!isDesktop() && !playerController.panel.brightnessSeeking) {
+        unawaited(_refreshBrightness());
+      }
+      final historyIdentity = videoPageController.currentHistoryIdentity;
+      if (playerController.playback.playerPlaying &&
+          !videoPageController.loading &&
+          historyIdentity != null &&
+          historyIdentity.canRecord) {
+        historyController.updateHistory(
+          historyIdentity,
+          playerController.playback.playerPosition,
+          duration: playerController.playback.playerDuration,
+        );
+      }
+      if (!videoPageController.loading &&
+          PlayerItem.shouldHandleLocalCompletion(playerController)) {
+        final playingSelection = videoPageController.playbackEpisode;
+        final nextSelection = autoPlayNext
+            ? videoPageController.adjacentEpisode(
+                playingSelection,
+                forward: true,
+              )
+            : null;
+        if (playerController.playback.resumedNearEnd) {
+          // Replay stale near-end resumes instead of advancing to the next episode.
+          unawaited(playerController.playback.restartFromBeginning());
+        } else if (nextSelection != null) {
+          // Let the controller report resolution failures without retrying every tick.
+          final nextRef = videoPageController.resolveEpisode(nextSelection);
+          if (nextRef != null) {
+            KazumiDialog.showToast(message: '正在加载${nextRef.displayTitle}');
+          }
+          try {
+            playerTimer!.cancel();
+          } catch (_) {}
+          widget.changeEpisode(
+            nextSelection.episode,
+            currentRoad: nextSelection.road,
+          );
+        }
+      }
+      playerController.setSyncPlayCurrentPosition();
+    });
+  }
+
+  void showDanmakuSwitch() {
+    unawaited(
+      showDanmakuSourceSheet(
+        context,
+        bangumiId: videoPageController.bangumiItem.id,
+        initialKeyword:
+            playerController.danmaku.roomKeyword ?? videoPageController.title,
+        danmakuController: playerController.danmaku,
+        onBeforeApply: videoPageController.cancelAutomaticDanmakuLoad,
+      ),
+    );
+  }
+
+  void showVideoInfo() {
+    showVideoDetailsSheet(context, playerController: playerController);
+  }
+
+  void showSyncPlayPanel() {
+    showSyncPlaySheet(
+      context,
+      playerController: playerController,
+      changeEpisode: widget.changeEpisode,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    playerController = widget.playerController;
+    _initKeyboardActions();
+    _initPlayerMenu();
+    _fullscreenListener = mobx.reaction<bool>(
+      (_) => videoPageController.isFullscreen,
+      (_) {
+        _handleFullscreenChange();
+      },
+    );
+    _playerSizeListener = mobx.reaction<String>(
+      (_) =>
+          '${playerController.debug.playerWidth}:${playerController.debug.playerHeight}',
+      (_) {
+        unawaited(_syncPIPAspectWhenVideoSizeReady());
+      },
+    );
+    if (Platform.isAndroid) {
+      PipUtils.initPipHandler(
+        onAction: (action) async {
+          if (!mounted) return;
+
+          switch (action) {
+            case 'play_pause':
+              playerController.playOrPause();
+              break;
+
+            case 'toggle_danmaku':
+              handleDanmaku();
+              break;
+
+            case 'forward':
+              await skipOP();
+              break;
+          }
+
+          await _updateAndroidPIPActions(force: true);
+        },
+        onModeChanged: _handleAndroidPIPModeChanged,
+      );
+      unawaited(_syncAndroidAutoEnterPIPSetting());
+      unawaited(_syncAndroidPIPPlayerPageState(true));
+      unawaited(_updateAndroidPIPActions(force: true));
+      _scheduleAndroidPIPSourceRectSync();
+    }
+    WidgetsBinding.instance.addObserver(this);
+    _panelVisibilityController = AnimationController(
+      duration: const Duration(milliseconds: 300),
+      vsync: this,
+    );
+    _screenshotFeedbackController = AnimationController(
+      duration: const Duration(milliseconds: 420),
+      vsync: this,
+    );
+    _screenshotFeedbackAnimation = CurvedAnimation(
+      parent: _screenshotFeedbackController,
+      curve: Curves.linear,
+    );
+    webDavEnable = GStorage.getSetting(SettingsKeys.webDavEnable);
+    webDavEnableHistory = GStorage.getSetting(SettingsKeys.webDavEnableHistory);
+    if (playerController.danmaku.toggleRoomVideo == null) {
+      playerController.danmaku.setDanmakuEnabled(
+        GStorage.getSetting(SettingsKeys.danmakuEnabledByDefault),
+      );
+    }
+    _border = GStorage.getSetting(SettingsKeys.danmakuBorder);
+    _opacity = GStorage.getSetting(SettingsKeys.danmakuOpacity);
+    _danmakuArea = GStorage.getSetting(SettingsKeys.danmakuArea);
+    _hideTop = !GStorage.getSetting(SettingsKeys.danmakuTop);
+    _hideBottom = !GStorage.getSetting(SettingsKeys.danmakuBottom);
+    _hideScroll = !GStorage.getSetting(SettingsKeys.danmakuScroll);
+    _massiveMode = GStorage.getSetting(SettingsKeys.danmakuMassive);
+    _danmakuColor = GStorage.getSetting(SettingsKeys.danmakuColor);
+    _danmakuDuration = GStorage.getSetting(SettingsKeys.danmakuDuration);
+    _danmakuLineHeight = GStorage.getSetting(SettingsKeys.danmakuLineHeight);
+    _danmakuBiliBiliSource = GStorage.getSetting(
+      SettingsKeys.danmakuBiliBiliSource,
+    );
+    _danmakuGamerSource = GStorage.getSetting(SettingsKeys.danmakuGamerSource);
+    _danmakuDanDanSource = GStorage.getSetting(
+      SettingsKeys.danmakuDanDanSource,
+    );
+    _danmakuFontWeight = GStorage.getSetting(SettingsKeys.danmakuFontWeight);
+    _danmakuUseSystemFont = GStorage.getSetting(SettingsKeys.useSystemFont);
+    _danmakuBorderSize = GStorage.getSetting(SettingsKeys.danmakuBorderSize);
+    autoPlayNext = GStorage.getSetting(SettingsKeys.autoPlayNext);
+    backgroundPlayback = GStorage.getSetting(SettingsKeys.backgroundPlayback);
+    brightnessVolumeGesture = GStorage.getSetting(
+      SettingsKeys.brightnessVolumeGesture,
+    );
+    playerControllerLayerDisappearTime = GStorage.getSetting(
+      SettingsKeys.playerControllerLayerDisappearTime,
+    );
+    longPressPlaySpeed = GStorage.getSetting(
+      SettingsKeys.defaultShortcutForwardPlaySpeed,
+    );
+    // ExoPlayer owns focus and handles noisy output on Android room sessions.
+    if (!playerController.playback.usingMedia3) {
+      unawaited(_bindAudioService());
+    } else if (!widget.roomLifecycleManaged &&
+        !backgroundPlayback &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused) {
+      unawaited(playerController.playback.media3?.setSuspended(true));
+    }
+    playerTimer = getPlayerTimer();
+    _lastDanmakuPosition = playerController.playback.playerPosition;
+    playerController.danmaku.onTimedCommentsReady = _timedCommentsReady;
+    _danmakuPositionSubscription = playerController.playback.positionStream
+        .listen(_emitDanmakusPlayedTo);
+    showVideoController();
+  }
+
+  @override
+  void dispose() {
+    // The route-scoped PlayerController owns playback disposal.
+    _endLongPressSpeed();
+    unawaited(_releaseShortcutSpeed?.call());
+    _releaseShortcutSpeed = null;
+    _fullscreenListener();
+    _playerSizeListener();
+    WidgetsBinding.instance.removeObserver(this);
+    playerController.seeking.invalidateInteractiveSeek();
+    playerTimer?.cancel();
+    hideTimer?.cancel();
+    mouseScrollerTimer?.cancel();
+    _adjustmentHudHideTimer?.cancel();
+    final layer = playerController.danmaku;
+    if (layer.onTimedCommentsReady == _timedCommentsReady) {
+      layer.onTimedCommentsReady = null;
+    }
+    if (_canvas != null && identical(layer.canvasController, _canvas)) {
+      layer.roomCanvasReady = false;
+    }
+    if (identical(layer.chatCanvas, _chatCanvas)) layer.chatCanvas = null;
+    _danmakuPositionSubscription.cancel();
+    _panelVisibilityController.dispose();
+    _screenshotFeedbackController.dispose();
+    _disposePlayerMenu();
+    if (Platform.isAndroid) {
+      unawaited(_syncAndroidPIPPlayerPageState(false));
+      PipUtils.disposePipHandler();
+    }
+    playerController.panel.reset();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRect(
+      child: ColoredBox(
+        color: Colors.black,
+        child: _withDesktopCursor(
+          child: Listener(
+            onPointerSignal: (pointerSignal) {
+              if (pointerSignal is PointerScrollEvent) {
+                _handleMouseScroller();
+                final scrollDelta = pointerSignal.scrollDelta;
+                final double volume =
+                    playerController.playback.volume - scrollDelta.dy / 60;
+                playerController.setVolume(volume);
+              }
+            },
+            child: SizedBox.expand(
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  PlayerKeyboardShortcuts(
+                    focusScopeNode: widget.keyboardFocus,
+                    actions: keyboardActions,
+                    longPressActions: keyboardLongPressActions,
+                    isBlocked: () => _openPlayerMenuCount > 0,
+                  ),
+                  Center(
+                    key: _videoSurfaceKey,
+                    child: PlayerItemSurface(
+                      playerController: playerController,
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: PlayerSubtitleOverlay.observed(
+                      subtitles: playerController.playback.subtitles,
+                      positionMs: () => playerController
+                          .playback
+                          .currentPosition
+                          .inMilliseconds,
+                    ),
+                  ),
+                  // Cover the HC creation window until this surface renders.
+                  // Later buffering keeps the decoded picture visible.
+                  Positioned.fill(
+                    child: Observer(
+                      builder: (context) => PlayerLoadingOverlay(
+                        playback: playerController.playback,
+                        pageLoading: videoPageController.loading,
+                      ),
+                    ),
+                  ),
+                  Observer(
+                    builder: (_) => GestureDetector(
+                      onTapDown: (details) {
+                        _lastTapPointerKind = details.kind;
+                      },
+                      onTap: () {
+                        _handleTap(_lastTapPointerKind);
+                        _lastTapPointerKind = null;
+                      },
+                      onTapCancel: () {
+                        _lastTapPointerKind = null;
+                      },
+                      onDoubleTapDown: (playerController.panel.lockPanel)
+                          ? null
+                          : (details) {
+                              _lastDoubleTapPointerKind = details.kind;
+                            },
+                      onDoubleTap: (playerController.panel.lockPanel)
+                          ? null
+                          : () {
+                              _handleDoubleTap(
+                                _lastDoubleTapPointerKind ??
+                                    _lastTapPointerKind,
+                              );
+                              _lastDoubleTapPointerKind = null;
+                              _lastTapPointerKind = null;
+                            },
+                      onLongPressStart: (_) => _startLongPressSpeed(),
+                      onLongPressEnd: (_) => _endLongPressSpeed(),
+                      onLongPressCancel: _endLongPressSpeed,
+                      child: Listener(
+                        onPointerCancel: (_) => _endLongPressSpeed(),
+                        child: Container(
+                          color: Colors.transparent,
+                          width: double.infinity,
+                          height: double.infinity,
+                        ),
+                      ),
+                    ),
+                  ),
+                  // Keep the scrim below danmaku and out of the gesture arena.
+                  Positioned.fill(
+                    child: Observer(
+                      builder: (_) {
+                        if (playerController.panel.lockPanel ||
+                            (Platform.isAndroid &&
+                                (videoPageController.isPip ||
+                                    _pipEnterRequested))) {
+                          return const SizedBox.shrink();
+                        }
+                        return PlayerGlassEdges(
+                          visibility: widget.disableAnimations
+                              ? AlwaysStoppedAnimation<double>(
+                                  playerController.panel.showVideoController
+                                      ? 1
+                                      : 0,
+                                )
+                              : _panelVisibilityController,
+                        );
+                      },
+                    ),
+                  ),
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: PlayerDanmakuScreen(
+                        key: _danmuKey,
+                        createdController: (DanmakuController e) {
+                          final layer = playerController.danmaku;
+                          layer.canvasController = _canvas = e;
+                          layer.roomCanvasReady = false;
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (!mounted ||
+                                !identical(layer.canvasController, e)) {
+                              return;
+                            }
+                            layer.roomCanvasReady = true;
+                            playerController.updateDanmakuSpeed();
+                            _syncCanvas();
+                            if (layer.danDanmakus.isNotEmpty) {
+                              _timedCommentsReady();
+                            }
+                            playerController.danmaku.onRoomCanvasReady?.call();
+                          });
+                        },
+                        option: DanmakuOption(
+                          hideTop: _hideTop,
+                          hideScroll: _hideScroll,
+                          hideBottom: _hideBottom,
+                          area: _danmakuArea,
+                          opacity: _opacity,
+                          fontSize: _fontSize,
+                          // Speed scaling is applied after canvas creation.
+                          duration: _danmakuDuration,
+                          lineHeight: _danmakuLineHeight,
+                          strokeWidth: _border ? _danmakuBorderSize : 0.0,
+                          fontWeight: _danmakuFontWeight,
+                          massiveMode: _massiveMode,
+                          fontFamily: _danmakuUseSystemFont
+                              ? null
+                              : customAppFontFamily,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (playerController.danmaku.toggleRoomVideo != null)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: PlayerDanmakuScreen(
+                          createdController: (controller) =>
+                              playerController.danmaku.chatCanvas =
+                                  _chatCanvas = controller,
+                          option: DanmakuOption(
+                            area: _danmakuArea,
+                            opacity: _opacity,
+                            fontSize: _fontSize,
+                            duration: _danmakuDuration,
+                            lineHeight: _danmakuLineHeight,
+                            strokeWidth: _border ? _danmakuBorderSize : 0,
+                            fontWeight: _danmakuFontWeight,
+                          ),
+                        ),
+                      ),
+                    ),
+                  Positioned.fill(
+                    child: PlayerScreenshotFeedbackOverlay(
+                      animation: _screenshotFeedbackAnimation,
+                    ),
+                  ),
+                  _hideInPip(
+                    PlayerItemPanel(
+                      fillsWindow: widget.fillsWindow,
+                      playerController: playerController,
+                      videoPageController: videoPageController,
+                      onBackPressed: widget.onBackPressed,
+                      setPlaybackSpeed: setPlaybackSpeed,
+                      showDanmakuSwitch: showDanmakuSwitch,
+                      onToggleSidePanel: widget.onToggleSidePanel,
+                      handleFullscreen: handleFullscreen,
+                      enterAndroidPictureInPicture:
+                          enterAndroidPictureInPicture,
+                      handleProgressBarDragStart: handleProgressBarDragStart,
+                      handleProgressBarDragEnd: handleProgressBarDragEnd,
+                      showSuperResolutionDialog: showSuperResolutionDialog,
+                      onNextEpisode: () => handlePreNextEpisode('next'),
+                      panelVisibilityController: _panelVisibilityController,
+                      keyboardFocus: widget.keyboardFocus,
+                      acquirePlayerPanelHold: acquirePlayerPanelHold,
+                      onMenuVisibilityChanged:
+                          _handlePlayerMenuVisibilityChanged,
+                      handleDanmaku: handleDanmaku,
+                      showVideoInfo: showVideoInfo,
+                      showSyncPlayPanel: showSyncPlayPanel,
+                      pauseForTimedShutdown: widget.pauseForTimedShutdown,
+                      disableAnimations: widget.disableAnimations,
+                      handleScreenShot: handleScreenshot,
+                      showScreenshotCandidates: showScreenshotCandidates,
+                      skipOP: skipOP,
+                    ),
+                  ),
+                  if (!isDesktop())
+                    Positioned.fill(
+                      left: 16,
+                      top: 25,
+                      right: 15,
+                      bottom: 15,
+                      child: Observer(
+                        builder: (_) => playerController.panel.lockPanel
+                            ? const SizedBox.shrink()
+                            : PlayerGestureDetector(
+                                onSeekStart: () {
+                                  playerController.panel.seekDirection = 0;
+                                  playerController.panel.seekCancelPending =
+                                      false;
+                                  _beginInteractiveSeek();
+                                },
+                                onSeekUpdate: (delta, cancelPending) {
+                                  playerController.panel.showSeekTime = true;
+                                  playerController.panel.seekCancelPending =
+                                      cancelPending;
+                                  if (delta == 0) return;
+                                  playerController.panel.seekDirection =
+                                      delta > 0 ? 1 : -1;
+                                  final double scale =
+                                      180000 / MediaQuery.sizeOf(context).width;
+                                  playerController.seeking
+                                      .updateInteractiveSeek(
+                                        playerController
+                                                .playback
+                                                .currentPosition +
+                                            Duration(
+                                              milliseconds: (delta * scale)
+                                                  .round(),
+                                            ),
+                                      );
+                                },
+                                onSeekEnd: (cancelled) {
+                                  playerController.panel.showSeekTime = false;
+                                  playerController.panel.seekCancelPending =
+                                      false;
+                                  playerController.panel.seekDirection = 0;
+                                  unawaited(
+                                    _finishInteractiveSeek(
+                                      cancelled: cancelled,
+                                    ),
+                                  );
+                                },
+                                onVerticalDragUpdate:
+                                    (DragUpdateDetails details) async {
+                                      if (!brightnessVolumeGesture) {
+                                        return;
+                                      }
+                                      final double totalWidth =
+                                          MediaQuery.sizeOf(context).width;
+                                      final double totalHeight =
+                                          MediaQuery.sizeOf(context).height;
+                                      final double tapPosition =
+                                          details.localPosition.dx;
+                                      final double sectionWidth =
+                                          totalWidth / 2;
+                                      final double delta = details.delta.dy;
+
+                                      if (tapPosition < sectionWidth) {
+                                        playerController
+                                                .panel
+                                                .brightnessSeeking =
+                                            true;
+                                        _showBrightnessAdjustmentHud();
+                                        final double level = (totalHeight) * 2;
+                                        final double brightness =
+                                            playerController.panel.brightness -
+                                            delta / level;
+                                        final double result = brightness.clamp(
+                                          0.0,
+                                          1.0,
+                                        );
+                                        setBrightness(result);
+                                        playerController.panel.brightness =
+                                            result;
+                                      } else {
+                                        _showVolumeAdjustmentHud();
+                                        if (!playerController
+                                            .panel
+                                            .volumeSeeking) {
+                                          playerController.panel.volumeSeeking =
+                                              true;
+                                          playerController.playback
+                                              .invalidatePreciseVolume();
+                                        }
+                                        final double baseVolume =
+                                            playerController
+                                                    .playback
+                                                    .preciseVolume >=
+                                                0
+                                            ? playerController
+                                                  .playback
+                                                  .preciseVolume
+                                            : playerController.playback.volume;
+                                        final double level =
+                                            (totalHeight) * 0.03;
+                                        final double volume =
+                                            baseVolume - delta / level;
+                                        playerController.setVolumeDuringGesture(
+                                          volume,
+                                        );
+                                      }
+                                    },
+                                onVerticalDragEnd: (_) {
+                                  _finishAdjustmentGesture();
+                                },
+                                onVerticalDragCancel: () {
+                                  _finishAdjustmentGesture();
+                                },
+                              ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _hideInPip(Widget panel) {
+    if (!Platform.isAndroid) return panel;
+    return Observer.withBuiltChild(
+      child: panel,
+      builder: (_, child) => videoPageController.isPip || _pipEnterRequested
+          ? const SizedBox.shrink()
+          : child,
+    );
+  }
+
+  Widget _withDesktopCursor({required Widget child}) {
+    if (!isDesktop()) return child;
+    return Observer.withBuiltChild(
+      child: child,
+      builder: (context, content) => MouseRegion(
+        cursor:
+            videoPageController.isFullscreen &&
+                !playerController.panel.showVideoController
+            ? SystemMouseCursors.none
+            : SystemMouseCursors.basic,
+        onHover: (pointerEvent) {
+          if (pointerEvent.position.dy > 50 &&
+              pointerEvent.position.dy <
+                  MediaQuery.sizeOf(context).height - 70) {
+            showVideoController();
+          } else {
+            if (!playerController.panel.showVideoController) {
+              _panelVisibilityController.forward();
+              playerController.panel.showVideoController = true;
+            }
+          }
+        },
+        child: content,
+      ),
+    );
+  }
+}

@@ -1,0 +1,224 @@
+name: iOS unsigned IPA
+
+on:
+  push:
+    tags:
+      - 'client-release-*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：上传到与构建提交一致的 Release Tag（留空则仅保留 Workflow Artifact）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  resolve:
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.target.outputs.tag }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Resolve and validate release tag
+        id: target
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tag="$INPUT_TAG"
+            [[ -n "$tag" ]] || exit 0
+          elif [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            echo 'Unsupported trigger.' >&2
+            exit 1
+          fi
+          pattern='^client-(release|rc)-[0-9]{8}-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?$'
+          if [[ ! "$tag" =~ $pattern ]]; then
+            echo 'Invalid client release tag.' >&2
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: resolve
+    concurrency:
+      group: ios-release-${{ needs.resolve.outputs.tag || 'latest' }}
+      cancel-in-progress: false
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: client
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.50.3'
+          cache: true
+
+      - name: Resolve plugins and analyze
+        run: |
+          flutter pub get
+          flutter analyze --no-pub --no-fatal-infos
+
+      - name: Build unsigned iOS app (release tag)
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          DANDANAPI_APPID: ${{ secrets.DANDANAPI_APPID }}
+          DANDANAPI_KEY: ${{ secrets.DANDANAPI_KEY }}
+        run: |
+          set -euo pipefail
+          set +x
+          build_args=(build ios --release --no-codesign --no-pub)
+          if [[ -n "${DANDANAPI_APPID:-}" && -n "${DANDANAPI_KEY:-}" ]]; then
+            build_args+=("--dart-define=DANDANAPI_APPID=$DANDANAPI_APPID" "--dart-define=DANDANAPI_KEY=$DANDANAPI_KEY")
+          fi
+          flutter "${build_args[@]}"
+
+      - name: Build unsigned iOS app (manual dispatch)
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+        run: flutter build ios --release --no-codesign --no-pub
+
+      - name: Verify app and package IPA
+        id: package
+        run: |
+          set -euo pipefail
+          app=build/ios/iphoneos/Runner.app
+          test -d "$app"
+          test -x "$app/Runner"
+          test -d "$app/Frameworks/App.framework"
+          test -s "$app/Frameworks/App.framework/App"
+          test -s "$app/Frameworks/Mpv.framework/Mpv"
+          test ! -e "$app/embedded.mobileprovision"
+          if codesign --verify "$app" 2>/dev/null; then
+            echo 'Unexpected signed Runner.app' >&2
+            exit 1
+          fi
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$app/Info.plist"; }
+          [[ "$(plist CFBundleIdentifier)" == top.syncwe.xingchen ]]
+          [[ "$(plist CFBundleDisplayName)" == 星辰 ]]
+          version=$(plist CFBundleShortVersionString)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version+$(plist CFBundleVersion)" == "$(awk '/^version:/ {print $2}' pubspec.yaml)" ]]
+          minimum_ios=$(plist MinimumOSVersion)
+          [[ "$minimum_ios" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          printf 'Minimum iOS version: %s\n' "$minimum_ios" >> "$GITHUB_STEP_SUMMARY"
+          ipa="xingchen-v$version-ios-unsigned.ipa"
+          mkdir -p build/ios/unsigned/Payload
+          ditto "$app" build/ios/unsigned/Payload/Runner.app
+          cd build/ios/unsigned
+          zip -q -r -y "$ipa" Payload
+          unzip -tq "$ipa"
+          shasum -a 256 "$ipa" > "$ipa.sha256"
+          shasum -a 256 -c "$ipa.sha256"
+          echo "ipa=$ipa" >> "$GITHUB_OUTPUT"
+
+      - name: Keep IPA and checksum for 14 days
+        uses: actions/upload-artifact@v7
+        with:
+          name: xingchen-ios-unsigned
+          path: |
+            client/build/ios/unsigned/${{ steps.package.outputs.ipa }}
+            client/build/ios/unsigned/${{ steps.package.outputs.ipa }}.sha256
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Attach to existing GitHub Release
+        if: needs.resolve.outputs.tag != ''
+        working-directory: client/build/ios/unsigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          IPA: ${{ steps.package.outputs.ipa }}
+        run: |
+          set -euo pipefail
+          # The build commit or tag push can arrive before the Android publisher creates the Release.
+          for attempt in {1..12}; do
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              # Resolve the fully qualified tag, including annotated tags, to its commit.
+              tag_sha=$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+              if [[ "$tag_sha" != "$GITHUB_SHA" ]]; then
+                echo 'Release tag does not point to the commit built by this workflow.' >&2
+                exit 1
+              fi
+              gh release upload "$RELEASE_TAG" "$IPA" "$IPA.sha256" --clobber
+              exit 0
+            fi
+            if [[ "$GITHUB_EVENT_NAME" != push || "$attempt" == 12 ]]; then
+              echo 'Release unavailable. The IPA and checksum remain in the workflow artifact.' >&2
+              exit 1
+            fi
+            sleep 10
+          done
+
+      - name: Update IPA checksum in release notes
+        if: needs.resolve.outputs.tag != ''
+        working-directory: client/build/ios/unsigned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          IPA: ${{ steps.package.outputs.ipa }}
+        run: |
+          set -euo pipefail
+          notes=$(mktemp)
+          trap 'rm -f "$notes"' EXIT
+          python3 - > "$notes" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+
+          tag = os.environ["RELEASE_TAG"]
+          ipa = Path(os.environ["IPA"])
+          digest = Path(f"{ipa}.sha256").read_text().split()[0]
+          if not re.fullmatch(r"[0-9a-f]{64}", digest):
+              sys.exit("Invalid IPA checksum")
+
+          def read_body():
+              release = json.loads(subprocess.check_output(
+                  ["gh", "api", f"repos/{os.environ['GH_REPO']}/releases/tags/{tag}"]
+              ))
+              assets = [asset for asset in release["assets"] if asset["name"] == ipa.name]
+              if len(assets) != 1 or assets[0].get("digest") != f"sha256:{digest}":
+                  sys.exit("Uploaded IPA missing or SHA-256 mismatch. Release notes unchanged.")
+              return release.get("body") or ""
+
+          body = read_body()
+          marker = "<!-- ios-ipa-row -->"
+          if body.count(marker) != 1:
+              sys.exit("Missing or ambiguous IPA checksum marker")
+          # Keep the anchor for rebuilt IPAs. Preserve all other bytes, including CRLF.
+          line = next(line for line in body.splitlines() if marker in line)
+          if line.strip() != marker and not (
+              line.strip().startswith("| iOS 无签 IPA |") and line.strip().endswith(f"{marker} |")
+          ):
+              sys.exit("Invalid IPA checksum row")
+          size = ipa.stat().st_size / (1024 ** 2)
+          row = f"| iOS 无签 IPA | `{ipa.name}` | {size:.2f} MiB | `{digest}` {marker} |"
+          if line != row:
+              if read_body() != body:
+                  sys.exit("Release notes changed during checksum update")
+              sys.stdout.buffer.write(body.replace(line, row, 1).encode("utf-8"))
+          PY
+          if [[ -s "$notes" ]]; then
+            gh release edit "$RELEASE_TAG" --notes-file "$notes"
+          fi
