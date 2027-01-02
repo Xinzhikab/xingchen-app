@@ -101,13 +101,15 @@ class RoomStreamCache {
             : load());
         if (!identical(_pending[key]?.result, pending)) {
           if (speculative) return null;
-          return response;
+          return _cleanResponse(response);
         }
         final saved = _validate(response, origin, fileId);
-        if (saved == null) return speculative ? null : response;
+        if (saved == null) return speculative ? null : _cleanResponse(response);
         _ready[key] = saved;
         if (_ready.length > _capacity) _ready.remove(_ready.keys.first);
-        return speculative ? saved.stream : response;
+        return speculative
+            ? saved.stream
+            : _cleanResponse(response, saved.stream);
       } catch (_) {
         if (!speculative) rethrow;
         return null;
@@ -117,6 +119,20 @@ class RoomStreamCache {
     });
     _pending[key] = (selection: selection, result: pending);
     return pending;
+  }
+
+  Map<String, dynamic> _cleanResponse(
+    Map<String, dynamic> response, [
+    Map<String, dynamic>? saved,
+  ]) {
+    if (response['mode'] != 'provider-direct') return response;
+    final clean = Map<String, dynamic>.from(response)..remove('headers');
+    final headers =
+        saved?['headers'] ?? providerDirectHeaders(response['headers']);
+    if (headers is Map) {
+      clean['headers'] = headers;
+    }
+    return clean;
   }
 
   ({Map<String, dynamic> stream, DateTime expires})? _validate(
@@ -150,15 +166,38 @@ class RoomStreamCache {
         expires = DateTime.fromMillisecondsSinceEpoch(max);
       }
     }
+    final headers = mode == 'provider-direct'
+        ? providerDirectHeaders(response['headers'])
+        : null;
     return (
       stream: Map<String, dynamic>.unmodifiable({
         'url': uri.toString(),
         'mode': mode,
         'resourceId': fileId,
+        if (headers != null) 'headers': headers,
       }),
       expires: expires,
     );
   }
+}
+
+Map<String, String>? providerDirectHeaders(Object? raw) {
+  if (raw is! Map) return null;
+  final matches = raw.entries.where(
+    (entry) =>
+        entry.key is String &&
+        (entry.key as String).toLowerCase() == 'user-agent',
+  );
+  if (matches.length != 1) return null;
+  final rawValue = matches.single.value;
+  if (rawValue is! String ||
+      rawValue.length > 512 ||
+      rawValue.codeUnits.any((unit) => unit < 0x20 || unit > 0x7e)) {
+    return null;
+  }
+  final value = rawValue.trim();
+  if (value.isEmpty) return null;
+  return Map<String, String>.unmodifiable({'User-Agent': value});
 }
 
 // Accept player diagnostics as well as Dart transport exceptions. Raw messages

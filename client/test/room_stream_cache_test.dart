@@ -281,4 +281,127 @@ void main() {
     expect(roomStreamNeedsRefresh('Media3 4005'), isFalse);
     expect(roomStreamNeedsRefresh('取消播放'), isFalse);
   });
+
+  test('provider-direct 仅缓存合法 User-Agent，丢弃凭据和其他头', () async {
+    final result = await cache.resolve(
+      'ua',
+      origin: origin,
+      fileId: 'ua',
+      selectionVersion: 1,
+      load: () async => {
+        'mode': 'provider-direct',
+        'url': 'https://cdn.115cdn.net/file',
+        'headers': {
+          'user-agent': '  115Client/1.0  ',
+          'Cookie': 'UID=secret',
+          'Authorization': 'Bearer secret',
+          'Referer': 'https://signal.invalid/',
+          'Origin': 'https://signal.invalid',
+        },
+      },
+    );
+    expect(result['headers'], {'User-Agent': '115Client/1.0'});
+
+    final rejected = await cache.resolve(
+      'bad-ua',
+      origin: origin,
+      fileId: 'bad-ua',
+      selectionVersion: 1,
+      load: () async => {
+        'mode': 'provider-direct',
+        'url': 'https://cdn.115cdn.net/file',
+        'headers': {'User-Agent': 'ok\nleak', 'Cookie': 'secret'},
+      },
+    );
+    expect(rejected.containsKey('headers'), isFalse);
+
+    final blankUa = await cache.resolve(
+      'blank-ua',
+      origin: origin,
+      fileId: 'blank-ua',
+      selectionVersion: 1,
+      load: () async => {
+        'mode': 'provider-direct',
+        'url': 'https://cdn.115cdn.net/file',
+        'headers': {'User-Agent': '   \t  ', 'Cookie': 'secret'},
+      },
+    );
+    expect(blankUa.containsKey('headers'), isFalse);
+
+    expect(providerDirectHeaders({'User-Agent': '   '}), isNull);
+    expect(providerDirectHeaders({'User-Agent': '\r\n115Client/1.0'}), isNull);
+    expect(
+      providerDirectHeaders({'user-agent': ' 115Client/1.0 ', 'Cookie': 'x'}),
+      {'User-Agent': '115Client/1.0'},
+    );
+  });
+
+  test('provider-direct 未缓存路径与竞态分支仍保留合法 User-Agent 并剥离其他头', () async {
+    // 1. Uncached path: resourceId mismatch (version fallback)
+    final uncachedFallback = await cache.resolve(
+      'uncached-fallback',
+      origin: origin,
+      fileId: 'expected-id',
+      selectionVersion: 1,
+      load: () async => {
+        'mode': 'provider-direct',
+        'url': 'https://cdn.115cdn.net/file',
+        'resourceId': 'other-version-id',
+        'headers': {
+          'user-agent': ' 115Client/1.0 ',
+          'Cookie': 'UID=secret',
+          'Authorization': 'Bearer secret',
+          'Referer': 'https://signal.invalid/',
+          'Origin': 'https://signal.invalid',
+        },
+      },
+    );
+    expect(uncachedFallback['headers'], {'User-Agent': '115Client/1.0'});
+
+    // 2. Uncached path: client clock skew (expiresAt <= now)
+    final uncachedClockSkew = await cache.resolve(
+      'uncached-skew',
+      origin: origin,
+      fileId: 'uncached-skew',
+      selectionVersion: 1,
+      load: () async => {
+        'mode': 'provider-direct',
+        'url': 'https://cdn.115cdn.net/file',
+        'expiresAt': now.millisecondsSinceEpoch - 1000,
+        'headers': {
+          'User-Agent': '115Client/2.0',
+          'Cookie': 'UID=secret',
+          'Authorization': 'Bearer secret',
+          'Referer': 'https://signal.invalid/',
+          'Origin': 'https://signal.invalid',
+        },
+      },
+    );
+    expect(uncachedClockSkew['headers'], {'User-Agent': '115Client/2.0'});
+
+    // 3. Concurrent/race path: invalidate() while foreground request is in flight
+    final inflight = Completer<Map<String, dynamic>>();
+    final pending = cache.resolve(
+      'race-key',
+      origin: origin,
+      fileId: 'race-key',
+      selectionVersion: 1,
+      load: () => inflight.future,
+    );
+    await Future<void>.delayed(Duration.zero);
+    cache.invalidate('race-key');
+    inflight.complete({
+      'mode': 'provider-direct',
+      'url': 'https://cdn.115cdn.net/file',
+      'headers': {
+        'User-Agent': '115Client/3.0',
+        'Cookie': 'UID=secret',
+        'Authorization': 'Bearer secret',
+        'Referer': 'https://signal.invalid/',
+        'Origin': 'https://signal.invalid',
+      },
+    });
+    final raced = await pending;
+    expect(raced['headers'], {'User-Agent': '115Client/3.0'});
+  });
 }

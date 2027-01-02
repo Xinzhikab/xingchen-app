@@ -32,6 +32,8 @@ import 'kazumi/plugins/plugins_controller.dart';
 import 'kazumi/pages/history/history_controller.dart';
 import 'kazumi/pages/download/download_controller.dart';
 import 'kazumi/pages/player/player_controller.dart';
+import 'kazumi/pages/player/controller/player_playback_controller.dart'
+    show isMpvVideoOutputFailure;
 
 import 'kazumi/pages/my/my_controller.dart';
 import 'kazumi/pages/video/video_controller.dart';
@@ -52,7 +54,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
 import 'dart:io';
 
-import 'package:media_kit/media_kit.dart' show MediaKit, AudioTrack;
+import 'package:media_kit/media_kit.dart'
+    show MediaKit, AudioTrack, NativePlayer;
 
 String positionKey(String scope, Map f) => watchPositionKey(scope, f);
 
@@ -405,7 +408,6 @@ class _RoomVideoState extends State<RoomVideo> {
       ),
     ]);
     final shaders = ShaderAssetService();
-    if (!Platform.isAndroid) await shaders.copyShadersToExternalDirectory();
     return shaders;
   }
 
@@ -508,6 +510,7 @@ class RoomPlaybackAttempt {
     required this.onTick,
     RoomPlaybackAttempt? previous,
     bool? requireFirstFrame,
+    this.mpvVideoOutputProbe,
   }) : sessionId = page.playbackSessionId,
        requireFirstFrame = requireFirstFrame ?? Platform.isAndroid {
     // Only a new room open reaches here. Concurrent requests for the same
@@ -526,8 +529,14 @@ class RoomPlaybackAttempt {
   final void Function(Timer) onTick;
   final int sessionId;
   final bool requireFirstFrame;
+
+  /// Overrides NativePlayer.getProperty for offline probes. Non-native Players
+  /// retain their controller's first-frame contract when no probe is supplied.
+  final Future<String> Function(String)? mpvVideoOutputProbe;
   final _elapsed = Stopwatch()..start();
   Timer? _firstFrameTimer;
+  Timer? _videoOutputTimer;
+  final _videoOutputSubscriptions = <StreamSubscription<dynamic>>[];
   Timer? _timer;
   bool _cancelled = false;
   bool _ownsResources = false;
@@ -734,11 +743,21 @@ class RoomPlaybackAttempt {
     _cancelled = true;
     _firstFrameTimer?.cancel();
     _firstFrameTimer = null;
+    _stopVideoOutputGuard();
     _timer?.cancel();
     for (final subscription in _historySubscriptions) {
       unawaited(subscription.cancel());
     }
     _historySubscriptions.clear();
+  }
+
+  void _stopVideoOutputGuard() {
+    _videoOutputTimer?.cancel();
+    _videoOutputTimer = null;
+    for (final subscription in _videoOutputSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _videoOutputSubscriptions.clear();
   }
 
   void startMonitoring() {
@@ -766,13 +785,15 @@ class RoomPlaybackAttempt {
     PlaybackInitParams params, {
     Map? before,
     Duration? position,
-  }) => _softwareStart ??= _startSoftware(link, params, before, position);
+    MpvFallbackMode mode = MpvFallbackMode.software,
+  }) => _softwareStart ??= _startSoftware(link, params, before, position, mode);
 
   Future<void> _startSoftware(
     RoomInterface link,
     PlaybackInitParams params,
     Map? before,
     Duration? position,
+    MpvFallbackMode mode,
   ) async {
     if (!active) return;
     _startingSoftware = true;
@@ -789,10 +810,15 @@ class RoomPlaybackAttempt {
             : link.targetPositionMs(initial);
       }
       if (params.isLive || startMs < 0) startMs = 0;
-      log.add('MPV 软解打开 · 起点 $startMs ms · 房间播放=${initial.isPlaying}');
+      final label = mode == MpvFallbackMode.dolbyVisionProfile5
+          ? '杜比视界 Profile 5 (gpu + IPT-PQ-C2)'
+          : mode == MpvFallbackMode.dolbyVision
+          ? '杜比视界 (gpu + bt.2390)'
+          : '软解';
+      log.add('MPV $label打开 · 起点 $startMs ms · 房间播放=${initial.isPlaying}');
       opening = true;
       await initialize(
-        params.copyWith(startPositionMs: startMs),
+        params.copyWith(startPositionMs: startMs, mpvFallbackMode: mode),
         software: true,
       );
       if (!active) return;
@@ -848,7 +874,7 @@ class RoomPlaybackAttempt {
         }
         if (!identical(latest.playback, link.current().playback)) continue;
         player.syncPlaybackState();
-        log.add('MPV 软解起播 · 房间播放=${latest.isPlaying} · ${_mpvStatus()}');
+        log.add('MPV $label起播 · 房间播放=${latest.isPlaying} · ${_mpvStatus()}');
         return;
       }
     } catch (_) {
@@ -873,7 +899,10 @@ class RoomPlaybackAttempt {
       if (Platform.isAndroid) MediaKit.ensureInitialized();
       params = params.copyWith(
         useMedia3: false,
-        forceSoftwareDecode: true,
+        forceSoftwareDecode:
+            params.mpvFallbackMode != MpvFallbackMode.dolbyVision &&
+            params.mpvFallbackMode != MpvFallbackMode.dolbyVisionProfile5,
+        mpvFallbackMode: params.mpvFallbackMode ?? MpvFallbackMode.software,
         autoPlay: false,
         offset: 0,
       );
@@ -920,18 +949,113 @@ class RoomPlaybackAttempt {
         }
       });
     }
+    final media = player.playback.mediaPlayer!;
+    void failOutput() {
+      if (current() && !mpvFrameReady) {
+        _failMpv(firstFrame: true, timedOut: false);
+      }
+    }
+
+    if (requireFirstFrame) {
+      _videoOutputSubscriptions.addAll([
+        media.stream.log.listen((event) {
+          if (isMpvVideoOutputFailure(
+            event.text,
+            prefix: event.prefix,
+            level: event.level,
+          )) {
+            failOutput();
+          }
+        }),
+        media.stream.error.listen((event) {
+          if (isMpvVideoOutputFailure(event)) failOutput();
+        }),
+      ]);
+      if (player.playback.mpvVideoOutputFailed) {
+        failOutput();
+        return;
+      }
+    }
+    void frameReady() {
+      if (!current()) return;
+      if (requireFirstFrame && player.playback.mpvVideoOutputFailed) {
+        failOutput();
+        return;
+      }
+      mpvFrameReady = true;
+      player.playback.markMpvFrameReady();
+      _firstFrameTimer?.cancel();
+      _firstFrameTimer = null;
+      _stopVideoOutputGuard();
+      VideoLog.instance.add(
+        '$label 首帧就绪 · 等待 ${mpvClock.elapsedMilliseconds - initializedAt} ms · ${_mpvStatus()}',
+        level: NetworkLogLevel.success,
+      );
+    }
+
     unawaited(
       Future<void>.sync(() => output.waitUntilFirstFrameRendered).then(
-        (_) {
+        (_) async {
           if (!current()) return;
-          mpvFrameReady = true;
-          player.playback.markMpvFrameReady();
-          _firstFrameTimer?.cancel();
-          _firstFrameTimer = null;
-          VideoLog.instance.add(
-            '$label 首帧就绪 · 等待 ${mpvClock.elapsedMilliseconds - initializedAt} ms · ${_mpvStatus()}',
-            level: NetworkLogLevel.success,
+          if (!requireFirstFrame) {
+            frameReady();
+            return;
+          }
+          final platform = media.platform;
+          final read =
+              mpvVideoOutputProbe ??
+              (platform is NativePlayer ? platform.getProperty : null);
+          if (read == null) {
+            frameReady();
+            return;
+          }
+          // Android's controller future only confirms SetSurfaceSize. Require
+          // the *active* VO and output dimensions to stay configured across
+          // two samples, allowing initialization errors to drain meanwhile.
+          var checking = false;
+          var configuredSamples = 0;
+          Future<void> check() async {
+            if (!current()) {
+              _stopVideoOutputGuard();
+              return;
+            }
+            if (checking) return;
+            checking = true;
+            try {
+              final values = await Future.wait([
+                for (final key in [
+                  'vo-configured',
+                  'current-vo',
+                  'video-out-params/w',
+                  'video-out-params/h',
+                ])
+                  read(key),
+              ]).timeout(const Duration(milliseconds: 500));
+              if (!current()) return;
+              final vo = values[1].trim().toLowerCase();
+              final configured =
+                  values[0] == 'yes' &&
+                  vo.isNotEmpty &&
+                  vo != 'null' &&
+                  vo != 'no' &&
+                  (int.tryParse(values[2]) ?? 0) > 0 &&
+                  (int.tryParse(values[3]) ?? 0) > 0;
+              configuredSamples = configured ? configuredSamples + 1 : 0;
+              if (configuredSamples >= 2) frameReady();
+            } catch (_) {
+              // An unavailable/unconfigured native property is not proof of a
+              // frame. Keep the existing first-frame watchdog armed.
+              configuredSamples = 0;
+            } finally {
+              checking = false;
+            }
+          }
+
+          _videoOutputTimer = Timer.periodic(
+            const Duration(milliseconds: 100),
+            (_) => unawaited(check()),
           );
+          await check();
         },
         onError: (Object error) {
           if (current() && requireFirstFrame) {
@@ -1374,13 +1498,19 @@ class _SessionState extends State<_Session> {
         if (!active()) return;
         hintFile['fileId'] = resolvedFileId;
         final eligibleForMedia3 = params.useMedia3 && Platform.isAndroid;
-        final remembered =
-            eligibleForMedia3 &&
-            !params.isLive &&
-            canRemember() &&
-            hints.shouldPreferSoftware(hintScope!, hintFile);
+        final rememberedMode =
+            eligibleForMedia3 && !params.isLive && canRemember()
+            ? hints.preferredMpvMode(hintScope!, hintFile)
+            : null;
+        final remembered = rememberedMode != null;
         if (remembered) {
-          log.add('命中软解记忆 · 跳过 Media3 试播，直接启 MPV 软解');
+          log.add(
+            rememberedMode == MpvFallbackMode.dolbyVisionProfile5
+                ? '命中杜比视界 Profile 5 记忆 · 跳过 Media3 试播，启用 IPT-PQ-C2'
+                : rememberedMode == MpvFallbackMode.dolbyVision
+                ? '命中杜比视界记忆 · 跳过 Media3 试播，启用 bt.2390'
+                : '命中软解记忆 · 跳过 Media3 试播，直接启 MPV 软解',
+          );
           attempt.onMpvStartFailure = clearRememberedSource;
         }
         final native = eligibleForMedia3 && !remembered;
@@ -1394,12 +1524,23 @@ class _SessionState extends State<_Session> {
               attempt.invalidateStream?.call();
             }
             if (_isCurrentSelection() && softwareFallback.claim(reason)) {
+              final mode =
+                  player.playback.media3?.mpvFallbackMode ??
+                  MpvFallbackMode.software;
               if (!params.isLive && canRemember()) {
-                unawaited(hints.markPreferSoftware(hintScope!, hintFile));
+                unawaited(
+                  hints.markPreferSoftware(hintScope!, hintFile, mode: mode),
+                );
                 attempt.onMpvStartFailure = clearRememberedSource;
               }
-              log.add('Media3 不支持当前编码/容器，自动切换软解播放');
-              unawaited(_switchToSoftware(attempt, params));
+              log.add(
+                mode == MpvFallbackMode.dolbyVisionProfile5
+                    ? 'Media3 不支持杜比视界 (Profile 5)，自动切换 MPV 硬解 + IPT-PQ-C2 色彩映射播放'
+                    : mode == MpvFallbackMode.dolbyVision
+                    ? 'Media3 不支持杜比视界，自动切换 MPV 硬解 + bt.2390 播放'
+                    : 'Media3 不支持当前编码/容器，自动切换软解播放',
+              );
+              unawaited(_switchToSoftware(attempt, params, mode));
               return;
             }
             _finishHistory();
@@ -1431,7 +1572,7 @@ class _SessionState extends State<_Session> {
             !params.autoPlay &&
             link.service.canControl(link.current());
         if (remembered) {
-          await attempt.startSoftware(link, params);
+          await attempt.startSoftware(link, params, mode: rememberedMode);
         } else {
           await attempt.initialize(
             requestPlay ? params.copyWith(autoPlay: true) : params,
@@ -1535,6 +1676,7 @@ class _SessionState extends State<_Session> {
   Future<void> _switchToSoftware(
     RoomPlaybackAttempt attempt,
     PlaybackInitParams params,
+    MpvFallbackMode mode,
   ) async {
     final state = player.playback;
     final native = state.media3;
@@ -1558,6 +1700,7 @@ class _SessionState extends State<_Session> {
         params,
         before: before,
         position: position,
+        mode: mode,
       );
       if (!attempt.active) return;
       await _monitorMpv(attempt, syncNow: false);

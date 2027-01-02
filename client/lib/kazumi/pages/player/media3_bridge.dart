@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:mobx/mobx.dart';
 import 'package:xingchen/auth_service.dart';
@@ -40,6 +41,7 @@ class Media3Telemetry {
   String get audioDecoder => _values['audioDecoder'] as String? ?? '';
   String get decoderMode => _values['videoMode'] as String? ?? '';
   String get audioDecoderMode => _values['audioMode'] as String? ?? '';
+  int? get videoDolbyVisionProfile => _values['dvProfile'] as int?;
 
   Media3Telemetry _update(Media3Event event) {
     final values = {..._values};
@@ -95,6 +97,10 @@ class Media3Telemetry {
       if (mime != null && mime != '?') values['${prefix}Mime'] = mime;
       if (codecs != null && codecs != '?') values['${prefix}Codecs'] = codecs;
       if (kind == 'video') {
+        final profile = event['dvProfile'];
+        if (profile is int && profile >= 1 && profile <= 32) {
+          values['dvProfile'] = profile;
+        }
         values.remove('frameRate');
         number('width', event['trackWidth'] ?? event['width']);
         number('height', event['trackHeight'] ?? event['height']);
@@ -142,6 +148,7 @@ class Media3Bridge {
     bool? isLive,
     Map<String, String>? headers,
     this.external = false,
+    this.initialLoudnessGainMb = 0,
     Stopwatch? diagnosticClock,
   }) : _liveOnOpen =
            isLive == true || params.isLive || _isFlvUrl(params.videoUrl),
@@ -166,6 +173,7 @@ class Media3Bridge {
 
   /// Allows safe headers on the explicit media origins for unlisted CDNs.
   final bool external;
+  final int initialLoudnessGainMb;
   final Map<String, String> _headers;
   final void Function(Media3Event event) onEvent;
   final void Function(String reason) onFailure;
@@ -209,6 +217,88 @@ class Media3Bridge {
   final Stopwatch _clock;
   int? _sampleAt;
   final _reported = <String, String>{};
+  bool? _selectedVideoDolbyVision, _failedVideoDolbyVision;
+  bool? _selectedVideoProfile5, _failedVideoProfile5;
+  bool _unselectedDolbyVision = false;
+  bool _unselectedProfile5 = false;
+  static final _dolbyVisionCodec = RegExp(
+    r'^(?:dvhe|dvh1|dvav|dva1|dav1|dvc1)\.',
+    caseSensitive: false,
+  );
+  static final _dolbyVisionProfileCodec = RegExp(
+    r'^(?:dvhe|dvh1|dvav|dva1|dav1|dvc1)\.(\d{2})(?:\.|$)',
+    caseSensitive: false,
+  );
+  final ValueNotifier<List<PlayerAudioTrack>> audioTracks =
+      ValueNotifier<List<PlayerAudioTrack>>(const []);
+
+  /// Renderer failure takes priority over selected tracks and alternatives.
+  /// Only a mode is retained; raw channel fields never enter hints or logs.
+  MpvFallbackMode get mpvFallbackMode =>
+      (_failedVideoDolbyVision ??
+          _selectedVideoDolbyVision ??
+          _unselectedDolbyVision)
+      ? ((_failedVideoProfile5 ??
+                    _selectedVideoProfile5 ??
+                    _unselectedProfile5) ==
+                true
+            ? MpvFallbackMode.dolbyVisionProfile5
+            : MpvFallbackMode.dolbyVision)
+      : MpvFallbackMode.software;
+
+  int? get dolbyVisionProfile =>
+      mpvFallbackMode == MpvFallbackMode.dolbyVisionProfile5 ? 5 : null;
+
+  static Iterable<String> _codecTokens(String? codecs) {
+    if (codecs == null || codecs.length > 64) return const [];
+    return codecs.split(',').map((part) => part.trim());
+  }
+
+  static bool isDolbyVisionCodec(String? codecs) =>
+      _codecTokens(codecs).any(_dolbyVisionCodec.hasMatch);
+
+  static int? _profileFromCodecs(String? codecs) {
+    for (final token in _codecTokens(codecs)) {
+      final match = _dolbyVisionProfileCodec.firstMatch(token);
+      if (match != null) return int.tryParse(match.group(1)!);
+    }
+    return null;
+  }
+
+  static bool isDolbyVisionProfile5Codec(String? codecs) =>
+      _profileFromCodecs(codecs) == 5;
+
+  static int? _profileFromEvent(Media3Event data) {
+    final profile = data['dvProfile'];
+    if (profile is int && profile >= 1 && profile <= 32) return profile;
+    final codecs = data['codecs'];
+    return codecs is String ? _profileFromCodecs(codecs) : null;
+  }
+
+  void _observeVideoFormat(Media3Event data) {
+    if (data['type'] != 'trackFormat' || data['kind'] != 'video') return;
+    final codecs = data['codecs'];
+    final profile = _profileFromEvent(data);
+    final dolbyVision =
+        data['mimeType'] == 'video/dolby-vision' ||
+        data['colorInfo'] == 'DolbyVision' ||
+        profile != null ||
+        (codecs is String && isDolbyVisionCodec(codecs));
+    final profile5 =
+        profile == 5 ||
+        (codecs is String && isDolbyVisionProfile5Codec(codecs));
+    if (data['stage'] == 'error' && data['selected'] == null) {
+      _failedVideoDolbyVision = dolbyVision;
+      _failedVideoProfile5 = profile5;
+    } else if (data['selected'] == true) {
+      _selectedVideoDolbyVision = dolbyVision;
+      _selectedVideoProfile5 = profile5;
+    } else if (data['selected'] == false) {
+      _unselectedDolbyVision |= dolbyVision;
+      _unselectedProfile5 |= profile5;
+    }
+  }
+
   bool wantsPlay;
   double speed;
   double _volume = 1;
@@ -291,6 +381,9 @@ class Media3Bridge {
       'subtitleBottomPadding': subtitleStyle.bottomPaddingFraction,
       'subtitleBackgroundOpacity': subtitleStyle.background.opacity,
     });
+    if (initialLoudnessGainMb > 0) {
+      await setLoudnessGain(initialLoudnessGainMb);
+    }
     if (suspended) await _invoke('suspend');
   }
 
@@ -337,6 +430,7 @@ class Media3Bridge {
     final epoch = data['surfaceEpoch'];
     if (type != 'error' && epoch is int && epoch < _surfaceEpoch) return;
     _sequence = seq;
+    _observeVideoFormat(data);
     if (type == 'error') {
       _fail(
         data['category'] == 'INCOMPATIBLE_TRACKS'
@@ -354,6 +448,43 @@ class Media3Bridge {
       firstFrame = false;
     }
     if (type == 'subtitleTracks') {
+      runInAction(() => onEvent(data));
+      return;
+    }
+    if (type == 'audioTracks') {
+      final parsed = <PlayerAudioTrack>[];
+      final raw = data['tracks'];
+      if (raw is List) {
+        for (final item in raw) {
+          if (item is! Map ||
+              item['groupIndex'] is! int ||
+              item['trackIndex'] is! int) {
+            continue;
+          }
+          String text(String key) =>
+              item[key] is String ? (item[key] as String).trim() : '';
+          int? positive(String key) {
+            final value = item[key];
+            return value is int && value > 0 && value <= 384000 ? value : null;
+          }
+
+          parsed.add(
+            PlayerAudioTrack(
+              groupIndex: item['groupIndex'] as int,
+              trackIndex: item['trackIndex'] as int,
+              label: text('label'),
+              language: text('language'),
+              mimeType: text('mimeType'),
+              channels: positive('channels'),
+              sampleRate: positive('sampleRate'),
+              selected: item['selected'] == true,
+              supported: item['supported'] != false,
+            ),
+          );
+          if (parsed.length >= 64) break;
+        }
+      }
+      audioTracks.value = List.unmodifiable(parsed);
       runInAction(() => onEvent(data));
       return;
     }
@@ -611,6 +742,26 @@ class Media3Bridge {
     'trackIndex': ?trackIndex,
   });
 
+  Future<void> selectAudioTrack({
+    required int groupIndex,
+    required int trackIndex,
+  }) => _audioCommand('selectAudioTrack', {
+    'groupIndex': groupIndex,
+    'trackIndex': trackIndex,
+  });
+
+  Future<void> setLoudnessGain(int gainMb) =>
+      _audioCommand('setLoudnessGain', {'gainMb': gainMb.clamp(0, 1500)});
+
+  Future<void> _audioCommand(String method, Map<String, Object?> fields) async {
+    if (!_opened || !active) return;
+    try {
+      await methods.invokeMethod<void>(method, {...identity, ...fields});
+    } catch (_) {
+      // Audio controls are optional across Media3 versions.
+    }
+  }
+
   Future<void> setSubtitleStyle(SubtitleStyleSettings style) {
     subtitleStyle = style;
     return _subtitleCommand('setSubtitleStyle', {
@@ -731,6 +882,7 @@ class Media3Bridge {
     _watchdog?.cancel();
     _frameTimer?.cancel();
     final cancel = _subscription?.cancel();
+    audioTracks.value = const [];
     try {
       if (_opened) await methods.invokeMethod<void>('dispose', identity);
     } on MissingPluginException {
@@ -739,6 +891,7 @@ class Media3Bridge {
       VideoLog.instance.add('Media3 资源释放异常');
     } finally {
       await cancel;
+      audioTracks.dispose();
     }
   }
 }

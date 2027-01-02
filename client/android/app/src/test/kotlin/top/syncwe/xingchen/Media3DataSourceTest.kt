@@ -112,6 +112,64 @@ class Media3DataSourceTest {
         }
     }
 
+    @Test fun fifteenCdnGetsUserAgentWithoutCredentialsOrRefererOrigin() {
+        val headers = mapOf(
+            "User-Agent" to "  115 Fixture  ",
+            "Referer" to "https://115.com/",
+            "Origin" to "https://115.com",
+            "Cookie" to "UID=fixture",
+            "Authorization" to "Bearer fixture",
+        )
+        for (url in listOf(
+            "https://cdnfhnfile.115cdn.net/fixture.m4s",
+            "https://media.115cdn.com/fixture.m4s",
+            "https://dl.115.com/fixture.m4s",
+            "https://115.com/fixture.m4s",
+        )) {
+            val video = url.toHttpUrl()
+            val policy = Media3RequestHeaders(video, origin.toString(), headers, false)
+            val direct = policy.apply(Request.Builder().url(video)
+                .header("Referer", "https://115.com/")
+                .header("Origin", "https://115.com")
+                .header("Cookie", "UID=fixture")
+                .header("Authorization", "Bearer fixture").build())
+            assertEquals("115 Fixture", direct.header("User-Agent"))
+            assertNull(direct.header("Referer"))
+            assertNull(direct.header("Origin"))
+            assertNull(direct.header("Cookie"))
+            assertNull(direct.header("Authorization"))
+        }
+
+        val video = "https://cdnfhnfile.115cdn.net/fixture.m4s".toHttpUrl()
+        val policy = Media3RequestHeaders(video, origin.toString(), headers, false)
+        for (foreign in listOf(
+            "https://not-115.invalid/fixture.m4s",
+            "https://115cdn.net.foreign.invalid/fixture.m4s",
+            "https://not115.com/fixture.m4s",
+        )) {
+            val other = policy.apply(Request.Builder().url(foreign).build())
+            assertEquals(MEDIA3_USER_AGENT, other.header("User-Agent"))
+            assertNull(other.header("Referer"))
+            assertNull(other.header("Origin"))
+            assertNull(other.header("Cookie"))
+            assertNull(other.header("Authorization"))
+        }
+
+        assertThrows(MediaResponseFailure::class.java) {
+            policy.apply(Request.Builder().url("http://cdnfhnfile.115cdn.net/fixture.m4s").build())
+        }
+
+        val blankUaPolicy = Media3RequestHeaders(
+            video,
+            origin.toString(),
+            mapOf("User-Agent" to "   ", "Referer" to "https://115.com/"),
+            false,
+        )
+        val blankUa = blankUaPolicy.apply(Request.Builder().url(video).build())
+        assertEquals(MEDIA3_USER_AGENT, blankUa.header("User-Agent"))
+        assertNull(blankUa.header("Referer"))
+    }
+
     @Test fun explicitExternalHeadersSurviveHttpsCdnRedirectWithoutCredentials() {
         val video = "https://video.invalid/fixture.m4s".toHttpUrl()
         val headers = mapOf(

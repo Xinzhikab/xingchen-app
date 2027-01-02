@@ -167,6 +167,11 @@ class _LoginState extends State<_Login> {
             child: const Text('粘贴 Cookie（备用）'),
           ),
           if (_manual) ...[
+            const Text(
+              '支持直接粘贴浏览器整段 Cookie、带 Cookie: 前缀的文本，'
+              '或 {"cookie": "..."} / Cookie-Editor JSON 导出内容；'
+              '会自动过滤，仅保留核心白名单字段。',
+            ),
             TextField(
               controller: _name,
               maxLength: 80,

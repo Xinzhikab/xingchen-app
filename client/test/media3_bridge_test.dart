@@ -84,6 +84,143 @@ void main() {
       .where((message) => message.startsWith('Media3 首缓冲'))
       .toList();
 
+  for (final format in [
+    {'mimeType': 'video/dolby-vision', 'codecs': 'dvhe.05.06'},
+    {'colorInfo': 'DolbyVision'},
+    {'dvProfile': 5},
+    {'mimeType': 'video/hevc', 'dvProfile': 5},
+    for (final codec in ['dvhe', 'dvh1', 'dvav', 'dva1', 'dav1', 'dvc1'])
+      {'codecs': '$codec.05.06'},
+  ]) {
+    testWidgets('未选中杜比视界轨识别回退模式 $format', (t) async {
+      prepare();
+      VideoLog.instance.clear();
+      await bridge.attach(1, 'contain');
+      send('trackFormat', 1, {
+        'kind': 'video',
+        'stage': 'selection',
+        'selected': false,
+        'support': 1,
+        ...format,
+        'url': 'https://private.invalid/?token=private',
+        'headers': {'Authorization': 'private'},
+      });
+      send('error', 2, {'category': 'VIDEO_UNSUPPORTED', 'code': 4005});
+      await t.pump();
+      expect(
+        bridge.mpvFallbackMode,
+        (format['dvProfile'] == 5) ||
+                (format['codecs'] is String &&
+                    Media3Bridge.isDolbyVisionProfile5Codec(
+                      format['codecs'] as String,
+                    ))
+            ? MpvFallbackMode.dolbyVisionProfile5
+            : MpvFallbackMode.dolbyVision,
+      );
+      expect(failures.single, contains('Media3 4005'));
+      expect(
+        VideoLog.instance.entries.any((e) => e.message.contains('private')),
+        isFalse,
+      );
+      await t.runAsync(bridge.dispose);
+    });
+  }
+
+  for (final codec in ['vp09.00.10.08', 'hev1.02.10', 'avc1.640028']) {
+    testWidgets('非杜比 codec 不会凭两位数字误判 Profile $codec', (t) async {
+      prepare();
+      await bridge.attach(1, 'contain');
+      send('trackFormat', 1, {
+        'kind': 'video',
+        'stage': 'selection',
+        'selected': false,
+        'support': 1,
+        'mimeType': codec.startsWith('vp09')
+            ? 'video/x-vnd.on2.vp9'
+            : 'video/hevc',
+        'codecs': codec,
+      });
+      send('error', 2, {'category': 'VIDEO_UNSUPPORTED', 'code': 4005});
+      await t.pump();
+      expect(bridge.mpvFallbackMode, MpvFallbackMode.software);
+      await t.runAsync(bridge.dispose);
+    });
+  }
+
+  for (final codec in ['dvhe.05.06', 'dvc1.08.06']) {
+    testWidgets('显式杜比 codec $codec 提取 DV profile', (t) async {
+      prepare();
+      await bridge.attach(1, 'contain');
+      send('trackFormat', 1, {
+        'kind': 'video',
+        'stage': 'selection',
+        'selected': false,
+        'support': 1,
+        'mimeType': 'video/hevc',
+        'codecs': codec,
+      });
+      send('error', 2, {'category': 'VIDEO_UNSUPPORTED', 'code': 4005});
+      await t.pump();
+      expect(
+        bridge.mpvFallbackMode,
+        codec == 'dvhe.05.06'
+            ? MpvFallbackMode.dolbyVisionProfile5
+            : MpvFallbackMode.dolbyVision,
+      );
+      await t.runAsync(bridge.dispose);
+    });
+  }
+
+  testWidgets('失败视频轨优先于备选轨，音轨和过期事件不能污染回退模式', (t) async {
+    prepare();
+    await bridge.attach(1, 'contain');
+    send('trackFormat', 1, {
+      'kind': 'video',
+      'stage': 'error',
+      'mimeType': 'video/dolby-vision',
+    });
+    send('trackFormat', 2, {
+      'kind': 'video',
+      'stage': 'error',
+      'selected': false,
+      'mimeType': 'video/avc',
+    });
+    await t.pump();
+    expect(bridge.mpvFallbackMode, MpvFallbackMode.dolbyVision);
+    await t.runAsync(bridge.dispose);
+
+    prepare(generation: 4);
+    await bridge.attach(1, 'contain');
+    for (final event in [
+      {'generation': 3, 'kind': 'video'},
+      {'kind': 'audio'},
+      {'kind': 'video', 'viewId': 2},
+    ]) {
+      send('trackFormat', 1, {
+        'stage': 'error',
+        'mimeType': 'video/dolby-vision',
+        ...event,
+      });
+    }
+    send('trackFormat', 2, {
+      'kind': 'video',
+      'stage': 'selection',
+      'selected': true,
+      'mimeType': 'video/avc',
+      'codecs': 'avc1.6e0033',
+    });
+    send('trackFormat', 3, {
+      'kind': 'video',
+      'stage': 'selection',
+      'selected': false,
+      'support': 1,
+      'mimeType': 'video/dolby-vision',
+    });
+    await t.pump();
+    expect(bridge.mpvFallbackMode, MpvFallbackMode.software);
+    await t.runAsync(bridge.dispose);
+  });
+
   void buffering(int seq, int bytes, {int serial = 0, int generation = 3}) =>
       send('position', seq, {
         'generation': generation,

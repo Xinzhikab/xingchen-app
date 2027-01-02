@@ -15,6 +15,9 @@ import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.net.InetAddress
+import java.net.Socket
+import javax.net.SocketFactory
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -35,8 +38,27 @@ private val externalMediaDomains = listOf(
     "huya.com", "msstatic.com", "douyu.com", "douyucdn.cn", "douyucdn.com",
     "douyin.com", "douyincdn.com", "douyinvod.com"
 )
+private val directUserAgentDomains = listOf(
+    "115cdn.net", "115cdn.com", "115.com"
+)
 private val mediaHeaderNames = listOf("Referer", "User-Agent", "Origin")
 internal const val MEDIA3_USER_AGENT = "Xingchen/Android"
+
+private class HighThroughputSocketFactory(
+    private val delegate: SocketFactory = SocketFactory.getDefault()
+) : SocketFactory() {
+    private fun tune(socket: Socket): Socket = socket.apply {
+        runCatching { receiveBufferSize = 512 * 1024 }
+        runCatching { tcpNoDelay = true }
+    }
+    override fun createSocket(): Socket = tune(delegate.createSocket())
+    override fun createSocket(host: String, port: Int): Socket = tune(delegate.createSocket(host, port))
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        tune(delegate.createSocket(host, port, localHost, localPort))
+    override fun createSocket(host: InetAddress, port: Int): Socket = tune(delegate.createSocket(host, port))
+    override fun createSocket(host: InetAddress, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        tune(delegate.createSocket(host, port, localHost, localPort))
+}
 
 private fun validHeader(value: String) =
     value.isNotBlank() && value.length <= 4096 && value.all { it in ' '..'~' }
@@ -62,7 +84,7 @@ internal class Media3RequestHeaders(
 
     private fun sanitize(name: String, value: String): String? {
         if (!validHeader(value)) return null
-        if (name == "User-Agent") return value
+        if (name == "User-Agent") return value.trim()
         if (!value.startsWith("https://", ignoreCase = true) &&
             !value.startsWith("http://", ignoreCase = true)) return null
         val authority = value.substringAfter("://").takeWhile { it !in "/?#" }
@@ -73,18 +95,25 @@ internal class Media3RequestHeaders(
         return value
     }
 
+    private fun matchesDomain(host: String, domains: List<String>) =
+        domains.any { host == it || host.endsWith(".$it") }
+
     fun apply(request: Request): Request {
         val target = request.url
         // scopedRequest rejects insecure hops and strips credentials before
         // external playback can reapply the allowlisted public headers.
         val scoped = Media3DataSource.scopedRequest(request, trusted, auth)
-        val externalHop = !sameOrigin(target, trusted) && (
-            external || externalMediaDomains.any { target.host == it || target.host.endsWith(".$it") }
-        )
-        if (!externalHop || safe.isEmpty()) return scoped
-        return scoped.newBuilder().apply {
-            safe.forEach { (name, value) -> header(name, value) }
-        }.build()
+        if (sameOrigin(target, trusted) || safe.isEmpty()) return scoped
+        if (external || matchesDomain(target.host, externalMediaDomains)) {
+            return scoped.newBuilder().apply {
+                safe.forEach { (name, value) -> header(name, value) }
+            }.build()
+        }
+        if (matchesDomain(target.host, directUserAgentDomains)) {
+            val userAgent = safe.firstOrNull { it.first == "User-Agent" }?.second ?: return scoped
+            return scoped.newBuilder().header("User-Agent", userAgent).build()
+        }
+        return scoped
     }
 }
 
@@ -99,6 +128,7 @@ internal object Media3DataSource {
         .readTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .followSslRedirects(false)
+        .socketFactory(HighThroughputSocketFactory())
         .build()
 
     private val dispatcher = Dispatcher().apply {

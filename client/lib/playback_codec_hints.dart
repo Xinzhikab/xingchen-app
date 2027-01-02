@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'kazumi/pages/player/controller/player_models.dart';
+
 /// Stores only opaque fingerprints in least-to-most-recent order.
 class PlaybackCodecHints {
   static String? roomScope(String? cacheScope, Object? generation) =>
@@ -16,7 +18,7 @@ class PlaybackCodecHints {
   static const _capacity = 120;
   static final _fingerprint = RegExp(r'^[a-f0-9]{64}$');
 
-  final _keys = <String>{};
+  final _keys = <String, MpvFallbackMode>{};
   final _touchedDuringLoad = <String>{};
   SharedPreferences? _prefs;
   Future<void>? _preparing;
@@ -29,12 +31,25 @@ class PlaybackCodecHints {
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getStringList(_preference) ?? [];
-      final restored = {
-        for (final key in saved.reversed.take(_capacity).toList().reversed)
-          if (_fingerprint.hasMatch(key) && !_touchedDuringLoad.contains(key))
-            key,
-        ..._keys,
-      };
+      final restored = <String, MpvFallbackMode>{};
+      for (final entry in saved.reversed.take(_capacity).toList().reversed) {
+        // v1 bare fingerprints remain ordinary software hints.
+        final parts = entry.split(':');
+        if (!_fingerprint.hasMatch(parts.first) ||
+            _touchedDuringLoad.contains(parts.first)) {
+          continue;
+        }
+        if (parts.length == 1) {
+          restored[parts.first] = MpvFallbackMode.software;
+        } else if (parts.length == 2 &&
+            (parts.last == 'dolbyVision' ||
+                parts.last == 'dolbyVisionProfile5')) {
+          restored[parts.first] = parts.last == 'dolbyVisionProfile5'
+              ? MpvFallbackMode.dolbyVisionProfile5
+              : MpvFallbackMode.dolbyVision;
+        }
+      }
+      restored.addAll(_keys);
       _keys
         ..clear()
         ..addAll(restored);
@@ -61,29 +76,38 @@ class PlaybackCodecHints {
         .toString();
   }
 
-  bool shouldPreferSoftware(String scope, Map file) {
+  bool shouldPreferSoftware(String scope, Map file) =>
+      preferredMpvMode(scope, file) != null;
+
+  MpvFallbackMode? preferredMpvMode(String scope, Map file) {
     final key = _key(scope, file);
-    if (key == null || !_keys.contains(key)) return false;
-    if (_keys.last != key) {
+    if (key == null) return null;
+    final mode = _keys[key];
+    if (mode == null) return null;
+    if (_keys.keys.last != key) {
       _keys.remove(key);
-      _keys.add(key);
+      _keys[key] = mode;
       unawaited(_save());
     }
-    return true;
+    return mode;
   }
 
   void _trim() {
     while (_keys.length > _capacity) {
-      _keys.remove(_keys.first);
+      _keys.remove(_keys.keys.first);
     }
   }
 
-  Future<void> markPreferSoftware(String scope, Map file) {
+  Future<void> markPreferSoftware(
+    String scope,
+    Map file, {
+    MpvFallbackMode mode = MpvFallbackMode.software,
+  }) {
     final key = _key(scope, file);
     if (key == null) return Future<void>.value();
     if (!_loaded) _touchedDuringLoad.add(key);
     _keys.remove(key);
-    _keys.add(key);
+    _keys[key] = mode;
     _trim();
     return _loaded ? _save() : prepare().then((_) => _save());
   }
@@ -96,7 +120,7 @@ class PlaybackCodecHints {
       _keys.remove(key);
       return prepare().then((_) => _save());
     }
-    if (!_keys.remove(key)) return Future<void>.value();
+    if (_keys.remove(key) == null) return Future<void>.value();
     return _save();
   }
 
@@ -105,7 +129,14 @@ class PlaybackCodecHints {
     if (prefs == null) return Future<void>.value();
     return _pendingWrite = _pendingWrite.then((_) async {
       try {
-        await prefs.setStringList(_preference, _keys.toList());
+        await prefs.setStringList(_preference, [
+          for (final entry in _keys.entries)
+            entry.value == MpvFallbackMode.dolbyVision
+                ? '${entry.key}:dolbyVision'
+                : entry.value == MpvFallbackMode.dolbyVisionProfile5
+                ? '${entry.key}:dolbyVisionProfile5'
+                : entry.key,
+        ]);
       } catch (_) {
         // A preferences error must never get in the way of playback.
       }

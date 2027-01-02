@@ -80,7 +80,9 @@ Widget sourceIcon(String s) => switch (s) {
   '哔哩哔哩' => _badge(Icons.smart_display_rounded, const Color(0xfffb7299)),
   '抖音' => _badge(Icons.music_note_rounded, const Color(0xff161616)),
   'UC 网盘' => _badge(Icons.cloud_rounded, const Color(0xffec761b)),
-  '天翼云盘' || '115 网盘' => _badge(Icons.cloud_rounded, const Color(0xff138e89)),
+  '天翼云盘' ||
+  '115 网盘' ||
+  '115' => _badge(Icons.cloud_rounded, const Color(0xff138e89)),
   'Kazumi' || 'TVBox' => _badge(Icons.auto_awesome, const Color(0xff7550c5)),
   _ => _badge(Icons.live_tv, const Color(0xffcf4069)),
 };
@@ -179,7 +181,13 @@ Future<String?> showSourceMenu(
             color: colors.outline.withValues(alpha: .20),
             thickness: .6,
           ),
-          item('drive', '网盘', sourceIcon('网盘'), 'OpenList · 夸克网盘', drive),
+          item(
+            'drive',
+            '网盘',
+            sourceIcon('网盘'),
+            'OpenList · 夸克 / 115 网盘',
+            drive,
+          ),
           item(
             'network',
             networkGroups ? '网络片源分组' : '网络',

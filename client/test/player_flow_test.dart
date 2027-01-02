@@ -18,7 +18,13 @@ import 'package:xingchen/kazumi/services/download/download_manager.dart';
 import 'package:xingchen/kazumi/repositories/download_repository.dart';
 import 'package:xingchen/kazumi/pages/video/video_page_layout.dart';
 import 'package:media_kit/media_kit.dart'
-    show PlatformPlayer, Player, PlayerState, PlayerStream;
+    show
+        PlatformPlayer,
+        NativePlayer,
+        Player,
+        PlayerState,
+        PlayerStream,
+        PlayerLog;
 import 'package:media_kit_video/media_kit_video.dart'
     show PlatformVideoController, VideoController;
 import 'package:xingchen/kazumi/pages/player/controller/player_playback_controller.dart';
@@ -37,6 +43,7 @@ import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/playback.dart';
+import 'package:xingchen/playback_codec_hints.dart';
 import 'package:xingchen/bilibili/bili_models.dart';
 import 'package:xingchen/bilibili/bili_auth.dart';
 import 'package:xingchen/bilibili/bili_service.dart';
@@ -101,6 +108,8 @@ class _SoftwarePlayback extends PlayerPlaybackController {
       );
   @override
   final Player mediaPlayer;
+  @override
+  bool mpvVideoOutputFailed = false;
 }
 
 class _SoftwarePlayer extends _PlaybackPlayer {
@@ -350,6 +359,12 @@ class _RoomService extends Fake implements AuthService {
 }
 
 class _MediaStream extends Fake implements PlayerStream {
+  final logs = StreamController<PlayerLog>.broadcast(sync: true);
+  final errors = StreamController<String>.broadcast(sync: true);
+  @override
+  Stream<PlayerLog> get log => logs.stream;
+  @override
+  Stream<String> get error => errors.stream;
   @override
   Stream<int?> get width => const Stream.empty();
   @override
@@ -364,9 +379,18 @@ class _MediaStream extends Fake implements PlayerStream {
   Stream<Duration> get duration => durations.stream;
 }
 
-class _Media extends Fake implements Player {
+class _NativeOutputProbe extends Fake implements NativePlayer {
+  _NativeOutputProbe(this.read);
+  final Future<String> Function(String) read;
   @override
-  PlatformPlayer? get platform => null;
+  Future<String> getProperty(String key, {bool waitForInitialization = true}) =>
+      read(key);
+}
+
+class _Media extends Fake implements Player {
+  PlatformPlayer? nativePlatform;
+  @override
+  PlatformPlayer? get platform => nativePlatform;
 
   @override
   late final _MediaStream stream = _MediaStream();
@@ -402,6 +426,23 @@ class _Media extends Fake implements Player {
 }
 
 void main() {
+  test('Android 杜比视界回退使用 gpu 硬解和 SurfaceProducer', () {
+    for (final renderer in ['auto', 'gpu', 'gpu-next', 'mediacodec_embed']) {
+      for (final software in [true, false]) {
+        final config = mpvVideoConfiguration(
+          androidRenderer: renderer,
+          forceSoftwareDecode: software,
+          fallbackMode: MpvFallbackMode.dolbyVision,
+          enableHardwareAcceleration: false,
+          hardwareDecoder: 'no',
+        );
+        expect(config.vo, 'gpu');
+        expect(config.hwdec, 'mediacodec-copy');
+        expect(config.enableHardwareAcceleration, isTrue);
+        expect(config.enableAndroidSurfaceProducer, isTrue);
+      }
+    }
+  });
   test('Android 软解覆盖已保存的渲染器和硬解选项，始终使用 GPU 和 SurfaceProducer', () {
     for (final renderer in ['auto', 'gpu', 'gpu-next', 'mediacodec_embed']) {
       final config = mpvVideoConfiguration(
@@ -746,6 +787,198 @@ void main() {
       addTearDown(attempt.cancel);
       params = await link.resolve(bangumiId: 1);
     });
+    for (final failure in [false, true]) {
+      testWidgets('杜比视界回退保留毫秒起点与最新房间时钟，失败清除模式记忆=$failure', (t) async {
+        final hints = PlaybackCodecHints();
+        const file = {'id': 'dv-film'};
+        await hints.markPreferSoftware(
+          'scope',
+          file,
+          mode: MpvFallbackMode.dolbyVision,
+        );
+        var cleared = false;
+        attempt.onMpvStartFailure = () {
+          cleared = true;
+          unawaited(hints.clearHint('scope', file));
+        };
+        media.state = const PlayerState(duration: Duration(minutes: 20));
+        final open = attempt.startSoftware(
+          link,
+          params,
+          mode: MpvFallbackMode.dolbyVision,
+          before: link.current().playback,
+          position: const Duration(milliseconds: 13579),
+        );
+        expect(attempt.startSoftware(link, params), same(open));
+        expect(
+          player.opens.single.mpvFallbackMode,
+          MpvFallbackMode.dolbyVision,
+        );
+        expect(player.opens.single.forceSoftwareDecode, isFalse);
+        expect(player.opens.single.isMpvFallback, isTrue);
+        expect(player.opens.single.startPositionMs, 13579);
+        update({'currentTime': 44, 'playbackRate': 1.5});
+        player.ready.complete();
+        await open;
+        expect(media.seeks, [const Duration(seconds: 44)]);
+        expect(media.state.rate, 1.5);
+        expect(media.plays, 1);
+        if (failure) {
+          player.output.frame.completeError(StateError('fixture'));
+        } else {
+          player.output.frame.complete();
+        }
+        await t.pump();
+        expect(cleared, failure);
+        expect(attempt.active, !failure);
+        expect(attempt.mpvFrameReady, !failure);
+        final restored = PlaybackCodecHints();
+        await restored.prepare();
+        expect(
+          restored.preferredMpvMode('scope', file),
+          failure ? null : MpvFallbackMode.dolbyVision,
+        );
+      });
+    }
+    for (final mode in [
+      MpvFallbackMode.dolbyVision,
+      MpvFallbackMode.software,
+    ]) {
+      for (final scenario in [
+        'vo-configured=no',
+        'current-vo=null',
+        'current-vo=no',
+        'current-vo=empty',
+        'no-output-params',
+        'probe-error',
+        'probe-timeout',
+        'log-error',
+        'stream-error',
+        'latched-error',
+        'ready',
+        'cancelled',
+      ]) {
+        testWidgets('尺寸已就绪后仍确认真实 VO，模式=$mode，场景=$scenario', (t) async {
+          attempt.cancel();
+          final hints = PlaybackCodecHints();
+          const file = {'id': 'synthetic-dv-output'};
+          await hints.markPreferSoftware('scope', file, mode: mode);
+          var configured = false;
+          var failures = 0;
+          var invalidations = 0;
+          var probes = 0;
+          final output = <String, String>{
+            'vo-configured': 'yes',
+            'current-vo': 'gpu',
+            'video-out-params/w': '1920',
+            'video-out-params/h': '1080',
+          };
+          Future<String> probe(String key) async {
+            probes++;
+            if (scenario == 'probe-timeout') {
+              return Completer<String>().future;
+            }
+            if (scenario == 'probe-error') throw StateError('synthetic probe');
+            if (!configured && key == 'vo-configured') return 'no';
+            return output[key]!;
+          }
+
+          // Exercise injection and production NativePlayer discovery.
+          if (mode == MpvFallbackMode.software) {
+            media.nativePlatform = _NativeOutputProbe(probe);
+          }
+          attempt = RoomPlaybackAttempt(
+            page: filePage(),
+            player: player,
+            progress: RoomProgress(),
+            isMounted: () => true,
+            onTick: (_) {},
+            requireFirstFrame: true,
+            mpvVideoOutputProbe: mode == MpvFallbackMode.dolbyVision
+                ? probe
+                : null,
+          );
+          addTearDown(attempt.cancel);
+          addTearDown(media.stream.logs.close);
+          addTearDown(media.stream.errors.close);
+          attempt.onMpvStartFailure = () {
+            failures++;
+            unawaited(hints.clearHint('scope', file));
+          };
+          attempt.invalidateStream = () => invalidations++;
+          media.state = const PlayerState(
+            playing: true,
+            width: 1920,
+            height: 1080,
+          );
+          final open = attempt.startSoftware(link, params, mode: mode);
+          if (scenario == 'latched-error') {
+            (player.playback as _SoftwarePlayback).mpvVideoOutputFailed = true;
+          }
+          player.ready.complete();
+          await open;
+          player.output.frame.complete();
+          await t.pump();
+          expect(attempt.mpvFrameReady, isFalse);
+          expect(failures, scenario == 'latched-error' ? 1 : 0);
+          if (scenario != 'latched-error') {
+            // Audio/time and video size can advance while the actual VO is absent.
+            media.state = media.state.copyWith(
+              position: const Duration(seconds: 10),
+            );
+            await t.pump(const Duration(milliseconds: 100));
+            expect(attempt.mpvFrameReady, isFalse);
+            expect(failures, 0);
+            switch (scenario) {
+              case 'vo-configured=no':
+                output['vo-configured'] = 'no';
+              case 'current-vo=null':
+                output['current-vo'] = 'null';
+              case 'current-vo=no':
+                output['current-vo'] = 'no';
+              case 'current-vo=empty':
+                output['current-vo'] = '';
+              case 'no-output-params':
+                output['video-out-params/w'] = '0';
+              case 'log-error':
+                media.stream.logs.add(
+                  const PlayerLog(
+                    prefix: 'vo/gpu-next',
+                    level: 'error',
+                    text: 'Failed initializing video output surface',
+                  ),
+                );
+              case 'stream-error':
+                media.stream.errors.add(
+                  'Error opening/initializing the selected video_out (--vo) device.',
+                );
+              case 'cancelled':
+                attempt.cancel();
+            }
+            configured = true;
+            await t.pump(const Duration(milliseconds: 100));
+            expect(attempt.mpvFrameReady, isFalse);
+            await t.pump(const Duration(milliseconds: 100));
+            expect(attempt.mpvFrameReady, scenario == 'ready');
+          }
+          final probesBeforeWait = probes;
+          await t.pump(const Duration(seconds: 40));
+          final success = scenario == 'ready';
+          final cancelled = scenario == 'cancelled';
+          expect(attempt.mpvFrameReady, success);
+          expect(attempt.active, success);
+          expect(failures, success || cancelled ? 0 : 1);
+          expect(invalidations, success || cancelled ? 0 : 1);
+          if (success || cancelled) expect(probes, probesBeforeWait);
+          final restored = PlaybackCodecHints();
+          await restored.prepare();
+          expect(
+            restored.preferredMpvMode('scope', file),
+            success || cancelled ? mode : null,
+          );
+        });
+      }
+    }
     for (final initiallyPaused in [false, true]) {
       testWidgets('关闭后台播放时软解切换保持暂停，前台按最新房间快照同步一次，初始后台=$initiallyPaused', (
         t,

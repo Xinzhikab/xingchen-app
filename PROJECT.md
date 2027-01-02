@@ -7,10 +7,10 @@
 
 ## 现行基线
 - **应用标识**：星辰 / `top.syncwe.xingchen`
-- **当前版本** `v1.1.57 (+173)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270102-v1.1.57)，[发版记录](docs/releases/v1.1.57-20270102.md)）
-- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270102-v1.1.57/xingchen-v1.1.57-arm64-v8a.apk)，58,877,518 字节。标签 `client-release-20270102-v1.1.57`，SHA-256 `4912a613159e58115d301fdf0b9389cfc57427c05a25e79c9dc791bf915a67c6`。
+- **当前版本** `v1.1.58 (+174)`（[GitHub Latest](https://github.com/Xinzhikab/xingchen-app/releases/tag/client-release-20270102-v1.1.58)，[发版记录](docs/releases/v1.1.58-20270102.md)）
+- **ARM64 产物** [ARM64 APK](https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270102-v1.1.58/xingchen-v1.1.58-arm64-v8a.apk)，59,027,237 字节。标签 `client-release-20270102-v1.1.58`，SHA-256 `e8475ed1490a13a8cee6dc4f33bbbbd612e2b1efa1735fdd0d2e42cc8ff21067`。
 - **开发分支** `feature/source-picker`，稳定分支 `main`。
-- **下一步** [v1.1.57 已热同步主备 NAS 更新源，继续推进 v1.1.58 115 网盘接入](docs/handoff/current.md)
+- **下一步** [v1.1.58 已热同步主备 NAS 更新源，继续推进 v1.1.59 播放手势、字幕编码与多线路优化](docs/handoff/current.md)
 
 ## 快捷索引
 - 极速协作架构：[docs/WORKING_ARCHITECTURE.md](docs/WORKING_ARCHITECTURE.md)
@@ -22,12 +22,12 @@
 
 ## 近期里程碑（只保留最近 6 条，更早见 Release 与归档）
 
+- [x] `v1.1.58 (+174)` 正式发布。全链路接入 115 网盘（本机扫码/备用 Cookie + 115 CDN 仅透传 UA 零 Cookie 泄露）；净室杜比视界 Profile 5 硬解着色器与 Profile 7/8 Media3 直出；Media3 异步队列/高帧率/冻帧看门狗调优；双核音轨与四档人声增强；抖音 64 KB/JSON Cookie 导入兼容。
 - [x] `v1.1.57 (+173)` 正式发布。新增抖音片源（口令/链接/搜索解析、同房一起看、收藏夹、网页登录与解析兜底）与双端本机加密 Cookie 槽；直播广场抖音分区同步复用本机 Cookie；Android 与 iOS 正式发版均已接入官方弹弹play 弹幕凭据。
 - [x] `v1.1.56 (+172)` 正式发布。接入双核（Media3 + MPV）统一字幕功能：内封字幕轨检测与切换、本地 SRT/ASS/SSA/VTT 外挂零中断渲染、±0.5s 时间微调、样式持久化、O(N) 线性后台解析与竖屏/横屏字幕面板。
 - [x] `v1.1.55 (+171)` 正式发布。修复片库/全站键盘顶起主题背景，视频初始加载层接入主题加载动图；优化 120fps 液态玻璃、底栏与页面转场。
 - [x] `v1.1.54 (+170)` 正式发布。修复房间视频首帧前透明穿透：Media3 原生黑幕与 Flutter 黑底双层保护；首帧后缓冲保帧，覆盖切面/挂起/回退与纯音频，新增 5 项离线 Widget 回归。
 - [x] `v1.1.53 (+169)` 正式发布。升级全站物理弹簧与玻璃动效、统一 15 个二级页样式；主题扩展至 35 槽位，新增加载动图/聊天背景/空状态/启动页，补齐 GIF 完整块与帧边界校验及启动遮罩路由感知。
-- [x] `v1.1.52 (+168)` 正式发布。修复 Hi10P 等影片 Media3 4001–4003 失败后未切 MPV 软解；补齐 DRM/非媒体排除、格式能力分类与脱敏轨道诊断，保留单次回退及软解记忆隔离。
 
 ## 当前风险与外部待办
 - [ ] **实体机回归测试**（外部验收，不阻塞软件开发与 RC 自动发包）：登录、4K 播放、连续切集、断网重连与多人联播。

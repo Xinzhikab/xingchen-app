@@ -29,6 +29,43 @@ internal object Media3TrackDiagnostics {
     fun safeCodec(value: String?): String? =
         value?.takeIf { it.length <= 64 && codecPattern.matches(it) }
 
+    /** Returns the Dolby Vision profile from RFC 6381 or a bounded dvcC/dvvC box. */
+    fun dolbyVisionProfile(format: Format): Int? {
+        val codec = format.codecs?.split(',')?.asSequence()?.map(String::trim)
+            ?.mapNotNull { codecDolbyVisionProfile(it) }?.firstOrNull()
+        return codec ?: format.initializationData.asSequence()
+            .mapNotNull(::configDolbyVisionProfile).firstOrNull()
+    }
+
+    private fun codecDolbyVisionProfile(codec: String): Int? {
+        val match = Regex("""^(?:dv(?:he|h1|av|a1|c1)|dav1)\.(\d{2})(?:\.|$)""",
+            RegexOption.IGNORE_CASE).find(codec) ?: return null
+        return match.groupValues[1].toIntOrNull()?.takeIf { it in setOf(5, 7, 8) }
+    }
+
+    private fun configDolbyVisionProfile(data: ByteArray): Int? {
+        if (data.size < 3 || data.size > 16 * 1024) return null
+        var type = -1
+        for (i in 0..data.size - 4) {
+            val a = data[i].toInt() and 0xff
+            val b = data[i + 1].toInt() and 0xff
+            val c = data[i + 2].toInt() and 0xff
+            val d = data[i + 3].toInt() and 0xff
+            if (a == 'd'.code && b == 'v'.code && (c == 'c'.code || c == 'v'.code) && d == 'C'.code) {
+                type = i + 4
+                break
+            }
+        }
+        if (type < 0) return null
+        val candidates = data.copyOfRange(type, data.size).take(8).map { it.toInt() and 0xff }
+        // Dolby Vision configuration records have dv_profile in the first two
+        // bytes after the box type. Accept both common packed and byte-aligned
+        // encodings, but only report the profiles supported by the bridge.
+        return candidates.asSequence()
+            .flatMap { value -> sequenceOf(value and 0x7f, (value ushr 1) and 0x7f) }
+            .firstOrNull { it in setOf(5, 7, 8) }
+    }
+
     fun category(kind: String, support: Int?): String = when (support) {
         C.FORMAT_EXCEEDS_CAPABILITIES -> "${kind}_CAPABILITIES"
         C.FORMAT_UNSUPPORTED_DRM -> "DRM"
@@ -63,7 +100,8 @@ internal object Media3TrackDiagnostics {
             "sampleRate" to format.sampleRate
         )
         val color = format.colorInfo
-        return fields + mapOf(
+        val dvProfile = dolbyVisionProfile(format)
+        val videoFields = fields + mapOf(
             "trackWidth" to format.width,
             "trackHeight" to format.height,
             "frameRate" to format.frameRate.toDouble().takeIf { it.isFinite() && it > 0 && it <= 1000 },
@@ -76,5 +114,6 @@ internal object Media3TrackDiagnostics {
                 else -> null
             }
         )
+        return if (dvProfile == null) videoFields else videoFields + ("dvProfile" to dvProfile)
     }
 }

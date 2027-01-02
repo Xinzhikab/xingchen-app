@@ -5,11 +5,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dart:async';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/auth_service.dart';
+import 'package:xingchen/bilibili/bili_qr.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/room_drive.dart';
+import 'package:xingchen/pan115_qr.dart';
 import 'package:xingchen/sources.dart';
 
 class _LocalAccount extends Fake
@@ -25,6 +28,49 @@ class _LocalAccount extends Fake
   bool get canManageDrive => false;
   @override
   bool get isDriveOwner => false;
+}
+
+class _Pan115QrFake extends Pan115QrClient {
+  _Pan115QrFake({
+    this.onStart,
+    this.onPoll,
+  });
+
+  final Future<Pan115QrSession> Function(CancelToken? cancelToken)? onStart;
+  final Future<Pan115QrStatus> Function(
+    Pan115QrSession session,
+    CancelToken? cancelToken,
+  )?
+  onPoll;
+  bool closed = false;
+  int pollCalls = 0;
+
+  @override
+  Future<Pan115QrSession> start({CancelToken? cancelToken}) async =>
+      onStart != null
+      ? onStart!(cancelToken)
+      : const Pan115QrSession(
+          uid: 'uid_token_123',
+          time: 1,
+          sign: 'sign_token_123',
+          qrcode: 'https://115.com/scan/dg-fixture',
+        );
+
+  @override
+  Future<Pan115QrStatus> poll(
+    Pan115QrSession session, {
+    CancelToken? cancelToken,
+  }) async {
+    pollCalls++;
+    if (onPoll != null) return onPoll!(session, cancelToken);
+    return Pan115QrStatus.confirmed;
+  }
+
+  @override
+  void close({bool force = false}) {
+    closed = true;
+    super.close(force: force);
+  }
 }
 
 void main() {
@@ -361,6 +407,442 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('二维码已过期'), findsOneWidget);
     expect(find.text('已扫码，确认授权'), findsNothing);
+  });
+
+  testWidgets('115 扫码确认后调用 start115 并保存 provider', (t) async {
+    final calls = <DriveData>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomDrive(
+            roomId: '115',
+            owner: true,
+            pan115Qr: _Pan115QrFake(),
+            request: (fields) async {
+              calls.add(fields);
+              return switch (fields['action']) {
+                'start115' => {
+                  'flow': 'flow-115',
+                  'provider': '115',
+                  'folders': [
+                    {'name': '星辰影库', 'id': 'root-115'},
+                  ],
+                  'remainingMs': 300000,
+                },
+                'save' => {'saved': true, 'drive': 'drive-115'},
+                _ => {'drives': []},
+              };
+            },
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    await tap(t, '网盘');
+    await tap(t, '115 网盘');
+    expect(find.text('绑定 115'), findsOneWidget);
+    await tap(t, '获取 115 授权码');
+    expect(find.text('等待扫码'), findsOneWidget);
+    await tap(t, '已扫码，确认授权');
+    await t.pumpAndSettle();
+    expect(calls.singleWhere((call) => call['action'] == 'start115'), {
+      'action': 'start115',
+      'qrcodeToken': 'uid_token_123',
+      'loginApp': 'tv',
+    });
+    expect(find.text('已验证目录 · 星辰影库'), findsOneWidget);
+    await tap(t, '保存绑定');
+    expect(find.text('115 网盘'), findsOneWidget);
+  });
+
+  testWidgets('115 二维码居中正方形不拉伸且复用缓存矩阵，不关闭外部注入客户端', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(800, 420);
+    addTearDown(t.view.reset);
+    final fake = _Pan115QrFake(
+      onPoll: (_, _) async => Pan115QrStatus.waiting,
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomDrive(
+            roomId: '115-layout',
+            owner: true,
+            pan115Qr: fake,
+            request: (_) async => {'drives': []},
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    await tap(t, '网盘');
+    await tap(t, '115 网盘');
+    await tap(t, '获取 115 授权码');
+
+    final paintFinder = find.byWidgetPredicate(
+      (widget) => widget is CustomPaint && widget.painter is BiliQrPainter,
+    );
+    expect(paintFinder, findsOneWidget);
+    final size = t.getSize(paintFinder);
+    expect(size, const Size(220, 220));
+    final firstMatrix =
+        (t.widget<CustomPaint>(paintFinder).painter! as BiliQrPainter).matrix;
+
+    // Trigger a rebuild via poll and verify matrix is cached (same instance)
+    await tap(t, '已扫码，确认授权');
+    final secondMatrix =
+        (t.widget<CustomPaint>(paintFinder).painter! as BiliQrPainter).matrix;
+    expect(identical(firstMatrix, secondMatrix), isTrue);
+
+    await t.pumpWidget(const SizedBox());
+    expect(fake.closed, isFalse);
+  });
+
+  testWidgets('115 轮询单飞串行、失败记录脱敏日志并可恢复、离开时取消令牌不污染页面', (t) async {
+    NetworkLogController.instance.clear();
+    final firstPoll = Completer<Pan115QrStatus>();
+    final cancelTokens = <CancelToken?>[];
+    var stepIndex = 0;
+    final fake = _Pan115QrFake(
+      onPoll: (_, token) {
+        cancelTokens.add(token);
+        stepIndex++;
+        if (stepIndex == 1) return firstPoll.future;
+        if (stepIndex == 2) throw StateError('uid_token_123 secret leak');
+        return Future.value(Pan115QrStatus.scanned);
+      },
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomDrive(
+            roomId: '115-poll',
+            owner: true,
+            pan115Qr: fake,
+            request: (_) async => {'drives': []},
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    await tap(t, '网盘');
+    await tap(t, '115 网盘');
+    await tap(t, '获取 115 授权码');
+
+    // Trigger first long-poll after 2.5s
+    await t.pump(const Duration(milliseconds: 2500));
+    expect(fake.pollCalls, 1);
+
+    // Waiting 10s more and tapping confirm manually must NOT stack concurrent polls
+    await t.pump(const Duration(seconds: 10));
+    await t.tap(find.text('已扫码，确认授权'));
+    await t.pump();
+    expect(fake.pollCalls, 1);
+
+    // Complete first poll as waiting -> serial next poll fires after 2.5s (and throws)
+    firstPoll.complete(Pan115QrStatus.waiting);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 2500));
+    expect(fake.pollCalls, 2);
+    expect(find.text('115 二维码状态暂时无法查询，请稍后重试。'), findsOneWidget);
+    final logText = NetworkLogController.instance.entries
+        .map((e) => e.message)
+        .join('\n');
+    expect(logText, contains('115 扫码 · 状态轮询'));
+    expect(logText, isNot(contains('uid_token_123')));
+    expect(logText, isNot(contains('sign_token_123')));
+
+    // Next serial poll succeeds -> clears old error and updates status
+    await t.pump(const Duration(milliseconds: 2500));
+    expect(fake.pollCalls, 3);
+    expect(find.text('115 二维码状态暂时无法查询，请稍后重试。'), findsNothing);
+    expect(find.text('已扫码，请在 115 App 确认'), findsOneWidget);
+
+    // Leaving back to list cancels active polling cleanly
+    final fourthPoll = Completer<Pan115QrStatus>();
+    final cancelLateFake = _Pan115QrFake(
+      onPoll: (_, token) {
+        cancelTokens.add(token);
+        return fourthPoll.future;
+      },
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomDrive(
+            key: const ValueKey('cancel-check'),
+            roomId: '115-cancel',
+            owner: true,
+            pan115Qr: cancelLateFake,
+            request: (_) async => {'drives': []},
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    await tap(t, '网盘');
+    await tap(t, '115 网盘');
+    await tap(t, '获取 115 授权码');
+    await t.pump(const Duration(milliseconds: 2500));
+    expect(cancelLateFake.pollCalls, 1);
+    final activeToken = cancelTokens.last!;
+    expect(activeToken.isCancelled, isFalse);
+
+    await t.tap(find.byTooltip('返回'));
+    await t.pumpAndSettle();
+    expect(activeToken.isCancelled, isTrue);
+
+    // Even if a mock ignores cancelToken and throws late, list UI stays clean
+    fourthPoll.completeError(StateError('late error'));
+    await t.pump();
+    expect(find.text('115 二维码状态暂时无法查询，请稍后重试。'), findsNothing);
+  });
+
+  testWidgets('115 start115 收到 QR_EXPIRED 切回添加页，busy 期间过期不打断保存', (t) async {
+    final saveCompleter = Completer<DriveData>();
+    final calls = <DriveData>[];
+    var startAttempts = 0;
+    final fake = _Pan115QrFake(
+      onPoll: (_, _) async => Pan115QrStatus.confirmed,
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomDrive(
+            roomId: '115-expiry',
+            owner: true,
+            pan115Qr: fake,
+            request: (fields) async {
+              calls.add(fields);
+              if (fields['action'] == 'start115') {
+                startAttempts++;
+                if (startAttempts == 1) {
+                  throw const SourceFailure('QR_EXPIRED');
+                }
+                return {
+                  'flow': 'flow-short',
+                  'provider': '115',
+                  'folders': [
+                    {'name': '星辰影库', 'id': 'root-short'},
+                  ],
+                  'remainingMs': 1000,
+                };
+              }
+              if (fields['action'] == 'save') return saveCompleter.future;
+              return {'drives': []};
+            },
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    await tap(t, '网盘');
+    await tap(t, '115 网盘');
+    await tap(t, '获取 115 授权码');
+    await tap(t, '已扫码，确认授权');
+
+    // QR_EXPIRED returns to add step
+    expect(find.text('二维码已过期，请重新获取。'), findsOneWidget);
+    expect(find.text('获取 115 授权码'), findsOneWidget);
+
+    // Retry and reach save step with 1000ms remainingMs
+    await tap(t, '获取 115 授权码');
+    await tap(t, '已扫码，确认授权');
+    expect(find.text('保存绑定'), findsOneWidget);
+
+    // Start saving and let expiry timer fire while busy == true
+    await t.tap(find.text('保存绑定'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 2));
+    expect(calls.where((c) => c['action'] == 'cancel'), isEmpty);
+
+    // Save finishes cleanly
+    saveCompleter.complete({'saved': true, 'drive': 'drive-short'});
+    await t.pumpAndSettle();
+    expect(find.text('115 网盘'), findsOneWidget);
+    expect(calls.where((c) => c['action'] == 'cancel'), isEmpty);
+  });
+
+  testWidgets('115 Cookie 拒绝非法字符且切换授权模式时清空输入和旧错误', (t) async {
+    final calls = <DriveData>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomDrive(
+            roomId: '115-cookie-strict',
+            owner: true,
+            request: (fields) async {
+              calls.add(fields);
+              return {'drives': []};
+            },
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    await tap(t, '网盘');
+    await tap(t, '115 网盘');
+    await tap(t, '备用 Cookie');
+
+    final field = find.byType(TextField);
+    for (final badCookie in [
+      'UID=a,b; CID=c; SEID=s',
+      'UID=中文; CID=c; SEID=s',
+      'UID=u; CID=c; SEID=s; 非法键=1',
+      'UID=u"x; CID=c; SEID=s',
+      'UID=u\\x; CID=c; SEID=s',
+      'UID=u 1; CID=c; SEID=s',
+    ]) {
+      await t.enterText(field, badCookie);
+      await tap(t, '使用 Cookie 绑定');
+      expect(find.text('请输入包含 UID、CID、SEID 的有效 115 Cookie。'), findsOneWidget);
+    }
+    expect(calls.where((c) => c['action'] == 'start115'), isEmpty);
+
+    await t.enterText(field, 'UID=u; CID=c');
+    await tap(t, '扫码授权');
+    expect(find.text('请输入包含 UID、CID、SEID 的有效 115 Cookie。'), findsNothing);
+    await tap(t, '备用 Cookie');
+    expect(t.widget<TextField>(find.byType(TextField)).controller!.text, isEmpty);
+  });
+
+  testWidgets('115 start115Qr 失败记录脱敏日志，canceled 返回添加页，非法 remainingMs 拒绝进入保存', (
+    t,
+  ) async {
+    NetworkLogController.instance.clear();
+    var startCount = 0;
+    var pollCount = 0;
+    final fake = _Pan115QrFake(
+      onStart: (_) async {
+        startCount++;
+        if (startCount == 1) {
+          throw StateError('uid=secret_uid sign=secret_sign qrcode=https://115.com/scan/secret');
+        }
+        return const Pan115QrSession(
+          uid: 'uid_token_123',
+          time: 1,
+          sign: 'sign_token_123',
+          qrcode: 'https://115.com/scan/dg-fixture',
+        );
+      },
+      onPoll: (_, _) async {
+        pollCount++;
+        return pollCount == 1
+            ? Pan115QrStatus.canceled
+            : Pan115QrStatus.confirmed;
+      },
+    );
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomDrive(
+            roomId: '115-diag',
+            owner: true,
+            pan115Qr: fake,
+            request: (fields) async => fields['action'] == 'start115'
+                ? {
+                    'flow': 'flow-bad-ms',
+                    'provider': '115',
+                    'folders': [
+                      {'name': '星辰影库', 'id': 'root-bad-ms'},
+                    ],
+                    'remainingMs': 0,
+                  }
+                : {'drives': []},
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    await tap(t, '网盘');
+    await tap(t, '115 网盘');
+
+    // First start115Qr fails -> desensitized diagnostic log recorded
+    await tap(t, '获取 115 授权码');
+    expect(find.text('115 暂时无法获取二维码，请稍后重试。'), findsOneWidget);
+    final logText = NetworkLogController.instance.entries
+        .map((e) => e.message)
+        .join('\n');
+    expect(logText, contains('115 扫码 · 获取二维码'));
+    expect(logText, isNot(contains('secret_uid')));
+    expect(logText, isNot(contains('secret_sign')));
+
+    // Second start succeeds; poll returns canceled -> returns to add step
+    await tap(t, '获取 115 授权码');
+    await tap(t, '已扫码，确认授权');
+    expect(find.text('已取消扫码授权，请重新获取。'), findsOneWidget);
+    expect(find.text('获取 115 授权码'), findsOneWidget);
+
+    // Third start succeeds; poll returns confirmed -> invalid remainingMs rejected
+    await tap(t, '获取 115 授权码');
+    await tap(t, '已扫码，确认授权');
+    expect(find.text('保存绑定'), findsNothing);
+    expect(find.text('115 授权未完成，请重新扫码后重试。'), findsOneWidget);
+  });
+
+  testWidgets('115 Cookie 提交前清空输入并只发送白名单字段', (t) async {
+    final calls = <DriveData>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomDrive(
+            roomId: '115-cookie',
+            owner: true,
+            request: (fields) async {
+              calls.add(fields);
+              return fields['action'] == 'start115'
+                  ? {
+                      'flow': 'flow-cookie',
+                      'provider': '115',
+                      'folders': [
+                        {'name': '星辰影库', 'id': 'root-cookie'},
+                      ],
+                      'remainingMs': 300000,
+                    }
+                  : {'drives': []};
+            },
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    await tap(t, '网盘');
+    await tap(t, '115 网盘');
+    await tap(t, '备用 Cookie');
+    final field = find.byType(TextField);
+    final controller = t.widget<TextField>(field).controller!;
+    await t.enterText(field, 'UID=u; CID=c; SEID=s; SECRET=drop');
+    await tap(t, '使用 Cookie 绑定');
+    await t.pumpAndSettle();
+    expect(controller.text, isEmpty);
+    expect(calls.singleWhere((call) => call['action'] == 'start115'), {
+      'action': 'start115',
+      'cookie': 'UID=u; CID=c; SEID=s',
+    });
   });
   testWidgets('只在手动刷新时请求，缓存隔离，失败保留列表，返回不请求', (t) async {
     SharedPreferences.setMockInitialValues({});

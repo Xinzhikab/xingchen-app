@@ -581,6 +581,11 @@ class SettingsKeys {
     false,
     group: SettingGroup.player,
   );
+  static const audioLoudnessPreset = SettingKey<int>(
+    'audioLoudnessPreset',
+    0,
+    group: SettingGroup.player,
+  );
 
   static final List<SettingKey<Object?>> all = [
     hAenable,
@@ -689,6 +694,7 @@ class SettingsKeys {
     playerControllerLayerDisappearTime,
     defaultVolume,
     playerMuted,
+    audioLoudnessPreset,
   ];
 
   static List<SettingKey<Object?>> byGroup(SettingGroup group) {

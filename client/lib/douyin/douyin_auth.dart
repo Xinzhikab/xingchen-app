@@ -148,38 +148,75 @@ class DouyinAuth extends ChangeNotifier {
     }
   }
 
-  /// Browser headers are split into fields; only exact, case-sensitive keys
-  /// survive. Invalid values are dropped rather than repaired or decoded.
+  /// Accept browser headers and common JSON exports, keeping exact whitelist
+  /// keys only. Invalid values are dropped rather than repaired or URL-decoded.
   static Map<String, String> parseCookie(String raw) {
-    if (utf8.encode(raw).length > 8192) {
-      throw const DouyinException('Cookie 不能超过 8192 字节');
+    if (utf8.encode(raw).length > 65536) {
+      throw const DouyinException('导入内容过长，请仅粘贴抖音 Cookie');
     }
+    // Locate JSON/header syntax without repairing cookie values at the end.
+    final text = raw.trimLeft();
     final values = <String, String>{};
-    for (final field in raw.split(';')) {
-      final index = field.indexOf('=');
-      if (index <= 0) continue;
-      final name = field.substring(0, index).trim();
-      final value = field.substring(index + 1).trim();
-      // Check the untrimmed value as well: CR/LF cannot become safe by trimming.
-      if (cookieNames.contains(name) &&
-          value.isNotEmpty &&
-          !RegExp(r'[^\x20-\x7e]|[;"\\]')
-              .hasMatch(field.substring(index + 1)) &&
-          !RegExp(r'\s').hasMatch(value)) {
+
+    void add(String name, String value) {
+      if (cookieNames.contains(name) && _validCookieValue(value)) {
         values[name] = value;
       }
+    }
+
+    void readText(String cookie) {
+      for (final field in cookie.split(';')) {
+        final index = field.indexOf('=');
+        if (index <= 0) continue;
+        add(field.substring(0, index).trim(), field.substring(index + 1));
+      }
+    }
+
+    void readList(List entries) {
+      for (final entry in entries) {
+        if (entry is Map &&
+            entry['name'] is String &&
+            entry['value'] is String) {
+          add(entry['name'] as String, entry['value'] as String);
+        }
+      }
+    }
+
+    if (text.startsWith('{') || text.startsWith('[')) {
+      final dynamic data;
+      try {
+        data = jsonDecode(text);
+      } on FormatException {
+        throw const DouyinException('导入格式无效，请粘贴抖音 Cookie 或常见 JSON 导出内容');
+      }
+      if (data is Map) {
+        if (data['cookie'] is String) {
+          readText(data['cookie'] as String);
+        } else if (data['cookies'] is String) {
+          readText(data['cookies'] as String);
+        } else if (data['cookies'] is List) {
+          readList(data['cookies'] as List);
+        }
+      } else if (data is List) {
+        readList(data);
+      }
+    } else {
+      readText(
+        text.replaceFirst(RegExp(r'^Cookie: *', caseSensitive: false), ''),
+      );
     }
     _header(values);
     return values;
   }
 
+  static bool _validCookieValue(String value) =>
+      value.isNotEmpty && !RegExp(r'[^\x21-\x7e]|[;"\\]').hasMatch(value);
+
   static String _header(Map<String, String> values) {
     final safe = <String, String>{};
     for (final name in cookieNames) {
       final value = values[name];
-      if (value != null &&
-          value.isNotEmpty &&
-          !RegExp(r'[^\x21-\x7e]|[;"\\]').hasMatch(value)) {
+      if (value != null && _validCookieValue(value)) {
         safe[name] = value;
       }
     }

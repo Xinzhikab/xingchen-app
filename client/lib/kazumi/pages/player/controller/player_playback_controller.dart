@@ -4,7 +4,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:xingchen/auth_service.dart' show NetworkLogLevel;
 import 'package:xingchen/video_log.dart';
@@ -44,8 +44,20 @@ VideoControllerConfiguration mpvVideoConfiguration({
   required bool forceSoftwareDecode,
   required bool enableHardwareAcceleration,
   required String hardwareDecoder,
+  MpvFallbackMode? fallbackMode,
 }) {
   final isAndroid = androidRenderer != null;
+  if (isAndroid &&
+      (fallbackMode == MpvFallbackMode.dolbyVision ||
+          fallbackMode == MpvFallbackMode.dolbyVisionProfile5)) {
+    return const VideoControllerConfiguration(
+      vo: 'gpu',
+      enableHardwareAcceleration: true,
+      hwdec: 'mediacodec-copy',
+      enableAndroidSurfaceProducer: true,
+    );
+  }
+  forceSoftwareDecode |= fallbackMode == MpvFallbackMode.software;
   final automatic = androidRenderer == 'auto';
   final vo = isAndroid && (forceSoftwareDecode || automatic)
       ? 'gpu'
@@ -69,6 +81,10 @@ VideoControllerConfiguration mpvVideoConfiguration({
 }
 
 @visibleForTesting
+const String dvProfile5VideoFilter =
+    'format=colormatrix=bt.2020-ncl:colorlevels=full:primaries=bt.709:gamma=srgb:sig-peak=1';
+
+@visibleForTesting
 Future<void> openMpvMedia(
   Player player,
   Media media, {
@@ -76,15 +92,32 @@ Future<void> openMpvMedia(
   required bool play,
   required bool Function() isCurrent,
   bool? isAndroid,
+  MpvFallbackMode? fallbackMode,
+  String? dvProfile5ShaderPath,
+  bool preserveShaders = false,
 }) async {
-  if (forceSoftwareDecode) {
+  final dolbyVision =
+      (isAndroid ?? Platform.isAndroid) &&
+      (fallbackMode == MpvFallbackMode.dolbyVision ||
+          fallbackMode == MpvFallbackMode.dolbyVisionProfile5);
+  final profile5 =
+      (isAndroid ?? Platform.isAndroid) &&
+      fallbackMode == MpvFallbackMode.dolbyVisionProfile5;
+  final fallback = forceSoftwareDecode || fallbackMode != null;
+  if (fallback) {
     // This waits for the video controller to finish configuring libmpv.
     final native = player.platform as NativePlayer;
-    await native.setProperty('hwdec', 'no');
+    if (dolbyVision) {
+      await native.setProperty('hwdec', 'mediacodec-copy');
+      await native.setProperty('vo', 'gpu');
+      if (!profile5) await native.setProperty('tone-mapping', 'bt.2390');
+    } else {
+      await native.setProperty('hwdec', 'no');
+    }
     if (isAndroid ?? Platform.isAndroid) {
-      for (final option in const {
+      for (final option in {
         'hr-seek': 'no',
-        'vd-lavc-fast': 'yes',
+        if (!dolbyVision) 'vd-lavc-fast': 'yes',
         'demuxer-lavf-probesize': '1048576',
         'demuxer-lavf-analyzeduration': '1',
       }.entries) {
@@ -93,7 +126,42 @@ Future<void> openMpvMedia(
       }
     }
   }
-  if (isCurrent()) await player.open(media, play: play && !forceSoftwareDecode);
+  if (isCurrent()) {
+    final native = player.platform as NativePlayer;
+    if (profile5 && dvProfile5ShaderPath != null) {
+      try {
+        await native.command(['change-list', 'vf', 'set', dvProfile5VideoFilter]);
+        if (!isCurrent()) return;
+        await native.command([
+          'change-list',
+          'glsl-shaders',
+          'set',
+          dvProfile5ShaderPath,
+        ]);
+      } catch (_) {
+        // Roll back partial filter/shader state so we never run mismatched
+        // input colorspace metadata without the IPT-PQ-C2 shader.
+        try {
+          await native.command(['change-list', 'vf', 'clr', '']);
+        } catch (_) {}
+        try {
+          await native.command(['change-list', 'glsl-shaders', 'clr', '']);
+        } catch (_) {}
+        VideoLog.instance.add(
+          'DV Profile 5 着色器挂载失败，回退默认渲染',
+          level: NetworkLogLevel.warning,
+        );
+      }
+    } else if (!preserveShaders) {
+      try {
+        await native.command(['change-list', 'vf', 'clr', '']);
+      } catch (_) {}
+      try {
+        await native.command(['change-list', 'glsl-shaders', 'clr', '']);
+      } catch (_) {}
+    }
+  }
+  if (isCurrent()) await player.open(media, play: play && !fallback);
 }
 
 /// media_kit forwards the same message through two asynchronous streams.
@@ -155,6 +223,24 @@ void listenMpvErrors({
   });
 }
 
+/// Detect output initialization failures without retaining raw log text/URLs.
+bool isMpvVideoOutputFailure(String text, {String? prefix, String? level}) {
+  if (level != null &&
+      level != 'error' &&
+      level != 'fatal' &&
+      level != 'warn') {
+    return false;
+  }
+  final message = text.toLowerCase();
+  final failed = RegExp(r'fail|could not|couldn.t|cannot|can.t|unable|error');
+  if (!failed.hasMatch(message)) return false;
+  if (prefix?.split('/').first == 'vo') {
+    return RegExp(r'init|creat|configur|open|context|surface')
+        .hasMatch(message);
+  }
+  return RegExp(r'video output|video_out|--vo|vo/gpu').hasMatch(message);
+}
+
 /// Starts before open() so a slow media probe is visible too.
 @visibleForTesting
 final class MpvStartupDiagnostics {
@@ -163,6 +249,7 @@ final class MpvStartupDiagnostics {
     required this.state,
     required this.isCurrent,
     this.getProperty,
+    this.fallbackMode = MpvFallbackMode.software,
   }) {
     _timer = Timer(const Duration(seconds: 6), () {
       if (!isCurrent()) return;
@@ -172,7 +259,7 @@ final class MpvStartupDiagnostics {
       final video = s.tracks.video.where((t) => real(t.id)).length;
       final audio = s.tracks.audio.where((t) => real(t.id)).length;
       VideoLog.instance.add(
-        'MPV 软解等待首帧 · 6s · 播放=${s.playing} · 缓冲=${s.buffering} · '
+        'MPV $_modeLabel等待首帧 · 6s · 播放=${s.playing} · 缓冲=${s.buffering} · '
         '视频轨=$video · 音轨=$audio · 尺寸=${s.width ?? 0}×${s.height ?? 0} · '
         '位置=${s.position.inMilliseconds} ms',
         level: NetworkLogLevel.warning,
@@ -202,13 +289,19 @@ final class MpvStartupDiagnostics {
       };
       remaining--;
       VideoLog.instance.add(
-        'MPV 软解首帧前 · $source · ${log.level} · $issue',
+        'MPV $_modeLabel首帧前 · $source · ${log.level} · $issue',
         level: NetworkLogLevel.warning,
       );
     });
   }
 
   final PlayerState Function() state;
+  final MpvFallbackMode fallbackMode;
+  String get _modeLabel => fallbackMode == MpvFallbackMode.dolbyVisionProfile5
+      ? '杜比视界 Profile 5 (gpu + IPT-PQ-C2)'
+      : fallbackMode == MpvFallbackMode.dolbyVision
+      ? '杜比视界 (gpu + bt.2390)'
+      : '软解';
   final bool Function() isCurrent;
   final Future<String> Function(String)? getProperty;
   Timer? _afterTracks;
@@ -257,7 +350,7 @@ final class MpvStartupDiagnostics {
     if (_disposed || !isCurrent()) return;
     final s = state();
     VideoLog.instance.add(
-      'MPV 软解轨道后等待首帧 · 5s · vid=${values[0]} · aid=${values[1]} · vo=${values[2]} · '
+      'MPV $_modeLabel轨道后等待首帧 · 5s · vid=${values[0]} · aid=${values[1]} · vo=${values[2]} · '
       'video-params=${values[3]}×${values[4]} · 播放=${s.playing} · 缓冲=${s.buffering} · '
       '位置=${s.position.inMilliseconds} ms · 已缓冲至=${s.buffer.inMilliseconds} ms',
       level: NetworkLogLevel.warning,
@@ -282,6 +375,8 @@ final class _OwnedPlayer {
   final Player player;
   MpvAudioFallback? audioFallback;
   MpvStartupDiagnostics? startup;
+  bool videoOutputFailed = false;
+  final videoOutputSubscriptions = <StreamSubscription<dynamic>>[];
   MpvProxyBridge? proxy;
   Future<void>? _disposeFuture;
 
@@ -318,7 +413,7 @@ final class _OwnedPlayer {
       handle?.url ?? params.videoUrl,
       httpHeaders: handle == null ? params.httpHeaders : const {},
       start:
-          params.forceSoftwareDecode &&
+          params.isMpvFallback &&
               !params.isLive &&
               (params.startPositionMs ?? 0) > 0
           ? Duration(milliseconds: params.startPositionMs!)
@@ -332,6 +427,10 @@ final class _OwnedPlayer {
 
   Future<void> _dispose() async {
     startup?.dispose();
+    for (final subscription in videoOutputSubscriptions) {
+      await subscription.cancel();
+    }
+    videoOutputSubscriptions.clear();
     audioFallback?.dispose();
     final release = proxy?.close();
     try {
@@ -413,9 +512,90 @@ abstract class _PlayerPlaybackController with Store {
   int get subtitleDelayMs => subtitles.subtitleDelayMs;
   SubtitleStyleSettings get subtitleStyle => subtitles.subtitleStyle;
 
+  final ValueNotifier<List<PlayerAudioTrack>> audioTracks =
+      ValueNotifier<List<PlayerAudioTrack>>(const []);
+  AudioLoudnessPreset _audioLoudnessPreset = AudioLoudnessPreset.off;
+  AudioLoudnessPreset get audioLoudnessPreset => _audioLoudnessPreset;
+
+  void _updateMpvAudioTracks(Player player) {
+    if (!identical(player, mediaPlayer) || usingMedia3) return;
+    final selected = player.state.track.audio.id;
+    final tracks = <PlayerAudioTrack>[];
+    for (var index = 0; index < player.state.tracks.audio.length; index++) {
+      final track = player.state.tracks.audio[index];
+      if (track.id == 'auto' || track.id == 'no') continue;
+      tracks.add(
+        PlayerAudioTrack(
+          groupIndex: 0,
+          trackIndex: index,
+          label: track.title ?? '',
+          language: track.language ?? '',
+          mimeType: track.codec ?? '',
+          selected: track.id == selected,
+          supported: true,
+          mpvTrackId: track.id,
+        ),
+      );
+    }
+    audioTracks.value = List.unmodifiable(tracks);
+  }
+
+  Future<void> selectAudioTrack(PlayerAudioTrack track) async {
+    final native = media3;
+    if (native != null) {
+      await native.selectAudioTrack(
+        groupIndex: track.groupIndex,
+        trackIndex: track.trackIndex,
+      );
+      return;
+    }
+    final player = mediaPlayer;
+    if (player == null || track.mpvTrackId == null) return;
+    final selected = player.state.tracks.audio
+        .where((item) => item.id == track.mpvTrackId)
+        .firstOrNull;
+    if (selected != null) await player.setAudioTrack(selected);
+    _updateMpvAudioTracks(player);
+  }
+
+  Future<void> setAudioLoudness(AudioLoudnessPreset preset) async {
+    _audioLoudnessPreset = preset;
+    unawaited(
+      GStorage.putSetting<int>(
+        SettingsKeys.audioLoudnessPreset,
+        preset.index,
+      ).catchError((Object _) {}),
+    );
+    final native = media3;
+    if (native != null) {
+      await native.setLoudnessGain(preset.gainMb);
+      return;
+    }
+    final player = mediaPlayer;
+    final platform = player?.platform;
+    if (platform is NativePlayer) {
+      try {
+        await platform.setProperty('af', mpvAudioFilterChain(preset));
+        if (!identical(player, mediaPlayer) || usingMedia3) return;
+        await platform.setProperty(
+          'volume-max',
+          preset == AudioLoudnessPreset.off ? '100' : '150',
+        );
+      } catch (_) {
+        VideoLog.instance.add(
+          'MPV 音频滤镜设置失败，继续使用默认音频链',
+          level: NetworkLogLevel.warning,
+        );
+        // A disposed MPV instance must not break the playback page.
+      }
+    }
+  }
+
   _OwnedPlayer? _ownedPlayer;
   Player? get mediaPlayer => _ownedPlayer?.player;
   VideoController? videoController;
+  // Latched before open(), including errors emitted before room init returns.
+  bool get mpvVideoOutputFailed => _ownedPlayer?.videoOutputFailed ?? false;
   final _ownerId = Media3Bridge.newOwner();
   int _generation = 0;
   final _media3 = Observable<Media3Bridge?>(null);
@@ -471,6 +651,13 @@ abstract class _PlayerPlaybackController with Store {
     bool? external,
   }) => runInAction(() {
     subtitles.reset();
+    audioTracks.value = const [];
+    final storedLoudness = GStorage.getSetting<int>(
+      SettingsKeys.audioLoudnessPreset,
+    );
+    _audioLoudnessPreset =
+        AudioLoudnessPreset.values.elementAtOrNull(storedLoudness) ??
+        AudioLoudnessPreset.off;
     unawaited(subtitles.initialize());
     unawaited(detachMedia3());
     unawaited(debug.cancel());
@@ -494,6 +681,7 @@ abstract class _PlayerPlaybackController with Store {
       external: external ?? params.external,
       speed: playerSpeed,
       subtitleStyle: subtitleStyle,
+      initialLoudnessGainMb: _audioLoudnessPreset.gainMb,
       onFailure: (reason) {
         if (!identical(session, media3)) return;
         playing = isBuffering = false;
@@ -535,6 +723,10 @@ abstract class _PlayerPlaybackController with Store {
             tracks,
             disabled: event['disabled'] == true,
           );
+          return;
+        }
+        if (type == 'audioTracks') {
+          audioTracks.value = List.unmodifiable(session.audioTracks.value);
           return;
         }
         if (type == 'decoder') {
@@ -620,6 +812,7 @@ abstract class _PlayerPlaybackController with Store {
     final session = media3;
     final restore = restoreMedia3BaseSpeed();
     media3 = null;
+    audioTracks.value = const [];
     if (session == null) return restore;
     previewingSeek = false;
     debug.playerWidth = debug.playerHeight = 0;
@@ -915,8 +1108,15 @@ abstract class _PlayerPlaybackController with Store {
     unawaited(subtitles.initialize());
     final offset = params.offset;
     final forceSoftwareDecode = params.forceSoftwareDecode;
+    final fallback = params.isMpvFallback;
     final videoSourceFormat = params.videoSourceFormat;
     startOffset = offset;
+    final storedLoudness = GStorage.getSetting<int>(
+      SettingsKeys.audioLoudnessPreset,
+    );
+    _audioLoudnessPreset =
+        AudioLoudnessPreset.values.elementAtOrNull(storedLoudness) ??
+        AudioLoudnessPreset.off;
     superResolutionMode = SuperResolutionMode.fromStorageValue(
       GStorage.getSetting(SettingsKeys.defaultSuperResolutionMode),
     );
@@ -926,14 +1126,14 @@ abstract class _PlayerPlaybackController with Store {
     final videoConfig = mpvVideoConfiguration(
       androidRenderer: androidRenderer,
       forceSoftwareDecode: forceSoftwareDecode,
+      fallbackMode: params.mpvFallbackMode,
       enableHardwareAcceleration: GStorage.getSetting(SettingsKeys.hAenable),
       hardwareDecoder: GStorage.getSetting(SettingsKeys.hardwareDecoder),
     );
     androidEnableOpenSLES = GStorage.getSetting(
       SettingsKeys.androidEnableOpenSLES,
     );
-    autoPlay =
-        !forceSoftwareDecode && GStorage.getSetting(SettingsKeys.autoPlay);
+    autoPlay = !fallback && GStorage.getSetting(SettingsKeys.autoPlay);
     playerDebugMode = GStorage.getSetting(SettingsKeys.playerDebugMode);
 
     if (!canInstall()) {
@@ -954,6 +1154,25 @@ abstract class _PlayerPlaybackController with Store {
     var installed = false;
     try {
       if (!current()) return null;
+      // Attach before VideoController construction/open so an early VO failure
+      // cannot be lost while the room is still waiting for init().
+      candidate.videoOutputSubscriptions.addAll([
+        player.stream.log.listen((event) {
+          if (current() &&
+              isMpvVideoOutputFailure(
+                event.text,
+                prefix: event.prefix,
+                level: event.level,
+              )) {
+            candidate.videoOutputFailed = true;
+          }
+        }),
+        player.stream.error.listen((event) {
+          if (current() && isMpvVideoOutputFailure(event)) {
+            candidate.videoOutputFailed = true;
+          }
+        }),
+      ]);
       player.stream.playing.listen((value) {
         if (current()) playing = value;
       });
@@ -991,7 +1210,14 @@ abstract class _PlayerPlaybackController with Store {
       if (!current()) return null;
       await cachePolicy.apply();
       if (!current()) return null;
-      await pp.setProperty("af", "scaletempo2=max-speed=8");
+      try {
+        await pp.setProperty("af", "scaletempo2=max-speed=8");
+      } catch (_) {
+        VideoLog.instance.add(
+          'MPV 默认音频滤镜设置失败，继续播放',
+          level: NetworkLogLevel.warning,
+        );
+      }
       if (!current()) return null;
       if (Platform.isAndroid) {
         // Keep the byte budget controlled by PlaybackCachePolicy. Rebuffer
@@ -1083,6 +1309,9 @@ abstract class _PlayerPlaybackController with Store {
 
       player.stream.tracks.listen((_) => updateSubtitles());
       player.stream.track.listen((_) => updateSubtitles());
+      player.stream.tracks.listen((_) => _updateMpvAudioTracks(player));
+      player.stream.track.listen((_) => _updateMpvAudioTracks(player));
+      _updateMpvAudioTracks(player);
       unawaited(subtitles.syncNativeStyle());
       var loggedTracks = false;
       if (Platform.isAndroid && params.audioUrl == null) {
@@ -1115,6 +1344,7 @@ abstract class _PlayerPlaybackController with Store {
           unawaited(candidate.audioFallback?.refreshAudio());
         });
       }
+      await setAudioLoudness(_audioLoudnessPreset);
       listenMpvErrors(
         errors: player.stream.error,
         logs: player.stream.log,
@@ -1142,7 +1372,9 @@ abstract class _PlayerPlaybackController with Store {
         },
       );
 
-      if (superResolutionMode != SuperResolutionMode.off) {
+      final profile5Fallback =
+          params.mpvFallbackMode == MpvFallbackMode.dolbyVisionProfile5;
+      if (superResolutionMode != SuperResolutionMode.off && !profile5Fallback) {
         await setShader(superResolutionMode, player: player);
         if (!current()) return null;
       }
@@ -1159,21 +1391,21 @@ abstract class _PlayerPlaybackController with Store {
         '· surfaceProducer=${videoConfig.enableAndroidSurfaceProducer}',
       );
       opening.start();
-      if (Platform.isAndroid && forceSoftwareDecode) {
+      if (Platform.isAndroid && fallback) {
         candidate.startup = MpvStartupDiagnostics(
           logs: player.stream.log,
           state: () => player.state,
           isCurrent: current,
           getProperty: pp.getProperty,
+          fallbackMode: params.mpvFallbackMode ?? MpvFallbackMode.software,
         );
       }
-      // Software decoding uses MPV's on-load start position. For MediaCodec,
+      // Both fallback modes use MPV's on-load start position. For direct MPV,
       // let MPV and the Android video output finish their first parameter
       // negotiation before applying a resume seek. Passing a large start
       // offset into open() can issue seek while the Surface is still being
       // attached, which is the race seen in the vivo logs.
-      final deferStartOffset =
-          Platform.isAndroid && !forceSoftwareDecode && offset > 0;
+      final deferStartOffset = Platform.isAndroid && !fallback && offset > 0;
       final Future<bool>? videoParamsReadyFuture = deferStartOffset
           ? player.stream.videoParams
                 .firstWhere(
@@ -1181,10 +1413,30 @@ abstract class _PlayerPlaybackController with Store {
                 )
                 .then((_) => true, onError: (Object _) => false)
           : null;
+      String? profile5ShaderPath;
+      if (profile5Fallback) {
+        final ready = await shaderAssetService.ensureShadersReady(
+          requiredShader: 'dv_p5_ipt_pq_c2.glsl',
+        );
+        if (!current()) return null;
+        if (ready) {
+          profile5ShaderPath =
+              '${shaderAssetService.shadersDirectory.path}/dv_p5_ipt_pq_c2.glsl';
+        } else {
+          VideoLog.instance.add(
+            'DV Profile 5 着色器不可用，继续使用未挂载着色器播放',
+            level: NetworkLogLevel.warning,
+          );
+        }
+      }
       await openMpvMedia(
         player,
         media,
         forceSoftwareDecode: forceSoftwareDecode,
+        fallbackMode: params.mpvFallbackMode,
+        dvProfile5ShaderPath: profile5ShaderPath,
+        preserveShaders:
+            superResolutionMode != SuperResolutionMode.off && !profile5Fallback,
         isCurrent: current,
         // An Android open can outlive the room selection, even at offset 0.
         play: !Platform.isAndroid && !backgroundPaused && autoPlay,
@@ -1260,6 +1512,17 @@ abstract class _PlayerPlaybackController with Store {
       if (!identical(mediaPlayer, currentPlayer)) {
         return;
       }
+      if (mode == SuperResolutionMode.off) {
+        try {
+          await pp.command(['change-list', 'vf', 'clr', '']);
+        } catch (_) {}
+        if (!identical(mediaPlayer, currentPlayer)) {
+          return;
+        }
+        await pp.command(['change-list', 'glsl-shaders', 'clr', '']);
+        superResolutionMode = mode;
+        return;
+      }
       final useCompute =
           SuperResolutionShader.fromStorageValue(
             GStorage.getSetting(SettingsKeys.superResolutionShader),
@@ -1292,9 +1555,24 @@ abstract class _PlayerPlaybackController with Store {
           mpvAnime4KShadersComputeMobile,
         ),
       };
-      if (shaders == null) {
-        await pp.command(['change-list', 'glsl-shaders', 'clr', '']);
-      } else {
+      if (shaders != null) {
+        final ready = await shaderAssetService.ensureShadersReady();
+        if (!ready) {
+          VideoLog.instance.add(
+            'Anime4K 着色器不可用，已跳过超分挂载',
+            level: NetworkLogLevel.warning,
+          );
+          return;
+        }
+        if (!identical(mediaPlayer, currentPlayer)) {
+          return;
+        }
+        try {
+          await pp.command(['change-list', 'vf', 'clr', '']);
+        } catch (_) {}
+        if (!identical(mediaPlayer, currentPlayer)) {
+          return;
+        }
         await pp.command([
           'change-list',
           'glsl-shaders',

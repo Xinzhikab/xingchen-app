@@ -539,6 +539,8 @@ class RoomInterface extends ChangeNotifier {
       danmakuEpisodeNumber: episode,
       httpHeaders: {
         if (party != null) ...Map<String, String>.from(response['headers']),
+        if (party == null && response['mode'] == 'provider-direct')
+          ...?providerDirectHeaders(response['headers']),
         if (token != null) 'Authorization': 'Bearer $token',
       },
       adBlockerEnabled: false,

@@ -10,6 +10,7 @@ import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/kazumi/bean/widget/side_panel_transition.dart';
 import 'package:xingchen/kazumi/pages/player/player_item_panel.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_playback_controller.dart';
+import 'package:xingchen/kazumi/pages/player/controller/player_models.dart';
 import 'package:xingchen/kazumi/pages/video/video_side_panel.dart';
 import 'package:xingchen/kazumi/room_interface.dart';
 import 'package:xingchen/live/bilibili_live_site.dart';
@@ -75,6 +76,100 @@ class _Player extends Fake implements Player {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('杜比视界保留硬解和 10-bit 帧处理，仅启用快速探测并暂停打开', () async {
+    for (final forced in [true, false]) {
+      final player = _Player();
+      await openMpvMedia(
+        player,
+        Media('https://media.invalid/dv'),
+        forceSoftwareDecode: forced,
+        fallbackMode: MpvFallbackMode.dolbyVision,
+        isAndroid: true,
+        play: true,
+        isCurrent: () => true,
+      );
+      expect(player.calls, [
+        ('hwdec', 'mediacodec-copy', true),
+        ('vo', 'gpu', true),
+        ('tone-mapping', 'bt.2390', true),
+        ('hr-seek', 'no', true),
+        ('demuxer-lavf-probesize', '1048576', true),
+        ('demuxer-lavf-analyzeduration', '1', true),
+        ('open', false),
+      ]);
+    }
+  });
+
+  testWidgets('杜比视界首帧诊断区分模式且过滤原始 MPV 日志凭据', (t) async {
+    final log = VideoLog.instance..clear();
+    addTearDown(log.clear);
+    final logs = StreamController<PlayerLog>.broadcast(sync: true);
+    addTearDown(logs.close);
+    final diagnostics = MpvStartupDiagnostics(
+      logs: logs.stream,
+      state: () => const PlayerState(),
+      isCurrent: () => true,
+      fallbackMode: MpvFallbackMode.dolbyVision,
+    );
+    addTearDown(diagnostics.dispose);
+    logs.add(
+      const PlayerLog(
+        prefix: 'vo/gpu',
+        level: 'error',
+        text: 'surface https://private.invalid/?token=secret Cookie=private',
+      ),
+    );
+    await t.pump(const Duration(seconds: 6));
+    expect(log.entries, hasLength(2));
+    expect(
+      log.entries.every((e) => e.message.contains('杜比视界 (gpu + bt.2390)')),
+      isTrue,
+    );
+    expect(
+      log.entries.any(
+        (e) => RegExp('private|secret|Cookie').hasMatch(e.message),
+      ),
+      isFalse,
+    );
+  });
+
+  test('VO 初始化失败匹配原生日志且排除普通解码/网络和信息日志', () {
+    for (final message in [
+      'Failed initializing any suitable GPU context!',
+      'Failed to create a surface',
+      'Could not open video output',
+      'Unable to configure renderer',
+    ]) {
+      expect(
+        isMpvVideoOutputFailure(message, prefix: 'vo/gpu-next', level: 'error'),
+        isTrue,
+      );
+    }
+    for (final message in [
+      'Error opening/initializing the selected video_out (--vo) device.',
+      'Video output initialization failed',
+    ]) {
+      expect(isMpvVideoOutputFailure(message), isTrue);
+    }
+    expect(
+      isMpvVideoOutputFailure(
+        'Failed initializing context',
+        prefix: 'vo/gpu-next',
+        level: 'info',
+      ),
+      isFalse,
+    );
+    expect(
+      isMpvVideoOutputFailure(
+        'Failed initializing decoder',
+        prefix: 'vd',
+        level: 'error',
+      ),
+      isFalse,
+    );
+    expect(isMpvVideoOutputFailure('HTTP connection failed'), isFalse);
+  });
 
   test('网盘预热额外预留 6 秒，前台解析仍有 25 秒', () {
     final service = _Service();

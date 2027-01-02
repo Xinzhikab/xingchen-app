@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:xingchen/kazumi/pages/player/subtitle/player_subtitle_sheet.dart';
+import 'package:xingchen/kazumi/pages/player/player_audio_sheet.dart';
 import 'package:flutter/gestures.dart';
 import 'package:xingchen/ui/liquid_glass/player_glass.dart';
 import 'package:xingchen/kazumi/pages/player/player_sheet.dart';
@@ -121,7 +122,9 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   static const double _danmakuIconSize = 24.0;
 
   KazumiDialogHandle<void>? _subtitlePanel;
+  KazumiDialogHandle<void>? _audioPanel;
   bool _showingSubtitles = false;
+  bool _showingAudio = false;
   KazumiDialogHandle<void>? _danmakuSettingsPanel;
   KazumiDialogHandle<void>? _autoNextPanel;
   bool _showingAutoNext = false;
@@ -134,6 +137,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     if ((widget.onToggleSidePanel == null) !=
         (oldWidget.onToggleSidePanel == null)) {
       _subtitlePanel?.dismiss();
+      _audioPanel?.dismiss();
       _autoNextPanel?.dismiss();
       _forwardPanel?.dismiss();
     }
@@ -152,6 +156,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
       );
     }
     _autoNextPanel?.dismiss();
+    _audioPanel?.dismiss();
     _forwardPanel?.dismiss();
     final panel = _danmakuSettingsPanel;
     if (panel != null) {
@@ -460,10 +465,11 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) => _buildPanel(
       constraints.maxWidth < MediaQuery.textScalerOf(context).scale(600),
+      constraints.maxWidth,
     ),
   );
 
-  Widget _buildPanel(bool compact) {
+  Widget _buildPanel(bool compact, double panelWidth) {
     return Stack(
       alignment: Alignment.center,
       children: [
@@ -561,10 +567,10 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         ? playerController.panel.showVideoController
                         : true),
                 child: widget.disableAnimations
-                    ? _buildTopControls(compact)
+                    ? _buildTopControls(compact, panelWidth)
                     : SlideTransition(
                         position: _topOffsetAnimation,
-                        child: _buildTopControls(compact),
+                        child: _buildTopControls(compact, panelWidth),
                       ),
               );
             },
@@ -632,6 +638,26 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
       hold.release();
       if (identical(_subtitlePanel, handle)) _subtitlePanel = null;
       _showingSubtitles = false;
+    }
+  }
+
+  Future<void> _showAudio() async {
+    if (_showingAudio) return;
+    _showingAudio = true;
+    final hold = widget.acquirePlayerPanelHold();
+    final handle = _audioPanel = KazumiDialogHandle<void>();
+    try {
+      await showPlayerAudioSheet(
+        context: context,
+        controller: playerController.playback,
+        useSidePanel: widget.onToggleSidePanel != null,
+        disableAnimations: widget.disableAnimations,
+        handle: handle,
+      );
+    } finally {
+      hold.release();
+      if (identical(_audioPanel, handle)) _audioPanel = null;
+      _showingAudio = false;
     }
   }
 
@@ -873,7 +899,54 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     return title.isEmpty ? identifier : '$title [$identifier]';
   }
 
-  Widget _buildTopControls(bool compact) {
+  Widget _buildTopControls(bool compact, double panelWidth) {
+    final horizontalSafeInset = !compact && widget.fillsWindow
+        ? MediaQuery.paddingOf(context).horizontal
+        : 0.0;
+    final availableWidth = panelWidth - horizontalSafeInset;
+    final showDesktopScreenshot = isDesktop();
+    final showAlbumCapture =
+        !showDesktopScreenshot &&
+        !compact &&
+        !widget.fillsWindow &&
+        playerController.recordsToWatchAlbum;
+    final showPip =
+        (showDesktopScreenshot &&
+            (compact || !videoPageController.isFullscreen)) ||
+        Platform.isAndroid;
+    final showDanmakuToggle = compact;
+    final roomFavorite = playerController.roomFavorite;
+    final showCollect =
+        roomFavorite == null &&
+        !compact &&
+        videoPageController.roomLink == null;
+
+    final baseButtons =
+        3 + // back, forward, more_vert
+        (showDesktopScreenshot
+            ? (playerController.screenshots.candidates.isNotEmpty ? 2 : 1)
+            : (showAlbumCapture ? 1 : 0)) +
+        (showPip ? 1 : 0) +
+        (showDanmakuToggle ? 1 : 0) +
+        ((roomFavorite != null || showCollect) ? 1 : 0);
+
+    // Reserve breathing room / title space for the Expanded slot so narrow
+    // screens (e.g. 360dp portrait with fillsWindow + roomFavorite) never
+    // overflow; subtitle & audio remain accessible in the more_vert menu.
+    final minExpandedWidth = compact ? 32.0 : 96.0;
+    final extraBudget =
+        availableWidth -
+        baseButtons * kMinInteractiveDimension -
+        minExpandedWidth;
+    final allowTrackShortcuts =
+        !compact ||
+        widget.fillsWindow ||
+        MediaQuery.orientationOf(context) == Orientation.landscape;
+    final showSubtitleShortcut =
+        allowTrackShortcuts && extraBudget >= kMinInteractiveDimension;
+    final showAudioShortcut =
+        allowTrackShortcuts && extraBudget >= kMinInteractiveDimension * 2;
+
     return EmbeddedNativeControlArea(
       requireOffset: compact || !videoPageController.isFullscreen,
       child: SafeArea(
@@ -915,24 +988,20 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                 ),
               ),
               _forwardButton(),
-              if (isDesktop())
+              if (showDesktopScreenshot)
                 PlayerScreenshotControls(
                   controller: playerController.screenshots,
                   onCapture: widget.handleScreenShot,
                   onReview: widget.showScreenshotCandidates,
                 )
-              else if (!compact &&
-                  !widget.fillsWindow &&
-                  playerController.recordsToWatchAlbum)
+              else if (showAlbumCapture)
                 IconButton(
                   style: playerControlStyle,
                   tooltip: '记录此刻',
                   onPressed: widget.handleScreenShot,
                   icon: const Icon(Icons.photo_camera_outlined),
                 ),
-              if ((isDesktop() &&
-                      (compact || !videoPageController.isFullscreen)) ||
-                  Platform.isAndroid)
+              if (showPip)
                 IconButton(
                   onPressed: () async {
                     if (isDesktop()) {
@@ -955,9 +1024,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                     color: Colors.white,
                   ),
                 ),
-              if (!compact ||
-                  widget.fillsWindow ||
-                  MediaQuery.orientationOf(context) == Orientation.landscape)
+              if (showSubtitleShortcut)
                 IconButton(
                   style: playerControlStyle,
                   constraints: const BoxConstraints.tightFor(
@@ -972,10 +1039,21 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         : Icons.subtitles_rounded,
                   ),
                 ),
-              if (compact) _buildDanmakuToggleButton(context),
-              if (playerController.roomFavorite case final favorite?)
-                favorite
-              else if (!compact && videoPageController.roomLink == null)
+              if (showAudioShortcut)
+                IconButton(
+                  style: playerControlStyle,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 40,
+                    height: 40,
+                  ),
+                  tooltip: '音轨与人声',
+                  onPressed: _showAudio,
+                  icon: const Icon(Icons.record_voice_over_outlined),
+                ),
+              if (showDanmakuToggle) _buildDanmakuToggleButton(context),
+              if (roomFavorite != null)
+                roomFavorite
+              else if (showCollect)
                 PlayerPanelHoldCollectButton(
                   acquirePlayerPanelHold: widget.acquirePlayerPanelHold,
                   bangumiItem: videoPageController.bangumiItem,
@@ -991,6 +1069,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                 ),
                 menuChildren: [
                   KazumiMenuItem(onPressed: _showSubtitles, label: '字幕'),
+                  KazumiMenuItem(onPressed: _showAudio, label: '音轨与人声'),
                   if (videoPageController.roomLink case final link?
                       when !link.isLive)
                     ListenableBuilder(

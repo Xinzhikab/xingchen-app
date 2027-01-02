@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show Listenable;
+import 'package:flutter/foundation.dart' show Listenable, ValueNotifier;
 import 'package:flutter/widgets.dart' show Widget;
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart';
@@ -81,6 +81,12 @@ class PlayerController implements Disposable {
   String? get externalSubtitleName => playback.externalSubtitleName;
   int get subtitleDelayMs => playback.subtitleDelayMs;
   SubtitleStyleSettings get subtitleStyle => playback.subtitleStyle;
+  ValueNotifier<List<PlayerAudioTrack>> get audioTracks => playback.audioTracks;
+  AudioLoudnessPreset get audioLoudnessPreset => playback.audioLoudnessPreset;
+  Future<void> selectAudioTrack(PlayerAudioTrack track) =>
+      playback.selectAudioTrack(track);
+  Future<void> setAudioLoudness(AudioLoudnessPreset preset) =>
+      playback.setAudioLoudness(preset);
 
   late final PlayerSyncPlayController syncplay = PlayerSyncPlayController(
     bangumiId: () => bangumiId,
