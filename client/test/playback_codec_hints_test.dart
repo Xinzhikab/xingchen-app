@@ -1,10 +1,56 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xingchen/playback_codec_hints.dart';
+import 'package:xingchen/kazumi/pages/player/controller/player_models.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('杜比视界模式持久化并隔离账号房间代次文件，旧值仍为普通软解', () async {
+    final hints = PlaybackCodecHints();
+    const file = {'id': 'private-film', 'url': 'private-url'};
+    final scope = PlaybackCodecHints.roomScope('account-A/room-A', 7)!;
+    await hints.markPreferSoftware(
+      scope,
+      file,
+      mode: MpvFallbackMode.dolbyVision,
+    );
+    await hints.markPreferSoftware(scope, {'id': 'hi10p'});
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getStringList(prefs.getKeys().single)!;
+    expect(saved.first, matches(RegExp(r'^[a-f0-9]{64}:dolbyVision$')));
+    expect(saved.last, matches(RegExp(r'^[a-f0-9]{64}$')));
+    expect(saved.join(), isNot(contains('private')));
+
+    final restored = PlaybackCodecHints();
+    await restored.prepare();
+    expect(restored.preferredMpvMode(scope, file), MpvFallbackMode.dolbyVision);
+    expect(
+      restored.preferredMpvMode(scope, {'id': 'hi10p'}),
+      MpvFallbackMode.software,
+    );
+    for (final other in [
+      PlaybackCodecHints.roomScope('account-B/room-A', 7)!,
+      PlaybackCodecHints.roomScope('account-A/room-B', 7)!,
+      PlaybackCodecHints.roomScope('account-A/room-A', 8)!,
+    ]) {
+      expect(restored.preferredMpvMode(other, file), isNull);
+    }
+    expect(restored.preferredMpvMode(scope, {'id': 'other'}), isNull);
+    // Clearing before load completes also removes the typed hint on disk.
+    final clearing = PlaybackCodecHints();
+    final preparing = clearing.prepare();
+    await clearing.clearHint(scope, file);
+    await preparing;
+    final reopened = PlaybackCodecHints();
+    await reopened.prepare();
+    expect(reopened.preferredMpvMode(scope, file), isNull);
+    expect(
+      reopened.preferredMpvMode(scope, {'id': 'hi10p'}),
+      MpvFallbackMode.software,
+    );
+  });
 
   test('记忆仅匹配当前账号房间与文件 ID，磁盘只保存摘要', () async {
     final hints = PlaybackCodecHints();

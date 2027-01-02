@@ -37,6 +37,7 @@ import 'package:canvas_danmaku/canvas_danmaku.dart' as canvas;
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/playback.dart';
+import 'package:xingchen/playback_codec_hints.dart';
 import 'package:xingchen/bilibili/bili_models.dart';
 import 'package:xingchen/bilibili/bili_auth.dart';
 import 'package:xingchen/bilibili/bili_service.dart';
@@ -402,6 +403,23 @@ class _Media extends Fake implements Player {
 }
 
 void main() {
+  test('Android 杜比视界覆盖偏好及旧软解标记，使用 gpu-next 硬解和 SurfaceProducer', () {
+    for (final renderer in ['auto', 'gpu', 'gpu-next', 'mediacodec_embed']) {
+      for (final software in [true, false]) {
+        final config = mpvVideoConfiguration(
+          androidRenderer: renderer,
+          forceSoftwareDecode: software,
+          fallbackMode: MpvFallbackMode.dolbyVision,
+          enableHardwareAcceleration: false,
+          hardwareDecoder: 'no',
+        );
+        expect(config.vo, 'gpu-next');
+        expect(config.hwdec, 'mediacodec-copy');
+        expect(config.enableHardwareAcceleration, isTrue);
+        expect(config.enableAndroidSurfaceProducer, isTrue);
+      }
+    }
+  });
   test('Android 软解覆盖已保存的渲染器和硬解选项，始终使用 GPU 和 SurfaceProducer', () {
     for (final renderer in ['auto', 'gpu', 'gpu-next', 'mediacodec_embed']) {
       final config = mpvVideoConfiguration(
@@ -746,6 +764,59 @@ void main() {
       addTearDown(attempt.cancel);
       params = await link.resolve(bangumiId: 1);
     });
+    for (final failure in [false, true]) {
+      testWidgets('杜比视界回退保留毫秒起点与最新房间时钟，失败清除模式记忆=$failure', (t) async {
+        final hints = PlaybackCodecHints();
+        const file = {'id': 'dv-film'};
+        await hints.markPreferSoftware(
+          'scope',
+          file,
+          mode: MpvFallbackMode.dolbyVision,
+        );
+        var cleared = false;
+        attempt.onMpvStartFailure = () {
+          cleared = true;
+          unawaited(hints.clearHint('scope', file));
+        };
+        media.state = const PlayerState(duration: Duration(minutes: 20));
+        final open = attempt.startSoftware(
+          link,
+          params,
+          mode: MpvFallbackMode.dolbyVision,
+          before: link.current().playback,
+          position: const Duration(milliseconds: 13579),
+        );
+        expect(attempt.startSoftware(link, params), same(open));
+        expect(
+          player.opens.single.mpvFallbackMode,
+          MpvFallbackMode.dolbyVision,
+        );
+        expect(player.opens.single.forceSoftwareDecode, isFalse);
+        expect(player.opens.single.isMpvFallback, isTrue);
+        expect(player.opens.single.startPositionMs, 13579);
+        update({'currentTime': 44, 'playbackRate': 1.5});
+        player.ready.complete();
+        await open;
+        expect(media.seeks, [const Duration(seconds: 44)]);
+        expect(media.state.rate, 1.5);
+        expect(media.plays, 1);
+        if (failure) {
+          player.output.frame.completeError(StateError('fixture'));
+        } else {
+          player.output.frame.complete();
+        }
+        await t.pump();
+        expect(cleared, failure);
+        expect(attempt.active, !failure);
+        expect(attempt.mpvFrameReady, !failure);
+        final restored = PlaybackCodecHints();
+        await restored.prepare();
+        expect(
+          restored.preferredMpvMode('scope', file),
+          failure ? null : MpvFallbackMode.dolbyVision,
+        );
+      });
+    }
     for (final initiallyPaused in [false, true]) {
       testWidgets('关闭后台播放时软解切换保持暂停，前台按最新房间快照同步一次，初始后台=$initiallyPaused', (
         t,

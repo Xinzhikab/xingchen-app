@@ -114,6 +114,19 @@ void main() {
             suspended: () => controller.backgroundPaused,
           );
 
+  test('杜比视界硬解回退复用 4×1MB 代理、毫秒 Media.start 与凭据隔离', () async {
+    final input = params().copyWith(
+      forceSoftwareDecode: false,
+      mpvFallbackMode: MpvFallbackMode.dolbyVision,
+    );
+    final media = await prepare(input);
+    expect(media!.uri, local);
+    expect(media.start, const Duration(milliseconds: 84072));
+    expect(media.httpHeaders, isEmpty);
+    expect(calls.single.method, 'openMpvProxy');
+    expect(log.entries.single.message, 'MPV 并发预取代理已启用 · 4×1MB');
+  });
+
   test('代理只接收本代指标，MPV 续播不携带远端头，前后台转发且只关闭一次', () async {
     final media = await prepare(params());
     await openMpvMedia(

@@ -209,6 +209,40 @@ class Media3Bridge {
   final Stopwatch _clock;
   int? _sampleAt;
   final _reported = <String, String>{};
+  bool? _selectedVideoDolbyVision, _failedVideoDolbyVision;
+  bool _unselectedDolbyVision = false;
+  static final _dolbyVisionCodec = RegExp(
+    r'^(?:dvhe|dvh1|dvav|dva1|dav1|dvc1)\.',
+    caseSensitive: false,
+  );
+
+  /// Renderer failure takes priority over selected tracks and alternatives.
+  /// Only a mode is retained; raw channel fields never enter hints or logs.
+  MpvFallbackMode get mpvFallbackMode =>
+      (_failedVideoDolbyVision ??
+          _selectedVideoDolbyVision ??
+          _unselectedDolbyVision)
+      ? MpvFallbackMode.dolbyVision
+      : MpvFallbackMode.software;
+
+  void _observeVideoFormat(Media3Event data) {
+    if (data['type'] != 'trackFormat' || data['kind'] != 'video') return;
+    final codecs = data['codecs'];
+    final dolbyVision =
+        data['mimeType'] == 'video/dolby-vision' ||
+        data['colorInfo'] == 'DolbyVision' ||
+        (codecs is String &&
+            codecs.length <= 64 &&
+            _dolbyVisionCodec.hasMatch(codecs));
+    if (data['stage'] == 'error' && data['selected'] == null) {
+      _failedVideoDolbyVision = dolbyVision;
+    } else if (data['selected'] == true) {
+      _selectedVideoDolbyVision = dolbyVision;
+    } else if (data['selected'] == false) {
+      _unselectedDolbyVision |= dolbyVision;
+    }
+  }
+
   bool wantsPlay;
   double speed;
   double _volume = 1;
@@ -337,6 +371,7 @@ class Media3Bridge {
     final epoch = data['surfaceEpoch'];
     if (type != 'error' && epoch is int && epoch < _surfaceEpoch) return;
     _sequence = seq;
+    _observeVideoFormat(data);
     if (type == 'error') {
       _fail(
         data['category'] == 'INCOMPATIBLE_TRACKS'

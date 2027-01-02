@@ -766,13 +766,15 @@ class RoomPlaybackAttempt {
     PlaybackInitParams params, {
     Map? before,
     Duration? position,
-  }) => _softwareStart ??= _startSoftware(link, params, before, position);
+    MpvFallbackMode mode = MpvFallbackMode.software,
+  }) => _softwareStart ??= _startSoftware(link, params, before, position, mode);
 
   Future<void> _startSoftware(
     RoomInterface link,
     PlaybackInitParams params,
     Map? before,
     Duration? position,
+    MpvFallbackMode mode,
   ) async {
     if (!active) return;
     _startingSoftware = true;
@@ -789,10 +791,13 @@ class RoomPlaybackAttempt {
             : link.targetPositionMs(initial);
       }
       if (params.isLive || startMs < 0) startMs = 0;
-      log.add('MPV 软解打开 · 起点 $startMs ms · 房间播放=${initial.isPlaying}');
+      final label = mode == MpvFallbackMode.dolbyVision
+          ? '杜比视界 (gpu-next)'
+          : '软解';
+      log.add('MPV $label打开 · 起点 $startMs ms · 房间播放=${initial.isPlaying}');
       opening = true;
       await initialize(
-        params.copyWith(startPositionMs: startMs),
+        params.copyWith(startPositionMs: startMs, mpvFallbackMode: mode),
         software: true,
       );
       if (!active) return;
@@ -848,7 +853,7 @@ class RoomPlaybackAttempt {
         }
         if (!identical(latest.playback, link.current().playback)) continue;
         player.syncPlaybackState();
-        log.add('MPV 软解起播 · 房间播放=${latest.isPlaying} · ${_mpvStatus()}');
+        log.add('MPV $label起播 · 房间播放=${latest.isPlaying} · ${_mpvStatus()}');
         return;
       }
     } catch (_) {
@@ -873,7 +878,9 @@ class RoomPlaybackAttempt {
       if (Platform.isAndroid) MediaKit.ensureInitialized();
       params = params.copyWith(
         useMedia3: false,
-        forceSoftwareDecode: true,
+        forceSoftwareDecode:
+            params.mpvFallbackMode != MpvFallbackMode.dolbyVision,
+        mpvFallbackMode: params.mpvFallbackMode ?? MpvFallbackMode.software,
         autoPlay: false,
         offset: 0,
       );
@@ -1374,13 +1381,17 @@ class _SessionState extends State<_Session> {
         if (!active()) return;
         hintFile['fileId'] = resolvedFileId;
         final eligibleForMedia3 = params.useMedia3 && Platform.isAndroid;
-        final remembered =
-            eligibleForMedia3 &&
-            !params.isLive &&
-            canRemember() &&
-            hints.shouldPreferSoftware(hintScope!, hintFile);
+        final rememberedMode =
+            eligibleForMedia3 && !params.isLive && canRemember()
+            ? hints.preferredMpvMode(hintScope!, hintFile)
+            : null;
+        final remembered = rememberedMode != null;
         if (remembered) {
-          log.add('命中软解记忆 · 跳过 Media3 试播，直接启 MPV 软解');
+          log.add(
+            rememberedMode == MpvFallbackMode.dolbyVision
+                ? '命中杜比视界记忆 · 跳过 Media3 试播，直接启 MPV (gpu-next)'
+                : '命中软解记忆 · 跳过 Media3 试播，直接启 MPV 软解',
+          );
           attempt.onMpvStartFailure = clearRememberedSource;
         }
         final native = eligibleForMedia3 && !remembered;
@@ -1394,12 +1405,21 @@ class _SessionState extends State<_Session> {
               attempt.invalidateStream?.call();
             }
             if (_isCurrentSelection() && softwareFallback.claim(reason)) {
+              final mode =
+                  player.playback.media3?.mpvFallbackMode ??
+                  MpvFallbackMode.software;
               if (!params.isLive && canRemember()) {
-                unawaited(hints.markPreferSoftware(hintScope!, hintFile));
+                unawaited(
+                  hints.markPreferSoftware(hintScope!, hintFile, mode: mode),
+                );
                 attempt.onMpvStartFailure = clearRememberedSource;
               }
-              log.add('Media3 不支持当前编码/容器，自动切换软解播放');
-              unawaited(_switchToSoftware(attempt, params));
+              log.add(
+                mode == MpvFallbackMode.dolbyVision
+                    ? 'Media3 不支持杜比视界，自动切换 MPV (gpu-next) 播放'
+                    : 'Media3 不支持当前编码/容器，自动切换软解播放',
+              );
+              unawaited(_switchToSoftware(attempt, params, mode));
               return;
             }
             _finishHistory();
@@ -1431,7 +1451,7 @@ class _SessionState extends State<_Session> {
             !params.autoPlay &&
             link.service.canControl(link.current());
         if (remembered) {
-          await attempt.startSoftware(link, params);
+          await attempt.startSoftware(link, params, mode: rememberedMode);
         } else {
           await attempt.initialize(
             requestPlay ? params.copyWith(autoPlay: true) : params,
@@ -1535,6 +1555,7 @@ class _SessionState extends State<_Session> {
   Future<void> _switchToSoftware(
     RoomPlaybackAttempt attempt,
     PlaybackInitParams params,
+    MpvFallbackMode mode,
   ) async {
     final state = player.playback;
     final native = state.media3;
@@ -1558,6 +1579,7 @@ class _SessionState extends State<_Session> {
         params,
         before: before,
         position: position,
+        mode: mode,
       );
       if (!attempt.active) return;
       await _monitorMpv(attempt, syncNow: false);

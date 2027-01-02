@@ -44,8 +44,18 @@ VideoControllerConfiguration mpvVideoConfiguration({
   required bool forceSoftwareDecode,
   required bool enableHardwareAcceleration,
   required String hardwareDecoder,
+  MpvFallbackMode? fallbackMode,
 }) {
   final isAndroid = androidRenderer != null;
+  if (isAndroid && fallbackMode == MpvFallbackMode.dolbyVision) {
+    return const VideoControllerConfiguration(
+      vo: 'gpu-next',
+      enableHardwareAcceleration: true,
+      hwdec: 'mediacodec-copy',
+      enableAndroidSurfaceProducer: true,
+    );
+  }
+  forceSoftwareDecode |= fallbackMode == MpvFallbackMode.software;
   final automatic = androidRenderer == 'auto';
   final vo = isAndroid && (forceSoftwareDecode || automatic)
       ? 'gpu'
@@ -76,15 +86,20 @@ Future<void> openMpvMedia(
   required bool play,
   required bool Function() isCurrent,
   bool? isAndroid,
+  MpvFallbackMode? fallbackMode,
 }) async {
-  if (forceSoftwareDecode) {
+  final dolbyVision =
+      (isAndroid ?? Platform.isAndroid) &&
+      fallbackMode == MpvFallbackMode.dolbyVision;
+  final fallback = forceSoftwareDecode || fallbackMode != null;
+  if (fallback) {
     // This waits for the video controller to finish configuring libmpv.
     final native = player.platform as NativePlayer;
-    await native.setProperty('hwdec', 'no');
+    if (!dolbyVision) await native.setProperty('hwdec', 'no');
     if (isAndroid ?? Platform.isAndroid) {
-      for (final option in const {
+      for (final option in {
         'hr-seek': 'no',
-        'vd-lavc-fast': 'yes',
+        if (!dolbyVision) 'vd-lavc-fast': 'yes',
         'demuxer-lavf-probesize': '1048576',
         'demuxer-lavf-analyzeduration': '1',
       }.entries) {
@@ -93,7 +108,7 @@ Future<void> openMpvMedia(
       }
     }
   }
-  if (isCurrent()) await player.open(media, play: play && !forceSoftwareDecode);
+  if (isCurrent()) await player.open(media, play: play && !fallback);
 }
 
 /// media_kit forwards the same message through two asynchronous streams.
@@ -163,6 +178,7 @@ final class MpvStartupDiagnostics {
     required this.state,
     required this.isCurrent,
     this.getProperty,
+    this.fallbackMode = MpvFallbackMode.software,
   }) {
     _timer = Timer(const Duration(seconds: 6), () {
       if (!isCurrent()) return;
@@ -172,7 +188,7 @@ final class MpvStartupDiagnostics {
       final video = s.tracks.video.where((t) => real(t.id)).length;
       final audio = s.tracks.audio.where((t) => real(t.id)).length;
       VideoLog.instance.add(
-        'MPV 软解等待首帧 · 6s · 播放=${s.playing} · 缓冲=${s.buffering} · '
+        'MPV $_modeLabel等待首帧 · 6s · 播放=${s.playing} · 缓冲=${s.buffering} · '
         '视频轨=$video · 音轨=$audio · 尺寸=${s.width ?? 0}×${s.height ?? 0} · '
         '位置=${s.position.inMilliseconds} ms',
         level: NetworkLogLevel.warning,
@@ -202,13 +218,16 @@ final class MpvStartupDiagnostics {
       };
       remaining--;
       VideoLog.instance.add(
-        'MPV 软解首帧前 · $source · ${log.level} · $issue',
+        'MPV $_modeLabel首帧前 · $source · ${log.level} · $issue',
         level: NetworkLogLevel.warning,
       );
     });
   }
 
   final PlayerState Function() state;
+  final MpvFallbackMode fallbackMode;
+  String get _modeLabel =>
+      fallbackMode == MpvFallbackMode.dolbyVision ? '杜比视界 (gpu-next)' : '软解';
   final bool Function() isCurrent;
   final Future<String> Function(String)? getProperty;
   Timer? _afterTracks;
@@ -257,7 +276,7 @@ final class MpvStartupDiagnostics {
     if (_disposed || !isCurrent()) return;
     final s = state();
     VideoLog.instance.add(
-      'MPV 软解轨道后等待首帧 · 5s · vid=${values[0]} · aid=${values[1]} · vo=${values[2]} · '
+      'MPV $_modeLabel轨道后等待首帧 · 5s · vid=${values[0]} · aid=${values[1]} · vo=${values[2]} · '
       'video-params=${values[3]}×${values[4]} · 播放=${s.playing} · 缓冲=${s.buffering} · '
       '位置=${s.position.inMilliseconds} ms · 已缓冲至=${s.buffer.inMilliseconds} ms',
       level: NetworkLogLevel.warning,
@@ -318,7 +337,7 @@ final class _OwnedPlayer {
       handle?.url ?? params.videoUrl,
       httpHeaders: handle == null ? params.httpHeaders : const {},
       start:
-          params.forceSoftwareDecode &&
+          params.isMpvFallback &&
               !params.isLive &&
               (params.startPositionMs ?? 0) > 0
           ? Duration(milliseconds: params.startPositionMs!)
@@ -915,6 +934,7 @@ abstract class _PlayerPlaybackController with Store {
     unawaited(subtitles.initialize());
     final offset = params.offset;
     final forceSoftwareDecode = params.forceSoftwareDecode;
+    final fallback = params.isMpvFallback;
     final videoSourceFormat = params.videoSourceFormat;
     startOffset = offset;
     superResolutionMode = SuperResolutionMode.fromStorageValue(
@@ -926,14 +946,14 @@ abstract class _PlayerPlaybackController with Store {
     final videoConfig = mpvVideoConfiguration(
       androidRenderer: androidRenderer,
       forceSoftwareDecode: forceSoftwareDecode,
+      fallbackMode: params.mpvFallbackMode,
       enableHardwareAcceleration: GStorage.getSetting(SettingsKeys.hAenable),
       hardwareDecoder: GStorage.getSetting(SettingsKeys.hardwareDecoder),
     );
     androidEnableOpenSLES = GStorage.getSetting(
       SettingsKeys.androidEnableOpenSLES,
     );
-    autoPlay =
-        !forceSoftwareDecode && GStorage.getSetting(SettingsKeys.autoPlay);
+    autoPlay = !fallback && GStorage.getSetting(SettingsKeys.autoPlay);
     playerDebugMode = GStorage.getSetting(SettingsKeys.playerDebugMode);
 
     if (!canInstall()) {
@@ -1159,21 +1179,21 @@ abstract class _PlayerPlaybackController with Store {
         '· surfaceProducer=${videoConfig.enableAndroidSurfaceProducer}',
       );
       opening.start();
-      if (Platform.isAndroid && forceSoftwareDecode) {
+      if (Platform.isAndroid && fallback) {
         candidate.startup = MpvStartupDiagnostics(
           logs: player.stream.log,
           state: () => player.state,
           isCurrent: current,
           getProperty: pp.getProperty,
+          fallbackMode: params.mpvFallbackMode ?? MpvFallbackMode.software,
         );
       }
-      // Software decoding uses MPV's on-load start position. For MediaCodec,
+      // Both fallback modes use MPV's on-load start position. For direct MPV,
       // let MPV and the Android video output finish their first parameter
       // negotiation before applying a resume seek. Passing a large start
       // offset into open() can issue seek while the Surface is still being
       // attached, which is the race seen in the vivo logs.
-      final deferStartOffset =
-          Platform.isAndroid && !forceSoftwareDecode && offset > 0;
+      final deferStartOffset = Platform.isAndroid && !fallback && offset > 0;
       final Future<bool>? videoParamsReadyFuture = deferStartOffset
           ? player.stream.videoParams
                 .firstWhere(
@@ -1185,6 +1205,7 @@ abstract class _PlayerPlaybackController with Store {
         player,
         media,
         forceSoftwareDecode: forceSoftwareDecode,
+        fallbackMode: params.mpvFallbackMode,
         isCurrent: current,
         // An Android open can outlive the room selection, even at offset 0.
         play: !Platform.isAndroid && !backgroundPaused && autoPlay,

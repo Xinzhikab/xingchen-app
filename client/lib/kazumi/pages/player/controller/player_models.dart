@@ -1,5 +1,7 @@
 import 'package:xingchen/kazumi/services/video_source/video_source_format.dart';
 
+enum MpvFallbackMode { software, dolbyVision }
+
 class PlaybackInitParams {
   final String videoUrl;
   final String? audioUrl;
@@ -24,6 +26,8 @@ class PlaybackInitParams {
   final String? bangumiName;
   final bool useMedia3;
   final bool forceSoftwareDecode;
+  final MpvFallbackMode? mpvFallbackMode;
+  bool get isMpvFallback => forceSoftwareDecode || mpvFallbackMode != null;
   final int? startPositionMs;
   final bool autoPlay;
   final bool isLive;
@@ -52,6 +56,7 @@ class PlaybackInitParams {
     this.bangumiName,
     this.useMedia3 = false,
     this.forceSoftwareDecode = false,
+    this.mpvFallbackMode,
     this.startPositionMs,
     this.autoPlay = true,
     this.isLive = false,
@@ -62,6 +67,7 @@ class PlaybackInitParams {
   PlaybackInitParams copyWith({
     bool? useMedia3,
     bool? forceSoftwareDecode,
+    MpvFallbackMode? mpvFallbackMode,
     bool? autoPlay,
     int? offset,
     int? startPositionMs,
@@ -88,6 +94,7 @@ class PlaybackInitParams {
     bangumiName: bangumiName,
     useMedia3: useMedia3 ?? this.useMedia3,
     forceSoftwareDecode: forceSoftwareDecode ?? this.forceSoftwareDecode,
+    mpvFallbackMode: mpvFallbackMode ?? this.mpvFallbackMode,
     startPositionMs: startPositionMs ?? this.startPositionMs,
     isLive: isLive,
     roomSpeed: roomSpeed,
