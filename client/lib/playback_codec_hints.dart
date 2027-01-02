@@ -41,8 +41,12 @@ class PlaybackCodecHints {
         }
         if (parts.length == 1) {
           restored[parts.first] = MpvFallbackMode.software;
-        } else if (parts.length == 2 && parts.last == 'dolbyVision') {
-          restored[parts.first] = MpvFallbackMode.dolbyVision;
+        } else if (parts.length == 2 &&
+            (parts.last == 'dolbyVision' ||
+                parts.last == 'dolbyVisionProfile5')) {
+          restored[parts.first] = parts.last == 'dolbyVisionProfile5'
+              ? MpvFallbackMode.dolbyVisionProfile5
+              : MpvFallbackMode.dolbyVision;
         }
       }
       restored.addAll(_keys);
@@ -129,6 +133,8 @@ class PlaybackCodecHints {
           for (final entry in _keys.entries)
             entry.value == MpvFallbackMode.dolbyVision
                 ? '${entry.key}:dolbyVision'
+                : entry.value == MpvFallbackMode.dolbyVisionProfile5
+                ? '${entry.key}:dolbyVisionProfile5'
                 : entry.key,
         ]);
       } catch (_) {

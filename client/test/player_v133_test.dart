@@ -90,6 +90,9 @@ void main() {
         isCurrent: () => true,
       );
       expect(player.calls, [
+        ('hwdec', 'mediacodec-copy', true),
+        ('vo', 'gpu', true),
+        ('tone-mapping', 'bt.2390', true),
         ('hr-seek', 'no', true),
         ('demuxer-lavf-probesize', '1048576', true),
         ('demuxer-lavf-analyzeduration', '1', true),
@@ -112,7 +115,7 @@ void main() {
     addTearDown(diagnostics.dispose);
     logs.add(
       const PlayerLog(
-        prefix: 'vo/gpu-next',
+        prefix: 'vo/gpu',
         level: 'error',
         text: 'surface https://private.invalid/?token=secret Cookie=private',
       ),
@@ -120,7 +123,7 @@ void main() {
     await t.pump(const Duration(seconds: 6));
     expect(log.entries, hasLength(2));
     expect(
-      log.entries.every((e) => e.message.contains('杜比视界 (gpu-next)')),
+      log.entries.every((e) => e.message.contains('杜比视界 (gpu + bt.2390)')),
       isTrue,
     );
     expect(

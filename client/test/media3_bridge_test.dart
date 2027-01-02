@@ -87,6 +87,7 @@ void main() {
   for (final format in [
     {'mimeType': 'video/dolby-vision', 'codecs': 'dvhe.05.06'},
     {'colorInfo': 'DolbyVision'},
+    {'dvProfile': 5},
     for (final codec in ['dvhe', 'dvh1', 'dvav', 'dva1', 'dav1', 'dvc1'])
       {'codecs': '$codec.05.06'},
   ]) {
@@ -105,7 +106,16 @@ void main() {
       });
       send('error', 2, {'category': 'VIDEO_UNSUPPORTED', 'code': 4005});
       await t.pump();
-      expect(bridge.mpvFallbackMode, MpvFallbackMode.dolbyVision);
+      expect(
+        bridge.mpvFallbackMode,
+        (format['dvProfile'] == 5) ||
+                (format['codecs'] is String &&
+                    Media3Bridge.isDolbyVisionProfile5Codec(
+                      format['codecs'] as String,
+                    ))
+            ? MpvFallbackMode.dolbyVisionProfile5
+            : MpvFallbackMode.dolbyVision,
+      );
       expect(failures.single, contains('Media3 4005'));
       expect(
         VideoLog.instance.entries.any((e) => e.message.contains('private')),

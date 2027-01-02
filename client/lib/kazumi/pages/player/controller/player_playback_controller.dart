@@ -4,7 +4,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:xingchen/auth_service.dart' show NetworkLogLevel;
 import 'package:xingchen/video_log.dart';
@@ -47,9 +47,11 @@ VideoControllerConfiguration mpvVideoConfiguration({
   MpvFallbackMode? fallbackMode,
 }) {
   final isAndroid = androidRenderer != null;
-  if (isAndroid && fallbackMode == MpvFallbackMode.dolbyVision) {
+  if (isAndroid &&
+      (fallbackMode == MpvFallbackMode.dolbyVision ||
+          fallbackMode == MpvFallbackMode.dolbyVisionProfile5)) {
     return const VideoControllerConfiguration(
-      vo: 'gpu-next',
+      vo: 'gpu',
       enableHardwareAcceleration: true,
       hwdec: 'mediacodec-copy',
       enableAndroidSurfaceProducer: true,
@@ -87,15 +89,26 @@ Future<void> openMpvMedia(
   required bool Function() isCurrent,
   bool? isAndroid,
   MpvFallbackMode? fallbackMode,
+  String? dvProfile5ShaderPath,
 }) async {
   final dolbyVision =
       (isAndroid ?? Platform.isAndroid) &&
-      fallbackMode == MpvFallbackMode.dolbyVision;
+      (fallbackMode == MpvFallbackMode.dolbyVision ||
+          fallbackMode == MpvFallbackMode.dolbyVisionProfile5);
+  final profile5 =
+      (isAndroid ?? Platform.isAndroid) &&
+      fallbackMode == MpvFallbackMode.dolbyVisionProfile5;
   final fallback = forceSoftwareDecode || fallbackMode != null;
   if (fallback) {
     // This waits for the video controller to finish configuring libmpv.
     final native = player.platform as NativePlayer;
-    if (!dolbyVision) await native.setProperty('hwdec', 'no');
+    if (dolbyVision) {
+      await native.setProperty('hwdec', 'mediacodec-copy');
+      await native.setProperty('vo', 'gpu');
+      if (!profile5) await native.setProperty('tone-mapping', 'bt.2390');
+    } else {
+      await native.setProperty('hwdec', 'no');
+    }
     if (isAndroid ?? Platform.isAndroid) {
       for (final option in {
         'hr-seek': 'no',
@@ -106,6 +119,23 @@ Future<void> openMpvMedia(
         if (!isCurrent()) return;
         await native.setProperty(option.key, option.value);
       }
+    }
+  }
+  if (isCurrent()) {
+    final native = player.platform as NativePlayer;
+    if (profile5 && dvProfile5ShaderPath != null) {
+      try {
+        await native.command([
+          'change-list',
+          'glsl-shaders',
+          'set',
+          dvProfile5ShaderPath,
+        ]);
+      } catch (_) {}
+    } else if (fallbackMode != null && !profile5) {
+      try {
+        await native.command(['change-list', 'glsl-shaders', 'clr', '']);
+      } catch (_) {}
     }
   }
   if (isCurrent()) await player.open(media, play: play && !fallback);
@@ -244,8 +274,11 @@ final class MpvStartupDiagnostics {
 
   final PlayerState Function() state;
   final MpvFallbackMode fallbackMode;
-  String get _modeLabel =>
-      fallbackMode == MpvFallbackMode.dolbyVision ? '杜比视界 (gpu-next)' : '软解';
+  String get _modeLabel => fallbackMode == MpvFallbackMode.dolbyVisionProfile5
+      ? '杜比视界 Profile 5 (gpu + IPT-PQ-C2)'
+      : fallbackMode == MpvFallbackMode.dolbyVision
+      ? '杜比视界 (gpu + bt.2390)'
+      : '软解';
   final bool Function() isCurrent;
   final Future<String> Function(String)? getProperty;
   Timer? _afterTracks;
@@ -456,6 +489,74 @@ abstract class _PlayerPlaybackController with Store {
   int get subtitleDelayMs => subtitles.subtitleDelayMs;
   SubtitleStyleSettings get subtitleStyle => subtitles.subtitleStyle;
 
+  final ValueNotifier<List<PlayerAudioTrack>> audioTracks =
+      ValueNotifier<List<PlayerAudioTrack>>(const []);
+  AudioLoudnessPreset _audioLoudnessPreset = AudioLoudnessPreset.off;
+  AudioLoudnessPreset get audioLoudnessPreset => _audioLoudnessPreset;
+
+  void _updateMpvAudioTracks(Player player) {
+    if (!identical(player, mediaPlayer) || usingMedia3) return;
+    final selected = player.state.track.audio.id;
+    final tracks = <PlayerAudioTrack>[];
+    for (var index = 0; index < player.state.tracks.audio.length; index++) {
+      final track = player.state.tracks.audio[index];
+      if (track.id == 'auto' || track.id == 'no') continue;
+      tracks.add(
+        PlayerAudioTrack(
+          groupIndex: 0,
+          trackIndex: index,
+          label: track.title ?? '',
+          language: track.language ?? '',
+          mimeType: track.codec ?? '',
+          selected: track.id == selected,
+          supported: true,
+          mpvTrackId: track.id,
+        ),
+      );
+    }
+    audioTracks.value = List.unmodifiable(tracks);
+  }
+
+  Future<void> selectAudioTrack(PlayerAudioTrack track) async {
+    final native = media3;
+    if (native != null) {
+      await native.selectAudioTrack(
+        groupIndex: track.groupIndex,
+        trackIndex: track.trackIndex,
+      );
+      return;
+    }
+    final player = mediaPlayer;
+    if (player == null || track.mpvTrackId == null) return;
+    final selected = player.state.tracks.audio
+        .where((item) => item.id == track.mpvTrackId)
+        .firstOrNull;
+    if (selected != null) await player.setAudioTrack(selected);
+    _updateMpvAudioTracks(player);
+  }
+
+  Future<void> setAudioLoudness(AudioLoudnessPreset preset) async {
+    _audioLoudnessPreset = preset;
+    unawaited(
+      GStorage.putSetting<int>(SettingsKeys.audioLoudnessPreset, preset.index),
+    );
+    final native = media3;
+    if (native != null) {
+      await native.setLoudnessGain(preset.gainMb);
+      return;
+    }
+    final player = mediaPlayer;
+    final platform = player?.platform;
+    if (platform is NativePlayer) {
+      try {
+        await platform.setProperty('af', mpvAudioFilterChain(preset));
+        await platform.setProperty('volume-max', '150');
+      } catch (_) {
+        // A disposed MPV instance must not break the playback page.
+      }
+    }
+  }
+
   _OwnedPlayer? _ownedPlayer;
   Player? get mediaPlayer => _ownedPlayer?.player;
   VideoController? videoController;
@@ -516,6 +617,13 @@ abstract class _PlayerPlaybackController with Store {
     bool? external,
   }) => runInAction(() {
     subtitles.reset();
+    audioTracks.value = const [];
+    final storedLoudness = GStorage.getSetting<int>(
+      SettingsKeys.audioLoudnessPreset,
+    );
+    _audioLoudnessPreset =
+        AudioLoudnessPreset.values.elementAtOrNull(storedLoudness) ??
+        AudioLoudnessPreset.off;
     unawaited(subtitles.initialize());
     unawaited(detachMedia3());
     unawaited(debug.cancel());
@@ -539,6 +647,7 @@ abstract class _PlayerPlaybackController with Store {
       external: external ?? params.external,
       speed: playerSpeed,
       subtitleStyle: subtitleStyle,
+      initialLoudnessGainMb: _audioLoudnessPreset.gainMb,
       onFailure: (reason) {
         if (!identical(session, media3)) return;
         playing = isBuffering = false;
@@ -580,6 +689,10 @@ abstract class _PlayerPlaybackController with Store {
             tracks,
             disabled: event['disabled'] == true,
           );
+          return;
+        }
+        if (type == 'audioTracks') {
+          audioTracks.value = List.unmodifiable(session.audioTracks.value);
           return;
         }
         if (type == 'decoder') {
@@ -665,6 +778,7 @@ abstract class _PlayerPlaybackController with Store {
     final session = media3;
     final restore = restoreMedia3BaseSpeed();
     media3 = null;
+    audioTracks.value = const [];
     if (session == null) return restore;
     previewingSeek = false;
     debug.playerWidth = debug.playerHeight = 0;
@@ -1148,6 +1262,9 @@ abstract class _PlayerPlaybackController with Store {
 
       player.stream.tracks.listen((_) => updateSubtitles());
       player.stream.track.listen((_) => updateSubtitles());
+      player.stream.tracks.listen((_) => _updateMpvAudioTracks(player));
+      player.stream.track.listen((_) => _updateMpvAudioTracks(player));
+      _updateMpvAudioTracks(player);
       unawaited(subtitles.syncNativeStyle());
       var loggedTracks = false;
       if (Platform.isAndroid && params.audioUrl == null) {
@@ -1180,6 +1297,7 @@ abstract class _PlayerPlaybackController with Store {
           unawaited(candidate.audioFallback?.refreshAudio());
         });
       }
+      await setAudioLoudness(_audioLoudnessPreset);
       listenMpvErrors(
         errors: player.stream.error,
         logs: player.stream.log,
@@ -1207,7 +1325,9 @@ abstract class _PlayerPlaybackController with Store {
         },
       );
 
-      if (superResolutionMode != SuperResolutionMode.off) {
+      final profile5Fallback =
+          params.mpvFallbackMode == MpvFallbackMode.dolbyVisionProfile5;
+      if (superResolutionMode != SuperResolutionMode.off && !profile5Fallback) {
         await setShader(superResolutionMode, player: player);
         if (!current()) return null;
       }
@@ -1251,6 +1371,9 @@ abstract class _PlayerPlaybackController with Store {
         media,
         forceSoftwareDecode: forceSoftwareDecode,
         fallbackMode: params.mpvFallbackMode,
+        dvProfile5ShaderPath: profile5Fallback
+            ? '${shaderAssetService.shadersDirectory.path}/dv_p5_ipt_pq_c2.glsl'
+            : null,
         isCurrent: current,
         // An Android open can outlive the room selection, even at offset 0.
         play: !Platform.isAndroid && !backgroundPaused && autoPlay,

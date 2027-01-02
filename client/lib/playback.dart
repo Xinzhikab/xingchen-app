@@ -811,8 +811,10 @@ class RoomPlaybackAttempt {
             : link.targetPositionMs(initial);
       }
       if (params.isLive || startMs < 0) startMs = 0;
-      final label = mode == MpvFallbackMode.dolbyVision
-          ? '杜比视界 (gpu-next)'
+      final label = mode == MpvFallbackMode.dolbyVisionProfile5
+          ? '杜比视界 Profile 5 (gpu + IPT-PQ-C2)'
+          : mode == MpvFallbackMode.dolbyVision
+          ? '杜比视界 (gpu + bt.2390)'
           : '软解';
       log.add('MPV $label打开 · 起点 $startMs ms · 房间播放=${initial.isPlaying}');
       opening = true;
@@ -899,7 +901,8 @@ class RoomPlaybackAttempt {
       params = params.copyWith(
         useMedia3: false,
         forceSoftwareDecode:
-            params.mpvFallbackMode != MpvFallbackMode.dolbyVision,
+            params.mpvFallbackMode != MpvFallbackMode.dolbyVision &&
+            params.mpvFallbackMode != MpvFallbackMode.dolbyVisionProfile5,
         mpvFallbackMode: params.mpvFallbackMode ?? MpvFallbackMode.software,
         autoPlay: false,
         offset: 0,
@@ -1503,8 +1506,10 @@ class _SessionState extends State<_Session> {
         final remembered = rememberedMode != null;
         if (remembered) {
           log.add(
-            rememberedMode == MpvFallbackMode.dolbyVision
-                ? '命中杜比视界记忆 · 跳过 Media3 试播，直接启 MPV (gpu-next)'
+            rememberedMode == MpvFallbackMode.dolbyVisionProfile5
+                ? '命中杜比视界 Profile 5 记忆 · 跳过 Media3 试播，启用 IPT-PQ-C2'
+                : rememberedMode == MpvFallbackMode.dolbyVision
+                ? '命中杜比视界记忆 · 跳过 Media3 试播，启用 bt.2390'
                 : '命中软解记忆 · 跳过 Media3 试播，直接启 MPV 软解',
           );
           attempt.onMpvStartFailure = clearRememberedSource;
@@ -1530,8 +1535,10 @@ class _SessionState extends State<_Session> {
                 attempt.onMpvStartFailure = clearRememberedSource;
               }
               log.add(
-                mode == MpvFallbackMode.dolbyVision
-                    ? 'Media3 不支持杜比视界，自动切换 MPV (gpu-next) 播放'
+                mode == MpvFallbackMode.dolbyVisionProfile5
+                    ? 'Media3 不支持杜比视界 (Profile 5)，自动切换 MPV 硬解 + IPT-PQ-C2 色彩映射播放'
+                    : mode == MpvFallbackMode.dolbyVision
+                    ? 'Media3 不支持杜比视界，自动切换 MPV 硬解 + bt.2390 播放'
                     : 'Media3 不支持当前编码/容器，自动切换软解播放',
               );
               unawaited(_switchToSoftware(attempt, params, mode));

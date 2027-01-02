@@ -426,7 +426,7 @@ class _Media extends Fake implements Player {
 }
 
 void main() {
-  test('Android 杜比视界覆盖偏好及旧软解标记，使用 gpu-next 硬解和 SurfaceProducer', () {
+  test('Android 杜比视界回退使用 gpu 硬解和 SurfaceProducer', () {
     for (final renderer in ['auto', 'gpu', 'gpu-next', 'mediacodec_embed']) {
       for (final software in [true, false]) {
         final config = mpvVideoConfiguration(
@@ -436,7 +436,7 @@ void main() {
           enableHardwareAcceleration: false,
           hardwareDecoder: 'no',
         );
-        expect(config.vo, 'gpu-next');
+        expect(config.vo, 'gpu');
         expect(config.hwdec, 'mediacodec-copy');
         expect(config.enableHardwareAcceleration, isTrue);
         expect(config.enableAndroidSurfaceProducer, isTrue);
@@ -869,9 +869,7 @@ void main() {
           var probes = 0;
           final output = <String, String>{
             'vo-configured': 'yes',
-            'current-vo': mode == MpvFallbackMode.dolbyVision
-                ? 'gpu-next'
-                : 'gpu',
+            'current-vo': 'gpu',
             'video-out-params/w': '1920',
             'video-out-params/h': '1080',
           };

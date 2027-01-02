@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:xingchen/kazumi/pages/player/subtitle/player_subtitle_sheet.dart';
+import 'package:xingchen/kazumi/pages/player/player_audio_sheet.dart';
 import 'package:flutter/gestures.dart';
 import 'package:xingchen/ui/liquid_glass/player_glass.dart';
 import 'package:xingchen/kazumi/pages/player/player_sheet.dart';
@@ -121,7 +122,9 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
   static const double _danmakuIconSize = 24.0;
 
   KazumiDialogHandle<void>? _subtitlePanel;
+  KazumiDialogHandle<void>? _audioPanel;
   bool _showingSubtitles = false;
+  bool _showingAudio = false;
   KazumiDialogHandle<void>? _danmakuSettingsPanel;
   KazumiDialogHandle<void>? _autoNextPanel;
   bool _showingAutoNext = false;
@@ -134,6 +137,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     if ((widget.onToggleSidePanel == null) !=
         (oldWidget.onToggleSidePanel == null)) {
       _subtitlePanel?.dismiss();
+      _audioPanel?.dismiss();
       _autoNextPanel?.dismiss();
       _forwardPanel?.dismiss();
     }
@@ -152,6 +156,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
       );
     }
     _autoNextPanel?.dismiss();
+    _audioPanel?.dismiss();
     _forwardPanel?.dismiss();
     final panel = _danmakuSettingsPanel;
     if (panel != null) {
@@ -635,6 +640,26 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     }
   }
 
+  Future<void> _showAudio() async {
+    if (_showingAudio) return;
+    _showingAudio = true;
+    final hold = widget.acquirePlayerPanelHold();
+    final handle = _audioPanel = KazumiDialogHandle<void>();
+    try {
+      await showPlayerAudioSheet(
+        context: context,
+        controller: playerController.playback,
+        useSidePanel: widget.onToggleSidePanel != null,
+        disableAnimations: widget.disableAnimations,
+        handle: handle,
+      );
+    } finally {
+      hold.release();
+      if (identical(_audioPanel, handle)) _audioPanel = null;
+      _showingAudio = false;
+    }
+  }
+
   Future<void> _showDanmakuSettings() async {
     if (_showingDanmakuSettings) return;
     _showingDanmakuSettings = true;
@@ -972,6 +997,19 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                         : Icons.subtitles_rounded,
                   ),
                 ),
+              if (!compact ||
+                  widget.fillsWindow ||
+                  MediaQuery.orientationOf(context) == Orientation.landscape)
+                IconButton(
+                  style: playerControlStyle,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 40,
+                    height: 40,
+                  ),
+                  tooltip: '音轨与人声',
+                  onPressed: _showAudio,
+                  icon: const Icon(Icons.record_voice_over_outlined),
+                ),
               if (compact) _buildDanmakuToggleButton(context),
               if (playerController.roomFavorite case final favorite?)
                 favorite
@@ -991,6 +1029,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                 ),
                 menuChildren: [
                   KazumiMenuItem(onPressed: _showSubtitles, label: '字幕'),
+                  KazumiMenuItem(onPressed: _showAudio, label: '音轨与人声'),
                   if (videoPageController.roomLink case final link?
                       when !link.isLive)
                     ListenableBuilder(

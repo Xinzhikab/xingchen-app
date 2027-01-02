@@ -1,6 +1,69 @@
 import 'package:xingchen/kazumi/services/video_source/video_source_format.dart';
 
-enum MpvFallbackMode { software, dolbyVision }
+enum MpvFallbackMode { software, dolbyVision, dolbyVisionProfile5 }
+
+/// A sanitized audio track shared by Media3 and MPV.
+class PlayerAudioTrack {
+  const PlayerAudioTrack({
+    required this.groupIndex,
+    required this.trackIndex,
+    required this.label,
+    required this.language,
+    required this.mimeType,
+    this.channels,
+    this.sampleRate,
+    this.selected = false,
+    this.supported = true,
+    this.mpvTrackId,
+  });
+
+  final int groupIndex;
+  final int trackIndex;
+  final String label;
+  final String language;
+  final String mimeType;
+  final int? channels;
+  final int? sampleRate;
+  final bool selected;
+  final bool supported;
+  final String? mpvTrackId;
+
+  String get displayLabel {
+    final parts = <String>[if (label.trim().isNotEmpty) label.trim()];
+    if (language.trim().isNotEmpty && !parts.contains(language.trim())) {
+      parts.add(language.trim());
+    }
+    if (channels case final int value when value > 0) parts.add('${value}ch');
+    if (mimeType.trim().isNotEmpty) parts.add(mimeType.trim());
+    return parts.isEmpty ? '音轨 ${trackIndex + 1}' : parts.join(' · ');
+  }
+}
+
+enum AudioLoudnessPreset { off, light, standard, cinema }
+
+extension AudioLoudnessPresetData on AudioLoudnessPreset {
+  int get gainMb => switch (this) {
+    AudioLoudnessPreset.off => 0,
+    AudioLoudnessPreset.light => 500,
+    AudioLoudnessPreset.standard => 1000,
+    AudioLoudnessPreset.cinema => 1500,
+  };
+
+  String get label => switch (this) {
+    AudioLoudnessPreset.off => '关闭',
+    AudioLoudnessPreset.light => '轻度',
+    AudioLoudnessPreset.standard => '标准',
+    AudioLoudnessPreset.cinema => '影院人声',
+  };
+}
+
+/// Keep the speed filter first and append the vocal chain without replacing it.
+String mpvAudioFilterChain(AudioLoudnessPreset preset) => switch (preset) {
+  AudioLoudnessPreset.off => 'scaletempo2=max-speed=8',
+  AudioLoudnessPreset.light => 'scaletempo2=max-speed=8,dynaudnorm=f=250:g=5,highpass=f=70,equalizer=f=1800:t=q:w=1:g=2',
+  AudioLoudnessPreset.standard => 'scaletempo2=max-speed=8,dynaudnorm=f=250:g=8,highpass=f=70,equalizer=f=2200:t=q:w=1:g=4',
+  AudioLoudnessPreset.cinema => 'scaletempo2=max-speed=8,dynaudnorm=f=250:g=10,highpass=f=60,equalizer=f=2400:t=q:w=1:g=6',
+};
 
 class PlaybackInitParams {
   final String videoUrl;

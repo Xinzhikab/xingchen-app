@@ -17,6 +17,7 @@ enum PlayerSheet {
   source,
   danmakuSettings,
   subtitles,
+  audioTracks,
   cast;
 
   static final _open = Expando<Set<PlayerSheet>>();
