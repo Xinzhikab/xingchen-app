@@ -2,18 +2,35 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:media_kit/media_kit.dart';
+import 'package:xingchen/kazumi/modules/bangumi/bangumi_item.dart';
+import 'package:xingchen/kazumi/pages/download/download_controller.dart';
+import 'package:xingchen/kazumi/pages/history/history_controller.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_debug_controller.dart';
-import 'package:xingchen/kazumi/pages/player/controller/player_models.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_playback_controller.dart';
 import 'package:xingchen/kazumi/pages/player/controller/player_super_resolution.dart';
 import 'package:xingchen/kazumi/pages/player/media3_bridge.dart';
 import 'package:xingchen/kazumi/pages/player/player_audio_sheet.dart';
+import 'package:xingchen/kazumi/pages/player/player_controller.dart';
+import 'package:xingchen/kazumi/pages/player/player_item_panel.dart';
+import 'package:xingchen/kazumi/pages/player/player_panel_hold.dart';
+import 'package:xingchen/kazumi/pages/video/video_controller.dart';
+import 'package:xingchen/kazumi/repositories/download_repository.dart';
+import 'package:xingchen/kazumi/services/download/download_manager.dart';
+import 'package:xingchen/kazumi/services/player/audio_controller.dart';
 import 'package:xingchen/kazumi/services/shaders/shader_asset_service.dart';
 import 'package:xingchen/video_log.dart';
+
+class _FakeDownloads extends Fake implements DownloadController {}
+
+class _FakeHistory extends Fake implements HistoryController {}
+
+class _FakeDownloadRepo extends Fake implements IDownloadRepository {}
+
+class _FakeDownloadManager extends Fake implements IDownloadManager {}
 
 class _FakeNativePlayer extends Fake implements NativePlayer {
   _FakeNativePlayer({
@@ -455,5 +472,126 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
     }
     await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('360dp 窄竖屏顶栏不溢出且可通过更多菜单打开音轨与人声，宽屏保留顶栏快捷入口', (tester) async {
+    Future<void> pumpPanel(Size size) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = size;
+      addTearDown(tester.view.reset);
+
+      final player = PlayerController(
+        ShaderAssetService(),
+        _FakeDownloads(),
+        AudioController(),
+      )
+        ..danmaku.danmakuOn = true
+        ..roomFavorite = IconButton(
+          tooltip: '收藏',
+          onPressed: () {},
+          icon: const Icon(Icons.favorite_border, color: Colors.white),
+        );
+      player.playback.audioTracks.value = const [
+        PlayerAudioTrack(
+          groupIndex: 0,
+          trackIndex: 0,
+          label: '国语主音轨',
+          language: 'zh',
+          mimeType: 'audio/eac3',
+          channels: 6,
+          selected: true,
+        ),
+      ];
+      final page = VideoPageController(
+        _FakeHistory(),
+        _FakeDownloadRepo(),
+        _FakeDownloadManager(),
+      )
+        ..title = '星辰测试影片'
+        ..bangumiItem = BangumiItem.fromJson({
+          'id': 0,
+          'rating': {},
+          'images': <String, String>{},
+          'name': '星辰测试影片',
+        });
+      final focus = FocusNode();
+      final animation = AnimationController(vsync: tester, value: 1);
+      addTearDown(() {
+        focus.dispose();
+        animation.dispose();
+        player.dispose();
+        page.dispose();
+      });
+
+      void noop() {}
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PlayerItemPanel(
+              playerController: player,
+              videoPageController: page,
+              fillsWindow: true,
+              onBackPressed: noop,
+              setPlaybackSpeed: (_) async {},
+              showDanmakuSwitch: noop,
+              handleFullscreen: noop,
+              enterAndroidPictureInPicture: () async {},
+              handleScreenShot: noop,
+              showScreenshotCandidates: noop,
+              onNextEpisode: noop,
+              handleProgressBarDragStart: noop,
+              handleProgressBarDragEnd: (_) {},
+              showSuperResolutionDialog: noop,
+              panelVisibilityController: animation,
+              keyboardFocus: focus,
+              acquirePlayerPanelHold: () => PlayerPanelHold(onRelease: noop),
+              onMenuVisibilityChanged: (_) {},
+              handleDanmaku: noop,
+              skipOP: noop,
+              showVideoInfo: noop,
+              showSyncPlayPanel: noop,
+              pauseForTimedShutdown: noop,
+              disableAnimations: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    // 1) 360dp portrait narrow screen (compact + fillsWindow + roomFavorite + PiP + danmaku):
+    // zero overflow, redundant audio shortcut collapsed, reachable via more_vert menu.
+    await pumpPanel(const Size(360, 800));
+    expect(tester.takeException(), isNull);
+    expect(find.byTooltip('音轨与人声'), findsNothing);
+    expect(find.byTooltip('更多选项'), findsOneWidget);
+    await tester.tap(find.byTooltip('更多选项'));
+    await tester.pumpAndSettle();
+    expect(find.text('音轨与人声'), findsOneWidget);
+    await tester.tap(find.text('音轨与人声'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerAudioSheet), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // Dismiss sheet before switching to landscape wide screen.
+    Navigator.of(
+      tester.element(find.byType(PlayerAudioSheet)),
+      rootNavigator: true,
+    ).pop();
+    await tester.pumpAndSettle();
+
+    // 2) Wide landscape screen: title + both subtitle & audio shortcuts visible.
+    await pumpPanel(const Size(800, 360));
+    expect(tester.takeException(), isNull);
+    expect(find.text('星辰测试影片'), findsOneWidget);
+    expect(find.byTooltip('字幕'), findsOneWidget);
+    expect(find.byTooltip('音轨与人声'), findsOneWidget);
+    await tester.tap(find.byTooltip('音轨与人声'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PlayerAudioSheet), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   });
 }
