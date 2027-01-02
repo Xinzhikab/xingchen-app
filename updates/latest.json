@@ -1,16 +1,18 @@
 {
-  "version": "1.1.56",
-  "buildNumber": 172,
-  "tag": "client-release-20270101-v1.1.56",
-  "apkName": "xingchen-v1.1.56-arm64-v8a.apk",
-  "apkSize": 58680642,
-  "sha256": "22ef3ed5e7aef46dbe3f3191921afbd27f55b209d84032e5eb2ae5de08e9d24f",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270101-v1.1.56/xingchen-v1.1.56-arm64-v8a.apk",
+  "version": "1.1.57",
+  "buildNumber": 173,
+  "tag": "client-release-20270102-v1.1.57",
+  "apkName": "xingchen-v1.1.57-arm64-v8a.apk",
+  "apkSize": 58877518,
+  "sha256": "4912a613159e58115d301fdf0b9389cfc57427c05a25e79c9dc791bf915a67c6",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270102-v1.1.57/xingchen-v1.1.57-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "新增统一字幕控制，支持 Media3 / MPV 内封字幕切换、关闭与本地 SRT / ASS / SSA / VTT 字幕导入。",
-    "新增外挂字幕时间微调、字号、底部位置及背景样式设置，支持双语与重叠字幕显示。",
-    "本地字幕在后台解析，畸形标签采用线性扫描并限制单条正文长度，避免播放器界面卡顿。",
-    "完善切集、关闭播放后的字幕代次隔离，优化横竖屏及深浅色字幕面板适配。"
+    "新增「抖音」片源，支持粘贴抖音分享口令、短链、网页链接或搜索关键词解析视频并一键发起同房一起看，同时提供本机抖音收藏夹与网页交互解析兜底。",
+    "新增本机加密抖音 Cookie 绑定（支持内置网页登录与备用 Cookie 粘贴），按星辰账号代次严格隔离，绝不上传服务器或广播给房间成员，退出或切号自动清空。",
+    "直播广场抖音分区直接复用同一份本机抖音 Cookie，推荐、进房与直播搜索同步生效，未登录时自动回退匿名访客模式。",
+    "Android 与 iOS 正式版均已接入官方弹弹play 弹幕凭据配置（iOS 严格限定在正式发版标签构建时注入）。",
+    "退出本机抖音网页登录或交互解析页时自动中断媒体加载并释放临时页面状态，避免后台残留。",
+    "修复账号退出时异步队列多余微任务跳转导致的偶发等待，补齐多平台加密槽位回归测试。"
   ]
 }
