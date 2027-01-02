@@ -191,7 +191,7 @@ void main() {
   });
   test('Cookie 请求头前缀大小写不敏感且仅剥离首个前缀', () async {
     for (final prefix in ['Cookie: ', 'cookie:', 'cOoKiE:  ']) {
-      await auth.saveCookie(' \n${prefix}sessionid=synthetic; ttwid=fixture  ');
+      await auth.saveCookie(' \n${prefix}sessionid=synthetic; ttwid=fixture');
       expect((jsonDecode(stored!) as Map)['values'], {
         'sessionid': 'synthetic',
         'ttwid': 'fixture',
@@ -201,6 +201,42 @@ void main() {
       () => DouyinAuth.parseCookie('Cookie: Cookie: sessionid=synthetic'),
       throwsA(isA<DouyinException>()),
     );
+  });
+  test('纯文本与 JSON 字段一致拒绝尾部控制字符和空白，不修复值', () async {
+    for (final suffix in ['\r\n', '\r', '\n', ' ', '\t']) {
+      final cookie = 'sessionid=synthetic$suffix';
+      for (final raw in [
+        cookie,
+        ' Cookie: $cookie',
+        jsonEncode({'cookie': cookie}),
+      ]) {
+        await expectLater(
+          auth.saveCookie(raw),
+          throwsA(isA<DouyinException>()),
+        );
+        expect(stored, isNull);
+      }
+    }
+  });
+  test('美化 JSON 对象和数组允许容器外的合理空白', () async {
+    for (final data in [
+      {'cookie': 'sessionid=synthetic'},
+      {'cookies': 'sessionid=synthetic'},
+      [
+        {'name': 'sessionid', 'value': 'synthetic'},
+      ],
+      {
+        'cookies': [
+          {'name': 'sessionid', 'value': 'synthetic'},
+        ],
+      },
+    ]) {
+      final json = const JsonEncoder.withIndent('  ').convert(data);
+      await auth.saveCookie(' \r\n$json\n\t ');
+      expect((jsonDecode(stored!) as Map)['values'], {
+        'sessionid': 'synthetic',
+      });
+    }
   });
   test('JSON 解析错误使用友好提示，不能回退扫描或读取非容器字段', () async {
     for (final raw in [

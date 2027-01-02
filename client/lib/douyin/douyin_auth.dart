@@ -154,7 +154,8 @@ class DouyinAuth extends ChangeNotifier {
     if (utf8.encode(raw).length > 65536) {
       throw const DouyinException('导入内容过长，请仅粘贴抖音 Cookie');
     }
-    final text = raw.trim();
+    // Locate JSON/header syntax without repairing cookie values at the end.
+    final text = raw.trimLeft();
     final values = <String, String>{};
 
     void add(String name, String value) {

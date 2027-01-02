@@ -131,6 +131,43 @@ void main() {
     );
   });
 
+  test('VO 初始化失败匹配原生日志且排除普通解码/网络和信息日志', () {
+    for (final message in [
+      'Failed initializing any suitable GPU context!',
+      'Failed to create a surface',
+      'Could not open video output',
+      'Unable to configure renderer',
+    ]) {
+      expect(
+        isMpvVideoOutputFailure(message, prefix: 'vo/gpu-next', level: 'error'),
+        isTrue,
+      );
+    }
+    for (final message in [
+      'Error opening/initializing the selected video_out (--vo) device.',
+      'Video output initialization failed',
+    ]) {
+      expect(isMpvVideoOutputFailure(message), isTrue);
+    }
+    expect(
+      isMpvVideoOutputFailure(
+        'Failed initializing context',
+        prefix: 'vo/gpu-next',
+        level: 'info',
+      ),
+      isFalse,
+    );
+    expect(
+      isMpvVideoOutputFailure(
+        'Failed initializing decoder',
+        prefix: 'vd',
+        level: 'error',
+      ),
+      isFalse,
+    );
+    expect(isMpvVideoOutputFailure('HTTP connection failed'), isFalse);
+  });
+
   test('网盘预热额外预留 6 秒，前台解析仍有 25 秒', () {
     final service = _Service();
     final room = service.room.value!;

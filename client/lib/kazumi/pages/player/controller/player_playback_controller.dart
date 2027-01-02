@@ -170,6 +170,24 @@ void listenMpvErrors({
   });
 }
 
+/// Detect output initialization failures without retaining raw log text/URLs.
+bool isMpvVideoOutputFailure(String text, {String? prefix, String? level}) {
+  if (level != null &&
+      level != 'error' &&
+      level != 'fatal' &&
+      level != 'warn') {
+    return false;
+  }
+  final message = text.toLowerCase();
+  final failed = RegExp(r'fail|could not|couldn.t|cannot|can.t|unable|error');
+  if (!failed.hasMatch(message)) return false;
+  if (prefix?.split('/').first == 'vo') {
+    return RegExp(r'init|creat|configur|open|context|surface')
+        .hasMatch(message);
+  }
+  return RegExp(r'video output|video_out|--vo|vo/gpu').hasMatch(message);
+}
+
 /// Starts before open() so a slow media probe is visible too.
 @visibleForTesting
 final class MpvStartupDiagnostics {
@@ -301,6 +319,8 @@ final class _OwnedPlayer {
   final Player player;
   MpvAudioFallback? audioFallback;
   MpvStartupDiagnostics? startup;
+  bool videoOutputFailed = false;
+  final videoOutputSubscriptions = <StreamSubscription<dynamic>>[];
   MpvProxyBridge? proxy;
   Future<void>? _disposeFuture;
 
@@ -351,6 +371,10 @@ final class _OwnedPlayer {
 
   Future<void> _dispose() async {
     startup?.dispose();
+    for (final subscription in videoOutputSubscriptions) {
+      await subscription.cancel();
+    }
+    videoOutputSubscriptions.clear();
     audioFallback?.dispose();
     final release = proxy?.close();
     try {
@@ -435,6 +459,8 @@ abstract class _PlayerPlaybackController with Store {
   _OwnedPlayer? _ownedPlayer;
   Player? get mediaPlayer => _ownedPlayer?.player;
   VideoController? videoController;
+  // Latched before open(), including errors emitted before room init returns.
+  bool get mpvVideoOutputFailed => _ownedPlayer?.videoOutputFailed ?? false;
   final _ownerId = Media3Bridge.newOwner();
   int _generation = 0;
   final _media3 = Observable<Media3Bridge?>(null);
@@ -974,6 +1000,25 @@ abstract class _PlayerPlaybackController with Store {
     var installed = false;
     try {
       if (!current()) return null;
+      // Attach before VideoController construction/open so an early VO failure
+      // cannot be lost while the room is still waiting for init().
+      candidate.videoOutputSubscriptions.addAll([
+        player.stream.log.listen((event) {
+          if (current() &&
+              isMpvVideoOutputFailure(
+                event.text,
+                prefix: event.prefix,
+                level: event.level,
+              )) {
+            candidate.videoOutputFailed = true;
+          }
+        }),
+        player.stream.error.listen((event) {
+          if (current() && isMpvVideoOutputFailure(event)) {
+            candidate.videoOutputFailed = true;
+          }
+        }),
+      ]);
       player.stream.playing.listen((value) {
         if (current()) playing = value;
       });

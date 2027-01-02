@@ -32,6 +32,8 @@ import 'kazumi/plugins/plugins_controller.dart';
 import 'kazumi/pages/history/history_controller.dart';
 import 'kazumi/pages/download/download_controller.dart';
 import 'kazumi/pages/player/player_controller.dart';
+import 'kazumi/pages/player/controller/player_playback_controller.dart'
+    show isMpvVideoOutputFailure;
 
 import 'kazumi/pages/my/my_controller.dart';
 import 'kazumi/pages/video/video_controller.dart';
@@ -52,7 +54,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
 import 'dart:io';
 
-import 'package:media_kit/media_kit.dart' show MediaKit, AudioTrack;
+import 'package:media_kit/media_kit.dart'
+    show MediaKit, AudioTrack, NativePlayer;
 
 String positionKey(String scope, Map f) => watchPositionKey(scope, f);
 
@@ -508,6 +511,7 @@ class RoomPlaybackAttempt {
     required this.onTick,
     RoomPlaybackAttempt? previous,
     bool? requireFirstFrame,
+    this.mpvVideoOutputProbe,
   }) : sessionId = page.playbackSessionId,
        requireFirstFrame = requireFirstFrame ?? Platform.isAndroid {
     // Only a new room open reaches here. Concurrent requests for the same
@@ -526,8 +530,14 @@ class RoomPlaybackAttempt {
   final void Function(Timer) onTick;
   final int sessionId;
   final bool requireFirstFrame;
+
+  /// Overrides NativePlayer.getProperty for offline probes. Non-native Players
+  /// retain their controller's first-frame contract when no probe is supplied.
+  final Future<String> Function(String)? mpvVideoOutputProbe;
   final _elapsed = Stopwatch()..start();
   Timer? _firstFrameTimer;
+  Timer? _videoOutputTimer;
+  final _videoOutputSubscriptions = <StreamSubscription<dynamic>>[];
   Timer? _timer;
   bool _cancelled = false;
   bool _ownsResources = false;
@@ -734,11 +744,21 @@ class RoomPlaybackAttempt {
     _cancelled = true;
     _firstFrameTimer?.cancel();
     _firstFrameTimer = null;
+    _stopVideoOutputGuard();
     _timer?.cancel();
     for (final subscription in _historySubscriptions) {
       unawaited(subscription.cancel());
     }
     _historySubscriptions.clear();
+  }
+
+  void _stopVideoOutputGuard() {
+    _videoOutputTimer?.cancel();
+    _videoOutputTimer = null;
+    for (final subscription in _videoOutputSubscriptions) {
+      unawaited(subscription.cancel());
+    }
+    _videoOutputSubscriptions.clear();
   }
 
   void startMonitoring() {
@@ -927,18 +947,113 @@ class RoomPlaybackAttempt {
         }
       });
     }
+    final media = player.playback.mediaPlayer!;
+    void failOutput() {
+      if (current() && !mpvFrameReady) {
+        _failMpv(firstFrame: true, timedOut: false);
+      }
+    }
+
+    if (requireFirstFrame) {
+      _videoOutputSubscriptions.addAll([
+        media.stream.log.listen((event) {
+          if (isMpvVideoOutputFailure(
+            event.text,
+            prefix: event.prefix,
+            level: event.level,
+          )) {
+            failOutput();
+          }
+        }),
+        media.stream.error.listen((event) {
+          if (isMpvVideoOutputFailure(event)) failOutput();
+        }),
+      ]);
+      if (player.playback.mpvVideoOutputFailed) {
+        failOutput();
+        return;
+      }
+    }
+    void frameReady() {
+      if (!current()) return;
+      if (requireFirstFrame && player.playback.mpvVideoOutputFailed) {
+        failOutput();
+        return;
+      }
+      mpvFrameReady = true;
+      player.playback.markMpvFrameReady();
+      _firstFrameTimer?.cancel();
+      _firstFrameTimer = null;
+      _stopVideoOutputGuard();
+      VideoLog.instance.add(
+        '$label 首帧就绪 · 等待 ${mpvClock.elapsedMilliseconds - initializedAt} ms · ${_mpvStatus()}',
+        level: NetworkLogLevel.success,
+      );
+    }
+
     unawaited(
       Future<void>.sync(() => output.waitUntilFirstFrameRendered).then(
-        (_) {
+        (_) async {
           if (!current()) return;
-          mpvFrameReady = true;
-          player.playback.markMpvFrameReady();
-          _firstFrameTimer?.cancel();
-          _firstFrameTimer = null;
-          VideoLog.instance.add(
-            '$label 首帧就绪 · 等待 ${mpvClock.elapsedMilliseconds - initializedAt} ms · ${_mpvStatus()}',
-            level: NetworkLogLevel.success,
+          if (!requireFirstFrame) {
+            frameReady();
+            return;
+          }
+          final platform = media.platform;
+          final read =
+              mpvVideoOutputProbe ??
+              (platform is NativePlayer ? platform.getProperty : null);
+          if (read == null) {
+            frameReady();
+            return;
+          }
+          // Android's controller future only confirms SetSurfaceSize. Require
+          // the *active* VO and output dimensions to stay configured across
+          // two samples, allowing initialization errors to drain meanwhile.
+          var checking = false;
+          var configuredSamples = 0;
+          Future<void> check() async {
+            if (!current()) {
+              _stopVideoOutputGuard();
+              return;
+            }
+            if (checking) return;
+            checking = true;
+            try {
+              final values = await Future.wait([
+                for (final key in [
+                  'vo-configured',
+                  'current-vo',
+                  'video-out-params/w',
+                  'video-out-params/h',
+                ])
+                  read(key),
+              ]).timeout(const Duration(milliseconds: 500));
+              if (!current()) return;
+              final vo = values[1].trim().toLowerCase();
+              final configured =
+                  values[0] == 'yes' &&
+                  vo.isNotEmpty &&
+                  vo != 'null' &&
+                  vo != 'no' &&
+                  (int.tryParse(values[2]) ?? 0) > 0 &&
+                  (int.tryParse(values[3]) ?? 0) > 0;
+              configuredSamples = configured ? configuredSamples + 1 : 0;
+              if (configuredSamples >= 2) frameReady();
+            } catch (_) {
+              // An unavailable/unconfigured native property is not proof of a
+              // frame. Keep the existing first-frame watchdog armed.
+              configuredSamples = 0;
+            } finally {
+              checking = false;
+            }
+          }
+
+          _videoOutputTimer = Timer.periodic(
+            const Duration(milliseconds: 100),
+            (_) => unawaited(check()),
           );
+          await check();
         },
         onError: (Object error) {
           if (current() && requireFirstFrame) {
