@@ -16,7 +16,7 @@ class Pan115QrSession {
   final String qrcode;
 }
 
-enum Pan115QrStatus { waiting, scanned, confirmed, expired }
+enum Pan115QrStatus { waiting, scanned, confirmed, expired, canceled }
 
 class Pan115QrClient {
   Pan115QrClient({HttpClientAdapter? adapter})
@@ -34,18 +34,44 @@ class Pan115QrClient {
 
   final Dio _dio;
   static final _tokenPattern = RegExp(r'^[A-Za-z0-9_-]{8,128}$');
-  static final _qrcodePattern = RegExp(r'^https://115\.com(?:/|$)');
+  static final _forbiddenQrChars = RegExp(r'[\x00-\x20\x7f-\x9f\s]');
 
-  Future<Pan115QrSession> start() async {
+  void close({bool force = false}) => _dio.close(force: force);
+
+  static bool _isOkState(Object? value) => value == 1 || value == true;
+
+  static bool _isValidQrUri(String qrcode) {
+    if (qrcode.isEmpty ||
+        utf8.encode(qrcode).length > 192 ||
+        _forbiddenQrChars.hasMatch(qrcode)) {
+      return false;
+    }
+    final uri = Uri.tryParse(qrcode);
+    if (uri == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty) {
+      return false;
+    }
+    final host = uri.host.toLowerCase();
+    return host == '115.com' ||
+        (host.endsWith('.115.com') &&
+            host.length > '.115.com'.length &&
+            !host.startsWith('.'));
+  }
+
+  Future<Pan115QrSession> start({CancelToken? cancelToken}) async {
     final response = await _dio.get(
       'https://qrcodeapi.115.com/api/1.0/web/1.0/token/',
+      cancelToken: cancelToken,
     );
     final body = _body(response.data);
-    if (body?['state'] != 1) throw const FormatException('二维码不可用');
-    final uid = body?['uid'];
-    final sign = body?['sign'];
-    final time = body?['time'];
-    final qrcode = body?['qrcode'];
+    if (body == null || !_isOkState(body['state'])) {
+      throw const FormatException('二维码不可用');
+    }
+    final data = body['data'];
+    if (data is! Map) throw const FormatException('二维码响应无效');
+    final uid = data['uid'];
+    final sign = data['sign'];
+    final time = data['time'];
+    final qrcode = data['qrcode'];
     if (uid is! String ||
         !_tokenPattern.hasMatch(uid) ||
         sign is! String ||
@@ -53,14 +79,16 @@ class Pan115QrClient {
         time is! int ||
         time <= 0 ||
         qrcode is! String ||
-        !_qrcodePattern.hasMatch(qrcode) ||
-        utf8.encode(qrcode).length > 192) {
+        !_isValidQrUri(qrcode)) {
       throw const FormatException('二维码响应无效');
     }
     return Pan115QrSession(uid: uid, time: time, sign: sign, qrcode: qrcode);
   }
 
-  Future<Pan115QrStatus> poll(Pan115QrSession session) async {
+  Future<Pan115QrStatus> poll(
+    Pan115QrSession session, {
+    CancelToken? cancelToken,
+  }) async {
     final response = await _dio.get(
       'https://qrcodeapi.115.com/get/status/',
       queryParameters: {
@@ -69,24 +97,45 @@ class Pan115QrClient {
         'sign': session.sign,
         '_': DateTime.now().millisecondsSinceEpoch,
       },
+      options: Options(
+        receiveTimeout: const Duration(seconds: 40),
+        followRedirects: false,
+        maxRedirects: 0,
+      ),
+      cancelToken: cancelToken,
     );
     final body = _body(response.data);
-    if (body?['state'] == 0) return Pan115QrStatus.expired;
-    return switch (body?['data']?['status']) {
+    if (body == null) throw const FormatException('二维码状态无效');
+    final state = body['state'];
+    if (state == 0 || state == false) return Pan115QrStatus.expired;
+    if (!_isOkState(state)) throw const FormatException('二维码状态无效');
+    final code = body['code'];
+    final data = body['data'];
+    final okCode = code == null || code == 0;
+    if (data == null ||
+        (data is List && data.isEmpty) ||
+        (data is Map && (data.isEmpty || data['status'] == null))) {
+      if (okCode) return Pan115QrStatus.waiting;
+      throw const FormatException('二维码状态无效');
+    }
+    if (data is! Map) throw const FormatException('二维码状态无效');
+    return switch (data['status']) {
+      -2 => Pan115QrStatus.canceled,
+      -1 => Pan115QrStatus.expired,
       0 => Pan115QrStatus.waiting,
       1 => Pan115QrStatus.scanned,
       2 => Pan115QrStatus.confirmed,
-      -1 || -2 => Pan115QrStatus.expired,
       _ => throw const FormatException('二维码状态无效'),
     };
   }
 
   Map<String, dynamic>? _body(Object? value) {
-    if (value is Map) return value.cast<String, dynamic>();
-    if (value is String) {
-      final decoded = jsonDecode(value);
-      if (decoded is Map) return decoded.cast<String, dynamic>();
+    final raw = value is String ? jsonDecode(value) : value;
+    if (raw is! Map) return null;
+    final map = <String, dynamic>{};
+    for (final entry in raw.entries) {
+      if (entry.key is String) map[entry.key as String] = entry.value;
     }
-    return null;
+    return map;
   }
 }

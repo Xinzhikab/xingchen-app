@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'auth_service.dart';
 import 'drive_cache.dart';
 import 'folder_import.dart';
+import 'remote_diagnostics.dart';
 import 'source_list.dart';
 import 'ui/liquid_glass/controls.dart';
 import 'pan115_qr.dart';
@@ -66,7 +68,11 @@ class _RoomDriveState extends State<RoomDrive> {
   Uint8List? image;
   Pan115QrSession? qrSession;
   Pan115QrStatus? qrStatus;
+  List<List<bool>>? qrMatrix;
+  bool _polling115 = false;
+  CancelToken? _qrPollCancel;
   Timer? expiry, qrPoll;
+  late final bool _ownsPan115Qr;
   late final Pan115QrClient pan115Qr;
   List<DriveData> drives = [], entries = [];
   final path = <DriveData>[];
@@ -75,9 +81,16 @@ class _RoomDriveState extends State<RoomDrive> {
   final parents = <(List<DriveData>, int, bool)>[];
   DriveCache? cache;
   bool hasSnapshot = false;
+  static final _cookieKeyPattern = RegExp(
+    r"^[A-Za-z0-9!#$%&'*+\-.^_`|~]+$",
+  );
+  static final _cookieValuePattern = RegExp(
+    r'^[\x21\x23-\x2b\x2d-\x3a\x3c-\x5b\x5d-\x7e]+$',
+  );
   @override
   void initState() {
     super.initState();
+    _ownsPan115Qr = widget.pan115Qr == null;
     pan115Qr = widget.pan115Qr ?? Pan115QrClient();
     final scope = widget.cacheScope;
     if (scope != null) {
@@ -97,11 +110,16 @@ class _RoomDriveState extends State<RoomDrive> {
 
   void releasePairing() {
     expiry?.cancel();
+    expiry = null;
     qrPoll?.cancel();
     qrPoll = null;
+    _qrPollCancel?.cancel('pairing released');
+    _qrPollCancel = null;
+    _polling115 = false;
     image = null;
     qrSession = null;
     qrStatus = null;
+    qrMatrix = null;
     cookieInput.clear();
     folder = null;
     final pending = flow;
@@ -118,6 +136,7 @@ class _RoomDriveState extends State<RoomDrive> {
   @override
   void dispose() {
     releasePairing();
+    if (_ownsPan115Qr) pan115Qr.close(force: true);
     name.dispose();
     keyInput.dispose();
     cookieInput.dispose();
@@ -219,6 +238,11 @@ class _RoomDriveState extends State<RoomDrive> {
     expiry?.cancel();
     expiry = Timer(Duration(milliseconds: milliseconds), () {
       if (!mounted) return;
+      if (busy) {
+        _startExpiry(const Duration(milliseconds: 500).inMilliseconds);
+        return;
+      }
+      if (step != _Step.qr && step != _Step.save) return;
       releasePairing();
       setState(() {
         step = _Step.add;
@@ -227,25 +251,37 @@ class _RoomDriveState extends State<RoomDrive> {
     });
   }
 
+  void _scheduleNext115Poll(Pan115QrSession session) {
+    qrPoll?.cancel();
+    qrPoll = Timer(const Duration(milliseconds: 2500), () {
+      if (mounted && qrSession == session && step == _Step.qr) {
+        unawaited(poll115());
+      }
+    });
+  }
+
   Future<void> start115Qr() async {
     if (busy) return;
+    releasePairing();
     setState(() {
       busy = true;
       error = null;
     });
+    final revision = RemoteDiagnostics.sessionRevision;
     try {
       final session = await pan115Qr.start();
       if (!mounted) return;
+      final matrix = biliQrMatrix(session.qrcode);
       qrSession = session;
+      qrMatrix = matrix;
       qrStatus = Pan115QrStatus.waiting;
       step = _Step.qr;
       _startExpiry(const Duration(minutes: 5).inMilliseconds);
-      qrPoll?.cancel();
-      qrPoll = Timer.periodic(
-        const Duration(milliseconds: 2500),
-        (_) => poll115(),
-      );
-    } catch (_) {
+      _scheduleNext115Poll(session);
+    } catch (e) {
+      if (revision == RemoteDiagnostics.sessionRevision) {
+        NetworkLogController.instance.addFailure('115 扫码 · 获取二维码', e);
+      }
       if (mounted) error = '115 暂时无法获取二维码，请稍后重试。';
     } finally {
       if (mounted) setState(() => busy = false);
@@ -254,22 +290,53 @@ class _RoomDriveState extends State<RoomDrive> {
 
   Future<void> poll115() async {
     final session = qrSession;
-    if (busy || session == null || !mounted) return;
+    if (busy || _polling115 || session == null || !mounted) return;
+    qrPoll?.cancel();
+    qrPoll = null;
+    _polling115 = true;
+    final token = CancelToken();
+    _qrPollCancel = token;
+    final revision = RemoteDiagnostics.sessionRevision;
+    var scheduleNext = false;
     try {
-      final status = await pan115Qr.poll(session);
-      if (!mounted || qrSession != session) return;
-      if (status == Pan115QrStatus.expired) {
+      final status = await pan115Qr.poll(session, cancelToken: token);
+      if (!mounted || qrSession != session || token.isCancelled) return;
+      if (status == Pan115QrStatus.expired ||
+          status == Pan115QrStatus.canceled) {
         releasePairing();
         setState(() {
           step = _Step.add;
-          error = '二维码已过期，请重新获取。';
+          error = status == Pan115QrStatus.canceled
+              ? '已取消扫码授权，请重新获取。'
+              : '二维码已过期，请重新获取。';
         });
-      } else {
-        setState(() => qrStatus = status);
-        if (status == Pan115QrStatus.confirmed) await start115Server(session);
+        return;
       }
-    } catch (_) {
-      if (mounted) setState(() => error = '115 二维码状态暂时无法查询，请稍后重试。');
+      setState(() {
+        qrStatus = status;
+        error = null;
+      });
+      if (status == Pan115QrStatus.confirmed) {
+        await start115Server(session);
+        return;
+      }
+      scheduleNext = true;
+    } catch (e) {
+      if ((e is DioException && CancelToken.isCancel(e)) || token.isCancelled) {
+        return;
+      }
+      if (!mounted || qrSession != session) return;
+      if (revision == RemoteDiagnostics.sessionRevision) {
+        NetworkLogController.instance.addFailure('115 扫码 · 状态轮询', e);
+      }
+      setState(() => error = '115 二维码状态暂时无法查询，请稍后重试。');
+      scheduleNext = true;
+    } finally {
+      if (identical(_qrPollCancel, token)) _qrPollCancel = null;
+      _polling115 = false;
+      if (scheduleNext && mounted && qrSession == session && step == _Step.qr) {
+        _scheduleNext115Poll(session);
+      }
     }
   }
 
@@ -277,7 +344,11 @@ class _RoomDriveState extends State<RoomDrive> {
     qrPoll?.cancel();
     qrPoll = null;
     if (busy) return;
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    final revision = RemoteDiagnostics.sessionRevision;
     try {
       final response = await widget.request({
         'action': 'start115',
@@ -290,18 +361,38 @@ class _RoomDriveState extends State<RoomDrive> {
         }
         return;
       }
+      if (qrSession != session) {
+        if (response['flow'] is String) {
+          unawaited(
+            widget
+                .request({'action': 'cancel', 'flow': response['flow']})
+                .then<void>((_) {}, onError: (Object _) {}),
+          );
+        }
+        return;
+      }
       _apply115Binding(response);
     } catch (e) {
-      if (mounted) {
+      if (revision == RemoteDiagnostics.sessionRevision) {
+        NetworkLogController.instance.addFailure('115 扫码 · 服务端绑定', e);
+      }
+      if (mounted && qrSession == session) {
         final code = e is SourceFailure ? e.code : null;
-        setState(
-          () => error = switch (code) {
-            'QR_EXPIRED' => '二维码已过期，请重新获取。',
-            'QR_UNAVAILABLE' => '暂未确认授权，请检查扫码结果或重新绑定。',
-            'FOLDER_NOT_FOUND' => '未在网盘根目录找到「星辰影库」，请先创建后重试。',
-            _ => '115 授权未完成，请重新扫码后重试。',
-          },
-        );
+        if (code == 'QR_EXPIRED') {
+          releasePairing();
+          setState(() {
+            step = _Step.add;
+            error = '二维码已过期，请重新获取。';
+          });
+        } else {
+          setState(
+            () => error = switch (code) {
+              'QR_UNAVAILABLE' => '暂未确认授权，请检查扫码结果或重新绑定。',
+              'FOLDER_NOT_FOUND' => '未在网盘根目录找到「星辰影库」，请先创建后重试。',
+              _ => '115 授权未完成，请重新扫码后重试。',
+            },
+          );
+        }
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -310,16 +401,25 @@ class _RoomDriveState extends State<RoomDrive> {
 
   String? _sanitizeCookie(String raw) {
     if (utf8.encode(raw).length > 4096 ||
-        RegExp(r'[\x00-\x1f\x7f"\\]').hasMatch(raw)) {
+        raw.codeUnits.any((u) => u < 0x20 || u > 0x7e)) {
       return null;
     }
+    const allowedKeys = {'UID', 'CID', 'SEID', 'KID'};
     final pairs = <String>[];
     final keys = <String>{};
-    for (final match in RegExp(
-      r'(?:^|[;\s])((UID|CID|SEID|KID)=([^;\s]+))',
-    ).allMatches(raw)) {
-      final key = match.group(2)!;
-      if (keys.add(key)) pairs.add(match.group(1)!);
+    for (final segment in raw.split(';')) {
+      final item = segment.trim();
+      if (item.isEmpty) continue;
+      final eq = item.indexOf('=');
+      if (eq <= 0) return null;
+      final key = item.substring(0, eq).trim();
+      final value = item.substring(eq + 1).trim();
+      if (!_cookieKeyPattern.hasMatch(key)) return null;
+      if (value.isNotEmpty && !_cookieValuePattern.hasMatch(value)) return null;
+      if (allowedKeys.contains(key)) {
+        if (value.isEmpty) return null;
+        if (keys.add(key)) pairs.add('$key=$value');
+      }
     }
     if (!keys.containsAll({'UID', 'CID', 'SEID'})) return null;
     return pairs.join('; ');
@@ -338,6 +438,7 @@ class _RoomDriveState extends State<RoomDrive> {
   void _apply115Binding(DriveData r) {
     final nextFlow = r['flow'];
     final folders = r['folders'];
+    final remainingMs = r['remainingMs'];
     final root = folders is List
         ? folders
               .whereType<DriveData>()
@@ -346,16 +447,23 @@ class _RoomDriveState extends State<RoomDrive> {
         : null;
     if (nextFlow is! String ||
         root?['id'] is! String ||
-        r['provider'] != '115') {
+        r['provider'] != '115' ||
+        remainingMs is! int ||
+        remainingMs <= 0) {
       throw const FormatException();
     }
+    qrPoll?.cancel();
+    qrPoll = null;
+    _qrPollCancel?.cancel('bound');
+    _qrPollCancel = null;
     flow = nextFlow;
     folder = root!['id'] as String;
     qrSession = null;
+    qrStatus = null;
+    qrMatrix = null;
     image = null;
-    _startExpiry(
-      (r['remainingMs'] as int?) ?? const Duration(minutes: 5).inMilliseconds,
-    );
+    error = null;
+    _startExpiry(remainingMs);
     name.text = '115 网盘';
     step = _Step.save;
   }
@@ -638,6 +746,7 @@ class _RoomDriveState extends State<RoomDrive> {
     );
     if (mounted && !busy && bind == false) widget.mounts?.call();
     if (mounted && !busy && bind is String) {
+      cookieInput.clear();
       setState(() {
         is115 = bind == '115';
         name.text = is115 ? '115 网盘' : '夸克网盘';
@@ -765,15 +874,22 @@ class _RoomDriveState extends State<RoomDrive> {
           ),
           const Text('请先在 115 网盘根目录创建「星辰影库」。推荐扫码授权，备用 Cookie 仅在本次绑定中使用。'),
           SegmentedButton<String>(
-            segments: [
+            segments: const [
               ButtonSegment(value: 'qr', label: Text('扫码授权')),
               ButtonSegment(value: 'cookie', label: Text('备用 Cookie')),
             ],
             selected: {cookieMode ? 'cookie' : 'qr'},
             onSelectionChanged: busy
                 ? null
-                : (value) =>
-                      setState(() => cookieMode = value.first == 'cookie'),
+                : (value) {
+                    final nextCookieMode = value.first == 'cookie';
+                    if (nextCookieMode == cookieMode) return;
+                    cookieInput.clear();
+                    setState(() {
+                      cookieMode = nextCookieMode;
+                      error = null;
+                    });
+                  },
           ),
           if (!cookieMode) ...[
             DropdownButtonFormField<String>(
@@ -817,11 +933,24 @@ class _RoomDriveState extends State<RoomDrive> {
         if (is115) {
           return [
             const Text('用 115 App 扫码并确认授权。请勿分享二维码。'),
-            if (qrSession != null)
-              SizedBox(
-                height: 220,
-                child: CustomPaint(
-                  painter: BiliQrPainter(biliQrMatrix(qrSession!.qrcode)),
+            if (qrMatrix case final matrix?)
+              Center(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: Theme.of(context).colorScheme.outlineVariant,
+                      width: 0.5,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: SizedBox.square(
+                      dimension: 220,
+                      child: CustomPaint(painter: BiliQrPainter(matrix)),
+                    ),
+                  ),
                 ),
               ),
             Text(switch (qrStatus) {

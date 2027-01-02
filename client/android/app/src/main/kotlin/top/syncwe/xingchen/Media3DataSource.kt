@@ -36,7 +36,9 @@ internal class MediaResponseFailure(val category: String) : IOException(category
 private val externalMediaDomains = listOf(
     "bilibili.com", "bilivideo.com", "bilivideo.cn", "hdslb.com",
     "huya.com", "msstatic.com", "douyu.com", "douyucdn.cn", "douyucdn.com",
-    "douyin.com", "douyincdn.com", "douyinvod.com",
+    "douyin.com", "douyincdn.com", "douyinvod.com"
+)
+private val directUserAgentDomains = listOf(
     "115cdn.net", "115cdn.com", "115.com"
 )
 private val mediaHeaderNames = listOf("Referer", "User-Agent", "Origin")
@@ -82,7 +84,7 @@ internal class Media3RequestHeaders(
 
     private fun sanitize(name: String, value: String): String? {
         if (!validHeader(value)) return null
-        if (name == "User-Agent") return value
+        if (name == "User-Agent") return value.trim()
         if (!value.startsWith("https://", ignoreCase = true) &&
             !value.startsWith("http://", ignoreCase = true)) return null
         val authority = value.substringAfter("://").takeWhile { it !in "/?#" }
@@ -93,18 +95,25 @@ internal class Media3RequestHeaders(
         return value
     }
 
+    private fun matchesDomain(host: String, domains: List<String>) =
+        domains.any { host == it || host.endsWith(".$it") }
+
     fun apply(request: Request): Request {
         val target = request.url
         // scopedRequest rejects insecure hops and strips credentials before
         // external playback can reapply the allowlisted public headers.
         val scoped = Media3DataSource.scopedRequest(request, trusted, auth)
-        val externalHop = !sameOrigin(target, trusted) && (
-            external || externalMediaDomains.any { target.host == it || target.host.endsWith(".$it") }
-        )
-        if (!externalHop || safe.isEmpty()) return scoped
-        return scoped.newBuilder().apply {
-            safe.forEach { (name, value) -> header(name, value) }
-        }.build()
+        if (sameOrigin(target, trusted) || safe.isEmpty()) return scoped
+        if (external || matchesDomain(target.host, externalMediaDomains)) {
+            return scoped.newBuilder().apply {
+                safe.forEach { (name, value) -> header(name, value) }
+            }.build()
+        }
+        if (matchesDomain(target.host, directUserAgentDomains)) {
+            val userAgent = safe.firstOrNull { it.first == "User-Agent" }?.second ?: return scoped
+            return scoped.newBuilder().header("User-Agent", userAgent).build()
+        }
+        return scoped
     }
 }
 

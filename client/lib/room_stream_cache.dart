@@ -101,7 +101,7 @@ class RoomStreamCache {
             : load());
         if (!identical(_pending[key]?.result, pending)) {
           if (speculative) return null;
-          return response;
+          return _cleanResponse(response);
         }
         final saved = _validate(response, origin, fileId);
         if (saved == null) return speculative ? null : _cleanResponse(response);
@@ -127,7 +127,9 @@ class RoomStreamCache {
   ]) {
     if (response['mode'] != 'provider-direct') return response;
     final clean = Map<String, dynamic>.from(response)..remove('headers');
-    if (saved?['headers'] case final Map headers?) {
+    final headers =
+        saved?['headers'] ?? providerDirectHeaders(response['headers']);
+    if (headers is Map) {
       clean['headers'] = headers;
     }
     return clean;
@@ -165,7 +167,7 @@ class RoomStreamCache {
       }
     }
     final headers = mode == 'provider-direct'
-        ? _providerDirectHeaders(response['headers'])
+        ? providerDirectHeaders(response['headers'])
         : null;
     return (
       stream: Map<String, dynamic>.unmodifiable({
@@ -179,7 +181,7 @@ class RoomStreamCache {
   }
 }
 
-Map<String, String>? _providerDirectHeaders(Object? raw) {
+Map<String, String>? providerDirectHeaders(Object? raw) {
   if (raw is! Map) return null;
   final matches = raw.entries.where(
     (entry) =>
@@ -187,13 +189,14 @@ Map<String, String>? _providerDirectHeaders(Object? raw) {
         (entry.key as String).toLowerCase() == 'user-agent',
   );
   if (matches.length != 1) return null;
-  final value = matches.single.value;
-  if (value is! String ||
-      value.isEmpty ||
-      value.length > 512 ||
-      value.codeUnits.any((unit) => unit < 0x20 || unit > 0x7e)) {
+  final rawValue = matches.single.value;
+  if (rawValue is! String ||
+      rawValue.length > 512 ||
+      rawValue.codeUnits.any((unit) => unit < 0x20 || unit > 0x7e)) {
     return null;
   }
+  final value = rawValue.trim();
+  if (value.isEmpty) return null;
   return Map<String, String>.unmodifiable({'User-Agent': value});
 }
 
