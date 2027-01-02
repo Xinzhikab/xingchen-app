@@ -35,6 +35,12 @@ class IosReleaseTest(unittest.TestCase):
                     subprocess.run(['bash', '-n'], input=step['run'], text=True, check=True)
         source = UPDATE['run'].split("<<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
         compile(source, str(WORKFLOW), 'exec')
+        build_step = next(s for s in PACKAGE['steps'] if s.get('name') == 'Build unsigned iOS app')
+        self.assertEqual(build_step['env']['DANDANAPI_APPID'], '${{ secrets.DANDANAPI_APPID }}')
+        self.assertEqual(build_step['env']['DANDANAPI_KEY'], '${{ secrets.DANDANAPI_KEY }}')
+        self.assertIn('set +x', build_step['run'])
+        self.assertIn('--dart-define=DANDANAPI_APPID=', build_step['run'])
+        self.assertIn('--dart-define=DANDANAPI_KEY=', build_step['run'])
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

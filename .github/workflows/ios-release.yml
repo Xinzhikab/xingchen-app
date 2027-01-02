@@ -76,7 +76,17 @@ jobs:
           flutter analyze --no-pub --no-fatal-infos
 
       - name: Build unsigned iOS app
-        run: flutter build ios --release --no-codesign --no-pub
+        env:
+          DANDANAPI_APPID: ${{ secrets.DANDANAPI_APPID }}
+          DANDANAPI_KEY: ${{ secrets.DANDANAPI_KEY }}
+        run: |
+          set -euo pipefail
+          set +x
+          build_args=(build ios --release --no-codesign --no-pub)
+          if [[ -n "${DANDANAPI_APPID:-}" && -n "${DANDANAPI_KEY:-}" ]]; then
+            build_args+=("--dart-define=DANDANAPI_APPID=$DANDANAPI_APPID" "--dart-define=DANDANAPI_KEY=$DANDANAPI_KEY")
+          fi
+          flutter "${build_args[@]}"
 
       - name: Verify app and package IPA
         id: package
