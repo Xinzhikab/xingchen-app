@@ -12,11 +12,12 @@ class LiveSiteRegistry {
   factory LiveSiteRegistry.defaults({
     Dio? dio,
     Map<String, String> Function(Uri)? localHeaders,
+    Map<String, String> Function(Uri)? douyinLocalHeaders,
   }) => LiveSiteRegistry([
     BilibiliLiveSite(dio: dio, localHeaders: localHeaders),
     HuyaLiveSite(dio: dio),
     DouyuLiveSite(dio: dio),
-    DouyinLiveSite(dio: dio),
+    DouyinLiveSite(dio: dio, localHeaders: douyinLocalHeaders),
   ]);
   final Map<LivePlatform, LiveSite> _sites;
   Iterable<LivePlatform> get platforms => _sites.keys;

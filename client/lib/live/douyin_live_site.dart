@@ -6,23 +6,17 @@ import 'live_site.dart';
 /// Douyin web partition and room/enter APIs. A public web_rid is distinct
 /// from the current broadcast's id_str. Search embeds room JSON in rawdata.
 class DouyinLiveSite extends LiveSite {
-  DouyinLiveSite({Dio? dio}) {
-    _http = LiveHttp(
-      '$_base/',
-      dio: dio,
-      localHeaders: (url) => {
-        if (_ttwid case final cookie?
-            when url.origin == _base &&
-                (url.path == _recommend || url.path == _enter))
-          'Cookie': 'ttwid=$cookie',
-      },
-    );
+  DouyinLiveSite({Dio? dio, this.localHeaders}) {
+    _http = LiveHttp('$_base/', dio: dio, localHeaders: _requestHeaders);
   }
 
   static const _base = 'https://live.douyin.com';
   static const _recommend = '/webcast/web/partition/detail/room/v2/';
   static const _enter = '/webcast/room/web/enter/';
+  static const _searchPath = '/aweme/v1/web/live/search/';
+  static const _search = 'https://www.douyin.com$_searchPath';
   static final _cookieValue = RegExp(r'^[A-Za-z0-9%._~|+/-]{1,1024}$');
+  static final _controls = RegExp(r'[\x00-\x1f\x7f-\x9f]');
   static const _web = {
     'aid': '6383',
     'app_name': 'douyin_web',
@@ -35,10 +29,52 @@ class DouyinLiveSite extends LiveSite {
     'browser_version': '131.0.0.0',
   };
   late final LiveHttp _http;
+
+  /// Current local credentials; only Cookie is used at allowlisted API URLs.
+  final Map<String, String> Function(Uri)? localHeaders;
   String? _ttwid;
   Future<void>? _initializing;
 
-  Future<void> _visitorSession() async {
+  static bool _allowsCookie(Uri url) =>
+      url.scheme == 'https' &&
+      url.userInfo.isEmpty &&
+      url.port == 443 &&
+      ((url.origin == _base &&
+              (url.path == _recommend || url.path == _enter)) ||
+          (url.origin == 'https://www.douyin.com' && url.path == _searchPath));
+
+  String? _localCookie(Uri url) {
+    final cookie = localHeaders?.call(url)['Cookie'];
+    if (!_allowsCookie(url) ||
+        cookie == null ||
+        cookie.trim().isEmpty ||
+        _controls.hasMatch(cookie)) {
+      return null;
+    }
+    return cookie;
+  }
+
+  static bool _hasTtwid(String cookie) =>
+      cookie.split(';').any((pair) => pair.trim().startsWith('ttwid='));
+
+  Map<String, String> _requestHeaders(Uri url) {
+    final cookie = _localCookie(url);
+    if (!_allowsCookie(url)) return const {};
+    final visitor = url.origin == _base ? _ttwid : null;
+    return {
+      if (cookie != null)
+        'Cookie': visitor != null && !_hasTtwid(cookie)
+            ? '$cookie; ttwid=$visitor'
+            : cookie
+      else if (visitor != null)
+        'Cookie': 'ttwid=$visitor',
+    };
+  }
+
+  Future<void> _visitorSession(Uri url) async {
+    // Read current credentials, without caching account cookies across logout.
+    final cookie = _localCookie(url);
+    if (cookie != null && _hasTtwid(cookie)) return;
     if (_ttwid != null) return;
     final request = _initializing ??= _loadVisitorSession();
     try {
@@ -117,7 +153,7 @@ class DouyinLiveSite extends LiveSite {
     int page = 1,
     LiveCategory? category,
   }) async {
-    await _visitorSession();
+    await _visitorSession(Uri.parse('$_base$_recommend'));
     final root = await _http.json(
       '$_base$_recommend',
       query: {
@@ -139,7 +175,7 @@ class DouyinLiveSite extends LiveSite {
   @override
   Future<LiveRoomPage> searchRooms(String keyword, {int page = 1}) async {
     final root = await _http.json(
-      'https://www.douyin.com/aweme/v1/web/live/search/',
+      _search,
       query: {
         'aid': '6383',
         'device_platform': 'webapp',
@@ -223,7 +259,7 @@ class DouyinLiveSite extends LiveSite {
   @override
   Future<LiveRoomDetail> getRoomDetail(String roomId) async {
     final id = numericId(roomId);
-    await _visitorSession();
+    await _visitorSession(Uri.parse('$_base$_enter'));
     final root = await _http.json(
       '$_base$_enter',
       query: {..._web, 'web_rid': id},
