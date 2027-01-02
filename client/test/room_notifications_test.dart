@@ -425,7 +425,7 @@ void main() {
 
   testWidgets('仅房主可生成，room-share 携带房间信息，口令只复制不进入诊断', (t) async {
     late _ShareSocket socket;
-    for (final name in ['test/vault', 'xingchen/bili']) {
+    for (final name in ['test/vault', 'xingchen/bili', 'xingchen/douyin']) {
       t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         MethodChannel(name),
         (call) async => null,

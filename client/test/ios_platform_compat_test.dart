@@ -20,6 +20,7 @@ void main() {
   const keepAlive = MethodChannel('xingchen/background_keepalive');
   const session = MethodChannel('xingchen/session');
   const bili = MethodChannel('xingchen/bili');
+  const douyin = MethodChannel('xingchen/douyin');
   const album = WatchAlbumPlatform.channel;
   const frame = '/old/watch_album/12345678-1234-1234-1234-123456789abc.jpg';
   final calls = <MethodCall>[];
@@ -42,6 +43,7 @@ void main() {
       SystemChannels.platform,
       session,
       bili,
+      douyin,
       album,
     ]) {
       messenger.setMockMethodCallHandler(channel, null);
@@ -113,10 +115,10 @@ void main() {
   });
 
   test(
-    'session and Bili restore and logout use independent null-argument slots',
+    'session, Bili and Douyin restore and logout use independent null-argument slots',
     () async {
       final methods = <String, List<String>>{};
-      for (final channel in [session, bili]) {
+      for (final channel in [session, bili, douyin]) {
         messenger.setMockMethodCallHandler(channel, (call) async {
           calls.add(call);
           (methods[channel.name] ??= []).add(call.method);
@@ -126,10 +128,12 @@ void main() {
       final auth = AuthService.forTest(session);
       await auth.restore();
       await auth.biliAuth.bind('one');
+      await auth.douyinAuth.bind('one');
       await auth.logout();
       expect(methods, {
         'xingchen/session': ['read', 'clear'],
         'xingchen/bili': ['read', 'clear'],
+        'xingchen/douyin': ['read', 'clear'],
       });
       expect(calls.every((call) => call.arguments == null), isTrue);
     },

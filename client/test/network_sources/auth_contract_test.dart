@@ -130,10 +130,9 @@ void main() {
       const MethodChannel('test/network-contract'),
       (_) async => null,
     );
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('xingchen/bili'),
-      (_) async => null,
-    );
+    for (final name in ['xingchen/bili', 'xingchen/douyin']) {
+      messenger.setMockMethodCallHandler(MethodChannel(name), (_) async => null);
+    }
     auth = AuthService.forTest(
       const MethodChannel('test/network-contract'),
       socketFactory: (url, options) => socket = _Socket(url, options),

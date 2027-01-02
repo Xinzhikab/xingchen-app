@@ -883,9 +883,12 @@ void main() {
   testWidgets('从我的页确认退出会清空实际会话的三类诊断记录', (tester) async {
     const vault = MethodChannel('test/profile-logout');
     const biliVault = MethodChannel('xingchen/bili');
+    const douyinVault = MethodChannel('xingchen/douyin');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(vault, (_) async => null);
     messenger.setMockMethodCallHandler(biliVault, (_) async => null);
+    messenger.setMockMethodCallHandler(douyinVault, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(douyinVault, null));
     addTearDown(() => messenger.setMockMethodCallHandler(biliVault, null));
     addTearDown(() => messenger.setMockMethodCallHandler(vault, null));
     final session = AuthService.forTest(vault)..signedIn.value = true;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -5,7 +6,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../auth_service.dart' show biliScope, NetworkLogController;
-import '../kazumi/utils/async_serial_queue.dart';
 import 'douyin_models.dart';
 import 'douyin_parser.dart';
 import 'douyin_service.dart';
@@ -32,7 +32,7 @@ class DouyinAuth extends ChangeNotifier {
     'store-region-src',
   };
   static const _core = {'sessionid', 'sessionid_ss', 'sid_tt', 'ttwid'};
-  final _queue = AsyncSerialQueue();
+  Future<void>? _pendingOp;
   String? _scope, _cookie, _nickname;
   int _generation = 0, _attempt = 0;
   bool _pendingClear = false, _disposed = false;
@@ -42,6 +42,35 @@ class DouyinAuth extends ChangeNotifier {
   String? get nickname => _nickname;
   bool get available => _scope != null && !_pendingClear;
   bool get isLoggedIn => available && _cookie != null;
+
+  Future<T> _serialize<T>(Future<T> Function() action) {
+    final previous = _pendingOp;
+    final completer = Completer<T>();
+    late final Future<void> current;
+    var settled = false;
+    void release() {
+      settled = true;
+      if (identical(_pendingOp, current)) _pendingOp = null;
+    }
+
+    current = (() async {
+      if (previous != null) {
+        try {
+          await previous;
+        } catch (_) {}
+      }
+      try {
+        final result = await action();
+        release();
+        completer.complete(result);
+      } catch (error, stackTrace) {
+        release();
+        completer.completeError(error, stackTrace);
+      }
+    })();
+    if (!settled) _pendingOp = current;
+    return completer.future;
+  }
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -66,7 +95,7 @@ class DouyinAuth extends ChangeNotifier {
     _attempt++;
     _scope = scope;
     _cookie = _nickname = null;
-    _ready = _queue.run(() async {
+    _ready = _serialize(() async {
       if (replacing || _pendingClear) await _clear();
       if (generation != _generation || _disposed) return;
       try {
@@ -102,7 +131,7 @@ class DouyinAuth extends ChangeNotifier {
     if (detach) _scope = null;
     _cookie = _nickname = null;
     _pendingClear = true;
-    _ready = _queue.run(_clear);
+    _ready = _serialize(_clear);
     _notify();
     return _ready;
   }
@@ -185,7 +214,7 @@ class DouyinAuth extends ChangeNotifier {
     final values = parseCookie(rawCookie), name = _safeName(nickname);
     final header = _header(values);
     final pending = _ready;
-    await _queue.run(() async {
+    await _serialize(() async {
       await pending;
       void check() {
         if (_disposed ||

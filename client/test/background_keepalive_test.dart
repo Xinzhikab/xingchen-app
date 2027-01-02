@@ -129,8 +129,9 @@ void main() {
     NetworkLogController.instance.clear();
     final messenger = binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(_vault, (_) async => null);
-    const biliVault = MethodChannel('xingchen/bili');
-    messenger.setMockMethodCallHandler(biliVault, (_) async => null);
+    for (final name in ['xingchen/bili', 'xingchen/douyin']) {
+      messenger.setMockMethodCallHandler(MethodChannel(name), (_) async => null);
+    }
     messenger.setMockMethodCallHandler(_channel, (call) async {
       nativeCalls.add(call.method);
       switch (call.method) {
