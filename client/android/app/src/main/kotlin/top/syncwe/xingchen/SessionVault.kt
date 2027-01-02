@@ -23,6 +23,7 @@ internal object SessionVault {
     fun register(context: Context, messenger: BinaryMessenger) {
         registerStore(context, messenger, "session", sessionAlias)
         registerStore(context, messenger, "bili", "xingchen.bili.v1")
+        registerStore(context, messenger, "douyin", "xingchen.douyin.v1")
     }
 
     private fun registerStore(context: Context, messenger: BinaryMessenger, name: String, alias: String) {

@@ -9,7 +9,7 @@ import UIKit
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     let messenger = engineBridge.applicationRegistrar.messenger()
-    for slot in ["session", "bili"] {
+    for slot in ["session", "bili", "douyin"] {
       let vault = SessionVault(service: "top.syncwe.xingchen.\(slot)")
       FlutterMethodChannel(
         name: "xingchen/\(slot)", binaryMessenger: messenger,
