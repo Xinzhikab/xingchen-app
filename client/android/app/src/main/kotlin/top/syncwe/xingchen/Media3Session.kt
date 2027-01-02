@@ -2,6 +2,7 @@ package top.syncwe.xingchen
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -68,6 +69,84 @@ internal fun stopMedia3Loading(player: Player, cancelLoads: () -> Unit) {
         player.clearMediaItems()
     }
 }
+
+internal enum class Media3WatchdogAction { NONE, MICRO_REFRESH, STALL_ERROR, VIDEO_STALL }
+
+internal data class Media3WatchdogSample(
+    val nowMs: Long,
+    val ready: Boolean,
+    val playWhenReady: Boolean,
+    val positionMs: Long,
+    val renderedFrames: Int,
+    val hasVideo: Boolean,
+    val buffering: Boolean = false,
+    val ended: Boolean = false
+)
+
+internal class Media3PlaybackWatchdog {
+    private var lastPosition = C.TIME_UNSET
+    private var lastFrames = -1
+    private var stagnantSince: Long? = null
+    private var refreshedAt: Long? = null
+    private var videoStallSince: Long? = null
+
+    fun reset() {
+        lastPosition = C.TIME_UNSET
+        lastFrames = -1
+        stagnantSince = null
+        refreshedAt = null
+        videoStallSince = null
+    }
+
+    fun evaluate(sample: Media3WatchdogSample): Media3WatchdogAction {
+        if (!sample.ready || !sample.playWhenReady || sample.buffering || sample.ended) {
+            reset()
+            return Media3WatchdogAction.NONE
+        }
+        if (!sample.hasVideo) {
+            reset()
+            return Media3WatchdogAction.NONE
+        }
+        val same = sample.positionMs == lastPosition && sample.renderedFrames == lastFrames
+        if (same) {
+            if (stagnantSince == null) stagnantSince = sample.nowMs
+            val elapsed = sample.nowMs - requireNotNull(stagnantSince)
+            if (refreshedAt == null && elapsed >= 3_000L) {
+                refreshedAt = sample.nowMs
+                lastPosition = sample.positionMs
+                lastFrames = sample.renderedFrames
+                return Media3WatchdogAction.MICRO_REFRESH
+            }
+            if (refreshedAt != null && sample.nowMs - refreshedAt!! >= 5_000L) {
+                return Media3WatchdogAction.STALL_ERROR
+            }
+        } else {
+            if (lastPosition == C.TIME_UNSET) stagnantSince = sample.nowMs else stagnantSince = null
+            if (refreshedAt != null && sample.positionMs != lastPosition) refreshedAt = null
+        }
+        if (sample.hasVideo && lastPosition != C.TIME_UNSET && sample.positionMs > lastPosition &&
+            sample.renderedFrames == lastFrames) {
+            if (videoStallSince == null) videoStallSince = sample.nowMs
+            if (sample.nowMs - requireNotNull(videoStallSince) >= 7_000L) {
+                lastPosition = sample.positionMs
+                lastFrames = sample.renderedFrames
+                return Media3WatchdogAction.VIDEO_STALL
+            }
+        } else if (sample.renderedFrames != lastFrames || sample.positionMs <= lastPosition) {
+            videoStallSince = null
+        }
+        lastPosition = sample.positionMs
+        lastFrames = sample.renderedFrames
+        return Media3WatchdogAction.NONE
+    }
+}
+
+internal fun clampLoudnessGainMb(value: Int): Int = value.coerceIn(0, 1500)
+
+internal fun safeAudioTrackText(value: String?, maxLength: Int): String? = value
+    ?.filter { it >= ' ' && it != '\u007f' }
+    ?.take(maxLength)
+    ?.takeIf { it.isNotEmpty() }
 
 internal data class Media3BufferConfig(
     val minBufferMs: Int,
@@ -162,11 +241,15 @@ internal class Media3Session(
     private val decoderInputFormats = mutableMapOf<String, Format>()
     private var lastTracks = Tracks.EMPTY
     private var sequence = 0L
+    private val watchdog = Media3PlaybackWatchdog()
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private var loudnessGainMb = 0
     private val tick = object : Runnable {
         override fun run() {
             if (released || failed || suspended) return
             if (player.isPlaying || player.playbackState == Player.STATE_BUFFERING) {
                 snapshot("position")
+                checkPlaybackWatchdog()
                 handler.postDelayed(this, 250)
             }
         }
@@ -206,6 +289,7 @@ internal class Media3Session(
             seekSerial++
             invalidateCapture()
             metrics.retrying = false
+            watchdog.reset()
             emit("seekBaseline", mapOf("bytes" to metrics.bytes.get(),
                 "networkBytes" to metrics.networkBytes.get(), "seekSerial" to seekSerial))
             player.seekTo(positionMs.coerceAtLeast(0))
@@ -219,7 +303,7 @@ internal class Media3Session(
                 interrupted = false
                 player.play()
             }
-            "pause" -> player.pause()
+            "pause" -> { player.pause(); watchdog.reset() }
             "abort" -> stopFailedPlayback()
             "clearInterruption" -> if (!suspended) {
                 interrupted = false
@@ -228,6 +312,8 @@ internal class Media3Session(
             "setSpeed" -> player.setPlaybackSpeed((args["speed"] as Number).toFloat())
             "setVolume" -> player.volume = (args["volume"] as Number).toFloat().coerceIn(0f, 1f)
             "selectSubtitleTrack" -> selectSubtitleTrack(args)
+            "selectAudioTrack" -> selectAudioTrack(args)
+            "setLoudnessGain" -> setLoudnessGain((args["gainMb"] as? Number)?.toInt() ?: 0)
             "setSubtitleStyle" -> {
                 subtitleStyle = media3SubtitleStyle(
                     args["fontScale"] as? Number, args["bottomPaddingFraction"] as? Number,
@@ -246,6 +332,7 @@ internal class Media3Session(
                 firstFrame = false
                 output?.surface?.keepScreenOn = false
                 player.pause()
+                watchdog.reset()
                 seekAt = null
                 player.stop()
                 ready = false
@@ -277,6 +364,48 @@ internal class Media3Session(
             )).build()
         }
         reportSubtitleTracks(player.currentTracks)
+    }
+
+    private fun selectAudioTrack(args: Map<*, *>) {
+        val groupIndex = (args["groupIndex"] as? Number)?.toInt() ?: return
+        val trackIndex = (args["trackIndex"] as? Number)?.toInt() ?: return
+        val group = player.currentTracks.groups.getOrNull(groupIndex) ?: return
+        if (group.type != C.TRACK_TYPE_AUDIO || trackIndex !in 0 until group.length ||
+            !group.isTrackSupported(trackIndex)) return
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            .addOverride(TrackSelectionOverride(group.mediaTrackGroup, trackIndex))
+            .build()
+        reportAudioTracks(player.currentTracks)
+    }
+
+    private fun setLoudnessGain(value: Int) {
+        loudnessGainMb = clampLoudnessGainMb(value)
+        if (loudnessGainMb == 0) {
+            releaseLoudnessEnhancer()
+            return
+        }
+        rebuildLoudnessEnhancer(player.audioSessionId)
+    }
+
+    private fun rebuildLoudnessEnhancer(sessionId: Int) {
+        releaseLoudnessEnhancer()
+        if (loudnessGainMb <= 0 || sessionId == C.AUDIO_SESSION_ID_UNSET) return
+        try {
+            loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                setTargetGain(loudnessGainMb)
+                enabled = true
+            }
+        } catch (_: Throwable) {
+            loudnessEnhancer = null
+        }
+    }
+
+    private fun releaseLoudnessEnhancer() {
+        try { loudnessEnhancer?.enabled = false } catch (_: Throwable) { }
+        try { loudnessEnhancer?.release() } catch (_: Throwable) { }
+        loudnessEnhancer = null
     }
 
     fun captureFrame(
@@ -455,9 +584,31 @@ internal class Media3Session(
         ))
     }
 
+    private fun checkPlaybackWatchdog() {
+        val frameCount = player.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+        when (watchdog.evaluate(Media3WatchdogSample(
+            nowMs = SystemClock.elapsedRealtime(), ready = player.playbackState == Player.STATE_READY,
+            playWhenReady = player.playWhenReady, positionMs = player.currentPosition,
+            renderedFrames = frameCount, hasVideo = player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO),
+            buffering = player.playbackState == Player.STATE_BUFFERING,
+            ended = player.playbackState == Player.STATE_ENDED
+        ))) {
+            Media3WatchdogAction.MICRO_REFRESH -> {
+                runCatching { player.seekTo(player.currentPosition) }
+                emit("watchdogRefresh")
+            }
+            Media3WatchdogAction.STALL_ERROR, Media3WatchdogAction.VIDEO_STALL -> {
+                emit("videoStall", mapOf("reason" to "WATCHDOG"))
+                fail(PlaybackException.ERROR_CODE_DECODING_FAILED, "VIDEO_STALL")
+            }
+            Media3WatchdogAction.NONE -> Unit
+        }
+    }
+
     override fun onEvents(player: Player, events: Player.Events) {
         if (released || failed || suspended) return
         val state = player.playbackState
+        if (!player.playWhenReady || state != Player.STATE_READY) watchdog.reset()
         output?.surface?.keepScreenOn = player.playWhenReady &&
             (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
         if (events.contains(Player.EVENT_VIDEO_SIZE_CHANGED)) output?.resize(player.videoSize, fit)
@@ -486,6 +637,11 @@ internal class Media3Session(
         if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
             reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) interrupted = true
         if (playWhenReady) interrupted = false
+        if (!playWhenReady) watchdog.reset()
+    }
+
+    override fun onAudioSessionIdChanged(audioSessionId: Int) {
+        if (!released && loudnessGainMb > 0) rebuildLoudnessEnhancer(audioSessionId)
     }
 
     override fun onRenderedFirstFrame(eventTime: AnalyticsListener.EventTime, output: Any, renderTimeMs: Long) {
@@ -515,9 +671,33 @@ internal class Media3Session(
         ))
     }
 
+    private fun reportAudioTracks(tracks: Tracks) {
+        val rows = buildList {
+            tracks.groups.forEachIndexed { groupIndex, group ->
+                if (group.type != C.TRACK_TYPE_AUDIO) return@forEachIndexed
+                for (trackIndex in 0 until group.length) {
+                    val format = group.getTrackFormat(trackIndex)
+                    add(mapOf(
+                        "groupIndex" to groupIndex,
+                        "trackIndex" to trackIndex,
+                        "label" to safeAudioTrackText(format.label, 80),
+                        "language" to safeAudioTrackText(format.language, 16),
+                        "mimeType" to safeAudioTrackText(format.sampleMimeType, 48),
+                        "channels" to format.channelCount.takeIf { it != Format.NO_VALUE },
+                        "sampleRate" to format.sampleRate.takeIf { it != Format.NO_VALUE },
+                        "selected" to group.isTrackSelected(trackIndex),
+                        "supported" to group.isTrackSupported(trackIndex)
+                    ))
+                }
+            }
+        }
+        emit("audioTracks", mapOf("tracks" to rows))
+    }
+
     @Suppress("DEPRECATION") // TrackSelectionArray retains the renderer index, unlike Tracks.
     override fun onTracksChanged(tracks: Tracks) {
         if (released || failed || suspended) return
+        watchdog.reset()
         val selected = player.currentTrackSelections
         readiness.audio = null
         readiness.video = null
@@ -530,6 +710,7 @@ internal class Media3Session(
         }
         if (tracks.groups.isNotEmpty()) lastTracks = tracks
         reportSubtitleTracks(tracks)
+        reportAudioTracks(tracks)
         reportTracks(tracks, "selection")
         if (tracks.containsType(C.TRACK_TYPE_VIDEO) && !tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
             failUnselectedTrack(tracks, C.TRACK_TYPE_VIDEO, "VIDEO")
@@ -773,6 +954,8 @@ internal class Media3Session(
     fun release() {
         if (released) return
         released = true
+        watchdog.reset()
+        releaseLoudnessEnhancer()
         invalidateCapture()
         source.release()
         handler.removeCallbacksAndMessages(null)

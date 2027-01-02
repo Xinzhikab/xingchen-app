@@ -14,6 +14,26 @@ import org.junit.Test
 
 @UnstableApi
 class Media3RenderersFactoryTest {
+    @Test fun operatingRateUsesSpeedHeadroomAndHardwareCap() {
+        assertEquals(126f, codecOperatingRate(120f, 1f, true), 0.01f)
+        assertEquals(240f, codecOperatingRate(240f, 2f, true), 0.01f)
+        assertEquals(-1f, codecOperatingRate(120f, 2f, false), 0.01f)
+    }
+
+    @Test fun highFpsFrameSkippingNeedsDisplayPressure() {
+        assertEquals(true, shouldSkipHighFpsFrame(120f, 2f, 60f, 9_000L))
+        assertEquals(false, shouldSkipHighFpsFrame(60f, 1f, 60f, 9_000L))
+        assertEquals(false, shouldSkipHighFpsFrame(120f, 2f, 60f, 1_000L))
+    }
+
+    @Test fun profileFiveIsNeverConvertedToHevcButSevenAndEightAre() {
+        val p5 = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.05.06").build()
+        assertEquals(null, dolbyVisionBaseLayerFormat(p5))
+        val p7 = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvhe.07.06").build()
+        assertEquals(MimeTypes.VIDEO_H265, dolbyVisionBaseLayerFormat(p7)?.sampleMimeType)
+    }
     private data class Decoder(val name: String, val hardware: Boolean, val supports: Boolean = true)
 
     private fun ordered(vararg codecs: Decoder) =

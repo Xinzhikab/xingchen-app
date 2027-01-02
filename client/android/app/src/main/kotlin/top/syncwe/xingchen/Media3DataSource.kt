@@ -15,6 +15,9 @@ import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.net.InetAddress
+import java.net.Socket
+import javax.net.SocketFactory
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -37,6 +40,22 @@ private val externalMediaDomains = listOf(
 )
 private val mediaHeaderNames = listOf("Referer", "User-Agent", "Origin")
 internal const val MEDIA3_USER_AGENT = "Xingchen/Android"
+
+private class HighThroughputSocketFactory(
+    private val delegate: SocketFactory = SocketFactory.getDefault()
+) : SocketFactory() {
+    private fun tune(socket: Socket): Socket = socket.apply {
+        runCatching { receiveBufferSize = 512 * 1024 }
+        runCatching { tcpNoDelay = true }
+    }
+    override fun createSocket(): Socket = tune(delegate.createSocket())
+    override fun createSocket(host: String, port: Int): Socket = tune(delegate.createSocket(host, port))
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        tune(delegate.createSocket(host, port, localHost, localPort))
+    override fun createSocket(host: InetAddress, port: Int): Socket = tune(delegate.createSocket(host, port))
+    override fun createSocket(host: InetAddress, port: Int, localHost: InetAddress, localPort: Int): Socket =
+        tune(delegate.createSocket(host, port, localHost, localPort))
+}
 
 private fun validHeader(value: String) =
     value.isNotBlank() && value.length <= 4096 && value.all { it in ' '..'~' }
@@ -99,6 +118,7 @@ internal object Media3DataSource {
         .readTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(false)
         .followSslRedirects(false)
+        .socketFactory(HighThroughputSocketFactory())
         .build()
 
     private val dispatcher = Dispatcher().apply {
