@@ -38,7 +38,7 @@ internal object Media3TrackDiagnostics {
     }
 
     private fun codecDolbyVisionProfile(codec: String): Int? {
-        val match = Regex("""^(?:dv(?:he|h1|av|a1)|dav1)\.(\d{2})(?:\.|$)""",
+        val match = Regex("""^(?:dv(?:he|h1|av|a1|c1)|dav1)\.(\d{2})(?:\.|$)""",
             RegexOption.IGNORE_CASE).find(codec) ?: return null
         return match.groupValues[1].toIntOrNull()?.takeIf { it in setOf(5, 7, 8) }
     }

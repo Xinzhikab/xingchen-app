@@ -81,6 +81,10 @@ VideoControllerConfiguration mpvVideoConfiguration({
 }
 
 @visibleForTesting
+const String dvProfile5VideoFilter =
+    'format=colormatrix=bt.2020-ncl:colorlevels=full:primaries=bt.709:gamma=srgb:sig-peak=1';
+
+@visibleForTesting
 Future<void> openMpvMedia(
   Player player,
   Media media, {
@@ -90,6 +94,7 @@ Future<void> openMpvMedia(
   bool? isAndroid,
   MpvFallbackMode? fallbackMode,
   String? dvProfile5ShaderPath,
+  bool preserveShaders = false,
 }) async {
   final dolbyVision =
       (isAndroid ?? Platform.isAndroid) &&
@@ -125,14 +130,32 @@ Future<void> openMpvMedia(
     final native = player.platform as NativePlayer;
     if (profile5 && dvProfile5ShaderPath != null) {
       try {
+        await native.command(['change-list', 'vf', 'set', dvProfile5VideoFilter]);
+        if (!isCurrent()) return;
         await native.command([
           'change-list',
           'glsl-shaders',
           'set',
           dvProfile5ShaderPath,
         ]);
+      } catch (_) {
+        // Roll back partial filter/shader state so we never run mismatched
+        // input colorspace metadata without the IPT-PQ-C2 shader.
+        try {
+          await native.command(['change-list', 'vf', 'clr', '']);
+        } catch (_) {}
+        try {
+          await native.command(['change-list', 'glsl-shaders', 'clr', '']);
+        } catch (_) {}
+        VideoLog.instance.add(
+          'DV Profile 5 着色器挂载失败，回退默认渲染',
+          level: NetworkLogLevel.warning,
+        );
+      }
+    } else if (!preserveShaders) {
+      try {
+        await native.command(['change-list', 'vf', 'clr', '']);
       } catch (_) {}
-    } else if (fallbackMode != null && !profile5) {
       try {
         await native.command(['change-list', 'glsl-shaders', 'clr', '']);
       } catch (_) {}
@@ -538,7 +561,10 @@ abstract class _PlayerPlaybackController with Store {
   Future<void> setAudioLoudness(AudioLoudnessPreset preset) async {
     _audioLoudnessPreset = preset;
     unawaited(
-      GStorage.putSetting<int>(SettingsKeys.audioLoudnessPreset, preset.index),
+      GStorage.putSetting<int>(
+        SettingsKeys.audioLoudnessPreset,
+        preset.index,
+      ).catchError((Object _) {}),
     );
     final native = media3;
     if (native != null) {
@@ -550,8 +576,16 @@ abstract class _PlayerPlaybackController with Store {
     if (platform is NativePlayer) {
       try {
         await platform.setProperty('af', mpvAudioFilterChain(preset));
-        await platform.setProperty('volume-max', '150');
+        if (!identical(player, mediaPlayer) || usingMedia3) return;
+        await platform.setProperty(
+          'volume-max',
+          preset == AudioLoudnessPreset.off ? '100' : '150',
+        );
       } catch (_) {
+        VideoLog.instance.add(
+          'MPV 音频滤镜设置失败，继续使用默认音频链',
+          level: NetworkLogLevel.warning,
+        );
         // A disposed MPV instance must not break the playback page.
       }
     }
@@ -1077,6 +1111,12 @@ abstract class _PlayerPlaybackController with Store {
     final fallback = params.isMpvFallback;
     final videoSourceFormat = params.videoSourceFormat;
     startOffset = offset;
+    final storedLoudness = GStorage.getSetting<int>(
+      SettingsKeys.audioLoudnessPreset,
+    );
+    _audioLoudnessPreset =
+        AudioLoudnessPreset.values.elementAtOrNull(storedLoudness) ??
+        AudioLoudnessPreset.off;
     superResolutionMode = SuperResolutionMode.fromStorageValue(
       GStorage.getSetting(SettingsKeys.defaultSuperResolutionMode),
     );
@@ -1170,7 +1210,14 @@ abstract class _PlayerPlaybackController with Store {
       if (!current()) return null;
       await cachePolicy.apply();
       if (!current()) return null;
-      await pp.setProperty("af", "scaletempo2=max-speed=8");
+      try {
+        await pp.setProperty("af", "scaletempo2=max-speed=8");
+      } catch (_) {
+        VideoLog.instance.add(
+          'MPV 默认音频滤镜设置失败，继续播放',
+          level: NetworkLogLevel.warning,
+        );
+      }
       if (!current()) return null;
       if (Platform.isAndroid) {
         // Keep the byte budget controlled by PlaybackCachePolicy. Rebuffer
@@ -1366,14 +1413,30 @@ abstract class _PlayerPlaybackController with Store {
                 )
                 .then((_) => true, onError: (Object _) => false)
           : null;
+      String? profile5ShaderPath;
+      if (profile5Fallback) {
+        final ready = await shaderAssetService.ensureShadersReady(
+          requiredShader: 'dv_p5_ipt_pq_c2.glsl',
+        );
+        if (!current()) return null;
+        if (ready) {
+          profile5ShaderPath =
+              '${shaderAssetService.shadersDirectory.path}/dv_p5_ipt_pq_c2.glsl';
+        } else {
+          VideoLog.instance.add(
+            'DV Profile 5 着色器不可用，继续使用未挂载着色器播放',
+            level: NetworkLogLevel.warning,
+          );
+        }
+      }
       await openMpvMedia(
         player,
         media,
         forceSoftwareDecode: forceSoftwareDecode,
         fallbackMode: params.mpvFallbackMode,
-        dvProfile5ShaderPath: profile5Fallback
-            ? '${shaderAssetService.shadersDirectory.path}/dv_p5_ipt_pq_c2.glsl'
-            : null,
+        dvProfile5ShaderPath: profile5ShaderPath,
+        preserveShaders:
+            superResolutionMode != SuperResolutionMode.off && !profile5Fallback,
         isCurrent: current,
         // An Android open can outlive the room selection, even at offset 0.
         play: !Platform.isAndroid && !backgroundPaused && autoPlay,
@@ -1449,6 +1512,17 @@ abstract class _PlayerPlaybackController with Store {
       if (!identical(mediaPlayer, currentPlayer)) {
         return;
       }
+      if (mode == SuperResolutionMode.off) {
+        try {
+          await pp.command(['change-list', 'vf', 'clr', '']);
+        } catch (_) {}
+        if (!identical(mediaPlayer, currentPlayer)) {
+          return;
+        }
+        await pp.command(['change-list', 'glsl-shaders', 'clr', '']);
+        superResolutionMode = mode;
+        return;
+      }
       final useCompute =
           SuperResolutionShader.fromStorageValue(
             GStorage.getSetting(SettingsKeys.superResolutionShader),
@@ -1481,9 +1555,24 @@ abstract class _PlayerPlaybackController with Store {
           mpvAnime4KShadersComputeMobile,
         ),
       };
-      if (shaders == null) {
-        await pp.command(['change-list', 'glsl-shaders', 'clr', '']);
-      } else {
+      if (shaders != null) {
+        final ready = await shaderAssetService.ensureShadersReady();
+        if (!ready) {
+          VideoLog.instance.add(
+            'Anime4K 着色器不可用，已跳过超分挂载',
+            level: NetworkLogLevel.warning,
+          );
+          return;
+        }
+        if (!identical(mediaPlayer, currentPlayer)) {
+          return;
+        }
+        try {
+          await pp.command(['change-list', 'vf', 'clr', '']);
+        } catch (_) {}
+        if (!identical(mediaPlayer, currentPlayer)) {
+          return;
+        }
         await pp.command([
           'change-list',
           'glsl-shaders',

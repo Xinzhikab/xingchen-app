@@ -34,6 +34,20 @@ class Media3RenderersFactoryTest {
             .setCodecs("dvhe.07.06").build()
         assertEquals(MimeTypes.VIDEO_H265, dolbyVisionBaseLayerFormat(p7)?.sampleMimeType)
     }
+
+    @Test fun dvc1ProfilesSevenAndEightStripDolbyCodecButFiveStaysUntouched() {
+        for (profile in listOf("07", "08")) {
+            val converted = dolbyVisionBaseLayerFormat(
+                Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+                    .setCodecs("dvc1.$profile.06").build()
+            )
+            assertEquals(MimeTypes.VIDEO_H265, converted?.sampleMimeType)
+            assertEquals("", converted?.codecs)
+        }
+        val p5 = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+            .setCodecs("dvc1.05.06").build()
+        assertEquals(null, dolbyVisionBaseLayerFormat(p5))
+    }
     private data class Decoder(val name: String, val hardware: Boolean, val supports: Boolean = true)
 
     private fun ordered(vararg codecs: Decoder) =

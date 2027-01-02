@@ -408,7 +408,6 @@ class _RoomVideoState extends State<RoomVideo> {
       ),
     ]);
     final shaders = ShaderAssetService();
-    if (!Platform.isAndroid) await shaders.copyShadersToExternalDirectory();
     return shaders;
   }
 

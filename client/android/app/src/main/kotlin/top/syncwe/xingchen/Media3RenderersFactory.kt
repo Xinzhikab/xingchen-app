@@ -110,9 +110,18 @@ internal fun dolbyVisionBaseLayerFormat(format: Format): Format? {
     val transfer = format.colorInfo?.colorTransfer ?: if (profile == 8) C.COLOR_TRANSFER_HLG else C.COLOR_TRANSFER_ST2084
     val color = (format.colorInfo ?: androidx.media3.common.ColorInfo.Builder().build())
         .buildUpon().setColorSpace(C.COLOR_SPACE_BT2020).setColorTransfer(transfer).build()
+    val strippedCodecs = format.codecs
+        ?.split(',')
+        ?.map(String::trim)
+        ?.filter { token ->
+            token.isNotEmpty() &&
+                !Regex("^(?:dvhe|dvh1|dvav|dva1|dav1|dvc1)\\.", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(token)
+        }
+        ?.joinToString(", ")
     return format.buildUpon()
         .setSampleMimeType(MimeTypes.VIDEO_H265)
-        .setCodecs(format.codecs?.replace(Regex("^(dvhe|dvh1|dvav|dva1|dav1)\\.[^,]+,?", RegexOption.IGNORE_CASE), "")?.trim())
+        .setCodecs(strippedCodecs)
         .setInitializationData(init)
         .setColorInfo(color)
         .build()

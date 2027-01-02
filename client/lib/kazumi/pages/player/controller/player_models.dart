@@ -57,12 +57,16 @@ extension AudioLoudnessPresetData on AudioLoudnessPreset {
   };
 }
 
-/// Keep the speed filter first and append the vocal chain without replacing it.
+/// Keep the speed filter first and append only lavfi filters compiled into
+/// Android libmpv (`equalizer`), without replacing scaletempo2.
 String mpvAudioFilterChain(AudioLoudnessPreset preset) => switch (preset) {
   AudioLoudnessPreset.off => 'scaletempo2=max-speed=8',
-  AudioLoudnessPreset.light => 'scaletempo2=max-speed=8,dynaudnorm=f=250:g=5,highpass=f=70,equalizer=f=1800:t=q:w=1:g=2',
-  AudioLoudnessPreset.standard => 'scaletempo2=max-speed=8,dynaudnorm=f=250:g=8,highpass=f=70,equalizer=f=2200:t=q:w=1:g=4',
-  AudioLoudnessPreset.cinema => 'scaletempo2=max-speed=8,dynaudnorm=f=250:g=10,highpass=f=60,equalizer=f=2400:t=q:w=1:g=6',
+  AudioLoudnessPreset.light =>
+    'scaletempo2=max-speed=8,lavfi=[equalizer=f=65:width_type=h:width=90:g=-2,equalizer=f=1800:width_type=h:width=1200:g=2]',
+  AudioLoudnessPreset.standard =>
+    'scaletempo2=max-speed=8,lavfi=[equalizer=f=70:width_type=h:width=100:g=-3,equalizer=f=2200:width_type=h:width=1400:g=4]',
+  AudioLoudnessPreset.cinema =>
+    'scaletempo2=max-speed=8,lavfi=[equalizer=f=70:width_type=h:width=110:g=-4,equalizer=f=2400:width_type=h:width=1600:g=6]',
 };
 
 class PlaybackInitParams {

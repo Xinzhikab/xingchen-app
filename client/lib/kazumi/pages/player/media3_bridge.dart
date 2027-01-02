@@ -225,8 +225,8 @@ class Media3Bridge {
     r'^(?:dvhe|dvh1|dvav|dva1|dav1|dvc1)\.',
     caseSensitive: false,
   );
-  static final _dolbyVisionProfile5Codec = RegExp(
-    r'^(?:dvhe|dvh1|dvav|dva1|dav1|dvc1)\.05\.',
+  static final _dolbyVisionProfileCodec = RegExp(
+    r'^(?:dvhe|dvh1|dvav|dva1|dav1|dvc1)\.(\d{2})(?:\.|$)',
     caseSensitive: false,
   );
   final ValueNotifier<List<PlayerAudioTrack>> audioTracks =
@@ -249,25 +249,30 @@ class Media3Bridge {
   int? get dolbyVisionProfile =>
       mpvFallbackMode == MpvFallbackMode.dolbyVisionProfile5 ? 5 : null;
 
+  static Iterable<String> _codecTokens(String? codecs) {
+    if (codecs == null || codecs.length > 64) return const [];
+    return codecs.split(',').map((part) => part.trim());
+  }
+
   static bool isDolbyVisionCodec(String? codecs) =>
-      codecs != null &&
-      codecs.length <= 64 &&
-      _dolbyVisionCodec.hasMatch(codecs.trim());
+      _codecTokens(codecs).any(_dolbyVisionCodec.hasMatch);
+
+  static int? _profileFromCodecs(String? codecs) {
+    for (final token in _codecTokens(codecs)) {
+      final match = _dolbyVisionProfileCodec.firstMatch(token);
+      if (match != null) return int.tryParse(match.group(1)!);
+    }
+    return null;
+  }
 
   static bool isDolbyVisionProfile5Codec(String? codecs) =>
-      codecs != null &&
-      codecs.length <= 64 &&
-      _dolbyVisionProfile5Codec.hasMatch(codecs.trim());
+      _profileFromCodecs(codecs) == 5;
 
   static int? _profileFromEvent(Media3Event data) {
     final profile = data['dvProfile'];
     if (profile is int && profile >= 1 && profile <= 32) return profile;
     final codecs = data['codecs'];
-    if (codecs is String) {
-      final match = RegExp(r'\.(\d{2})\.').firstMatch(codecs);
-      return int.tryParse(match?.group(1) ?? '');
-    }
-    return null;
+    return codecs is String ? _profileFromCodecs(codecs) : null;
   }
 
   void _observeVideoFormat(Media3Event data) {

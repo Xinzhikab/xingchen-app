@@ -18,6 +18,16 @@ class Media3TrackDiagnosticsTest {
             Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs("dvh1.07.06").build()))
         assertEquals(8, Media3TrackDiagnostics.dolbyVisionProfile(
             Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs("dav1.08.06").build()))
+        assertEquals(5, Media3TrackDiagnostics.dolbyVisionProfile(
+            Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs("dvc1.05.06").build()))
+        assertEquals(7, Media3TrackDiagnostics.dolbyVisionProfile(
+            Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs("dvc1.07.06").build()))
+        assertEquals(8, Media3TrackDiagnostics.dolbyVisionProfile(
+            Format.Builder().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).setCodecs("dvc1.08.06").build()))
+        assertNull(Media3TrackDiagnostics.dolbyVisionProfile(
+            Format.Builder().setSampleMimeType(MimeTypes.VIDEO_VP9).setCodecs("vp09.00.10.08").build()))
+        assertNull(Media3TrackDiagnostics.dolbyVisionProfile(
+            Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).setCodecs("hev1.02.10").build()))
         val box = byteArrayOf(0, 0, 0, 8, 'd'.code.toByte(), 'v'.code.toByte(), 'c'.code.toByte(),
             'C'.code.toByte(), 1, 7, 0, 0)
         assertEquals(7, Media3TrackDiagnostics.dolbyVisionProfile(
