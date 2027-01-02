@@ -298,11 +298,12 @@ void main() {
         ),
       );
       expect(find.text('本机保存 · 扫码解锁原画 · 链接解析观看'), findsOneWidget);
-      expect(find.text('未登录'), findsOneWidget);
+      expect(find.text('未登录'), findsNWidgets(2));
       await auth.biliAuth.bind(auth.accountScope);
       await t.pump();
       expect(find.text('本机保存 · 星光 · 链接解析观看'), findsOneWidget);
       expect(find.text('已绑定'), findsOneWidget);
+      expect(find.text('未登录'), findsOneWidget);
       final badge = find.byIcon(Icons.smart_display_rounded);
       expect(
         t.getSize(
@@ -326,7 +327,7 @@ void main() {
       expect(find.text('扫码登录解锁原画'), findsOneWidget);
       await t.pageBack();
       await t.pumpAndSettle();
-      expect(find.text('未登录'), findsOneWidget);
+      expect(find.text('未登录'), findsNWidgets(2));
     });
   }
 }
