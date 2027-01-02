@@ -84,8 +84,9 @@ class _DouyinWebParsePageState extends State<DouyinWebParsePage> {
   void dispose() {
     widget.auth?.removeListener(_changed);
     _timer?.cancel();
+    final web = _web;
     _web = null;
-    unawaited(DouyinWebCookies.clearOnExit(_web));
+    unawaited(DouyinWebCookies.clearOnExit(web));
     super.dispose();
   }
 

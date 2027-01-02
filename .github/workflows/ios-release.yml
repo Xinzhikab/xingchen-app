@@ -75,7 +75,8 @@ jobs:
           flutter pub get
           flutter analyze --no-pub --no-fatal-infos
 
-      - name: Build unsigned iOS app
+      - name: Build unsigned iOS app (release tag)
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           DANDANAPI_APPID: ${{ secrets.DANDANAPI_APPID }}
           DANDANAPI_KEY: ${{ secrets.DANDANAPI_KEY }}
@@ -87,6 +88,10 @@ jobs:
             build_args+=("--dart-define=DANDANAPI_APPID=$DANDANAPI_APPID" "--dart-define=DANDANAPI_KEY=$DANDANAPI_KEY")
           fi
           flutter "${build_args[@]}"
+
+      - name: Build unsigned iOS app (manual dispatch)
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+        run: flutter build ios --release --no-codesign --no-pub
 
       - name: Verify app and package IPA
         id: package
