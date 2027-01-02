@@ -1674,7 +1674,11 @@ class _SessionState extends State<_Session> {
     final party = room.party;
     final cover = party == null
         ? null
-        : PartyCovers.shared.watch(party, auth: link.service.biliAuth);
+        : PartyCovers.shared.watch(
+            party,
+            auth: link.service.biliAuth,
+            douyinAuth: link.service.douyinAuth,
+          );
     final media = WatchMedia.forFile(
       cacheScope: cache,
       roomId: room.id,
@@ -1832,6 +1836,7 @@ class _SessionState extends State<_Session> {
             (link.sites ??
             LiveSiteRegistry.defaults(
               localHeaders: auth.biliAuth.apiHeaders,
+              douyinLocalHeaders: auth.douyinAuth.apiHeaders,
             ))[source.platform!];
         if (!site.supportsDanmaku) return null;
         final detail =

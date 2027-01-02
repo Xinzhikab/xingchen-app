@@ -70,7 +70,8 @@ class RemoteDiagnostics {
         ' · libraryActivity=${has('libraryActivity')}'
         ' · drivePairing=${has('drivePairing')} · driveAccess=${auth.canManageDrive}'
         ' · engine=${Platform.isAndroid ? 'Media3' : 'MPV'}'
-        ' · biliLogin=${auth.biliAuth.isLoggedIn}';
+        ' · biliLogin=${auth.biliAuth.isLoggedIn}'
+        ' · douyinLogin=${auth.douyinAuth.isLoggedIn}';
   }
 
   static int _sessionRevision = 0;

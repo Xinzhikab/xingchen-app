@@ -2,6 +2,7 @@ import 'kazumi/navigation.dart' as kazumi;
 import 'party_source.dart';
 import 'party_covers.dart';
 import 'bilibili/bili_auth.dart';
+import 'douyin/douyin_auth.dart';
 import 'providers.dart' show openPartyPicker;
 import 'remote_diagnostics.dart';
 import 'local_metadata.dart';
@@ -1579,15 +1580,21 @@ class _HomePartyArtwork extends StatefulWidget {
     required super.key,
     required this.source,
     required this.auth,
+    this.douyinAuth,
   });
   final BiliAuth auth;
+  final DouyinAuth? douyinAuth;
   final PartySource source;
   @override
   State<_HomePartyArtwork> createState() => _HomePartyArtworkState();
 }
 
 class _HomePartyArtworkState extends State<_HomePartyArtwork> {
-  late final cover = PartyCovers.shared.watch(widget.source, auth: widget.auth);
+  late final cover = PartyCovers.shared.watch(
+    widget.source,
+    auth: widget.auth,
+    douyinAuth: widget.douyinAuth,
+  );
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<String>(
     valueListenable: cover,
@@ -1707,6 +1714,7 @@ class _NowPlayingCard extends StatelessWidget {
                 )),
                 source: party,
                 auth: auth.biliAuth,
+                douyinAuth: auth.douyinAuth,
               ),
             )
           else if (file != null)

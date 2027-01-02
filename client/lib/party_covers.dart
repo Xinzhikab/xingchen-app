@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import 'bilibili/bili_auth.dart';
 import 'bilibili/bili_models.dart';
+import 'douyin/douyin_auth.dart';
 import 'live/live_site.dart';
 import 'party_source.dart';
 
@@ -49,7 +50,11 @@ class PartyCovers {
   final Future<String> Function(PartySource)? _load;
   final _entries = <String, ValueNotifier<String>>{};
 
-  static Future<String> _fetch(PartySource source, BiliAuth? auth) async {
+  static Future<String> _fetch(
+    PartySource source,
+    BiliAuth? auth,
+    DouyinAuth? douyinAuth,
+  ) async {
     if (source.isNetwork) return '';
     if (source.video case final video?) {
       if (auth == null) return '';
@@ -68,7 +73,9 @@ class PartyCovers {
         client.close();
       }
     }
-    final site = LiveSiteRegistry.defaults()[source.platform!];
+    final site = LiveSiteRegistry.defaults(
+      douyinLocalHeaders: douyinAuth?.apiHeaders,
+    )[source.platform!];
     final room = await site.getRoomDetail(source.roomId!);
     return firstSafe([room.cover, room.userAvatar]);
   }
@@ -81,6 +88,7 @@ class PartyCovers {
     PartySource source, {
     required bool fetch,
     BiliAuth? auth,
+    DouyinAuth? douyinAuth,
   }) {
     final key = source.descriptor;
     final existing = _entries[key];
@@ -94,7 +102,9 @@ class PartyCovers {
               ?.value;
     if (_entries.length >= 48) _entries.remove(_entries.keys.first);
     final entry = _entries[key] = other ?? ValueNotifier('');
-    if (other == null && fetch) unawaited(_resolve(source, entry, auth));
+    if (other == null && fetch) {
+      unawaited(_resolve(source, entry, auth, douyinAuth));
+    }
     return entry;
   }
 
@@ -102,10 +112,11 @@ class PartyCovers {
     PartySource source,
     ValueNotifier<String> entry,
     BiliAuth? auth,
+    DouyinAuth? douyinAuth,
   ) async {
     try {
       final url = publicCover(
-        await (_load?.call(source) ?? _fetch(source, auth)),
+        await (_load?.call(source) ?? _fetch(source, auth, douyinAuth)),
       );
       if (entry.value.isEmpty && _entries.containsValue(entry)) {
         entry.value = url;
@@ -120,8 +131,11 @@ class PartyCovers {
     if (url.isNotEmpty) _entry(source, fetch: false).value = url;
   }
 
-  ValueListenable<String> watch(PartySource source, {BiliAuth? auth}) =>
-      _entry(source, fetch: true, auth: auth);
+  ValueListenable<String> watch(
+    PartySource source, {
+    BiliAuth? auth,
+    DouyinAuth? douyinAuth,
+  }) => _entry(source, fetch: true, auth: auth, douyinAuth: douyinAuth);
   String cached(PartySource source) => _entries[source.descriptor]?.value ?? '';
   void clear() => _entries.clear();
 }

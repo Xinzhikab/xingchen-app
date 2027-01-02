@@ -3,6 +3,8 @@ import 'package:xingchen/kazumi/bean/widget/loading_indicator.dart';
 
 import '../bilibili/bili_account.dart';
 import '../bilibili/bili_auth.dart';
+import '../douyin/douyin_account.dart';
+import '../douyin/douyin_auth.dart';
 import '../party_covers.dart';
 import '../remote_diagnostics.dart';
 import '../ui/liquid_glass/controls.dart';
@@ -38,8 +40,10 @@ class LiveHubPage extends StatefulWidget {
     this.registry,
     this.linkParser = const LiveLinkParser(),
     this.auth,
+    this.douyinAuth,
   });
   final BiliAuth? auth;
+  final DouyinAuth? douyinAuth;
   final ValueChanged<LivePlaybackRequest> onPlayLive;
   final LiveSiteRegistry? registry;
   final LiveLinkParser linkParser;
@@ -67,26 +71,58 @@ class _LiveHubPageState extends State<LiveHubPage> {
   void initState() {
     super.initState();
     _scroll.addListener(_paginate);
+    widget.auth?.addListener(_credentialsChanged);
+    widget.douyinAuth?.addListener(_credentialsChanged);
     _start();
   }
 
   @override
   void didUpdateWidget(LiveHubPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.registry != widget.registry) _start();
+    if (oldWidget.auth != widget.auth) {
+      oldWidget.auth?.removeListener(_credentialsChanged);
+      widget.auth?.addListener(_credentialsChanged);
+    }
+    if (oldWidget.douyinAuth != widget.douyinAuth) {
+      oldWidget.douyinAuth?.removeListener(_credentialsChanged);
+      widget.douyinAuth?.addListener(_credentialsChanged);
+    }
+    if (oldWidget.registry != widget.registry ||
+        oldWidget.auth != widget.auth ||
+        oldWidget.douyinAuth != widget.douyinAuth) {
+      _start();
+    }
   }
 
   void _start() {
     _sites =
         widget.registry ??
-        LiveSiteRegistry.defaults(localHeaders: widget.auth?.apiHeaders);
+        LiveSiteRegistry.defaults(
+          localHeaders: widget.auth?.apiHeaders,
+          douyinLocalHeaders: widget.douyinAuth?.apiHeaders,
+        );
     _selectPlatform(_sites.platforms.first);
+  }
+
+  void _credentialsChanged() {
+    if (!mounted || widget.registry != null) return;
+    final previous = _platform;
+    _sites = LiveSiteRegistry.defaults(
+      localHeaders: widget.auth?.apiHeaders,
+      douyinLocalHeaders: widget.douyinAuth?.apiHeaders,
+    );
+    final next = _sites.platforms.contains(previous)
+        ? previous
+        : _sites.platforms.first;
+    _selectPlatform(next);
   }
 
   @override
   void dispose() {
     _scroll.dispose();
     _search.dispose();
+    widget.auth?.removeListener(_credentialsChanged);
+    widget.douyinAuth?.removeListener(_credentialsChanged);
     super.dispose();
   }
 
@@ -449,6 +485,14 @@ class _LiveHubPageState extends State<LiveHubPage> {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: BiliAccount(widget.auth!),
+                      ),
+                    ),
+                  if (_platform == LivePlatform.douyin &&
+                      widget.douyinAuth != null)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: DouyinAccount(widget.douyinAuth!),
                       ),
                     ),
                   SliverPadding(

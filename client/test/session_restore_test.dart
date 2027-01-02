@@ -10,6 +10,7 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 import 'package:xingchen/artwork_log.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/bilibili/bili_models.dart' show BiliException;
+import 'package:xingchen/douyin/douyin_favorite_store.dart';
 import 'package:xingchen/remote_diagnostics.dart';
 import 'package:xingchen/video_log.dart';
 import 'package:xingchen/profile_store.dart';
@@ -139,6 +140,23 @@ class _TestSocket extends io.Socket {
 }
 
 void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    final messenger =
+        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
+    for (final name in ['xingchen/bili', 'xingchen/douyin']) {
+      messenger.setMockMethodCallHandler(
+        MethodChannel(name),
+        (_) async => null,
+      );
+    }
+    addTearDown(() {
+      for (final name in ['xingchen/bili', 'xingchen/douyin']) {
+        messenger.setMockMethodCallHandler(MethodChannel(name), null);
+      }
+    });
+  });
+
   void seedDiagnostics() {
     NetworkLogController.instance.add('previous network entry');
     VideoLog.instance.add('previous playback entry');
@@ -277,6 +295,49 @@ void main() {
     await auth.biliAuth.bind('another');
     expect(calls, ['clear', 'read']);
     expect(auth.biliAuth.nickname, isNull);
+  });
+
+  testWidgets('抖音账号随星辰会话绑定、断线与退登隔离', (tester) async {
+    const channel = MethodChannel('xingchen/douyin');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    SharedPreferences.setMockInitialValues({});
+    final auth = AuthService.forTest(
+      _MemoryVault(),
+      socketFactory: (url, options) =>
+          _TestSocket(url, options, null, signIn: true),
+    );
+    Future<void> signIn(String user) async {
+      final result = await auth.login(
+        serverUrl: 'https://douyin.example.test',
+        username: user,
+        password: 'fixture',
+      );
+      expect(result.success, isTrue);
+      await auth.douyinAuth.ready;
+      await DouyinFavoriteStore.instance.load(auth.accountScope);
+      expect(auth.douyinAuth.available, isTrue);
+    }
+
+    await signIn('alice');
+    final aliceGeneration = auth.douyinAuth.accountGeneration;
+    await signIn('bob');
+    expect(auth.douyinAuth.accountGeneration, greaterThan(aliceGeneration));
+    expect(
+      auth.douyinAuth.apiHeaders(Uri.parse('https://live.douyin.com/')),
+      {},
+    );
+    auth.douyinAuth.detach();
+    expect(auth.douyinAuth.available, isFalse);
+    await auth.logout();
+    expect(auth.douyinAuth.available, isFalse);
+    expect(calls, contains('clear'));
+    await DouyinFavoriteStore.instance.load(null);
   });
 
   testWidgets('登出、换账号和换服清空三类日志，保留新会话日志', (tester) async {
@@ -679,14 +740,6 @@ void main() {
       expect(prefs.containsKey('profile.local.v1.$legacyAccount'), isTrue);
       expect(biliScope(jsonEncode([legacy, 'alice'])), canonicalAccount);
     });
-  });
-  setUp(() {
-    SharedPreferences.setMockInitialValues({});
-    final messenger =
-        TestWidgetsFlutterBinding.ensureInitialized().defaultBinaryMessenger;
-    const channel = MethodChannel('xingchen/bili');
-    messenger.setMockMethodCallHandler(channel, (_) async => null);
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
   });
   test('退出后忽略迟到的读取结果', () async {
     final vault = _MemoryVault()

@@ -590,6 +590,7 @@ class RoomInterface extends ChangeNotifier {
         (sites ??
         LiveSiteRegistry.defaults(
           localHeaders: auth.apiHeaders,
+          douyinLocalHeaders: service.douyinAuth.apiHeaders,
         ))[source.platform!];
     final room = await site.getRoomDetail(source.roomId!);
     current();

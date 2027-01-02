@@ -8,6 +8,9 @@ import 'dart:convert';
 
 import 'bilibili/bili_auth.dart';
 import 'bilibili/bili_favorite_store.dart';
+import 'douyin/douyin_auth.dart';
+import 'douyin/douyin_favorite_store.dart';
+import 'douyin/douyin_models.dart' show DouyinException;
 import 'live/live_follow_store.dart';
 import 'bilibili/bili_models.dart' show BiliException;
 
@@ -142,7 +145,8 @@ class AuthService {
       _socketFactory = io.io,
       _keepAlive = BackgroundKeepAlive.platform(),
       _now = DateTime.now,
-      biliAuth = BiliAuth() {
+      biliAuth = BiliAuth(),
+      douyinAuth = DouyinAuth() {
     _watchNetworkPlayback();
   }
   @visibleForTesting
@@ -152,10 +156,12 @@ class AuthService {
     BackgroundKeepAlive? keepAlive,
     DateTime Function()? now,
     BiliAuth? biliAuth,
+    DouyinAuth? douyinAuth,
   }) : _socketFactory = socketFactory ?? io.io,
        _keepAlive = keepAlive ?? BackgroundKeepAlive(null),
        _now = now ?? DateTime.now,
-       biliAuth = biliAuth ?? BiliAuth() {
+       biliAuth = biliAuth ?? BiliAuth(),
+       douyinAuth = douyinAuth ?? DouyinAuth() {
     _watchNetworkPlayback();
   }
 
@@ -178,6 +184,7 @@ class AuthService {
   late final _roomStreams = RoomStreamCache(_now);
 
   final BiliAuth biliAuth;
+  final DouyinAuth douyinAuth;
   ({String scope, String descriptor, String quality, int line})? partyChoice;
   final MethodChannel _vault;
   static const _pendingSessionClearKey = 'syncwatch_pending_session_clear';
@@ -871,6 +878,14 @@ class AuthService {
     }
   }
 
+  Future<void> _clearDouyinAccount() async {
+    try {
+      await douyinAuth.logout(detach: true);
+    } on DouyinException {
+      // Keep the Star account independent. The next bind retries the vault.
+    }
+  }
+
   String? _collectionsScope;
 
   void _bindCollections(String? scope) {
@@ -882,6 +897,7 @@ class AuthService {
     }
     unawaited(LiveFollowStore.instance.load(scope));
     unawaited(BiliFavoriteStore.instance.load(scope));
+    unawaited(DouyinFavoriteStore.instance.load(scope));
     unawaited(NetworkFavoriteStore.instance.load(scope));
   }
 
@@ -893,6 +909,12 @@ class AuthService {
       // BiliAuth has detached the previous account and retains the failure
       // on ready. Keep the room session independent until the next bind retries.
     }
+    try {
+      await douyinAuth.bind(scope);
+      await DouyinFavoriteStore.instance.load(scope);
+    } on DouyinException {
+      // Keep the room session independent until the next bind retries.
+    }
   }
 
   Future<void> _endSession({bool signOut = false}) {
@@ -902,7 +924,13 @@ class AuthService {
     PartyCovers.shared.clear();
     _bindCollections(null);
     final biliCleared = signOut ? _clearBiliAccount() : Future<void>.value();
-    if (!signOut) biliAuth.detach();
+    final douyinCleared = signOut
+        ? _clearDouyinAccount()
+        : Future<void>.value();
+    if (!signOut) {
+      biliAuth.detach();
+      douyinAuth.detach();
+    }
     _sourceUser = null;
     _pendingServer = null;
     _epoch++;
@@ -927,6 +955,8 @@ class AuthService {
     RemoteDiagnostics.clearSessionLogs();
     final cleared = Future.wait([
       biliCleared,
+      douyinCleared,
+      if (signOut) DouyinFavoriteStore.instance.load(null),
       _clearSession(signOut: signOut),
       _keepAlive.stop(),
     ]);

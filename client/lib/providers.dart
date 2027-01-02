@@ -4,6 +4,10 @@ import 'auth_service.dart';
 import 'bilibili/bili_models.dart' show BiliSelectionResult;
 import 'bilibili/bili_service.dart';
 import 'bilibili/bili_watch_page.dart';
+import 'douyin/douyin_favorite_store.dart';
+import 'douyin/douyin_models.dart';
+import 'douyin/douyin_service.dart';
+import 'douyin/douyin_watch_page.dart';
 import 'diagnostic_error.dart';
 import 'folder_import.dart';
 import 'live/live_hub_page.dart';
@@ -346,6 +350,7 @@ Future<void> openPartyPicker(
         builder: (pageContext) => live
             ? LiveHubPage(
                 auth: bili,
+                douyinAuth: auth.douyinAuth,
                 onPlayLive: (item) => Navigator.pop(pageContext, item),
               )
             : BiliWatchPage(
@@ -391,6 +396,78 @@ Future<void> openPartyPicker(
       descriptor: target.descriptor,
       quality: quality,
       line: line,
+    );
+    await playParty(auth, activeRoom, target);
+    if (context.mounted &&
+        current() &&
+        auth.room.value?.party?.descriptor == target.descriptor) {
+      open();
+    }
+  } catch (error) {
+    if (!current()) return;
+    NetworkLogController.instance.addFailure(stage, error);
+    VideoLog.instance.addFailure(stage, error);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(selectionErrorMessage(error))));
+    }
+  } finally {
+    service?.close();
+  }
+}
+
+Future<void> openDouyinPicker(
+  BuildContext context,
+  Room room,
+  VoidCallback open, {
+  AuthService? serviceOverride,
+}) async {
+  final auth = serviceOverride ?? AuthService.instance;
+  final scope = auth.cacheScope(room);
+  final douyin = auth.douyinAuth;
+  final stage = 'openDouyinPicker';
+  var generation = douyin.accountGeneration;
+  bool current() =>
+      generation == douyin.accountGeneration &&
+      scope != null &&
+      scope == auth.cacheScope(room);
+  final initial = auth.room.value;
+  if (scope == null || initial == null) {
+    const error = SourceFailure('NOT_CONNECTED');
+    VideoLog.instance.addFailure(stage, error);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(selectionErrorMessage(error))));
+    }
+    return;
+  }
+  DouyinService? service;
+  try {
+    await douyin.bind(auth.accountScope);
+    await DouyinFavoriteStore.instance.load(auth.accountScope);
+    generation = douyin.accountGeneration;
+    if (!context.mounted || !current()) return;
+    service = douyin.service();
+    final selection = await Navigator.push<DouyinSelectionResult>(
+      context,
+      MaterialPageRoute(
+        builder: (pageContext) => DouyinWatchPage(
+          auth: douyin,
+          service: service!,
+          onSelectVideo: (item) => Navigator.pop(pageContext, item),
+        ),
+      ),
+    );
+    if (selection == null || !context.mounted || !current()) return;
+    final activeRoom = auth.room.value!;
+    if (!auth.canControl(activeRoom)) throw const SourceFailure('FORBIDDEN');
+    final target = service.toPartySource(selection.detail, selection.source);
+    PartyCovers.shared.seed(target, [selection.detail.cover]);
+    auth.partyChoice = (
+      scope: scope,
+      descriptor: target.descriptor,
+      quality: selection.source.label,
+      line: 0,
     );
     await playParty(auth, activeRoom, target);
     if (context.mounted &&

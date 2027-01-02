@@ -2583,6 +2583,12 @@ class _SourceTabState extends State<SourceTab> {
       live: false,
       serviceOverride: auth,
     );
+    void openDouyin() => openDouyinPicker(
+      context,
+      current,
+      widget.openPlayer ?? widget.openRoom,
+      serviceOverride: auth,
+    );
     void openLive() => showLive(
       context,
       current,
@@ -2606,6 +2612,19 @@ class _SourceTabState extends State<SourceTab> {
                 '本机保存 · ${bili.nickname ?? '扫码解锁原画'} · 链接解析观看',
                 bili.isLoggedIn ? '已绑定' : '未登录',
                 openBili,
+              );
+            },
+          ),
+          ListenableBuilder(
+            listenable: auth.douyinAuth,
+            builder: (_, _) {
+              final douyin = auth.douyinAuth;
+              return sourceRow(
+                sourceIcon('抖音'),
+                '抖音',
+                '本机保存 · ${douyin.nickname ?? '登录解锁片源'} · 链接解析观看',
+                douyin.isLoggedIn ? '已绑定' : '未登录',
+                openDouyin,
               );
             },
           ),
