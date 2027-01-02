@@ -45,6 +45,9 @@ class DriveCache {
         'drive': d['drive'],
         'name': d['name'],
         'canBrowse': d['canBrowse'] == true,
+        if (d['provider'] is String &&
+            const {'quark', '115'}.contains(d['provider']))
+          'provider': d['provider'],
         if (d['scanEveryHours'] is int) 'scanEveryHours': d['scanEveryHours'],
       };
     }).toList();

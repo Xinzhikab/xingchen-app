@@ -9,6 +9,8 @@ import 'drive_cache.dart';
 import 'folder_import.dart';
 import 'source_list.dart';
 import 'ui/liquid_glass/controls.dart';
+import 'pan115_qr.dart';
+import 'bilibili/bili_qr.dart';
 
 typedef DriveData = Map<String, dynamic>;
 typedef DriveRequest = Future<DriveData> Function(DriveData fields);
@@ -31,6 +33,7 @@ class RoomDrive extends StatefulWidget {
     this.refreshNetworkGroups,
     this.openLive,
     this.openBili,
+    this.pan115Qr,
     required this.openLibrary,
   });
   final DriveRequest request;
@@ -45,6 +48,7 @@ class RoomDrive extends StatefulWidget {
   final VoidCallback? openNetworkGroupCreate;
   final VoidCallback? refreshNetworkGroups;
   final VoidCallback? openLive, openBili;
+  final Pan115QrClient? pan115Qr;
   final VoidCallback openLibrary;
   @override
   State<RoomDrive> createState() => _RoomDriveState();
@@ -54,10 +58,16 @@ class _RoomDriveState extends State<RoomDrive> {
   _Step step = _Step.list;
   final name = TextEditingController(text: '夸克网盘');
   final keyInput = TextEditingController();
+  final cookieInput = TextEditingController();
   bool busy = false, more = false, configured = false;
+  bool is115 = false, cookieObscure = true, cookieMode = false;
+  String selectedLoginApp = 'tv';
   String? error, flow, folder;
   Uint8List? image;
-  Timer? expiry;
+  Pan115QrSession? qrSession;
+  Pan115QrStatus? qrStatus;
+  Timer? expiry, qrPoll;
+  late final Pan115QrClient pan115Qr;
   List<DriveData> drives = [], entries = [];
   final path = <DriveData>[];
   DriveData? drive, selected;
@@ -68,6 +78,7 @@ class _RoomDriveState extends State<RoomDrive> {
   @override
   void initState() {
     super.initState();
+    pan115Qr = widget.pan115Qr ?? Pan115QrClient();
     final scope = widget.cacheScope;
     if (scope != null) {
       cache = DriveCache(scope, widget.roomId, widget.owner);
@@ -86,7 +97,12 @@ class _RoomDriveState extends State<RoomDrive> {
 
   void releasePairing() {
     expiry?.cancel();
+    qrPoll?.cancel();
+    qrPoll = null;
     image = null;
+    qrSession = null;
+    qrStatus = null;
+    cookieInput.clear();
     folder = null;
     final pending = flow;
     flow = null;
@@ -104,6 +120,7 @@ class _RoomDriveState extends State<RoomDrive> {
     releasePairing();
     name.dispose();
     keyInput.dispose();
+    cookieInput.dispose();
     super.dispose();
   }
 
@@ -120,7 +137,8 @@ class _RoomDriveState extends State<RoomDrive> {
     try {
       final response = await request(fields);
       if (!mounted) {
-        if (fields['action'] == 'start' && response['flow'] is String) {
+        if ({'start', 'start115'}.contains(fields['action']) &&
+            response['flow'] is String) {
           await request({'action': 'cancel', 'flow': response['flow']});
         }
         return;
@@ -132,6 +150,9 @@ class _RoomDriveState extends State<RoomDrive> {
         'SOURCE_CREDENTIALS_REQUIRED' => '首次导入新作品需房主配置 TMDB 并亲自导入。',
         'QUARK_DEVICE_LIMIT' => '夸克登录设备已达上限，请移除闲置设备后重试。',
         'QR_UNAVAILABLE' => '暂未确认授权，请检查扫码结果或重新绑定。',
+        'QR_EXPIRED' => '二维码已过期，请重新获取。',
+        'COOKIE_INVALID' => '115 Cookie 无效或已过期，请核对 UID/CID/SEID 后重试。',
+        'FOLDER_NOT_FOUND' => '未在网盘根目录找到「星辰影库」，请先创建后重试。',
         'DUPLICATE_NAME' => '本房间已有同名网盘，请更换名称。',
         'LIMIT_REACHED' => '已达到服务端数量上限。',
         'FORBIDDEN' => '当前账号没有操作权限。',
@@ -157,6 +178,7 @@ class _RoomDriveState extends State<RoomDrive> {
     if (busy) return;
     releasePairing();
     keyInput.clear();
+    cookieInput.clear();
     setState(() {
       parents.clear();
       path.clear();
@@ -192,6 +214,152 @@ class _RoomDriveState extends State<RoomDrive> {
       });
     });
   });
+
+  void _startExpiry(int milliseconds) {
+    expiry?.cancel();
+    expiry = Timer(Duration(milliseconds: milliseconds), () {
+      if (!mounted) return;
+      releasePairing();
+      setState(() {
+        step = _Step.add;
+        error = '二维码已过期，请重新获取。';
+      });
+    });
+  }
+
+  Future<void> start115Qr() async {
+    if (busy) return;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final session = await pan115Qr.start();
+      if (!mounted) return;
+      qrSession = session;
+      qrStatus = Pan115QrStatus.waiting;
+      step = _Step.qr;
+      _startExpiry(const Duration(minutes: 5).inMilliseconds);
+      qrPoll?.cancel();
+      qrPoll = Timer.periodic(
+        const Duration(milliseconds: 2500),
+        (_) => poll115(),
+      );
+    } catch (_) {
+      if (mounted) error = '115 暂时无法获取二维码，请稍后重试。';
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> poll115() async {
+    final session = qrSession;
+    if (busy || session == null || !mounted) return;
+    try {
+      final status = await pan115Qr.poll(session);
+      if (!mounted || qrSession != session) return;
+      if (status == Pan115QrStatus.expired) {
+        releasePairing();
+        setState(() {
+          step = _Step.add;
+          error = '二维码已过期，请重新获取。';
+        });
+      } else {
+        setState(() => qrStatus = status);
+        if (status == Pan115QrStatus.confirmed) await start115Server(session);
+      }
+    } catch (_) {
+      if (mounted) setState(() => error = '115 二维码状态暂时无法查询，请稍后重试。');
+    }
+  }
+
+  Future<void> start115Server(Pan115QrSession session) async {
+    qrPoll?.cancel();
+    qrPoll = null;
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final response = await widget.request({
+        'action': 'start115',
+        'qrcodeToken': session.uid,
+        'loginApp': selectedLoginApp,
+      });
+      if (!mounted) {
+        if (response['flow'] is String) {
+          await widget.request({'action': 'cancel', 'flow': response['flow']});
+        }
+        return;
+      }
+      _apply115Binding(response);
+    } catch (e) {
+      if (mounted) {
+        final code = e is SourceFailure ? e.code : null;
+        setState(
+          () => error = switch (code) {
+            'QR_EXPIRED' => '二维码已过期，请重新获取。',
+            'QR_UNAVAILABLE' => '暂未确认授权，请检查扫码结果或重新绑定。',
+            'FOLDER_NOT_FOUND' => '未在网盘根目录找到「星辰影库」，请先创建后重试。',
+            _ => '115 授权未完成，请重新扫码后重试。',
+          },
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  String? _sanitizeCookie(String raw) {
+    if (utf8.encode(raw).length > 4096 ||
+        RegExp(r'[\x00-\x1f\x7f"\\]').hasMatch(raw)) {
+      return null;
+    }
+    final pairs = <String>[];
+    final keys = <String>{};
+    for (final match in RegExp(
+      r'(?:^|[;\s])((UID|CID|SEID|KID)=([^;\s]+))',
+    ).allMatches(raw)) {
+      final key = match.group(2)!;
+      if (keys.add(key)) pairs.add(match.group(1)!);
+    }
+    if (!keys.containsAll({'UID', 'CID', 'SEID'})) return null;
+    return pairs.join('; ');
+  }
+
+  void start115Cookie() {
+    final sanitized = _sanitizeCookie(cookieInput.text);
+    cookieInput.clear();
+    if (sanitized == null) {
+      setState(() => error = '请输入包含 UID、CID、SEID 的有效 115 Cookie。');
+      return;
+    }
+    run({'action': 'start115', 'cookie': sanitized}, _apply115Binding);
+  }
+
+  void _apply115Binding(DriveData r) {
+    final nextFlow = r['flow'];
+    final folders = r['folders'];
+    final root = folders is List
+        ? folders
+              .whereType<DriveData>()
+              .where((v) => v['name'] == '星辰影库')
+              .firstOrNull
+        : null;
+    if (nextFlow is! String ||
+        root?['id'] is! String ||
+        r['provider'] != '115') {
+      throw const FormatException();
+    }
+    flow = nextFlow;
+    folder = root!['id'] as String;
+    qrSession = null;
+    image = null;
+    _startExpiry(
+      (r['remainingMs'] as int?) ?? const Duration(minutes: 5).inMilliseconds,
+    );
+    name.text = '115 网盘';
+    step = _Step.save;
+  }
+
   void confirm() => run({'action': 'confirm', 'flow': flow}, (r) {
     final root = (r['folders'] as List).whereType<DriveData>().firstWhere(
       (v) => v['name'] == '星辰影库',
@@ -215,6 +383,7 @@ class _RoomDriveState extends State<RoomDrive> {
         'name': label,
         'drive': r['drive'],
         'canBrowse': true,
+        if (is115) 'provider': '115',
         'scanEveryHours': 6,
       });
       remember();
@@ -441,7 +610,7 @@ class _RoomDriveState extends State<RoomDrive> {
     if (choice == 'bili') widget.openBili?.call();
     if (choice == 'live') widget.openLive?.call();
     if (choice != 'drive') return;
-    final bind = await menu<bool>(
+    final bind = await menu<Object>(
       '选择网盘',
       (c) => [
         if (widget.mounts != null)
@@ -456,13 +625,25 @@ class _RoomDriveState extends State<RoomDrive> {
           title: const Text('夸克网盘'),
           subtitle: Text('添加到房间 ${widget.roomId}'),
           trailing: const Icon(Icons.chevron_right),
-          onTap: () => Navigator.pop(c, true),
+          onTap: () => Navigator.pop(c, 'quark'),
+        ),
+        ListTile(
+          leading: sourceIcon('115 网盘'),
+          title: const Text('115 网盘'),
+          subtitle: Text('添加到房间 ${widget.roomId}'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.pop(c, '115'),
         ),
       ],
     );
     if (mounted && !busy && bind == false) widget.mounts?.call();
-    if (mounted && !busy && bind == true) {
+    if (mounted && !busy && bind is String) {
       setState(() {
+        is115 = bind == '115';
+        name.text = is115 ? '115 网盘' : '夸克网盘';
+        selectedLoginApp = 'tv';
+        cookieObscure = true;
+        cookieMode = false;
         step = _Step.add;
         error = null;
       });
@@ -527,7 +708,7 @@ class _RoomDriveState extends State<RoomDrive> {
             [
               for (final d in drives)
                 sourceRow(
-                  cloud,
+                  d['provider'] == '115' ? sourceIcon('115 网盘') : cloud,
                   d['name'].toString(),
                   d['canBrowse'] != true
                       ? '网盘 · 暂不支持选片'
@@ -567,15 +748,90 @@ class _RoomDriveState extends State<RoomDrive> {
           }),
         ];
       case _Step.add:
+        if (!is115) {
+          return [
+            const Text(
+              '网盘 · OpenList',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            const Text('请先在夸克网盘根目录创建「星辰影库」。绑定后，房间服务器可读取此目录，入库影片对房间成员可见。'),
+            button('获取夸克授权码', start),
+          ];
+        }
         return [
           const Text(
-            '网盘 · OpenList',
+            '115 网盘 · OpenList',
             style: TextStyle(fontWeight: FontWeight.bold),
           ),
-          const Text('请先在夸克网盘根目录创建「星辰影库」。绑定后，房间服务器可读取此目录，入库影片对房间成员可见。'),
-          button('获取夸克授权码', start),
+          const Text('请先在 115 网盘根目录创建「星辰影库」。推荐扫码授权，备用 Cookie 仅在本次绑定中使用。'),
+          SegmentedButton<String>(
+            segments: [
+              ButtonSegment(value: 'qr', label: Text('扫码授权')),
+              ButtonSegment(value: 'cookie', label: Text('备用 Cookie')),
+            ],
+            selected: {cookieMode ? 'cookie' : 'qr'},
+            onSelectionChanged: busy
+                ? null
+                : (value) =>
+                      setState(() => cookieMode = value.first == 'cookie'),
+          ),
+          if (!cookieMode) ...[
+            DropdownButtonFormField<String>(
+              initialValue: selectedLoginApp,
+              decoration: const InputDecoration(labelText: '登录终端'),
+              items: const [
+                DropdownMenuItem(value: 'tv', child: Text('电视端')),
+                DropdownMenuItem(value: 'web', child: Text('网页登录')),
+                DropdownMenuItem(value: 'alipaymini', child: Text('支付宝小程序')),
+                DropdownMenuItem(value: 'wechatmini', child: Text('微信小程序')),
+              ],
+              onChanged: busy
+                  ? null
+                  : (value) => setState(() => selectedLoginApp = value ?? 'tv'),
+            ),
+            const Text('登录终端仅用于本次授权，不会挤下手机或网页登录。'),
+            button('获取 115 授权码', start115Qr),
+          ] else ...[
+            TextField(
+              controller: cookieInput,
+              obscureText: cookieObscure,
+              enableSuggestions: false,
+              autocorrect: false,
+              decoration: InputDecoration(
+                labelText: '备用 Cookie',
+                hintText: '仅需包含 UID、CID、SEID 等核心字段',
+                suffixIcon: IconButton(
+                  tooltip: cookieObscure ? '显示 Cookie' : '隐藏 Cookie',
+                  onPressed: () =>
+                      setState(() => cookieObscure = !cookieObscure),
+                  icon: Icon(
+                    cookieObscure ? Icons.visibility : Icons.visibility_off,
+                  ),
+                ),
+              ),
+            ),
+            button('使用 Cookie 绑定', start115Cookie),
+          ],
         ];
       case _Step.qr:
+        if (is115) {
+          return [
+            const Text('用 115 App 扫码并确认授权。请勿分享二维码。'),
+            if (qrSession != null)
+              SizedBox(
+                height: 220,
+                child: CustomPaint(
+                  painter: BiliQrPainter(biliQrMatrix(qrSession!.qrcode)),
+                ),
+              ),
+            Text(switch (qrStatus) {
+              Pan115QrStatus.scanned => '已扫码，请在 115 App 确认',
+              Pan115QrStatus.confirmed => '已确认，正在验证目录',
+              _ => '等待扫码',
+            }),
+            button('已扫码，确认授权', poll115),
+          ];
+        }
         return [
           const Text('用夸克扫码并确认授权。请勿分享二维码。'),
           if (image != null)
@@ -602,7 +858,9 @@ class _RoomDriveState extends State<RoomDrive> {
         return [
           box([
             ListTile(
-              leading: sourceIcon('夸克网盘'),
+              leading: drive?['provider'] == '115'
+                  ? sourceIcon('115 网盘')
+                  : sourceIcon('夸克网盘'),
               title: Text(
                 drive!['name'],
                 maxLines: 1,
@@ -718,7 +976,7 @@ class _RoomDriveState extends State<RoomDrive> {
                   _Step.review => '核对影片',
                   _Step.done => '导入完成',
                   _Step.metadata => '作品匹配',
-                  _ => '绑定夸克',
+                  _ => is115 ? '绑定 115' : '绑定夸克',
                 },
                 style: const TextStyle(
                   fontSize: 27,

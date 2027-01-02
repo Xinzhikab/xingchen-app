@@ -36,7 +36,8 @@ internal class MediaResponseFailure(val category: String) : IOException(category
 private val externalMediaDomains = listOf(
     "bilibili.com", "bilivideo.com", "bilivideo.cn", "hdslb.com",
     "huya.com", "msstatic.com", "douyu.com", "douyucdn.cn", "douyucdn.com",
-    "douyin.com", "douyincdn.com", "douyinvod.com"
+    "douyin.com", "douyincdn.com", "douyinvod.com",
+    "115cdn.net", "115cdn.com", "115.com"
 )
 private val mediaHeaderNames = listOf("Referer", "User-Agent", "Origin")
 internal const val MEDIA3_USER_AGENT = "Xingchen/Android"

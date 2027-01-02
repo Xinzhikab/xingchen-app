@@ -112,6 +112,27 @@ class Media3DataSourceTest {
         }
     }
 
+    @Test fun fifteenCdnGetsUserAgentWithoutCredentials() {
+        val video = "https://cdnfhnfile.115cdn.net/fixture.m4s".toHttpUrl()
+        val policy = Media3RequestHeaders(video, origin.toString(), mapOf(
+            "User-Agent" to "115 Fixture",
+            "Cookie" to "UID=fixture",
+            "Authorization" to "Bearer fixture",
+        ), false)
+        val direct = policy.apply(Request.Builder().url(video)
+            .header("Cookie", "UID=fixture")
+            .header("Authorization", "Bearer fixture").build())
+        assertEquals("115 Fixture", direct.header("User-Agent"))
+        assertNull(direct.header("Cookie"))
+        assertNull(direct.header("Authorization"))
+
+        val other = policy.apply(direct.newBuilder()
+            .url("https://not-115.invalid/fixture.m4s").build())
+        assertEquals(MEDIA3_USER_AGENT, other.header("User-Agent"))
+        assertNull(other.header("Cookie"))
+        assertNull(other.header("Authorization"))
+    }
+
     @Test fun explicitExternalHeadersSurviveHttpsCdnRedirectWithoutCredentials() {
         val video = "https://video.invalid/fixture.m4s".toHttpUrl()
         val headers = mapOf(

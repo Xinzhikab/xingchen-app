@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:xingchen/auth_service.dart';
 import 'package:xingchen/room.dart';
 import 'package:xingchen/room_drive.dart';
+import 'package:xingchen/pan115_qr.dart';
 import 'package:xingchen/sources.dart';
 
 class _LocalAccount extends Fake
@@ -25,6 +26,21 @@ class _LocalAccount extends Fake
   bool get canManageDrive => false;
   @override
   bool get isDriveOwner => false;
+}
+
+class _Pan115QrFake extends Pan115QrClient {
+  _Pan115QrFake();
+  @override
+  Future<Pan115QrSession> start() async => const Pan115QrSession(
+    uid: 'uid_token_123',
+    time: 1,
+    sign: 'sign_token_123',
+    qrcode: 'https://115.com/scan',
+  );
+
+  @override
+  Future<Pan115QrStatus> poll(Pan115QrSession session) async =>
+      Pan115QrStatus.confirmed;
 }
 
 void main() {
@@ -361,6 +377,99 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('二维码已过期'), findsOneWidget);
     expect(find.text('已扫码，确认授权'), findsNothing);
+  });
+
+  testWidgets('115 扫码确认后调用 start115 并保存 provider', (t) async {
+    final calls = <DriveData>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomDrive(
+            roomId: '115',
+            owner: true,
+            pan115Qr: _Pan115QrFake(),
+            request: (fields) async {
+              calls.add(fields);
+              return switch (fields['action']) {
+                'start115' => {
+                  'flow': 'flow-115',
+                  'provider': '115',
+                  'folders': [
+                    {'name': '星辰影库', 'id': 'root-115'},
+                  ],
+                  'remainingMs': 300000,
+                },
+                'save' => {'saved': true, 'drive': 'drive-115'},
+                _ => {'drives': []},
+              };
+            },
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    await tap(t, '网盘');
+    await tap(t, '115 网盘');
+    expect(find.text('绑定 115'), findsOneWidget);
+    await tap(t, '获取 115 授权码');
+    expect(find.text('等待扫码'), findsOneWidget);
+    await tap(t, '已扫码，确认授权');
+    await t.pumpAndSettle();
+    expect(calls.singleWhere((call) => call['action'] == 'start115'), {
+      'action': 'start115',
+      'qrcodeToken': 'uid_token_123',
+      'loginApp': 'tv',
+    });
+    expect(find.text('已验证目录 · 星辰影库'), findsOneWidget);
+    await tap(t, '保存绑定');
+    expect(find.text('115 网盘'), findsOneWidget);
+  });
+
+  testWidgets('115 Cookie 提交前清空输入并只发送白名单字段', (t) async {
+    final calls = <DriveData>[];
+    await t.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: RoomDrive(
+            roomId: '115-cookie',
+            owner: true,
+            request: (fields) async {
+              calls.add(fields);
+              return fields['action'] == 'start115'
+                  ? {
+                      'flow': 'flow-cookie',
+                      'provider': '115',
+                      'folders': [
+                        {'name': '星辰影库', 'id': 'root-cookie'},
+                      ],
+                      'remainingMs': 300000,
+                    }
+                  : {'drives': []};
+            },
+            openLibrary: () {},
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('添加片源'));
+    await t.pumpAndSettle();
+    await tap(t, '网盘');
+    await tap(t, '115 网盘');
+    await tap(t, '备用 Cookie');
+    final field = find.byType(TextField);
+    final controller = t.widget<TextField>(field).controller!;
+    await t.enterText(field, 'UID=u; CID=c; SEID=s; SECRET=drop');
+    await tap(t, '使用 Cookie 绑定');
+    await t.pumpAndSettle();
+    expect(controller.text, isEmpty);
+    expect(calls.singleWhere((call) => call['action'] == 'start115'), {
+      'action': 'start115',
+      'cookie': 'UID=u; CID=c; SEID=s',
+    });
   });
   testWidgets('只在手动刷新时请求，缓存隔离，失败保留列表，返回不请求', (t) async {
     SharedPreferences.setMockInitialValues({});

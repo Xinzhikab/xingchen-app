@@ -281,4 +281,37 @@ void main() {
     expect(roomStreamNeedsRefresh('Media3 4005'), isFalse);
     expect(roomStreamNeedsRefresh('取消播放'), isFalse);
   });
+
+  test('provider-direct 仅缓存合法 User-Agent，丢弃凭据和其他头', () async {
+    final result = await cache.resolve(
+      'ua',
+      origin: origin,
+      fileId: 'ua',
+      selectionVersion: 1,
+      load: () async => {
+        'mode': 'provider-direct',
+        'url': 'https://cdn.115cdn.net/file',
+        'headers': {
+          'user-agent': '115Client/1.0',
+          'Cookie': 'UID=secret',
+          'Authorization': 'Bearer secret',
+          'Referer': 'https://signal.invalid/',
+        },
+      },
+    );
+    expect(result['headers'], {'User-Agent': '115Client/1.0'});
+
+    final rejected = await cache.resolve(
+      'bad-ua',
+      origin: origin,
+      fileId: 'bad-ua',
+      selectionVersion: 1,
+      load: () async => {
+        'mode': 'provider-direct',
+        'url': 'https://cdn.115cdn.net/file',
+        'headers': {'User-Agent': 'ok\nleak', 'Cookie': 'secret'},
+      },
+    );
+    expect(rejected.containsKey('headers'), isFalse);
+  });
 }

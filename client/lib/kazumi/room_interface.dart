@@ -17,6 +17,24 @@ import '../network_sources/network_playback_activation.dart';
 import '../network_sources/network_source_resolver.dart';
 import 'pages/player/controller/player_models.dart';
 
+Map<String, String>? _providerDirectHeaders(Object? raw) {
+  if (raw is! Map) return null;
+  final matches = raw.entries.where(
+    (entry) =>
+        entry.key is String &&
+        (entry.key as String).toLowerCase() == 'user-agent',
+  );
+  if (matches.length != 1) return null;
+  final value = matches.single.value;
+  if (value is! String ||
+      value.isEmpty ||
+      value.length > 512 ||
+      value.codeUnits.any((unit) => unit < 0x20 || unit > 0x7e)) {
+    return null;
+  }
+  return Map<String, String>.unmodifiable({'User-Agent': value});
+}
+
 typedef RoomEpisodePosition = ({int road, int episode});
 
 /// A selection-scoped link. Never reuse a resolved URL across room changes.
@@ -539,6 +557,8 @@ class RoomInterface extends ChangeNotifier {
       danmakuEpisodeNumber: episode,
       httpHeaders: {
         if (party != null) ...Map<String, String>.from(response['headers']),
+        if (party == null && response['mode'] == 'provider-direct')
+          ...?_providerDirectHeaders(response['headers']),
         if (token != null) 'Authorization': 'Bearer $token',
       },
       adBlockerEnabled: false,
