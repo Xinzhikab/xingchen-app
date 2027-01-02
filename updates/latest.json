@@ -1,18 +1,19 @@
 {
-  "version": "1.1.57",
-  "buildNumber": 173,
-  "tag": "client-release-20270102-v1.1.57",
-  "apkName": "xingchen-v1.1.57-arm64-v8a.apk",
-  "apkSize": 58877518,
-  "sha256": "4912a613159e58115d301fdf0b9389cfc57427c05a25e79c9dc791bf915a67c6",
-  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270102-v1.1.57/xingchen-v1.1.57-arm64-v8a.apk",
+  "version": "1.1.58",
+  "buildNumber": 174,
+  "tag": "client-release-20270102-v1.1.58",
+  "apkName": "xingchen-v1.1.58-arm64-v8a.apk",
+  "apkSize": 59027237,
+  "sha256": "e8475ed1490a13a8cee6dc4f33bbbbd612e2b1efa1735fdd0d2e42cc8ff21067",
+  "downloadUrl": "https://github.com/Xinzhikab/xingchen-app/releases/download/client-release-20270102-v1.1.58/xingchen-v1.1.58-arm64-v8a.apk",
   "mirrors": [],
   "notes": [
-    "新增「抖音」片源，支持粘贴抖音分享口令、短链、网页链接或搜索关键词解析视频并一键发起同房一起看，同时提供本机抖音收藏夹与网页交互解析兜底。",
-    "新增本机加密抖音 Cookie 绑定（支持内置网页登录与备用 Cookie 粘贴），按星辰账号代次严格隔离，绝不上传服务器或广播给房间成员，退出或切号自动清空。",
-    "直播广场抖音分区直接复用同一份本机抖音 Cookie，推荐、进房与直播搜索同步生效，未登录时自动回退匿名访客模式。",
-    "Android 与 iOS 正式版均已接入官方弹弹play 弹幕凭据配置（iOS 严格限定在正式发版标签构建时注入）。",
-    "退出本机抖音网页登录或交互解析页时自动中断媒体加载并释放临时页面状态，避免后台残留。",
-    "修复账号退出时异步队列多余微任务跳转导致的偶发等待，补齐多平台加密槽位回归测试。"
+    "接入 115 网盘：支持客户端本机扫码授权与备用 Cookie 绑定，自动入库房间片库并复用 115 CDN 直链直连播放（严格仅透传受控 User-Agent，零 Cookie 泄露）。",
+    "新增 双核统一音轨切换与四档人声对白增强：Media3 与 MPV 双核统一音轨选择面板；Media3 原生集成 LoudnessEnhancer（0–1500 mB），MPV 采用 libmpv 实测支持的双段参量均衡链保留变速音调并增强对白清晰度。",
+    "修复 杜比视界 Profile 5（dvhe.05）紫绿偏色与 4K 软解卡顿：采用净室 IPT-PQ-C2 着色器 + vf_format 元数据对齐，在 Android vo=gpu + mediacodec-copy 硬件解码路径下还原正常色彩与流畅 4K 播放，避开 gpu-next 在 Mali/Adreno 上的崩溃与 FD 泄漏。",
+    "修复 杜比视界 Profile 7/8 兼容与编解码误判：Media3 原生剥离 dvcC/dvvC 与 dvc1 并附着 BT.2020/ST2084/HLG 色彩信息直接硬件解码，不再误判 vp09 为杜比视界，并校验 MPV 真实视频输出首帧。",
+    "修复 抖音 Cookie 导入格式兼容：支持 64 KB 浏览器整段复制、{\"cookie\":\"...\"} 与 Cookie-Editor JSON 数组格式及 Cookie: 前缀自动剥离（仍严格执行 15 键白名单与 8 KB 上限）。",
+    "Android Media3 内核全面调优：启用 API 30+ 异步 MediaCodec 队列、高帧率倍速操作率与 HDR 复用控制、OkHttp 512 KB 接收缓冲与 tcpNoDelay，新增播中冻帧与视频假死双看门狗。",
+    "优化 Android 着色器按需懒加载与失败重试机制，补齐 115 扫码长轮询单飞串行调度、取消令牌、横屏/深色二维码居中防拉伸及脱敏诊断日志。"
   ]
 }
